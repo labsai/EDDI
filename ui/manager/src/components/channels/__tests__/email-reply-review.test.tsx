@@ -86,6 +86,25 @@ describe("EmailReplyReviewSection", () => {
     expect(screen.getByTestId("reply-review-trigger-note")).toBeInTheDocument();
   });
 
+  it("rejects a domain over 253 characters, without the wildcard prefix", () => {
+    const label = "a".repeat(63);
+    const tooLong = `${label}.${label}.${label}.${"a".repeat(62)}.com`;
+    const longest = `${label}.${label}.${label}.${"a".repeat(61)}.com`;
+    expect(longest.length).toBe(253);
+    expect(isInternalDomainPattern(tooLong)).toBe(false);
+    expect(isInternalDomainPattern(longest)).toBe(true);
+    expect(isInternalDomainPattern(`*.${longest}`)).toBe(true);
+  });
+
+  it("reports a typed but invalid domain so Save can wait", () => {
+    const flags: boolean[] = [];
+    renderWithProviders(
+      <EmailReplyReviewSection emailControl={undefined} conversation onChange={vi.fn()} onPendingInvalidChange={(v) => flags.push(v)} />,
+    );
+    fireEvent.change(screen.getByTestId("internal-domain-input"), { target: { value: "contoso" } });
+    expect(flags[flags.length - 1]).toBe(true);
+  });
+
   it("matches the backend's domain patterns", () => {
     expect(isInternalDomainPattern("contoso.com")).toBe(true);
     expect(isInternalDomainPattern("*.contoso.co.uk")).toBe(true);

@@ -1142,9 +1142,10 @@ public class EmailInboundProcessor {
 
     /**
      * The agent target of {@code conversationId}'s own agent: {@code routed} when
-     * it names that agent, else the target that does, else {@code routed} when the
-     * agent is readable but matches no target. Null when the conversation's agent
-     * cannot be read at all: the caller then fails closed and reviews the mail.
+     * it names that agent, else the target that does, else null when the agent is
+     * readable but matches no target. Null when the conversation's agent cannot be
+     * read, or names no target (the routed agent's history is not its history): the
+     * caller then fails closed and reviews the mail.
      */
     ChannelTarget agentTargetOf(ChannelIntegrationConfiguration integration, ChannelTarget routed, String conversationId) {
         String agentId;
@@ -1157,15 +1158,22 @@ public class EmailInboundProcessor {
         } catch (Exception e) {
             return null;
         }
-        if (agentId == null || agentId.equals(routed.getTargetId()) || integration == null || integration.getTargets() == null) {
+        if (agentId == null) {
+            return null;
+        }
+        if (agentId.equals(routed.getTargetId())) {
             return routed;
         }
-        for (ChannelTarget candidate : integration.getTargets()) {
-            if (candidate != null && candidate.getType() != ChannelTarget.TargetType.GROUP && agentId.equals(candidate.getTargetId())) {
-                return candidate;
+        if (integration != null && integration.getTargets() != null) {
+            for (ChannelTarget candidate : integration.getTargets()) {
+                if (candidate != null && candidate.getType() != ChannelTarget.TargetType.GROUP && agentId.equals(candidate.getTargetId())) {
+                    return candidate;
+                }
             }
         }
-        return routed;
+        // The conversation's agent has no target any more: the routed agent's history
+        // says nothing about it, so the caller fails closed and reviews the mail.
+        return null;
     }
 
     /**
@@ -1422,8 +1430,13 @@ public class EmailInboundProcessor {
             try {
                 answered = replies.answered(current, conversationId, snapshot);
             } catch (RuntimeException e) {
-                // Not known to be answered: not a contact.
-                answered = false;
+                // Not known to be answered: leave the row submitted (as for a reply that
+                // could not be queued) so the stranded sweep looks again, rather than
+                // closing it no_reply and hiding an answered mail from the next
+                // first-contact check.
+                LOGGER.warnf("Email integration %s: whether mail %s was answered could not be read: %s", sanitize(integrationId), row.id(),
+                        e.getMessage());
+                return;
             }
         }
         ConversationState state = snapshot != null ? snapshot.getConversationState() : null;

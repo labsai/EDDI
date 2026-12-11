@@ -168,7 +168,9 @@ const INTERNAL_DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]
 export function isInternalDomainPattern(value: string): boolean {
   const v = value.trim().toLowerCase();
   // A numeric top-level label (192.0.2.1) is an IP address, which no mail recipient matches.
-  return INTERNAL_DOMAIN.test(v) && !/\.\d+$/.test(v);
+  // The backend's AddressNormalizer allows 253 characters, without the optional "*." prefix.
+  const host = v.startsWith("*.") ? v.slice(2) : v;
+  return INTERNAL_DOMAIN.test(v) && !/\.\d+$/.test(v) && host.length <= 253;
 }
 
 export interface ChannelIntegrationConfiguration {

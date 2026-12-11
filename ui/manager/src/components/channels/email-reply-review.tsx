@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MailCheck, X } from "lucide-react";
 import { Badge, Button } from "@eddi/ui";
@@ -22,10 +22,13 @@ export function EmailReplyReviewSection({
   emailControl,
   conversation,
   onChange,
+  onPendingInvalidChange,
 }: {
   emailControl: EmailControl | null | undefined;
   conversation: boolean;
   onChange: (next: EmailControl | undefined) => void;
+  /** True while the domain field holds text that is not a valid domain (Save must wait). */
+  onPendingInvalidChange?: (invalid: boolean) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
@@ -33,6 +36,12 @@ export function EmailReplyReviewSection({
   const [domainError, setDomainError] = useState(false);
   const mode: ReplyReviewMode = emailControl?.replyReview ?? "never";
   const domains = emailControl?.internalDomains ?? [];
+
+  const pendingInvalid = domainInput.trim() !== "" && !isInternalDomainPattern(domainInput);
+  useEffect(() => {
+    onPendingInvalidChange?.(pendingInvalid);
+    return () => onPendingInvalidChange?.(false);
+  }, [pendingInvalid, onPendingInvalidChange]);
 
   const update = (patch: Partial<EmailControl>) => {
     const next: EmailControl = { ...(emailControl ?? {}), ...patch };

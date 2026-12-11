@@ -452,6 +452,10 @@ class EmailInboundProcessorApprovalGateTest {
         assertSame(ops, processor.agentTargetOf(integration, faq, "conv-ops"));
         when(conversations.readConversation(eq("conv-broken"), any(), any(), any())).thenThrow(new IllegalStateException("store down"));
         assertNull(processor.agentTargetOf(integration, faq, "conv-broken"), "a read failure fails closed too");
+        var removed = new SimpleConversationMemorySnapshot();
+        removed.setAgentId("0e0e0e0e0e0e0e0e0e0e0e0e");
+        when(conversations.readConversation(eq("conv-removed"), any(), any(), any())).thenReturn(removed);
+        assertNull(processor.agentTargetOf(integration, faq, "conv-removed"), "an agent with no target is not the routed agent: fail closed");
         assertNull(processor.agentTargetOf(integration, faq, "conv-unknown"), "unreadable: null, so the caller fails closed and reviews the mail");
     }
 

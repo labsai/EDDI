@@ -169,3 +169,10 @@ output, not the approved text, so upgrade every node before setting `emailContro
   typed but not added domain on blur; the banner hint names the draft and the integration's recipient choice (11 locales).
 
 - Reply review under `firstContact` fails closed: when the conversation's answering agent cannot be read, the mail is held for review. The skill asks for the full redacted draft (`pauseDetails.editableAnswer.draft`) before approving or editing past the 3,000-character preview, and the docs state the edit limit as max(`review.maxEditChars`, draft + 2,000), capped at 65,536.
+
+
+## Reply review: review follow-ups (2026-12-11)
+
+- `firstContact` review: a conversation whose agent has no target any more (removed after the thread began) is no longer judged by the routed agent's history; the mail is reviewed (`EmailInboundProcessor#agentTargetOf` returns null, the caller fails closed).
+- A failed "was this mail answered" lookup after the reply was queued leaves the row submitted for the stranded sweep instead of closing it `no_reply`.
+- Manager: `isInternalDomainPattern` enforces the backend's 253-character limit; Save is blocked while the internal-domain field holds an invalid pending domain.

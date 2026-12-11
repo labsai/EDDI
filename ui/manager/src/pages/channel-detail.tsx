@@ -416,6 +416,8 @@ export function ChannelDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   // The Save that would empty the email sender allowlist, waiting for confirmation.
   const [confirmOpenSave, setConfirmOpenSave] = useState(false);
+  // The reply-review domain field holds text that is not a valid domain yet.
+  const [replyReviewPendingInvalid, setReplyReviewPendingInvalid] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [packageVersion, setPackageVersion] = useState("1.0.0");
@@ -561,6 +563,12 @@ export function ChannelDetailPage() {
       const problems = [...emailConfigProblems(draft.platformConfig), ...emailTargetProblems(draft.targets, draft.platformConfig)];
       if (problems.length > 0) {
         toast.error(emailProblemMessage(problems[0]!, t));
+        return;
+      }
+      // A domain typed but not valid never reached the draft: saving now would drop it
+      // and, with no internal domain left, send every reply to review.
+      if (replyReviewPendingInvalid) {
+        toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
         return;
       }
       const controlProblems = emailControlProblems(draft.emailControl);
@@ -938,6 +946,7 @@ export function ChannelDetailPage() {
         <EmailReplyReviewSection
           emailControl={draft.emailControl}
           conversation={emailMode(draft.platformConfig ?? {}) === "conversation"}
+          onPendingInvalidChange={setReplyReviewPendingInvalid}
           onChange={(emailControl) => setDraft((prev) => {
             if (!prev) return prev;
             const next = { ...prev, emailControl };
