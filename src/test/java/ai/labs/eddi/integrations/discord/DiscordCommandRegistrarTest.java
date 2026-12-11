@@ -12,6 +12,7 @@ import ai.labs.eddi.integrations.discord.rest.RestDiscordCommands;
 import ai.labs.eddi.integrations.discord.DiscordCommandRegistrar.GuildResult;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -148,6 +149,6 @@ class DiscordCommandRegistrarTest {
         verify(registrar).register(stored);
 
         stored.setChannelType("slack");
-        assertThrows(jakarta.ws.rs.BadRequestException.class, () -> endpoint.registerCommands("ch-1", null));
+        assertThrows(BadRequestException.class, () -> endpoint.registerCommands("ch-1", null));
     }
 }
