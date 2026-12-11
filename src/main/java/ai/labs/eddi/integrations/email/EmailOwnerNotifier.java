@@ -522,14 +522,28 @@ public class EmailOwnerNotifier {
         String text = "The email integration '" + name + "' (" + integrationId + ") held mail for review instead of dropping it: "
                 + (waiting >= MAX_HELD_COUNTED ? MAX_HELD_COUNTED + " or more" : String.valueOf(waiting))
                 + " are waiting for a decision.\n\nDecide them (discard, run once, or run and allow the sender) in the EDDI Manager"
-                + (link == null ? ", on the Approvals page." : ": " + link) + "\nUndecided mail is dropped after "
-                + describe(EmailInboundProcessor.effectiveReviewExpiry(settings.reviewExpiry(), retention))
-                + ". No content of any mail is included here.\n";
+                + (link == null ? ", on the Approvals page." : ": " + link) + "\n" + dropNotice(settings, earliestDeadline)
+                + " No content of any mail is included here.\n";
         // Normalized, deduplicated and policy-checked: Ops@x and ops@x are one owner.
         for (String recipient : allowedOwners(settings, true)) {
             deliver(integrationId, "held", hour, from, recipient, subject, text, now);
         }
         return true;
+    }
+
+    /**
+     * When undecided held mail is dropped. A row keeps the deadline stored when it was
+     * held, so the earliest stored deadline is reported; the expiry setting now in force
+     * applies only to mail held from now on, and is the fallback when no stored deadline
+     * is known.
+     */
+    private String dropNotice(EmailChannelSettings settings, Instant earliestDeadline) {
+        if (earliestDeadline != null) {
+            return "The earliest undecided mail is dropped at "
+                    + earliestDeadline.truncatedTo(ChronoUnit.MINUTES).toString().replace("Z", " UTC") + ".";
+        }
+        return "Undecided mail is dropped after " + describe(EmailInboundProcessor.effectiveReviewExpiry(settings.reviewExpiry(), retention))
+                + ".";
     }
 
     static String heldNoticeKey(Instant at) {
