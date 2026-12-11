@@ -186,10 +186,12 @@ public final class EmailSenderRoles {
         if (!errors.isEmpty()) {
             throw new IllegalArgumentException(String.join(" ", errors));
         }
-        if (roles.isEmpty() && policies.isEmpty() && control.getSmime() == null && control.getOnRefused() == null && control.getReview() == null) {
+        if (roles.isEmpty() && policies.isEmpty() && control.getSmime() == null && control.getOnRefused() == null && control.getReview() == null
+                && control.getReplyReview() == null && control.getInternalDomains() == null) {
             return null;
         }
-        // Everything else the control holds (S/MIME, onRefused, review) is carried
+        // Everything else the control holds (S/MIME, onRefused, review, replyReview,
+        // internalDomains) is carried
         // through as is.
         return new EmailControl(control.getSmime(), control.getOnRefused(), control.getReview(), control.getReplyReview(),
                 control.getInternalDomains(), roles.isEmpty() ? null : roles,
