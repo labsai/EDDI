@@ -227,12 +227,16 @@ The channel page shows both URLs:
 - **Interactions Endpoint URL** (General Information):
   `https://<eddi-host>/integrations/discord/interactions/<applicationId>`. Discord saves it only
   after a signed PING is answered, and keeps probing it with invalid signatures, which must get 401.
-- **Webhook Events URL** (Webhooks), optional:
-  `https://<eddi-host>/integrations/discord/events/<applicationId>`. Subscribe to
-  **Application Authorized** to be warned when the bot is added to a server outside the allowed list.
+- **Webhook Events URL** (Webhooks), optional unless you enable
+  `eddi.discord.erase-on-deauthorize`: `https://<eddi-host>/integrations/discord/events/<applicationId>`.
+  Subscribe to **Application Authorized** to be warned when the bot is added to a server outside the
+  allowed list. With `eddi.discord.erase-on-deauthorize=true` this URL and the **Application
+  Deauthorized** subscription are **required**: EDDI learns of a deauthorization only from that event,
+  so without it nothing is ever erased.
 
-Both paths are public at the HTTP layer (`quarkus.http.auth.permission.discord`); every request is
-authenticated by its signature.
+Both paths are public at the HTTP layer (`quarkus.http.auth.permission.discord`, a relative path so it
+also matches under a configured `quarkus.http.root-path`); every request is authenticated by its
+signature.
 
 ### 6. Register the slash command
 
@@ -290,7 +294,13 @@ after seven days. Discord sends `APPLICATION_DEAUTHORIZED`
 being removed from a server (that is the Gateway's `GUILD_DELETE`, D3). With
 `eddi.discord.erase-on-deauthorize=true` a deauthorization erases that user's EDDI data — after
 Discord itself confirms, asked with an integration's bot token, that the key which signed the event
-is the application's. It is
+is the application's. A deauthorization does **not always** erase: if Discord does not confirm the
+key, the event is refused (`eddi_discord_app_events_total{outcome="erasure_unproven"}`, with a
+warning in the log), and if a deletion step fails or the GDPR service is unavailable, erasure is
+incomplete (`outcome="erasure_failed"`, with the failed steps logged). Neither is retried — Discord
+does not resend the event — so a non-zero count of either means the user's data may remain: run the
+erasure yourself with `DELETE /admin/gdpr/discord:<userId>` (see the
+[GDPR guide](gdpr-compliance.md)) and check its `failedSteps`. It is
 **off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
 so one application's deauthorization would erase what the user keeps with another.
 

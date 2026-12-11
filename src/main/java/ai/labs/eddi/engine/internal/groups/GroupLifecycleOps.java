@@ -214,6 +214,11 @@ public class GroupLifecycleOps {
         return conversationStore.read(groupConversationId);
     }
 
+    public GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return conversationStore.readFromPrimary(groupConversationId);
+    }
+
     public void deleteGroupConversation(String groupConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException {
         // Serialize against an in-flight follow-up/continue/close on the same

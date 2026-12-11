@@ -129,4 +129,25 @@ class DiscordCommandRegistrarTest {
         endpoint.registerCommands("ch-1", null);
         verify(registrar, times(2)).register(stored);
     }
+
+    @Test
+    @DisplayName("registration accepts the channel type in any casing, as the channel store does")
+    void theEndpointAcceptsAnyChannelTypeCasing() throws Exception {
+        IRestChannelIntegrationStore channels = mock(IRestChannelIntegrationStore.class);
+        DiscordCommandRegistrar registrar = mock(DiscordCommandRegistrar.class);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(channels.getCurrentResourceId("ch-1")).thenReturn(current);
+        var stored = integration("123456789012345678");
+        stored.setChannelType("DISCORD");
+        when(channels.readChannel("ch-1", 1)).thenReturn(stored);
+        when(registrar.register(stored)).thenReturn(List.of());
+        var endpoint = new RestDiscordCommands(channels, mock(ResourceAccessGuard.class), registrar);
+
+        endpoint.registerCommands("ch-1", null);
+        verify(registrar).register(stored);
+
+        stored.setChannelType("slack");
+        assertThrows(jakarta.ws.rs.BadRequestException.class, () -> endpoint.registerCommands("ch-1", null));
+    }
 }

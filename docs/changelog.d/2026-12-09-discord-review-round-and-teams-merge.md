@@ -35,3 +35,12 @@
   thread reference on it in both databases; not done, and documented in `docs/discord.md`.
 - The merge commit "Merge origin/main into feat/discord-d2 (fourth time)" (83759b83) carries an AI
   attribution in its message; strip it from the squash-merge message.
+
+## Discord: review round 4 (2026-12-11)
+
+Repo: EDDI, branch `feat/discord-d2`.
+
+- A command that replaces a thread's linked discussion now re-reads it from the primary (new `readGroupConversationFromPrimary`, backed by `IResourceStorage.readFromPrimary`) while holding the replacement claim, so a lagging replica that still shows `COMPLETED` cannot let a paused discussion lose its link.
+- `RestDiscordCommands` accepts the channel type in any casing, like the channel store.
+- The Discord permission path is relative (`integrations/discord/*`), as Teams', so it matches under `quarkus.http.root-path`.
+- `docs/discord.md`: the events endpoint is required with `erase-on-deauthorize`; `erasure_unproven` and `erasure_failed` are documented with the manual GDPR recovery.

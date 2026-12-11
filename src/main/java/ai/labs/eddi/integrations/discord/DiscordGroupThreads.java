@@ -297,7 +297,7 @@ public class DiscordGroupThreads {
      * is not replaced.
      */
     private boolean stillReplaceable(String groupConversationId, String groupId, String eddiUserId) {
-        return judge(groupConversationId, groupId, eddiUserId) == Verdict.REPLACE;
+        return judge(groupConversationId, groupId, eddiUserId, true) == Verdict.REPLACE;
     }
 
     /**
@@ -414,9 +414,18 @@ public class DiscordGroupThreads {
 
     /** What to do with the thread's linked discussion. */
     Verdict judge(String groupConversationId, String groupId, String eddiUserId) {
+        return judge(groupConversationId, groupId, eddiUserId, false);
+    }
+
+    /**
+     * As above; {@code fromPrimary} reads the discussion from the authoritative
+     * copy, for the check made while holding the replacement claim: a replica that
+     * still shows COMPLETED must not let a paused discussion lose its link.
+     */
+    private Verdict judge(String groupConversationId, String groupId, String eddiUserId, boolean fromPrimary) {
         GroupConversation gc;
         try {
-            gc = groups.readGroupConversation(groupConversationId);
+            gc = fromPrimary ? groups.readGroupConversationFromPrimary(groupConversationId) : groups.readGroupConversation(groupConversationId);
         } catch (IResourceStore.ResourceNotFoundException e) {
             return Verdict.REPLACE;
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {

@@ -65,7 +65,7 @@ public class RestDiscordCommands implements IRestDiscordCommands {
                     + " (" + version + "); open the current version to register it.", Response.Status.CONFLICT);
         }
         ChannelIntegrationConfiguration integration = channels.readChannel(id, version);
-        if (integration == null || !DiscordChannelType.ID.equals(integration.getChannelType())) {
+        if (integration == null || integration.getChannelType() == null || !DiscordChannelType.ID.equalsIgnoreCase(integration.getChannelType())) {
             throw new BadRequestException("Channel integration " + id + " is not a Discord integration.");
         }
         List<GuildResult> results;

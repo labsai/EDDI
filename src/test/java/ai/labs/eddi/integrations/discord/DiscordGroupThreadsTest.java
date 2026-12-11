@@ -62,6 +62,8 @@ class DiscordGroupThreadsTest {
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         groups = mock(IGroupConversationService.class);
+        // the primary read answers as the plain read unless a test says otherwise
+        doAnswer(inv -> groups.readGroupConversation(inv.getArgument(0))).when(groups).readGroupConversationFromPrimary(any());
         mapping = new ConcurrentHashMap<>();
         cache = mock(ICache.class);
         when(cache.get(any())).thenAnswer(inv -> mapping.get(inv.getArgument(0)));
@@ -498,9 +500,10 @@ class DiscordGroupThreadsTest {
         // reviewer and restored the same discussion id, so the compare-and-set still
         // landed. The second read decides.
         mapping.put(THREAD, "gc-1");
-        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.COMPLETED))
-                .doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.AWAITING_APPROVAL)).when(groups)
-                .readGroupConversation("gc-1");
+        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.COMPLETED)).when(groups).readGroupConversation("gc-1");
+        // the replica keeps showing COMPLETED; only the primary knows it is waiting
+        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.AWAITING_APPROVAL)).when(groups)
+                .readGroupConversationFromPrimary("gc-1");
         threads.run(THREAD, "g", USER, "q", posted::add);
         verifyNoStart();
         assertEquals("gc-1", mapping.get(THREAD), "the link of the waiting discussion is put back");
@@ -513,9 +516,10 @@ class DiscordGroupThreadsTest {
     @DisplayName("when the link cannot be put back during an outage, the replacement's claim still names the waiting discussion")
     void aFailedRestoreKeepsTheOldDiscussionReachable() throws Exception {
         mapping.put(THREAD, "gc-1");
-        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.COMPLETED))
-                .doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.AWAITING_APPROVAL)).when(groups)
-                .readGroupConversation("gc-1");
+        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.COMPLETED)).when(groups).readGroupConversation("gc-1");
+        // the replica keeps showing COMPLETED; only the primary knows it is waiting
+        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.AWAITING_APPROVAL)).when(groups)
+                .readGroupConversationFromPrimary("gc-1");
         doAnswer(inv -> {
             if ("gc-1".equals(inv.getArgument(2))) {
                 throw new ClusterUnavailableException("NATS is down (test)");
