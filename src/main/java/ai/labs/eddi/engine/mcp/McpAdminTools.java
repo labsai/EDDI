@@ -1765,8 +1765,8 @@ public class McpAdminTools {
             + "\"rolePolicies\": {\"customer\": {\"targets\": [\"support\"], \"tools\": [\"kb_search\"], "
             + "\"maxTurnsPerSenderPerDay\": 10}}}. The list is replaced as a whole (first match wins). A role can only narrow: "
             + "targets among the integration's, tools as a ceiling, a cap of at most the integration's. Every role needs a policy; "
-            + "'default' and 'anonymous' may have one. A change is a new version of the integration with an audit entry. A stale "
-            + "expectedVersion is refused with the current roles. Never callable from a conversation an email started.")
+            + "'default' and 'anonymous' may have one. A change is a new version of the integration, with an audit entry on a best-effort "
+            + "basis (a disabled or full ledger can omit it). A stale expectedVersion is refused with the current roles. Never callable from a conversation an email started.")
     public String updateEmailRoles(
                                    @ToolArg(description = "Email integration resource ID (required)") String integrationId,
                                    @ToolArg(description = "The version list_email_roles returned (required)") Integer expectedVersion,

@@ -218,4 +218,28 @@ class EmailSenderRolesTest {
                 Map.of());
         assertTrue(EmailSenderRoles.diff(before, after).contains("order"));
     }
+
+    @Test
+    @DisplayName("a target named '*' is refused while roles are configured")
+    void targetNamedStarIsRefused() {
+        var targets = List.of(target(" * ", ChannelTarget.TargetType.AGENT));
+        var control = control(List.of(new SenderRole("a", List.of("a@x.com"))), Map.of("a", policy(List.of("*"), null, null)));
+        assertThrows(IllegalArgumentException.class, () -> EmailSenderRoles.validate(control, targets, 50));
+    }
+
+    @Test
+    @DisplayName("explicit group targets are refused for the anonymous policy even without tools")
+    void anonymousGroupTargetIsRefused() {
+        var control = control(null, Map.of("anonymous", policy(List.of("panel"), null, null)));
+        assertTrue(refusal(control).contains("group"));
+    }
+
+    @Test
+    @DisplayName("targets that differ only by padding do not block a save without roles")
+    void paddedTargetsAreFineWithoutRoles() {
+        var targets = List.of(target("Support", ChannelTarget.TargetType.AGENT), target(" Support ", ChannelTarget.TargetType.AGENT));
+        var control = new EmailControl();
+        control.setInternalDomains(List.of("x.com"));
+        EmailSenderRoles.validate(control, targets, 50);
+    }
 }

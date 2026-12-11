@@ -167,7 +167,32 @@ public class EmailControl {
                         : new Review(review.getExpiry(), review.getMaxHeldPerDay(), review.getMaxHeldPerSenderDomainPerDay(),
                                 review.getReviewers() == null ? null : new ArrayList<>(review.getReviewers())),
                 replyReview, internalDomains == null ? null : new ArrayList<>(internalDomains),
-                senderRoles == null ? null : new ArrayList<>(senderRoles), rolePolicies == null ? null : new LinkedHashMap<>(rolePolicies));
+                copyRoles(senderRoles), copyPolicies(rolePolicies));
+    }
+
+    private static List<SenderRole> copyRoles(List<SenderRole> roles) {
+        if (roles == null) {
+            return null;
+        }
+        List<SenderRole> copy = new ArrayList<>(roles.size());
+        for (SenderRole role : roles) {
+            copy.add(role == null ? null : new SenderRole(role.role(), role.senders() == null ? null : new ArrayList<>(role.senders())));
+        }
+        return copy;
+    }
+
+    private static Map<String, RolePolicy> copyPolicies(Map<String, RolePolicy> policies) {
+        if (policies == null) {
+            return null;
+        }
+        Map<String, RolePolicy> copy = new LinkedHashMap<>();
+        policies.forEach((name, policy) -> copy.put(name,
+                policy == null
+                        ? null
+                        : new RolePolicy(policy.targets() == null ? null : new ArrayList<>(policy.targets()),
+                                policy.tools() == null ? null : new ArrayList<>(policy.tools()), policy.approvalPolicy(), policy.sendOut(),
+                                policy.maxTurnsPerSenderPerDay())));
+        return copy;
     }
 
     @Override

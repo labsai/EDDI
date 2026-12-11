@@ -94,13 +94,22 @@ public final class EmailSenderRoles {
             return null;
         }
         List<String> errors = new ArrayList<>();
+        // Name uniqueness and the reserved "*" only matter once roles or policies use
+        // the
+        // names; a save that touches neither stays compatible with existing targets.
+        boolean rolesActive = (control.getSenderRoles() != null && !control.getSenderRoles().isEmpty())
+                || (control.getRolePolicies() != null && !control.getRolePolicies().isEmpty());
         Map<String, ChannelTarget> targetsByName = new LinkedHashMap<>();
         if (targets != null) {
             for (ChannelTarget target : targets) {
                 if (target != null && target.getName() != null) {
                     // One identity for uniqueness and for role admission: two targets that differ
                     // only in case or padding would otherwise be reached by one role name.
-                    if (targetsByName.putIfAbsent(target.getName().trim().toLowerCase(Locale.ROOT), target) != null) {
+                    if (rolesActive && ALL_TARGETS.equals(target.getName().trim())) {
+                        errors.add("emailControl: a target cannot be named '" + ALL_TARGETS + "' while sender roles are configured; '"
+                                + ALL_TARGETS + "' selects every target in a role policy. Rename the target.");
+                    }
+                    if (targetsByName.putIfAbsent(target.getName().trim().toLowerCase(Locale.ROOT), target) != null && rolesActive) {
                         errors.add("emailControl: targets '" + clip(target.getName()) + "' and another target have the same name apart "
                                 + "from case and surrounding spaces; sender roles cannot tell them apart. Rename one.");
                     }
@@ -221,6 +230,18 @@ public final class EmailSenderRoles {
             }
         } else if (policy.targets() != null) {
             targets = List.of(ALL_TARGETS);
+        }
+
+        if (ROLE_ANONYMOUS.equals(role) && targets != null && !allTargets) {
+            // An unauthenticated sender has an empty tool ceiling, so it never reaches a
+            // group.
+            for (String name : targets) {
+                ChannelTarget target = targetsByName.get(name.trim().toLowerCase(Locale.ROOT));
+                if (target != null && target.getType() == ChannelTarget.TargetType.GROUP) {
+                    errors.add(where + ".targets: '" + target.getName() + "' is a group, and an unauthenticated sender never gets tools, "
+                            + "so it cannot reach a group. Name targets without groups.");
+                }
+            }
         }
 
         List<String> tools = null;
