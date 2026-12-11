@@ -266,6 +266,15 @@ audit trail → server log → the configuration that produced it. Follow
   with roles active, unauthenticated mail is "anonymous" and gets no tools (with no roles or
   policies configured it has no tool ceiling at all). Same `CONFLICT` and email-origin rules
   as the sender lists.
+  Reply review (conversation mode, `emailControl.replyReview`: `never`, `always`, `firstContact`,
+  `external` with `emailControl.internalDomains`) holds a reply before it is sent. `get_approval_status`
+  shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,
+  `Reply` (REST says `pauseDetails.replyReview` instead). `Reply` is a preview, cut at 3,000
+  characters: never present it as the complete draft when composing a whole-reply `editedAnswer`.
+  When the reply is longer than the preview, get the full redacted draft (REST approval status,
+  `pauseDetails.editableAnswer.draft`) before approving or editing it; if it is unavailable, do not approve.
+  Decide it with `resume_conversation` (`editedAnswer` sends the edited text instead; a rejection
+  sends nothing).
   Held mail: with `emailControl.onRefused.notAllowlisted` / `unauthenticated` set to `review`,
   mail refused for those reasons waits for a person instead of being dropped. `list_held_email`
   lists it (who, why, `runAndAllowOffered`, `runsAnonymously`); with a `rowId` it shows the mail,

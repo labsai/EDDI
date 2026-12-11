@@ -191,7 +191,8 @@ public final class EmailSenderRoles {
         }
         // Everything else the control holds (S/MIME, onRefused, review) is carried
         // through as is.
-        return new EmailControl(control.getSmime(), control.getOnRefused(), control.getReview(), roles.isEmpty() ? null : roles,
+        return new EmailControl(control.getSmime(), control.getOnRefused(), control.getReview(), control.getReplyReview(),
+                control.getInternalDomains(), roles.isEmpty() ? null : roles,
                 policies.isEmpty() ? null : policies);
     }
 

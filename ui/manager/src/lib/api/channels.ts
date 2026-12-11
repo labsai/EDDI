@@ -133,6 +133,15 @@ export type EmailRefusalAction = "drop" | "review";
 export type EmailSmimeSign = true | false | "required";
 
 /**
+ * Which replies of a conversation-mode email integration wait for review before
+ * they are sent: `never` (the default), `always`, `firstContact` (the reply to
+ * a sender's first mail to the target), `external` (a reply whose recipient is
+ * outside `internalDomains`; with none, every reply).
+ */
+export const REPLY_REVIEW_MODES = ["never", "always", "firstContact", "external"] as const;
+export type ReplyReviewMode = (typeof REPLY_REVIEW_MODES)[number];
+
+/**
  * The typed settings of an email integration that the flat `platformConfig`
  * cannot hold. Email integrations only — the backend refuses it on any other
  * channel type. Sections later phases add are kept as they are (round-tripped).
@@ -147,10 +156,25 @@ export interface EmailControl {
   senderRoles?: EmailSenderRole[];
   /** What each role may do; carried through every save. */
   rolePolicies?: Record<string, EmailRolePolicy>;
+  /** Which replies wait for review before they are sent (conversation mode only). */
+  replyReview?: ReplyReviewMode;
+  /** Domains whose addresses count as internal for `replyReview: external`. */
+  internalDomains?: string[];
   /** What happens to a mail refused for a reviewable reason (email channel v3 section 7). */
   onRefused?: { notAllowlisted?: EmailRefusalAction; unauthenticated?: EmailRefusalAction; notAddressed?: EmailRefusalAction };
   review?: { expiry?: string; maxHeldPerDay?: number; maxHeldPerSenderDomainPerDay?: number; reviewers?: string[] };
   [section: string]: unknown;
+}
+
+/** `contoso.com` or `*.contoso.com`, as `emailControl.internalDomains` takes them. */
+const INTERNAL_DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isInternalDomainPattern(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  // A numeric top-level label (192.0.2.1) is an IP address, which no mail recipient matches.
+  // The backend's AddressNormalizer allows 253 characters, without the optional "*." prefix.
+  const host = v.startsWith("*.") ? v.slice(2) : v;
+  return INTERNAL_DOMAIN.test(v) && !/\.\d+$/.test(v) && host.length <= 253;
 }
 
 export interface ChannelIntegrationConfiguration {

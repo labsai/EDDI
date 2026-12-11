@@ -348,15 +348,106 @@ public class EmailInboundSweeper {
                 case AWAITING_HUMAN -> "awaiting_human";
                 default -> "done";
             };
-            if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, "recovered:" + outcome, false, now)) {
+            String closingNote = recoveredNote(row, state, snapshot, outcome);
+            if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, closingNote, false, now)) {
                 resolved++;
                 metrics.stranded(outcome);
+                if (snapshot != null && isAwaitingHumanNote(closingNote)) {
+                    clearIfAnsweredMeanwhile(row, snapshot, now);
+                }
             }
         }
         // After the submitted rows: a node that died between recording a hold and
         // closing its row left it TURN_SUBMITTED, and the loop above closes it first.
         resolved += settleHeldStarts(now);
+        resolved += settleReviews(now);
         return resolved;
+    }
+
+    /**
+     * Looks at a review again after {@code stranded-after}, without rewriting what
+     * the row says: read afresh, so an approval that queued the reply and cleared
+     * the {@code awaiting_human} note while this sweep held an older snapshot is
+     * not undone (the note is what makes a mail an answered contact), and a row no
+     * longer waiting is left alone.
+     */
+    private void postponeReview(LedgerEntry row, Instant now) {
+        LedgerEntry fresh = ledger.findById(row.id()).orElse(null);
+        if (fresh == null || fresh.state() != State.DONE || !EmailApprovalNotes.AWAITING_REVIEW.equals(fresh.approvalState())) {
+            return;
+        }
+        ledger.transition(fresh.id(), fresh.state(), fresh.state(), null, now.plus(strandedAfter), fresh.lastError(), false, now);
+    }
+
+    /**
+     * Mails whose reply waited for review
+     * ({@link EmailApprovalNotes#AWAITING_REVIEW}, email plan v3 §8.2) and whose
+     * review is no longer pending: the resume observer sends an approved reply when
+     * the decision is made, but not when its node died or the event never came.
+     * Those are settled here from what the conversation shows
+     * ({@link EmailReplySender#settleReview}) — the approved reply goes once, under
+     * the mail step's reply key; one still waiting is looked at again after
+     * {@code stranded-after}.
+     */
+    int settleReviews(Instant now) {
+        if (replies == null) {
+            return 0;
+        }
+        int settled = 0;
+        for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.AWAITING_REVIEW, now, BATCH)) {
+            if (row.state() == State.REFUSED) {
+                // Closed for good (a stranded turn whose conversation was deleted): no
+                // reply can follow, and the row must not stay due ahead of live reviews.
+                ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
+                continue;
+            }
+            if (row.state() != State.DONE) {
+                // Still submitted: the stranded-turn resolution closes it first.
+                continue;
+            }
+            try {
+                ConversationState state;
+                try {
+                    state = row.conversationId() == null ? null : conversationService.getConversationState(row.conversationId());
+                } catch (IConversationService.ConversationNotFoundException e) {
+                    state = null;
+                }
+                if (state == ConversationState.IN_PROGRESS) {
+                    postponeReview(row, now);
+                    continue;
+                }
+                SimpleConversationMemorySnapshot snapshot = state == null ? null : readFull(row.conversationId());
+                if (snapshot == null) {
+                    // The conversation is gone: nothing can be sent any more, and the row
+                    // keeps its note (no contact).
+                    if (ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now)) {
+                        settled++;
+                        metrics.stranded("review_gone");
+                    }
+                    continue;
+                }
+                if (replies.settleReview(row, snapshot, now)) {
+                    settled++;
+                    metrics.stranded("review_settled");
+                    LOGGER.infof("Email integration %s: the reply review of mail %s was settled by the sweep", sanitize(row.integrationId()),
+                            row.id());
+                } else {
+                    postponeReview(row, now);
+                }
+            } catch (RuntimeException e) {
+                // Postponed like a review that still waits, so a row that fails on every
+                // attempt does not sort first again and fill the batch, starving the
+                // reviews behind it. The write has its own try: a store that is down
+                // leaves the row due, and the next sweep tries again.
+                try {
+                    postponeReview(row, now);
+                } catch (RuntimeException postponeFailed) {
+                    LOGGER.debugf("The reply review of mail %s could not be postponed either: %s", row.id(), postponeFailed.getMessage());
+                }
+                LOGGER.debugf("The reply review of mail %s could not be settled yet: %s", row.id(), e.getMessage());
+            }
+        }
+        return settled;
     }
 
     /**
@@ -382,6 +473,12 @@ public class EmailInboundSweeper {
                     settled++;
                     metrics.stranded("held_gone");
                 }
+                continue;
+            }
+            if (row.state() == State.REFUSED) {
+                // Closed for good (a stranded turn whose conversation was deleted): no
+                // reply can follow, and the row must not stay due ahead of live reviews.
+                ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
                 continue;
             }
             if (row.state() != State.DONE) {
@@ -466,6 +563,69 @@ public class EmailInboundSweeper {
             return false;
         }
         return true;
+    }
+
+    /**
+     * The note a paused mail's row is closed with, as the processor or the sweep
+     * writes it.
+     */
+    private static boolean isAwaitingHumanNote(String note) {
+        return EmailInboundProcessor.AWAITING_HUMAN.equals(note) || "recovered:awaiting_human".equals(note);
+    }
+
+    /**
+     * A paused mail's row was just closed {@code awaiting_human}. An approval that
+     * landed after the sweep read the conversation, but before the row closed,
+     * found no closed row whose note it could clear and queued its reply: this
+     * second look (the post-close check of the turn's own completion,
+     * {@code EmailInboundProcessor#clearIfAnsweredMeanwhile}) clears the note when
+     * the reply row exists, so the answered mail still counts as a contact for
+     * {@code firstContact}.
+     */
+    private void clearIfAnsweredMeanwhile(LedgerEntry row, SimpleConversationMemorySnapshot snapshot, Instant now) {
+        if (replies == null) {
+            return;
+        }
+        try {
+            if (replies.answered(row, row.conversationId(), snapshot)) {
+                ledger.transition(row.id(), State.DONE, State.DONE, null, null, null, false, now);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Email integration %s: mail %s: whether its reply was queued meanwhile is unknown: %s", sanitize(row.integrationId()),
+                    row.id(), e.getMessage());
+        }
+    }
+
+    /**
+     * The note a stranded turn's row is closed with. In conversation mode it is the
+     * note the turn's own callback would have written
+     * ({@link EmailInboundProcessor#completionNote}), so {@code firstContact} reads
+     * a recovered turn as it reads any other: a failed turn, a paused one whose
+     * reply is not on its way and one that ran without a reply are no contact, and
+     * the paused one's {@code awaiting_human} is the note an approved reply clears.
+     * Only a turn whose reply is pending or sent keeps {@code recovered:done}. In
+     * trigger mode, where a turn that ran is a contact,
+     * {@code recovered:<outcome>}. When the mode cannot be read it is taken to be
+     * conversation mode: the reply then has to be found to count.
+     */
+    private String recoveredNote(LedgerEntry row, ConversationState state, SimpleConversationMemorySnapshot snapshot, String outcome) {
+        boolean conversationMode;
+        try {
+            conversationMode = replies != null && directory.find(row.integrationId()).map(i -> i.settings().replies()).orElse(false);
+        } catch (RuntimeException e) {
+            conversationMode = true;
+        }
+        if (!conversationMode) {
+            return "recovered:" + outcome;
+        }
+        boolean answered;
+        try {
+            answered = snapshot != null && replies != null && replies.answered(row, row.conversationId(), snapshot);
+        } catch (RuntimeException e) {
+            answered = false;
+        }
+        String note = EmailInboundProcessor.completionNote(false, state, answered, true);
+        return note == null ? "recovered:" + outcome : note;
     }
 
     /** How many sweeps failed to rebuild the reply of {@code row} so far. */
