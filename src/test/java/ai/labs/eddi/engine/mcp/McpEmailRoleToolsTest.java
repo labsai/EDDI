@@ -100,6 +100,18 @@ class McpEmailRoleToolsTest {
     }
 
     @Test
+    @DisplayName("a non-role emailControl field in roles is refused, not read as an empty replacement")
+    void nonRoleFieldIsRefused() throws Exception {
+        when(configParser.parse(anyString(), eq(EmailControl.class)))
+                .thenReturn(new EmailControl(null, new EmailControl.OnRefused("review", null, null), null));
+
+        String result = tools.updateEmailRoles(ID, 3, "{\"onRefused\":{\"notAllowlisted\":\"review\"}}", null);
+
+        assertTrue(result.contains("only senderRoles and rolePolicies"), result);
+        verify(store, never()).updateEmailRoles(any(), any());
+    }
+
+    @Test
     @DisplayName("a stale version is a CONFLICT; without a version or roles nothing is sent")
     void conflictAndRequired() throws Exception {
         when(configParser.parse(anyString(), eq(EmailControl.class))).thenReturn(new EmailControl());

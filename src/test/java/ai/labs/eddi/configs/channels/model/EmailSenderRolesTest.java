@@ -58,6 +58,18 @@ class EmailSenderRolesTest {
     }
 
     @Test
+    @DisplayName("onRefused and review are carried through, and keep an otherwise role-less control alive")
+    void keepsHeldMailSettings() {
+        var withBoth = new EmailControl(null, new EmailControl.OnRefused("review", null, null),
+                new EmailControl.Review("P3D", 5, null, List.of("boss@contoso.com")), null, null);
+
+        var normalised = EmailSenderRoles.validate(withBoth, TARGETS, 50);
+
+        assertEquals("review", normalised.getOnRefused().getNotAllowlisted());
+        assertEquals("P3D", normalised.getReview().getExpiry());
+    }
+
+    @Test
     @DisplayName("an empty control is stored as none")
     void emptyIsNull() {
         assertNull(EmailSenderRoles.validate(new EmailControl(), TARGETS, 50));

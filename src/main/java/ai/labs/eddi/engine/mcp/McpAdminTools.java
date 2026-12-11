@@ -1785,7 +1785,7 @@ public class McpAdminTools {
                 return errorJson("roles must be a JSON object {senderRoles, rolePolicies}, or {} to remove every role");
             }
             EmailControl parsed = readCallerJson("roles", () -> configParser.parse(roles, EmailControl.class));
-            if (parsed != null && parsed.getSmime() != null) {
+            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null)) {
                 return errorJson("roles holds only senderRoles and rolePolicies; the rest of emailControl is not edited here");
             }
             var request = new EmailSenderRoles.UpdateRequest(expectedVersion, parsed == null ? null : parsed.getSenderRoles(),

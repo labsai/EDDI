@@ -6075,9 +6075,17 @@ export const backupSyncHandlers = [
         defaultTargetName: "onboarding",
       },
     };
-    return HttpResponse.json(
-      configs[channelId] ?? configs["ch1"],
-    );
+    const config = configs[channelId] ?? configs["ch1"];
+    // Once a role PUT has written, the channel snapshot carries those roles (the real
+    // store keeps them in emailControl), so a page that adopts it still holds them.
+    const roles = emailRolesByIntegration.get(channelId);
+    if (roles) {
+      return HttpResponse.json({
+        ...config,
+        emailControl: { senderRoles: roles.senderRoles, rolePolicies: roles.rolePolicies },
+      });
+    }
+    return HttpResponse.json(config);
   }),
 
   http.post("*/channelstore/channels", () => {

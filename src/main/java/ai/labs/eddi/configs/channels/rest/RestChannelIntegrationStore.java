@@ -1161,8 +1161,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             // Only the roles are replaced; the rest of emailControl (S/MIME) stays as
             // stored.
-            EmailControl requested = new EmailControl(before == null ? null : before.getSmime(), request.senderRoles(),
-                    request.rolePolicies());
+            EmailControl requested = new EmailControl(before == null ? null : before.getSmime(), before == null ? null : before.getOnRefused(),
+                    before == null ? null : before.getReview(), request.senderRoles(), request.rolePolicies());
             EmailControl normalised;
             try {
                 normalised = EmailSenderRoles.validate(requested, current.getTargets(),

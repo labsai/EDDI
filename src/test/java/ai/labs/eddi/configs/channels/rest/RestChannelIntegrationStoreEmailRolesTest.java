@@ -103,7 +103,7 @@ class RestChannelIntegrationStoreEmailRolesTest {
         finance.setTargetId("agent-2");
         config.setTargets(List.of(support, finance));
         config.setDefaultTargetName("support");
-        config.setEmailControl(control == null ? null : new EmailControl(control.getSenderRoles(), control.getRolePolicies()));
+        config.setEmailControl(control == null ? null : control.copy());
         return config;
     }
 
@@ -134,6 +134,23 @@ class RestChannelIntegrationStoreEmailRolesTest {
         assertEquals(List.of("cfo@contoso.com"), captor.getValue().getEmailControl().getSenderRoles().getFirst().senders());
         verify(support).auditSenderRolesChange(ID, 3, 4, List.of("role+:exec", "policy+:exec"), "CFO may reach finance");
         assertEquals(4, ((EmailSenderRoles.UpdateResult) response.getEntity()).version());
+    }
+
+    @Test
+    @DisplayName("PUT keeps the held-mail settings (onRefused, review) of the stored control")
+    void roleEditKeepsHeldMailSettings() throws Exception {
+        stored.setOnRefused(new EmailControl.OnRefused("review", null, null));
+        stored.setReview(new EmailControl.Review("P3D", 5, null, List.of("boss@contoso.com")));
+
+        sut.updateEmailRoles(ID, new EmailSenderRoles.UpdateRequest(3, List.of(new SenderRole("exec", List.of("cfo@contoso.com"))),
+                Map.of("exec", new RolePolicy(List.of("finance"), null, null, null, null)), null));
+
+        var captor = ArgumentCaptor.forClass(ChannelIntegrationConfiguration.class);
+        verify(channelStore).update(eq(ID), eq(3), captor.capture());
+        EmailControl saved = captor.getValue().getEmailControl();
+        assertEquals("review", saved.getOnRefused().getNotAllowlisted());
+        assertEquals("P3D", saved.getReview().getExpiry());
+        assertEquals("exec", saved.getSenderRoles().getFirst().role());
     }
 
     @Test

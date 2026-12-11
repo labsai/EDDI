@@ -186,11 +186,13 @@ public final class EmailSenderRoles {
         if (!errors.isEmpty()) {
             throw new IllegalArgumentException(String.join(" ", errors));
         }
-        if (roles.isEmpty() && policies.isEmpty() && control.getSmime() == null) {
+        if (roles.isEmpty() && policies.isEmpty() && control.getSmime() == null && control.getOnRefused() == null && control.getReview() == null) {
             return null;
         }
-        // Everything else the control holds (S/MIME settings) is carried through as is.
-        return new EmailControl(control.getSmime(), roles.isEmpty() ? null : roles, policies.isEmpty() ? null : policies);
+        // Everything else the control holds (S/MIME, onRefused, review) is carried
+        // through as is.
+        return new EmailControl(control.getSmime(), control.getOnRefused(), control.getReview(), roles.isEmpty() ? null : roles,
+                policies.isEmpty() ? null : policies);
     }
 
     private static RolePolicy validatePolicy(String role, RolePolicy policy, Map<String, ChannelTarget> targetsByName, int integrationCap,
