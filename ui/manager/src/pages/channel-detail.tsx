@@ -49,6 +49,7 @@ import {
   withEmailFixedKeys,
   withoutEmailTargetRules,
 } from "@/lib/email-channel";
+import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
 import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
@@ -828,8 +829,8 @@ export function ChannelDetailPage() {
                 ...draft,
                 channelType,
                 platformConfig: platformConfigForType(channelType, draft.channelType, draft.platformConfig),
-                ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
                 emailControl: channelType === "email" ? draft.emailControl : undefined,
+                ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
               });
             }}>
               {CHANNEL_TYPES.map((ct) => (<option key={ct} value={ct}>{ct.charAt(0).toUpperCase() + ct.slice(1)}</option>))}
@@ -883,7 +884,14 @@ export function ChannelDetailPage() {
             emailControl={draft.emailControl}
             onEmailControlChange={(emailControl) => setDraft((prev) => prev ? { ...prev, emailControl } : prev)}
           />
-        ) : isWebhook ? (
+        ) : null}
+        {isEmail && (
+          <EmailHeldMailFields
+            emailControl={draft.emailControl}
+            onChange={(emailControl) => setDraft((prev) => (prev ? { ...prev, emailControl } : prev))}
+          />
+        )}
+        {isEmail ? null : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : isTeams ? (
           <TeamsPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />

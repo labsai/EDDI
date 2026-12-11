@@ -197,6 +197,11 @@ export const READ_ENDPOINTS: readonly string[] = [
   // PUT stays excluded: planning/operator-write-scope-plan.md allows exactly one
   // channelstore write (the sender lists), and removing a role is a widening.
   "GET /channelstore/channels/{id}/email-roles",
+  // The held-mail queue (email control plan v3 §7): who and why, no content.
+  // Deliberately NOT the preview (`.../email-held/{rowId}`), which carries the
+  // untrusted mail text, nor the decision POST: deciding held mail is a person's
+  // decision, made on the Approvals page.
+  "GET /channelstore/channels/{id}/email-held",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",

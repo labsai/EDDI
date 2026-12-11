@@ -183,7 +183,7 @@ class RestChannelIntegrationStoreEmailRolesTest {
     @DisplayName("a whole-document save that carries only the S/MIME settings does not drop the roles either")
     void wholeSaveWithOnlySmimeCannotDropRoles() throws Exception {
         var config = email(null);
-        config.setEmailControl(new EmailControl(new EmailControl.Smime(EmailControl.SignMode.FALSE, null), null, null));
+        config.setEmailControl(new EmailControl(new EmailControl.Smime(EmailControl.SignMode.FALSE, null)));
 
         assertThrows(BadRequestException.class, () -> sut.updateChannel(ID, 3, null, config));
         verify(channelStore, never()).update(anyString(), anyInt(), any());
