@@ -126,6 +126,9 @@ export function withoutEmailApproval(target: ChannelTarget): ChannelTarget {
   return copy;
 }
 
+/** `drop` (the default) or `review`: what happens to a mail refused for a reviewable reason. */
+export type EmailRefusalAction = "drop" | "review";
+
 /** `emailControl.smime.sign`: on (the default), required, or off. */
 export type EmailSmimeSign = true | false | "required";
 
@@ -140,6 +143,9 @@ export interface EmailControl {
     /** Name of an `SMIME_SIGNING` connection. */
     connection?: string;
   };
+  /** What happens to a mail refused for a reviewable reason (email channel v3 section 7). */
+  onRefused?: { notAllowlisted?: EmailRefusalAction; unauthenticated?: EmailRefusalAction; notAddressed?: EmailRefusalAction };
+  review?: { expiry?: string; maxHeldPerDay?: number; maxHeldPerSenderDomainPerDay?: number; reviewers?: string[] };
   [section: string]: unknown;
 }
 
@@ -361,6 +367,79 @@ export function startEmailSelfTest(id: string): Promise<EmailSelfTestResult> {
 /** Where a self-test stands, once its mail was (or was not) read back. */
 export function getEmailSelfTest(id: string, token: string): Promise<EmailSelfTestResult> {
   return api.get<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test/${seg(token)}`);
+}
+
+// ─── Held mail (email channel v3 §7) ────────────────────────────
+
+/** A mail held for review instead of dropped. No content: open a preview for that. */
+export interface HeldEmailItem {
+  rowId: string;
+  integrationId: string;
+  sender: string | null;
+  authVerdict: string | null;
+  /** `not_allowlisted`, `unauthenticated`. */
+  heldFor: string[];
+  heldAt: string;
+  expiresAt: string | null;
+  /** Only for an aligned DKIM pass: a forged From may not be allowed. */
+  runAndAllowOffered: boolean;
+  /** A release runs anonymously, with read-only tools only, and sends no mail. */
+  runsAnonymously: boolean;
+}
+
+export interface HeldEmailQueue {
+  integrationId: string;
+  integrationName: string | null;
+  items: HeldEmailItem[];
+  truncated: boolean;
+}
+
+/** A live preview, re-read from the mailbox; never stored. */
+export interface HeldEmailPreview {
+  item: HeldEmailItem;
+  fromName: string | null;
+  subject: string | null;
+  text: string;
+  textTruncated: boolean;
+  attachments: string[];
+}
+
+export type HeldEmailDecision = "discard" | "runOnce" | "runAndAllow";
+
+export interface HeldEmailDecisionResult {
+  rowId: string;
+  decision: HeldEmailDecision;
+  state: string;
+  allowlistVersion: number | null;
+  warnings: string[];
+}
+
+/**
+ * The held mail of every email integration the caller may review — the queues
+ * that hold any. An `eddi-approver`, the default reviewer, cannot list the
+ * integrations themselves, so the approvals page reads this.
+ */
+export function getAllHeldEmail(limit = 50): Promise<HeldEmailQueue[]> {
+  return api.get<HeldEmailQueue[]>(`/channelstore/channels/email-held?limit=${limit}`);
+}
+export function getHeldEmail(id: string, limit = 50): Promise<HeldEmailQueue> {
+  return api.get<HeldEmailQueue>(`/channelstore/channels/${seg(id)}/email-held?limit=${limit}`);
+}
+
+export function getHeldEmailPreview(id: string, rowId: string): Promise<HeldEmailPreview> {
+  return api.get<HeldEmailPreview>(`/channelstore/channels/${seg(id)}/email-held/${seg(rowId)}`);
+}
+
+export function decideHeldEmail(
+  id: string,
+  rowId: string,
+  decision: HeldEmailDecision,
+  note?: string,
+): Promise<HeldEmailDecisionResult> {
+  return api.post<HeldEmailDecisionResult>(`/channelstore/channels/${seg(id)}/email-held/${seg(rowId)}/decision`, {
+    decision,
+    note: note?.trim() || undefined,
+  });
 }
 
 // ─── Helpers ────────────────────────────────────────────────────
