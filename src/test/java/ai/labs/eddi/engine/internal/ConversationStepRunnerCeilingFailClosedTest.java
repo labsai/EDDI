@@ -77,4 +77,11 @@ class ConversationStepRunnerCeilingFailClosedTest {
         when(store.getRevision(ID)).thenReturn(null);
         assertNull(runner.reloadIfSuperseded(ID, memory(null), Map.of()));
     }
+
+    @Test
+    @DisplayName("an empty ceiling allows no tool, so it cannot be stale-wide and does not refuse the turn")
+    void unknownRevisionWithEmptyCeiling() {
+        when(store.getRevision(ID)).thenReturn(null);
+        assertNull(runner.reloadIfSuperseded(ID, memory(Set.of()), Map.of()));
+    }
 }

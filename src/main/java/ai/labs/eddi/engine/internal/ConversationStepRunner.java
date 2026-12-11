@@ -2263,7 +2263,10 @@ class ConversationStepRunner {
      * ceiling: it is reported busy and retried.
      */
     private static void failClosedUnderCeiling(IConversationMemory memory, String why) {
-        if (memory.getToolCeiling() != null) {
+        // An empty ceiling already allows no tool and a queued turn can only narrow
+        // it further, so a stale empty snapshot is never wider than the stored one.
+        Set<String> ceiling = memory.getToolCeiling();
+        if (ceiling != null && !ceiling.isEmpty()) {
             throw new CeilingRefreshFailedException(why);
         }
     }
