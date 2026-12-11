@@ -2241,8 +2241,9 @@ class ConversationStepRunner {
             }
             IConversationMemory reloaded = loadConversationMemory(conversationId);
             if (reloaded == null) {
-                failClosedUnderCeiling(memory, "the current conversation could not be loaded");
-                return null;
+                // A newer revision WAS seen: whatever ceiling the snapshot carries (none
+                // included), a turn queued ahead may have set or narrowed it.
+                throw new CeilingRefreshFailedException("the current conversation could not be loaded");
             }
             conversationService.contextLogger.setLoggingContext(loggingContext);
             LOGGER.debugf("Queued turn of conversation %s was loaded at revision %d; the conversation is now at %d — "
@@ -2251,11 +2252,11 @@ class ConversationStepRunner {
         } catch (CeilingRefreshFailedException e) {
             throw e;
         } catch (Exception e) {
-            failClosedUnderCeiling(memory, "whether it is current could not be checked: " + e.getMessage());
-            conversationService.contextLogger.setLoggingContext(loggingContext);
-            LOGGER.warnf("Could not check whether the queued turn of conversation %s is current (%s) — running it on the "
-                    + "memory it was submitted with", sanitize(conversationId), e.getMessage());
-            return null;
+            // A FAILED read (an exception) is not an absent revision: a turn queued ahead
+            // may have set a sticky ceiling, so the turn is refused whatever its own
+            // snapshot carries. Only a revision the store reports as absent (null) may
+            // still run a snapshot without a ceiling.
+            throw new CeilingRefreshFailedException("whether it is current could not be checked: " + e.getMessage());
         }
     }
 

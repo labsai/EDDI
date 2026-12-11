@@ -85,4 +85,25 @@ class ConversationStepRunnerCeilingFailClosedTest {
         assertThrows(ConversationStepRunner.CeilingRefreshFailedException.class,
                 () -> runner.reloadIfSuperseded(ID, memory(Set.of()), Map.of()));
     }
+
+    @Test
+    @DisplayName("without a ceiling a failed revision read still refuses the turn")
+    void failedReadWithoutCeiling() {
+        when(store.getRevision(ID)).thenThrow(new IllegalStateException("store down"));
+        assertThrows(ConversationStepRunner.CeilingRefreshFailedException.class, () -> runner.reloadIfSuperseded(ID, memory(null), Map.of()));
+    }
+
+    @Test
+    @DisplayName("without a ceiling a superseded revision whose reload fails refuses the turn")
+    void supersededReloadFailsWithoutCeiling() {
+        when(store.getRevision(ID)).thenReturn(4L);
+        assertThrows(ConversationStepRunner.CeilingRefreshFailedException.class, () -> runner.reloadIfSuperseded(ID, memory(null), Map.of()));
+    }
+
+    @Test
+    @DisplayName("without a ceiling an absent stored revision is the normal state and the turn runs")
+    void absentRevisionWithoutCeilingRuns() {
+        when(store.getRevision(ID)).thenReturn(null);
+        assertNull(runner.reloadIfSuperseded(ID, memory(null), Map.of()));
+    }
 }
