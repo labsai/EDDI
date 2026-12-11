@@ -88,8 +88,8 @@ describe("EmailReplyReviewSection", () => {
 
   it("rejects a domain over 253 characters, without the wildcard prefix", () => {
     const label = "a".repeat(63);
-    const tooLong = `${label}.${label}.${label}.${"a".repeat(62)}.com`;
-    const longest = `${label}.${label}.${label}.${"a".repeat(61)}.com`;
+    const tooLong = `${label}.${label}.${label}.${"a".repeat(58)}.com`;
+    const longest = `${label}.${label}.${label}.${"a".repeat(57)}.com`;
     expect(longest.length).toBe(253);
     expect(isInternalDomainPattern(tooLong)).toBe(false);
     expect(isInternalDomainPattern(longest)).toBe(true);
