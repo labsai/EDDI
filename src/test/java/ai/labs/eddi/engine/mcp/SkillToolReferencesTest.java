@@ -89,7 +89,8 @@ class SkillToolReferencesTest {
             "canOpenTranscript", // list_conversation_ratings result field
             "mimeType", // field of an `attachments` entry (SKILL.md, Talk to an agent)
             // email channel target fields and policy values (SKILL.md, Channels)
-            "approvalPolicy", "readOnlyTools", "rejectedReply", "firstContact", "everyTurn");
+            "approvalPolicy", "readOnlyTools", "rejectedReply", "firstContact", "everyTurn",
+            "approvalContext"); // HITL pause result field (SKILL.md, reply review)
 
     private static Path repoRoot() {
         // Surefire runs with the project basedir as the working directory.
