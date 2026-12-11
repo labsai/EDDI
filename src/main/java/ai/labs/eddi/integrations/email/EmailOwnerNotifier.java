@@ -532,10 +532,10 @@ public class EmailOwnerNotifier {
     }
 
     /**
-     * When undecided held mail is dropped. A row keeps the deadline stored when it was
-     * held, so the earliest stored deadline is reported; the expiry setting now in force
-     * applies only to mail held from now on, and is the fallback when no stored deadline
-     * is known.
+     * When undecided held mail is dropped. A row keeps the deadline stored when it
+     * was held, so the earliest stored deadline is reported; the expiry setting now
+     * in force applies only to mail held from now on, and is the fallback when no
+     * stored deadline is known.
      */
     private String dropNotice(EmailChannelSettings settings, Instant earliestDeadline) {
         if (earliestDeadline != null) {
