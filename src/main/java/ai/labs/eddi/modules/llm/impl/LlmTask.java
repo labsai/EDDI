@@ -1067,6 +1067,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 throw new LlmCircuitOpenException(circuitTicket.denial().message(circuitKey), circuitTicket.denial().failure());
             }
             var chatModel = cascadeActive ? null : chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
+            if (!cascadeActive && memory.isCancelled()) {
+                // The grant lookup above can wait: a turn cancelled meanwhile stops here,
+                // before any provider request is dispatched.
+                throw new LifecycleException.LifecycleInterruptedException("LLM task cancelled while its model was being acquired");
+            }
             prePostUtils.executePreRequestPropertyInstructions(memory, templateDataObjects, task.getPreRequest());
 
             // === Multi-Model Cascade Branch ===

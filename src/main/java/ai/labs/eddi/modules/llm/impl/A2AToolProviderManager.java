@@ -1366,9 +1366,24 @@ public class A2AToolProviderManager {
             // is read from it and nothing is written; the call itself still resolves
             // (and, without a credential, refuses) the credential.
             if (connectionResolver != null && ConnectionResolver.containsReference(config.getApiKey())
-                    && connectionResolver.bindingOf(config.getApiKey()).filter(Binding.CALLER_SUPPLIED::equals).isPresent()) {
+                    && connectionResolver.bindingOf(config.getApiKey()).filter(b -> b != Binding.SERVICE).isPresent()) {
+                // PER_USER too: the 'global' result cache is partitioned by source and
+                // agent only, so a hit would hand one user's remote response to another
+                // before that user's credential is resolved.
                 throw new IllegalStateException("The credential of the A2A agent at " + LogSanitizer.sanitize(config.getUrl())
-                        + " is supplied per request, so its results are not cached.");
+                        + " is supplied per request or per user, so its results are not cached.");
+            }
+            if (!ConnectionResolver.containsReference(config.getApiKey())) {
+                // A direct vault reference names the secret, not its value: replaced by
+                // the key of another remote account under the same reference, the result
+                // cache would still answer with the old account's response. The value's
+                // revision joins the partition; one that cannot be read bypasses the cache.
+                String revisions = vaultRevisions(binding);
+                if (revisions == null) {
+                    throw new IllegalStateException("The credential revision of the A2A agent at " + LogSanitizer.sanitize(config.getUrl())
+                            + " could not be read, so its results are not cached.");
+                }
+                return revisions.isEmpty() ? binding : binding + "|" + revisions;
             }
             return binding;
         }

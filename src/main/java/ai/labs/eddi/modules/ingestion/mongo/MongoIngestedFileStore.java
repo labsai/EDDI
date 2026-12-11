@@ -8,6 +8,7 @@ import ai.labs.eddi.modules.ingestion.ContentHashes;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileIds;
 import com.mongodb.MongoGridFSException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.gridfs.GridFSBucket;
@@ -260,8 +261,12 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
 
     private boolean claimHeld(String sourceKey, String claimId) {
         try {
-            return runs.find(Filters.and(Filters.eq(RUN_ID, claimId), Filters.eq(RUN_SOURCE_ID, sourceKey),
-                    Filters.eq(RUN_STATUS, "RUNNING"))).first() != null;
+            // From the primary: a lagging secondary can still report a claim the primary
+            // has reaped as RUNNING, and the answer fences a delete.
+            return runs.withReadPreference(ReadPreference.primary())
+                    .find(Filters.and(Filters.eq(RUN_ID, claimId), Filters.eq(RUN_SOURCE_ID, sourceKey),
+                            Filters.eq(RUN_STATUS, "RUNNING")))
+                    .first() != null;
         } catch (RuntimeException e) {
             throw new IngestedFileStoreException("Could not read the claim " + claimId + " of source " + sourceKey, e);
         }

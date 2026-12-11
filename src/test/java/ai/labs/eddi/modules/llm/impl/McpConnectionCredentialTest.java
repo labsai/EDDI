@@ -597,6 +597,24 @@ class McpConnectionCredentialTest {
             var gatedSupplied = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
                     .get("lookup");
             assertFalse(gatedSupplied.cacheable(gatedSupplied.requireGrant()), "the caller's own credential must not be replayed from a cache");
+
+            // PER_USER: one fingerprint for every linked user, and the global cache scope
+            // does not partition by user.
+            var perUser = serviceConnection();
+            perUser.setBinding(Binding.PER_USER);
+            register(perUser);
+            var gatedPerUser = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
+                    .get("lookup");
+            assertFalse(gatedPerUser.cacheable(gatedPerUser.requireGrant()), "one user's result must not answer another from a shared cache");
+        }
+
+        @Test
+        @DisplayName("a direct ${caller:token} key is never cacheable")
+        void callerTokenKeyIsNotCacheable() {
+            ToolExecutor inner = (request, memoryId) -> "ok";
+            var gated = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${caller:token}"), SecretAccess.agent(GRANTED))
+                    .get("lookup");
+            assertFalse(gated.cacheable(gated.requireGrant()));
         }
 
         @Test

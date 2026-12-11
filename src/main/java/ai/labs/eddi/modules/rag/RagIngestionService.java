@@ -380,6 +380,9 @@ public class RagIngestionService {
             if (segments.isEmpty()) {
                 return;
             }
+            // The held model's grant, right before the document text reaches the provider:
+            // the model was taken before the store was opened, which can take a while.
+            embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(model), KNOWLEDGE_BASE_INGESTION);
             List<Embedding> embeddings = model.embedAll(segments).content();
             // The store's grant, against the binding it was built with, before anything
             // below records the knowledge base's model or vector size: a refusal must
@@ -406,12 +409,12 @@ public class RagIngestionService {
             if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
                 vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), true);
             }
-            requireHeld(lease, documentName, "storing the new version");
-            // And once more right before the write, so the reads above and the lease
-            // check do not widen the window between check and write. A refusal here
-            // stores nothing and keeps the previous version; it can no longer undo the
-            // records above, which only narrows the window the first check closes.
+            // The grant lookup can wait (a metadata read), so it comes BEFORE the lease
+            // check: a lease that lapsed during the lookup is seen immediately before
+            // the write, not after it. A refusal here stores nothing and keeps the
+            // previous version.
             embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+            requireHeld(lease, documentName, "storing the new version");
             store.addAll(embeddings, segments);
             if (vectorSpaceGuard != null) {
                 verifyAfterWrite(store, segments);
@@ -473,10 +476,12 @@ public class RagIngestionService {
         // isNotEqualTo matches them too, so they are superseded as well.
         if (lease != null) {
             try {
-                requireHeld(lease, documentName, "removing the previous version");
-                // And again before the removal: a large addAll takes time too. A refusal
-                // leaves both versions retrievable, which the warning below reports.
+                // The grant lookup first, the lease check right before the removal: a
+                // lease lost during the lookup must stop the delete, which would match a
+                // successor's chunks. A refusal leaves both versions retrievable, which
+                // the warning below reports.
                 embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+                requireHeld(lease, documentName, "removing the previous version");
                 store.removeAll(metadataKey(METADATA_SOURCE).isEqualTo(documentName)
                         .and(metadataKey(METADATA_KB_ID).isEqualTo(kbId))
                         .and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
@@ -866,6 +871,7 @@ public class RagIngestionService {
             List<TextSegment> textSegments = splitter.splitAll(documents);
             TokenUsage tokenUsage = null;
             if (!textSegments.isEmpty()) {
+                embeddingModelFactory.requireGranted(ragConfig, modelBinding, KNOWLEDGE_BASE_INGESTION);
                 Response<List<Embedding>> embedded = model.embedAll(textSegments);
                 tokenUsage = embedded.tokenUsage();
                 requireHeld(lease, documentId, "storing its chunks");

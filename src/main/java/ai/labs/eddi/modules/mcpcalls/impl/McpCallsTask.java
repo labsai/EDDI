@@ -341,7 +341,7 @@ public class McpCallsTask implements ILifecycleTask {
         // as it would be had discovery not been needed, and only the others fail.
         boolean testConversation = AgentTestConversations.isTestUserId(memory.getUserId());
         for (McpCall mcpCall : config.getMcpCalls()) {
-            if (!isTriggered(mcpCall, actions)) {
+            if (!isTriggered(mcpCall, actions) || excludedByNameFilters(config, mcpCall)) {
                 continue;
             }
             // The turn may have been cancelled while discovery waited: that is an
@@ -723,6 +723,22 @@ public class McpCallsTask implements ILifecycleTask {
         var gateResult = toolApprovalGate.classify(List.of(toolRequest), Map.of(toolRequest.name(), TOOL_SOURCE_MCP), approvals,
                 ClearedToolCalls.none());
         return !gateResult.gated().isEmpty();
+    }
+
+    /**
+     * Whether the configured whitelist/blacklist exclude {@code mcpCall}'s tool by
+     * its literal name, which discovery would have applied: a call it excludes does
+     * not run, so it must not take the discovery-failure path (a 500 hook, a failed
+     * step) either. A templated name cannot be judged before it is rendered.
+     */
+    private static boolean excludedByNameFilters(McpCallsConfiguration config, McpCall mcpCall) {
+        String name = mcpCall.getToolName();
+        if (name == null || name.contains("{")) {
+            return false;
+        }
+        List<String> blacklist = config.getToolsBlacklist();
+        List<String> whitelist = config.getToolsWhitelist();
+        return (blacklist != null && blacklist.contains(name)) || (whitelist != null && !whitelist.isEmpty() && !whitelist.contains(name));
     }
 
     /**

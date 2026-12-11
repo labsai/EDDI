@@ -2279,8 +2279,11 @@ public class IngestionPipeline {
             } catch (SecretResolver.SecretNotGrantedException e) {
                 // The old text is still retrievable, so the run must not read as complete.
                 // Counted as a failure here (the document was only counted as skipped),
-                // and the run ends with the refusal. The row stays cleared, so the next
-                // run withdraws the document again or embeds its new text.
+                // and the run ends with the refusal. The refusal comes from the grant
+                // check before any delete is sent, so the row goes back to describing the
+                // chunks that are still there: left cleared, the same text coming back
+                // would be embedded next to them.
+                restoreContentVersion(documentId, known);
                 inconclusive++;
                 recordGrantRefusal(e);
                 return;
@@ -2472,6 +2475,13 @@ public class IngestionPipeline {
                 try {
                     // And again before the delete: a large addAll takes time too.
                     embeddingStore = store();
+                    // The grant lookup can wait: a claim reaped meanwhile would let this
+                    // delete match the successor's vectors (anything not tagged with this
+                    // run), so it is skipped; the cleared row has the next run embed again.
+                    if (!stillOwnsRun(true)) {
+                        ownershipUnverified(documentId, true);
+                        return textSegments.size();
+                    }
                     embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
                             .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey))
                             .and(metadataKey(METADATA_RUN_ID).isNotEqualTo(runId)));

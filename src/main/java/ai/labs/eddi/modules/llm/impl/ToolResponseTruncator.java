@@ -13,7 +13,6 @@ import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -383,14 +382,15 @@ public class ToolResponseTruncator {
             summarizerParams.remove("responseFormat");
 
             // Use the parent task's provider type — inherits API key, baseUrl, etc.
-            ChatModel model = chatModelRegistry.getOrCreate(type, summarizerParams, access);
-
             String systemPrompt = SUMMARIZER_SYSTEM_PROMPT.formatted(maxChars);
             List<ChatMessage> messages = List.of(
                     SystemMessage.from(systemPrompt),
                     UserMessage.from(result));
 
-            var response = RetryConfiguration.executeWithDefaultRetry(() -> model.chat(ChatRequest.builder().messages(messages).build()),
+            // Acquired inside each attempt: a retry after a backoff re-checks the
+            // caller's grant instead of sending with the instance held from the first.
+            var response = RetryConfiguration.executeWithDefaultRetry(
+                    () -> chatModelRegistry.getOrCreate(type, summarizerParams, access).chat(ChatRequest.builder().messages(messages).build()),
                     "Tool response summarization");
             // Paid whatever happens to the summary below.
             if (response.tokenUsage() != null) {

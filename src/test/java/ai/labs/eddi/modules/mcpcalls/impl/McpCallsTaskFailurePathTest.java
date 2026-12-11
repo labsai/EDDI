@@ -54,6 +54,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -225,7 +226,7 @@ class McpCallsTaskFailurePathTest {
 
             task.execute(memory, config);
 
-            var order = org.mockito.Mockito.inOrder(prePostUtils);
+            var order = inOrder(prePostUtils);
             order.verify(prePostUtils).executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest));
             order.verify(prePostUtils).runPostResponse(eq(memory), any(), same(prepared), eq(500), eq(true));
             verify(executor, never()).execute(any(), any());
@@ -347,6 +348,19 @@ class McpCallsTaskFailurePathTest {
             String entry = capturedMemoryEntry(ERROR_OBJECT);
             assertTrue(entry.contains("'crm'"), entry);
             assertFalse(entry.contains("s3cret") || entry.contains("tok-123"), entry);
+        }
+
+        @Test
+        @DisplayName("a call whose tool the blacklist excludes does not take the discovery-failure path")
+        void blacklistedCallIsNotFailed() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(false, 3);
+            config.getMcpCalls().getFirst().setToolName("wire_transfer");
+            config.setToolsBlacklist(List.of("wire_transfer"));
+
+            task.execute(memory, config);
+
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
         }
 
         @Test

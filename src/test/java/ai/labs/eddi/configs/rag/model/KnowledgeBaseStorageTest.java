@@ -267,6 +267,25 @@ class KnowledgeBaseStorageTest {
     }
 
     @Test
+    @DisplayName("a mongodb:// host with and without the default port, and an IPv6 host with and without brackets, are one address")
+    void defaultPortAndIpv6BracketsAreOneAddress() {
+        var bare = kb("a", "mongodb-atlas", "id");
+        bare.setStoreParameters(Map.of("connectionString", "mongodb://db.example.test", "collectionName", "facts"));
+        var explicit = kb("b", "mongodb-atlas", "id");
+        explicit.setStoreParameters(Map.of("connectionString", "mongodb://db.example.test:27017", "collectionName", "facts"));
+        var otherPort = kb("c", "mongodb-atlas", "id");
+        otherPort.setStoreParameters(Map.of("connectionString", "mongodb://db.example.test:27018", "collectionName", "facts"));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, bare), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, explicit));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, bare), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherPort));
+
+        var bracketed = kb("d", "pgvector", "id");
+        bracketed.setStoreParameters(Map.of("table", "shared", "host", "[2001:db8::1]"));
+        var unbracketed = kb("e", "pgvector", "id");
+        unbracketed.setStoreParameters(Map.of("table", "shared", "host", "2001:db8::1"));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, bracketed), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, unbracketed));
+    }
+
+    @Test
     @DisplayName("Atlas collections are case-sensitive, so Facts and facts are two vector-space locations; pgvector tables fold")
     void atlasCollectionCaseIsKept() {
         var upper = kb("a", "mongodb-atlas", "id");

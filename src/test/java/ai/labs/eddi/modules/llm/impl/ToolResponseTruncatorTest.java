@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -24,8 +25,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -74,6 +77,25 @@ class ToolResponseTruncatorTest {
         assertTrue(result.startsWith("[SUMMARY"), result);
         assertTrue(result.endsWith("short summary"), result);
         verify(chatModelRegistry).getOrCreate(eq("openai"), anyMap(), any());
+    }
+
+    @Test
+    @DisplayName("summarize re-acquires the model for a retry, so a narrowed grant stops the second attempt")
+    void summarizeReacquiresTheModelOnEachAttempt() throws Exception {
+        ChatModel summarizer = mock(ChatModel.class);
+        when(summarizer.chat(any(ChatRequest.class))).thenThrow(new RuntimeException(new SocketTimeoutException("timed out")));
+        when(chatModelRegistry.getOrCreate(eq("openai"), anyMap(), any())).thenReturn(summarizer)
+                .thenThrow(new IllegalStateException("grant narrowed"));
+        var limits = new ToolResponseLimits();
+        limits.setDefaultMaxChars(100);
+        limits.setTruncationStrategy("summarize");
+        limits.setSummarizerModel("gpt-4o-mini");
+
+        String result = truncator.truncateIfNeeded("webScraper", "a".repeat(500), limits, "openai", TASK_PARAMS);
+
+        assertFalse(result.startsWith("[SUMMARY"), result);
+        verify(chatModelRegistry, atLeast(2)).getOrCreate(eq("openai"), anyMap(), any());
+        verify(summarizer, times(1)).chat(any(ChatRequest.class));
     }
 
     @Test

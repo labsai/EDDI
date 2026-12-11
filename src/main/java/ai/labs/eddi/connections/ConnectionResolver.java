@@ -166,6 +166,22 @@ public class ConnectionResolver {
     }
 
     /**
+     * Whether {@code fingerprint} was taken of a connection whose credential is NOT
+     * one shared by every caller: a {@link Binding#PER_USER},
+     * {@link Binding#CALLER_SUPPLIED} or other non-{@link Binding#SERVICE} binding.
+     * A tool result fetched under such a credential must not answer another user
+     * from a user-agnostic cache scope, since a cache hit returns before the
+     * credential of the second caller is resolved (#1179).
+     */
+    public static boolean isNonServiceFingerprint(String fingerprint) {
+        if (fingerprint == null) {
+            return false;
+        }
+        String[] parts = fingerprint.split("\\|", 3);
+        return parts.length >= 2 && !Binding.SERVICE.name().equals(parts[1]);
+    }
+
+    /**
      * {@link #bindingFingerprint} of a connection already loaded, so a caller that
      * checked or resolves that document fingerprints the same one; {@code ""} for
      * none.
@@ -198,7 +214,10 @@ public class ConnectionResolver {
             // empty, so one document's fingerprint keeps one shape.
             boolean sendsCredential = type == null || type == AuthType.STATIC;
             boolean sendsLogin = type == null || type == AuthType.BASIC;
-            fingerprint.append('|').append(sendsCredential ? expansion.of(staticAuth.getValueTemplate()) : "").append('|')
+            // The header the value travels in is part of what the peer is sent: a
+            // result fetched under another header name is not the same call's answer.
+            fingerprint.append('|').append(sendsCredential ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getValueTemplate()) : "")
+                    .append('|')
                     .append(sendsLogin ? expansion.of(staticAuth.getUsername()) : "").append('|')
                     .append(sendsLogin ? expansion.of(staticAuth.getPasswordRef()) : "");
         }

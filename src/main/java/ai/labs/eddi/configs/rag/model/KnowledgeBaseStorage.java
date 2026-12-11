@@ -414,8 +414,23 @@ public final class KnowledgeBaseStorage {
         String hosts = userInfo >= 0 ? authority.substring(userInfo + 1) : authority;
         // The seed list is a set: the same replica-set members in another order address
         // the same cluster, so the order is not part of the identity.
-        String sorted = String.join(",", Arrays.stream(hosts.toLowerCase(Locale.ROOT).split(",")).map(String::trim).sorted().toList());
-        return connectionString.substring(0, scheme).toLowerCase(Locale.ROOT) + "://" + sorted;
+        String schemeName = connectionString.substring(0, scheme).toLowerCase(Locale.ROOT);
+        // A mongodb:// host without a port is the default port: db.example.test and
+        // db.example.test:27017 are one server. mongodb+srv:// takes no port.
+        boolean defaultPort = "mongodb".equals(schemeName);
+        String sorted = String.join(",",
+                Arrays.stream(hosts.toLowerCase(Locale.ROOT).split(",")).map(String::trim)
+                        .map(host -> defaultPort ? withDefaultMongoPort(host) : host)
+                        .sorted().toList());
+        return schemeName + "://" + sorted;
+    }
+
+    private static String withDefaultMongoPort(String host) {
+        if (host.isEmpty()) {
+            return host;
+        }
+        boolean hasPort = host.startsWith("[") ? host.contains("]:") : host.indexOf(':') >= 0;
+        return hasPort ? host : host + ":27017";
     }
 
     /**
@@ -458,6 +473,11 @@ public final class KnowledgeBaseStorage {
             // source of the other spelling wrote to the same table (#1179). A trailing
             // dot (the root label) names the same host too.
             String lower = value.toLowerCase(Locale.ROOT);
+            if (forAddress && lower.length() > 2 && lower.startsWith("[") && lower.endsWith("]")) {
+                // The brackets of an IPv6 literal are optional here: the JDBC URL built
+                // from either spelling is the same one.
+                lower = lower.substring(1, lower.length() - 1);
+            }
             return forAddress ? withoutTrailingDots(lower) : lower;
         }
         if (forAddress && ("serverUrl".equals(key) || "baseUrl".equals(key))) {

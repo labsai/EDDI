@@ -231,6 +231,30 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("only a SERVICE fingerprint may be served from a user-agnostic result cache")
+    void nonServiceFingerprintIsRecognised() {
+        var connection = staticHeader();
+        register(connection);
+        for (Binding binding : new Binding[]{Binding.PER_USER, Binding.CALLER_SUPPLIED}) {
+            connection.setBinding(binding);
+            assertTrue(ConnectionResolver.isNonServiceFingerprint(resolver.bindingFingerprint("${connection:crm}")), binding.name());
+        }
+        connection.setBinding(Binding.SERVICE);
+        assertFalse(ConnectionResolver.isNonServiceFingerprint(resolver.bindingFingerprint("${connection:crm}")));
+        assertFalse(ConnectionResolver.isNonServiceFingerprint(null));
+    }
+
+    @Test
+    @DisplayName("changing the STATIC header name changes the binding fingerprint")
+    void headerNameIsPartOfTheFingerprint() {
+        var connection = staticHeader();
+        register(connection);
+        String before = resolver.bindingFingerprint("${connection:crm}");
+        connection.getStaticAuth().setHeaderName("X-Other-Key");
+        assertFalse(before.equals(resolver.bindingFingerprint("${connection:crm}")));
+    }
+
+    @Test
     @DisplayName("a credential variable repointed to another secret changes the binding fingerprint, so a cached card is not reused")
     void fingerprintFollowsTheVariable() {
         var connection = staticHeader();

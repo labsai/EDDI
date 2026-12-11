@@ -1282,7 +1282,10 @@ public class McpToolProviderManager {
     /** Builds and connects a client on {@code transport}. Seam for tests. */
     McpClient buildClient(McpTransport transport) {
         return new DefaultMcpClient.Builder().transport(transport).clientName("eddi-mcp-client")
-                .metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
+                // The client is shared by callers whose credential can differ (a variable-
+                // backed key may select a PER_USER or caller-supplied connection), and its
+                // own resource-list cache answers before the call's credential is used.
+                .cacheResourceList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
     }
 
     /**
@@ -2039,14 +2042,44 @@ public class McpToolProviderManager {
 
         @Override
         public String requireGrant() {
-            return grantedBinding(config, access);
+            String binding = grantedBinding(config, access);
+            String apiKey = config.getApiKey();
+            if (binding == null || isNullOrEmpty(apiKey) || ConnectionResolver.containsReference(apiKey)
+                    || CallerIdentityResolver.containsReference(apiKey)) {
+                return binding;
+            }
+            // A direct vault reference names the secret, not its value: replaced by the
+            // key of another remote account under the same reference, the result cache
+            // would still answer with the old account's result. The value's revision
+            // joins the partition; one that cannot be read bypasses the cache.
+            StringBuilder revisions = new StringBuilder();
+            try {
+                for (String reference : new TreeSet<>(VaultHostAllowlist.referencesIn(List.of(apiKey)))) {
+                    String revision = secretResolver.grantRevision(reference);
+                    if (revision != null) {
+                        revisions.append(reference).append('=').append(revision).append('\n');
+                    }
+                }
+            } catch (SecretResolver.CredentialBindingUnavailableException e) {
+                throw new IllegalStateException("The credential revision of MCP server '" + sanitize(serverName)
+                        + "' could not be read, so its results are not cached.");
+            }
+            return revisions.isEmpty() ? binding : binding + "|rev:" + revisions;
         }
 
         @Override
         public boolean cacheable(String checkedBinding) {
             // A caller-supplied credential comes with each request and is no part of the
-            // binding: a cached result could be served to a call that presents none.
-            return !ConnectionResolver.isCallerSuppliedFingerprint(checkedFingerprint(config.getApiKey(), checkedBinding));
+            // binding: a cached result could be served to a call that presents none. A
+            // PER_USER fingerprint is the same for every linked user, and the 'global'
+            // cache scope does not partition by user. A direct ${caller:...} key has no
+            // connection fingerprint at all and is request-specific by definition.
+            String apiKey = config.getApiKey();
+            if (apiKey != null && apiKey.contains(CALLER_OPENER)) {
+                return false;
+            }
+            return !ConnectionResolver.containsReference(apiKey)
+                    || !ConnectionResolver.isNonServiceFingerprint(checkedFingerprint(apiKey, checkedBinding));
         }
 
         @Override
@@ -2078,7 +2111,9 @@ public class McpToolProviderManager {
             // The agent travels with the call, so the request's own credential lookup
             // checks it on the connection document it resolves: an edit landing
             // between the check above and that lookup is refused there.
-            String fingerprint = checkedFingerprint(config.getApiKey(), checkedBinding);
+            String fingerprint = ConnectionResolver.containsReference(config.getApiKey())
+                    ? checkedFingerprint(config.getApiKey(), checkedBinding)
+                    : null;
             Map<String, Object> parameters = new HashMap<>();
             parameters.put(SECRET_ACCESS_PARAMETER, access);
             if (fingerprint != null) {

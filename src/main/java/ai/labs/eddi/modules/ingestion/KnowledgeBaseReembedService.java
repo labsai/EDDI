@@ -333,6 +333,9 @@ public class KnowledgeBaseReembedService {
             // here, with nothing marked, rather than in the removal, after every node
             // has started refusing the knowledge base.
             embeddingStoreFactory.requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+            // The lookup can wait: a claim taken over meanwhile stops this re-embed
+            // before it writes the mark, which a successor has already cleared.
+            requireStillHeld(ragConfigId, knowledgeBaseClaim);
             // Durable and cluster-wide, before anything is touched: every node refuses
             // search and ingest from here, and a re-embed that dies below leaves the mark
             // behind — the knowledge base is refused until it is re-embedded again,

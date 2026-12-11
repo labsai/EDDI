@@ -284,6 +284,11 @@ class A2ATaskCredentialWiringTest {
             when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.CALLER_SUPPLIED));
             assertNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"),
                     "a request that carries no credential must not be answered with an earlier request's result");
+
+            // PER_USER: the 'global' result cache is not partitioned by user.
+            when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.PER_USER));
+            assertNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"),
+                    "one user's remote response must not answer another user from a shared cache");
         }
 
         @Test

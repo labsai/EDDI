@@ -1967,7 +1967,10 @@ class ToolLoopRunner {
         // not wait for the lookup at all; the checks below refuse the call either way.
         // Cancellation and expiry are separate conditions, and each is checked again
         // after the lookup for a turn that ends while it runs.
-        boolean turnOver = memory != null && ((memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) || memory.isCancelled());
+        // A cascade step timeout interrupts this worker without cancelling the memory:
+        // an interrupt that is already set is a stopped turn too (the flag is kept).
+        boolean turnOver = Thread.currentThread().isInterrupted()
+                || (memory != null && ((memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) || memory.isCancelled()));
         CredentialCheck credentialCheck = mayCacheCall && !turnOver ? credentialCheck(executor, toolRequest.name()) : null;
         String credentialPartition = credentialCheck == null ? null : credentialCheck.partition();
         // The binding the grant was just checked for, handed to the call itself: it
@@ -1979,7 +1982,7 @@ class ToolLoopRunner {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
             notExecuted = true;
-        } else if (executor != null && memory != null && memory.isCancelled()) {
+        } else if (executor != null && (Thread.currentThread().isInterrupted() || (memory != null && memory.isCancelled()))) {
             // The grant lookup above can wait; a turn cancelled meanwhile must neither
             // be answered from the cache nor start an outbound call.
             toolResult = "Error: the turn was cancelled; tool '" + toolRequest.name() + "' was not run";
