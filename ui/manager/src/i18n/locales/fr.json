@@ -4051,7 +4051,7 @@
     "reviewerEdit": "Modification du relecteur",
     "showOriginal": "Afficher l'original",
     "replyReviewTitle": "Réponse par e-mail en attente de relecture",
-    "replyReviewHint": "Voici la réponse complète qu'{{productName}} enverra à l'expéditeur de l'e-mail. Approuvez-la, modifiez-la puis approuvez-la, ou rejetez-la ; une relecture rejetée ou expirée n'envoie rien. Le destinataire et l'objet ne peuvent pas être modifiés."
+    "replyReviewHint": "Voici le brouillon de la réponse que {{productName}} enverra. L'intégration e-mail choisit le destinataire, et l'e-mail final peut ajouter son modèle et une mention. Approuvez-le, modifiez-le puis approuvez-le, ou rejetez-le ; une revue rejetée ou expirée n'envoie rien. Le destinataire et l'objet ne peuvent pas être modifiés."
   },
   "chatDrawer": {
     "deploying": "Déploiement de l'agent…",

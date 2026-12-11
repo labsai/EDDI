@@ -61,6 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -435,6 +436,21 @@ class EmailInboundProcessorApprovalGateTest {
         when(conversations.readConversation(eq("conv-old"), any(), any(), any())).thenReturn(agentThread);
 
         assertNull(processor.gateTargetOf(integration, panel, "conv-old"), "unknown target: the caller applies the strictest fallback");
+    }
+
+    @Test
+    @DisplayName("firstContact reply review asks about the conversation's own agent target, even when both targets carry the same gate")
+    void replyReviewTargetIsTheConversationsOwn() throws Exception {
+        ChannelTarget faq = EmailInboundProcessorTest.target("faq", AGENT);
+        ChannelTarget ops = EmailInboundProcessorTest.target("ops", OPS_AGENT, "ops");
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setTargets(List.of(faq, ops));
+        var opsThread = new SimpleConversationMemorySnapshot();
+        opsThread.setAgentId(OPS_AGENT);
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(opsThread);
+
+        assertSame(ops, processor.agentTargetOf(integration, faq, "conv-ops"));
+        assertSame(faq, processor.agentTargetOf(integration, faq, "conv-unknown"), "unreadable: the routed target, which only asks for more review");
     }
 
     @Test

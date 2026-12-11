@@ -201,6 +201,32 @@ class EmailReplySenderReplyReviewTest {
     }
 
     @Test
+    @DisplayName("a rejection that beats the turn's completion callback is not settled, so it can still be noted")
+    void rejectionBeforeTheRowClosesStaysRecoverable() throws Exception {
+        LedgerEntry base = inbound();
+        ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
+                base.sourceRef(), base.idempotencyKey(), base.recipient(), State.TURN_SUBMITTED, base.attempts(), null, null, null, null,
+                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.AWAITING_REVIEW, (String) null));
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.REJECTED, null));
+
+        sender.onResumeCompleted(CONVERSATION, HitlVerdict.REJECTED, NOW);
+
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, inbound().approvalState(), "still due for the sweep");
+        assertTrue(transport.messages.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a continuation is read only from the mail's own step when it is the last output, never from a later mail's step")
+    void continuationIsBoundToTheMailsStep() {
+        var mailA = output("A continues.", mail());
+        var mailB = output("B's unapproved draft.", mail());
+
+        assertEquals("A continues.", EmailReplySender.continuationOf(settings(), inbound(), List.of(mailA), 0));
+        assertNull(EmailReplySender.continuationOf(settings(), inbound(), List.of(mailA, mailB), 0),
+                "B's step is another pause's output: the notice stays neutral");
+    }
+
+    @Test
     @DisplayName("while the review waits nothing is sent: no reply, and no pause notice carrying the draft")
     void pendingSendsNothing() throws Exception {
         conversation(ConversationState.AWAITING_HUMAN, reviewed(EmailReplyReview.PENDING, null));
@@ -326,6 +352,19 @@ class EmailReplySenderReplyReviewTest {
         assertTrue(text.contains("A reviewer approved the pending step."), text);
         assertFalse(text.contains("Unreviewed later answer."), "no unreviewed agent text: " + text);
         assertFalse(text.contains(DRAFT), text);
+    }
+
+    @Test
+    @DisplayName("a later pause's notice is mailed even when the same call recovers the earlier approved reply")
+    void laterNoticeSentWhileRecoveringEarlierReply() throws Exception {
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null),
+                laterDecided(HitlVerdict.APPROVED.name(), "Unreviewed later answer."));
+
+        Optional<LedgerEntry> notice = sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, "pause-1", NOW);
+
+        assertTrue(notice.isPresent());
+        assertTrue(notice.get().sourceRef().contains("|resume|"), notice.get().sourceRef());
+        assertEquals(2, transport.messages.size(), "the recovered reply and the later notice");
     }
 
     @Test

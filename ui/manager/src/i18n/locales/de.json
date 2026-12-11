@@ -4015,7 +4015,7 @@
     "reviewerEdit": "Änderung durch Prüfer",
     "showOriginal": "Original anzeigen",
     "replyReviewTitle": "E-Mail-Antwort wartet auf Prüfung",
-    "replyReviewHint": "Dies ist die vollständige Antwort, die {{productName}} an den Absender der Mail sendet. Geben Sie sie frei, bearbeiten Sie sie und geben Sie sie frei, oder lehnen Sie sie ab; eine abgelehnte oder abgelaufene Prüfung sendet nichts. Empfänger und Betreff lassen sich nicht ändern."
+    "replyReviewHint": "Dies ist der Entwurf der Antwort, die {{productName}} sendet. Die E-Mail-Integration wählt den Empfänger, und die endgültige Mail kann ihre Vorlage und einen Hinweis ergänzen. Geben Sie ihn frei, bearbeiten Sie ihn und geben Sie ihn frei, oder lehnen Sie ihn ab; eine abgelehnte oder abgelaufene Prüfung sendet nichts. Empfänger und Betreff lassen sich nicht ändern."
   },
   "chatDrawer": {
     "deploying": "Agent wird bereitgestellt…",

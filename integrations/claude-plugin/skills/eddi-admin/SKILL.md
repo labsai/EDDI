@@ -260,9 +260,12 @@ audit trail → server log → the configuration that produced it. Follow
   Relay the warnings `email.approval-policy-none`, `email.rule-calls-refused` and
   `email.read-only-everything` (a `readOnlyTools` pattern such as `*` matches every tool).
   Reply review (conversation mode, `emailControl.replyReview`: `never`, `always`, `firstContact`,
-  `external` with `emailControl.internalDomains`) holds a reply before it is sent. Its pause shows
-  `pauseDetails.replyReview: true` and the whole reply as its editable draft; decide it with
-  `resume_conversation` (`editedAnswer` sends the edited text instead; a rejection sends nothing).
+  `external` with `emailControl.internalDomains`) holds a reply before it is sent. `get_approval_status`
+  shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,
+  `Reply` (REST says `pauseDetails.replyReview` instead). `Reply` is a preview, cut at 3,000
+  characters: never present it as the complete draft when composing a whole-reply `editedAnswer`.
+  Decide it with `resume_conversation` (`editedAnswer` sends the edited text instead; a rejection
+  sends nothing).
 - **Groups** of agents: [groups.md](references/groups.md).
 - **User memory and GDPR** (admin): reads as in the `eddi` skill; writes are
   `upsert_user_memory`, `delete_user_memory`, `delete_all_user_memories`; requests from a

@@ -900,7 +900,9 @@ again when a reply of a turn that was not armed is first queued: if they now ask
 `external` and the recipient is outside the current `internalDomains`), that reply is recorded `SUPPRESSED` with
 `REVIEW_REQUIRED: …` and not sent — its turn is over and cannot be reviewed any more. Settings that cannot be read at
 that moment send nothing: the mail's row stays submitted and the stranded sweep queues the reply later, under the
-settings it reads then.
+settings it reads then. A GROUP target's synthesis is the exception: its mail row is already `DONE` when the
+discussion ends, so the sweep cannot queue it later, and settings that cannot be read at that moment discard the
+synthesis (metric outcome `settings_unreadable`, a WARN) rather than send it under settings that may no longer hold.
 
 **How it works.** The email channel decides per mail and arms only that mail's turn, with the reserved context key
 `emailReplyReview` (a client cannot set it). Once the turn's whole pipeline has run — and before the channel queues
@@ -920,12 +922,14 @@ with credential shapes redacted (its first 3,000 characters).
   **Approve with `editedAnswer`** — the approver's text replaces
   the whole reply: it is what is rendered with the reply template, S/MIME-signed when signing is on, and sent, on
   every attempt and after an S/MIME hold. The recipient and the subject cannot be changed. The edit is checked like
-  any edit (not blank, at most `review.maxEditChars` — 16,000 by default, at least the draft plus 2,000 — no control
+  any edit (not blank, at most `review.maxEditChars` — 16,000 by default, at least the draft plus 2,000, never more than
+  the 65,536-character hard ceiling, so a draft near the ceiling can be shortened or approved but not extended — no control
   characters, no redaction placeholder left from the served view). An edit identical to the draft is a plain approval.
   The edit is data, and it is **what the conversation remembers**: the mail step's `output` becomes the sent text (its
   `output:text:*` items are dropped), so the model's history, `{memory.last.output}` and later replies read the edit,
   not the draft — a later, unreviewed reply (under `firstContact` or `external`) cannot repeat what the reviewer
-  removed. The sent text is also the conversation output `emailReplyText`. The draft stays in the step's decision
+  removed. (A rerun of the step regenerates its `output` while it keeps the decision, so history can then hold the
+  regenerated text again; what the sender gets is still only the approved `emailReplyText`.) The sent text is also the conversation output `emailReplyText`. The draft stays in the step's decision
   record (`emailGate:replyReviewDecision`, with digests and sizes); the HITL audit entry keeps digests and sizes only.
   For a conversation's first mail the draft included what `CONVERSATION_START` said, and the edit replaces that too:
   the start step's `output` is removed, so the model's history holds only the sent text.
@@ -944,8 +948,9 @@ with credential shapes redacted (its first 3,000 characters).
 - **An approved reply is not lost with the resume event.** While a review waits, the mail's ledger row carries
   `approvalState` `email_gate:awaiting_review`. The resume observer sends the approved reply (or notes the
   rejection) and marks it `email_gate:review_settled`; when that observer missed the decision — a node that died, an
-  event that never came — the stranded sweep settles it from the conversation, under the same reply key, so the
-  reply goes once. A review still waiting is looked at again every `eddi.email.inbound.stranded-after`.
+  event that never came — the stranded sweep settles it from the conversation, under the same reply key, which
+  deduplicates the reply *rows* (a relay that accepts a reply before its row is marked `SENT` can still deliver a
+  retry twice, as [Delivery, retries, limits](#delivery-retries-limits) says). A review still waiting is looked at again every `eddi.email.inbound.stranded-after`.
 - A turn with nothing to send does not wait. A reviewed turn that ended without reaching its review (a rejected step,
   an error) never sends what the agent wrote.
 - The decision runs no task again: no rule, no model call, no `postResponse`.

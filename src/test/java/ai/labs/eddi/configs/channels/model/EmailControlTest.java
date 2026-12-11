@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.channels.model;
 import ai.labs.eddi.configs.rest.StrictConfigurationParser;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.Nested;
@@ -20,6 +21,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -311,10 +313,19 @@ class EmailControlTest {
         }
 
         @Test
+        void replyReviewIsAJsonCreatorSoJackson3ReadsEveryAcceptedSpelling() throws Exception {
+            var creator = EmailControl.ReplyReview.class.getMethod("fromJson", Object.class)
+                    .getAnnotation(JsonCreator.class);
+            assertNotNull(creator, "Jackson 3 binds REST bodies through the creator");
+            assertEquals(EmailControl.ReplyReview.FIRST_CONTACT, EmailControl.ReplyReview.fromJson(" FIRSTCONTACT "));
+        }
+
+        @Test
         void internalDomainsAreDomainsOrWildcards() {
             assertEquals(List.of(), EmailChannelSettings.validate(email(conversation(), review(EmailControl.ReplyReview.EXTERNAL, "contoso.com",
                     "*.Contoso.co.uk"))));
-            for (String bad : List.of("contoso", "@contoso.com", "*contoso.com", "a@contoso.com", "contoso..com", "*.*.com")) {
+            for (String bad : List.of("contoso", "@contoso.com", "*contoso.com", "a@contoso.com", "contoso..com", "*.*.com", "192.0.2.1",
+                    "*.192.0.2.1", "contoso.123")) {
                 var errors = EmailChannelSettings.validate(email(conversation(), review(EmailControl.ReplyReview.EXTERNAL, bad)));
                 assertTrue(errors.stream().anyMatch(e -> e.contains("emailControl.internalDomains entry 1")), bad + ": " + errors);
             }

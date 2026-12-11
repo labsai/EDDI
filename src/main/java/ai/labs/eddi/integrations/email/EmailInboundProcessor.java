@@ -601,7 +601,12 @@ public class EmailInboundProcessor {
                 preRun, rejectedReply(gateSource, settings), preRunReason(gateSource, authenticated), preRun ? heldMailView(parsed) : null);
         // Reply review (email plan v3 §8.2): decided per mail, armed on its turn only,
         // by the target whose gate this mail runs under.
-        Context replyReview = replyReviewOf(id, settings, gateSource, row, parsed, sender, authenticated);
+        // firstContact asks about the agent that answers: the conversation's own, which
+        // equal gates (gateTargetOf) do not establish.
+        ChannelTarget reviewTarget = existingConversation == null || settings.replyReview() != EmailControl.ReplyReview.FIRST_CONTACT
+                ? gateSource
+                : agentTargetOf(ctx.integration(), gateSource, existingConversation);
+        Context replyReview = replyReviewOf(id, settings, reviewTarget, row, parsed, sender, authenticated);
 
         // 14. The claim. Nothing has left EDDI yet: a claim whose node dies is given
         // back and the (unmarked) mail processed again.
@@ -950,6 +955,31 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * The agent target of {@code conversationId}'s own agent: {@code routed} when
+     * it names that agent, else the target that does, else {@code routed} (an agent
+     * that cannot be read or matched leaves {@code firstContact} to count no
+     * earlier contact, which only asks for more review).
+     */
+    ChannelTarget agentTargetOf(ChannelIntegrationConfiguration integration, ChannelTarget routed, String conversationId) {
+        String agentId;
+        try {
+            var snapshot = conversationService.readConversation(conversationId, false, true, List.of());
+            agentId = snapshot == null ? null : snapshot.getAgentId();
+        } catch (Exception e) {
+            return routed;
+        }
+        if (agentId == null || agentId.equals(routed.getTargetId()) || integration == null || integration.getTargets() == null) {
+            return routed;
+        }
+        for (ChannelTarget candidate : integration.getTargets()) {
+            if (candidate != null && candidate.getType() != ChannelTarget.TargetType.GROUP && agentId.equals(candidate.getTargetId())) {
+                return candidate;
+            }
+        }
+        return routed;
     }
 
     /**

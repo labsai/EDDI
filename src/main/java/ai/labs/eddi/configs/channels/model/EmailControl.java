@@ -159,9 +159,15 @@ public class EmailControl {
         /**
          * The mode named {@code value} (case-insensitive).
          *
+         * <p>
+         * Also the delegating creator, which is how Jackson 3 (the REST layer's binder)
+         * reads the value, as {@link SignMode#fromJson} does; Jackson 2 keeps its
+         * {@code @JsonDeserialize} deserializer.
+         *
          * @throws IllegalArgumentException
          *             for anything else, naming the accepted values
          */
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
         public static ReplyReview fromJson(Object value) {
             if (value instanceof String text) {
                 for (ReplyReview mode : values()) {

@@ -121,6 +121,9 @@ export function EmailReplyReviewSection({
               setDomainError(false);
             }}
             placeholder="contoso.com"
+            // A typed but not yet added domain is committed when the field loses focus
+            // (the Save click), so Save never drops it.
+            onBlur={addDomain}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
               if (e.key === "Enter") {

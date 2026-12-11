@@ -4051,7 +4051,7 @@
     "reviewerEdit": "Cambio del revisor",
     "showOriginal": "Mostrar el original",
     "replyReviewTitle": "Respuesta por correo pendiente de revisión",
-    "replyReviewHint": "Esta es la respuesta completa que {{productName}} enviará al remitente del correo. Apruébela, edítela y apruébela, o recházela; una revisión rechazada o caducada no envía nada. El destinatario y el asunto no se pueden cambiar."
+    "replyReviewHint": "Este es el borrador de la respuesta que {{productName}} enviará. La integración de correo elige el destinatario, y el correo final puede añadir su plantilla y un aviso. Apruébelo, edítelo y apruébelo, o recházelo; una revisión rechazada o caducada no envía nada. El destinatario y el asunto no se pueden cambiar."
   },
   "chatDrawer": {
     "deploying": "Desplegando agente…",

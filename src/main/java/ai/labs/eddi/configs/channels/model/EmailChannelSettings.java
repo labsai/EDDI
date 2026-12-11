@@ -833,6 +833,23 @@ public record EmailChannelSettings(
     }
 
     /**
+     * Whether {@code entry} can match a normalized mail recipient domain: the
+     * pattern, and the mail-domain rules of {@link AddressNormalizer} (an entry
+     * like {@code 192.0.2.1} has a numeric top-level label no recipient has).
+     */
+    private static boolean validInternalDomain(String entry) {
+        if (!INTERNAL_DOMAIN.matcher(entry).matches()) {
+            return false;
+        }
+        try {
+            AddressNormalizer.normalizeDomain(entry.startsWith("*.") ? entry.substring(2) : entry);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
      * {@code emailControl}: what can be judged without the deployment. Whether the
      * named connection exists, is {@code SMIME_SIGNING} and holds a usable
      * certificate for {@code address} is checked against the deployment
@@ -854,7 +871,7 @@ public record EmailChannelSettings(
             }
             for (int i = 0; i < domains.size(); i++) {
                 String entry = domains.get(i);
-                if (entry == null || !INTERNAL_DOMAIN.matcher(entry.strip().toLowerCase(Locale.ROOT)).matches()) {
+                if (entry == null || !validInternalDomain(entry.strip().toLowerCase(Locale.ROOT))) {
                     errors.add("emailControl.internalDomains entry " + (i + 1) + " must be a domain ('example.com') or '*.example.com'.");
                 }
             }

@@ -160,3 +160,10 @@ output, not the approved text, so upgrade every node before setting `emailContro
 - Review round: the operator prompt pointer is now one line (revision 107, after `main`'s 106), the reply-review hint
   names the product through `{{productName}}`, `EmailReplyReview.draftOf(IConversationMemory)` is `draftOfMemory`, and the
   stranded sweep's note no longer null-checks a field it has just dereferenced.
+- Second review round: `internalDomains` entries with a numeric top-level label (an IP address no recipient matches) are
+  refused (backend and Manager); `replyReview` reads every accepted spelling over REST (Jackson 3 creator); `firstContact`
+  asks about the conversation's own agent target; a neutral resume notice no longer makes a mail an answered contact; a
+  later pause's notice is mailed even when the same call recovers the earlier approved reply; a rejection is settled only
+  once its note is on the row; a continuation is read only from the mail's own step when it is the last output; the sweep
+  retires `REFUSED` review rows and postpones a review without restoring a note an approval cleared; the Manager commits a
+  typed but not added domain on blur; the banner hint names the draft and the integration's recipient choice (11 locales).

@@ -68,6 +68,17 @@ describe("EmailReplyReviewSection", () => {
     expect(onChange).toHaveBeenLastCalledWith({ replyReview: "external" });
   });
 
+  it("commits a typed domain when the field loses focus, so Save does not drop it", () => {
+    const onChange = vi.fn();
+    renderWithProviders(<Harness initial={{ replyReview: "external" }} onChange={onChange} />);
+    const input = screen.getByTestId("internal-domain-input");
+
+    fireEvent.change(input, { target: { value: "fabrikam.com" } });
+    fireEvent.blur(input);
+
+    expect(onChange).toHaveBeenLastCalledWith({ replyReview: "external", internalDomains: ["fabrikam.com"] });
+  });
+
   it("trigger mode offers no review, only says why", () => {
     renderWithProviders(<Harness initial={undefined} conversation={false} onChange={vi.fn()} />);
 
@@ -78,7 +89,7 @@ describe("EmailReplyReviewSection", () => {
   it("matches the backend's domain patterns", () => {
     expect(isInternalDomainPattern("contoso.com")).toBe(true);
     expect(isInternalDomainPattern("*.contoso.co.uk")).toBe(true);
-    for (const bad of ["contoso", "@contoso.com", "*contoso.com", "a@contoso.com", "contoso..com", "*.*.com"]) {
+    for (const bad of ["contoso", "@contoso.com", "*contoso.com", "a@contoso.com", "contoso..com", "*.*.com", "192.0.2.1", "*.192.0.2.1"]) {
       expect(isInternalDomainPattern(bad)).toBe(false);
     }
   });

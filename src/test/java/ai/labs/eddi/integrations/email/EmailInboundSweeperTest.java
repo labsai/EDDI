@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -447,6 +448,40 @@ class EmailInboundSweeperTest {
         verify(replies, never()).settleReview(argThat(row -> row != null && "running".equals(row.id())), any(), any());
         assertEquals(EmailApprovalNotes.REVIEW_SETTLED, ledger.findById("gone").orElseThrow().approvalState());
         assertEquals("awaiting_human", ledger.findById("gone").orElseThrow().lastError(), "no contact");
+    }
+
+    @Test
+    @DisplayName("reply review: postponing a waiting review keeps a note cleared meanwhile by an approval")
+    void postponeDoesNotRestoreAClearedNote() throws Exception {
+        var row = inReview("answered", "c-answered", null);
+        when(conversations.getConversationState("c-answered")).thenReturn(ConversationState.READY);
+        when(conversations.readConversation("c-answered", true, false, List.of())).thenReturn(conversation("<answered@x.com>"));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.settleReview(any(), any(), any())).thenAnswer(invocation -> {
+            // An approval queued the reply and cleared the note while the sweep held its
+            // snapshot.
+            ledger.transition(row.id(), State.DONE, State.DONE, null, null, null, false, now);
+            return false;
+        });
+        sweeper.replies = replies;
+
+        sweeper.settleReviews(now);
+
+        assertNull(ledger.findById("answered").orElseThrow().lastError(), "the contact note stays cleared");
+    }
+
+    @Test
+    @DisplayName("reply review: a refused row is retired from the review sweep, so it cannot fill the batch")
+    void refusedRowIsRetiredFromReviewSweep() {
+        var row = inReview("refused", "c-refused", null);
+        ledger.put(new LedgerEntry(row.id(), row.integrationId(), row.kind(), row.direction(), row.messageId(), row.conversationId(),
+                row.sourceRef(), row.idempotencyKey(), row.recipient(), State.REFUSED, 1, null, null, null, "stranded", now, now,
+                row.expiresAt(), EmailApprovalNotes.AWAITING_REVIEW, (String) null));
+
+        sweeper.replies = mock(EmailReplySender.class);
+        assertEquals(0, sweeper.settleReviews(now));
+
+        assertEquals(EmailApprovalNotes.REVIEW_SETTLED, ledger.findById("refused").orElseThrow().approvalState());
     }
 
     @Test

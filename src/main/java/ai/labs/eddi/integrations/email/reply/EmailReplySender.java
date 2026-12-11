@@ -556,7 +556,9 @@ public class EmailReplySender {
     private static boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
         var outputs = snapshot.getConversationOutputs();
         int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
-        return step >= 0 && mayCarryAgentText(located.settings(), located.inbound(), outputs.get(step));
+        // A blank continuation is mailed as the neutral notice, which answers nothing.
+        String continuation = continuationOf(located.settings(), located.inbound(), outputs, step);
+        return continuation != null && !continuation.isBlank();
     }
 
     /**
@@ -600,11 +602,17 @@ public class EmailReplySender {
                 // reply the observer missed on the review's own resume goes now.
                 Optional<LedgerEntry> reply = sendApprovedReview(located, snapshot, step, now);
                 markReviewSettled(inbound, now);
-                return reply.isEmpty() && later ? null : reply;
+                // A later pause's own decision is mailed by the general path whether or not
+                // this call recovered the earlier reply: two rows, two keys.
+                return later ? null : reply;
             }
             case REJECTED : {
-                rejectReview(inbound, now);
-                markReviewSettled(inbound, now);
+                // Settled only once the note is on the row: a rejection that beat the turn's
+                // completion callback (the row is not closed yet) stays recoverable, and the
+                // sweep records it when the row is closed.
+                if (rejectReview(inbound, now)) {
+                    markReviewSettled(inbound, now);
+                }
                 return later ? null : Optional.empty();
             }
             case PENDING : {
@@ -676,14 +684,18 @@ public class EmailReplySender {
      * A rejected or expired review: nothing is sent, the mail's row notes
      * {@link EmailApprovalNotes#REPLY_REJECTED} (no contact).
      */
-    private void rejectReview(LedgerEntry inbound, Instant now) {
+    private boolean rejectReview(LedgerEntry inbound, Instant now) {
         if (EmailApprovalNotes.REPLY_REJECTED.equals(inbound.lastError())) {
-            return;
+            return true;
         }
-        ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REPLY_REJECTED, false, now);
+        if (!ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REPLY_REJECTED, false, now)) {
+            // The row is not closed yet: nothing is recorded, so nothing is settled.
+            return false;
+        }
         metrics.reply("review_rejected");
         LOGGER.infof("Email integration %s: the reply of conversation %s to mail %s was rejected in review; nothing is sent",
                 sanitize(inbound.integrationId()), sanitize(inbound.conversationId()), inbound.id());
+        return true;
     }
 
     /**
@@ -746,7 +758,9 @@ public class EmailReplySender {
                 sendApprovedReview(new Located(row, integration.get().settings()), snapshot, step, now);
             }
         } else if (review == EmailReplyReview.State.REJECTED) {
-            rejectReview(row, now);
+            if (!rejectReview(row, now)) {
+                return false;
+            }
         }
         return ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
     }
@@ -1081,12 +1095,26 @@ public class EmailReplySender {
             // A turn armed for reply review never mails what the agent wrote through a
             // continuation: only its approved review sends it (as a REPLY). Read again on
             // every retry, so a row written with the neutral text stays neutral.
-            String continuation = mayCarryAgentText(located.settings(), inbound, outputs.get(step)) ? EmailReplyThread.lastText(outputs) : null;
+            String continuation = continuationOf(located.settings(), inbound, outputs, step);
             text = resumeText(verdict, snapshot.getConversationState(), continuation);
         }
         String discriminator = resumeDiscriminator(verdict, decisionKey, text);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.RESUME, discriminator, text));
+    }
+
+    /**
+     * What the turn of the mail step {@code step} continued with, or null when it
+     * may not be mailed: the text is the mail's own step's only if that step is the
+     * conversation's last output. A later mail's step (a second mail that already
+     * ran, or paused for its own reply review) is another pause's output, which is
+     * never this notice's to carry, so the notice stays neutral.
+     */
+    static String continuationOf(EmailChannelSettings settings, LedgerEntry inbound, List<? extends Map<String, Object>> outputs, int step) {
+        if (step < 0 || step != outputs.size() - 1 || !mayCarryAgentText(settings, inbound, outputs.get(step))) {
+            return null;
+        }
+        return EmailReplyThread.lastText(outputs);
     }
 
     /**

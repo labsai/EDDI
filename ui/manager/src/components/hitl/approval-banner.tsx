@@ -799,7 +799,7 @@ export function ApprovalBanner({
           <span>
             <span className="font-medium">{t("hitlReview.replyReviewTitle", "Email reply waiting for review")}</span>
             {" — "}
-            {t("hitlReview.replyReviewHint", "This is the whole reply {{productName}} will send to the mail's sender. Approve it, edit it and approve, or reject it; a rejected or expired review sends nothing. The recipient and the subject cannot be changed.")}
+            {t("hitlReview.replyReviewHint", "This is the draft of the reply {{productName}} will send. The email integration chooses the recipient, and the final email may add its template and disclosure. Approve it, edit it and approve, or reject it; a rejected or expired review sends nothing. The recipient and the subject cannot be changed.")}
           </span>
         </p>
       )}

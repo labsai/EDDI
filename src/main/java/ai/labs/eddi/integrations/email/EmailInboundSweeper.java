@@ -339,6 +339,21 @@ public class EmailInboundSweeper {
     }
 
     /**
+     * Looks at a review again after {@code stranded-after}, without rewriting what
+     * the row says: read afresh, so an approval that queued the reply and cleared
+     * the {@code awaiting_human} note while this sweep held an older snapshot is
+     * not undone (the note is what makes a mail an answered contact), and a row no
+     * longer waiting is left alone.
+     */
+    private void postponeReview(LedgerEntry row, Instant now) {
+        LedgerEntry fresh = ledger.findById(row.id()).orElse(null);
+        if (fresh == null || fresh.state() != State.DONE || !EmailApprovalNotes.AWAITING_REVIEW.equals(fresh.approvalState())) {
+            return;
+        }
+        ledger.transition(fresh.id(), fresh.state(), fresh.state(), null, now.plus(strandedAfter), fresh.lastError(), false, now);
+    }
+
+    /**
      * Mails whose reply waited for review
      * ({@link EmailApprovalNotes#AWAITING_REVIEW}, email plan v3 §8.2) and whose
      * review is no longer pending: the resume observer sends an approved reply when
@@ -354,6 +369,12 @@ public class EmailInboundSweeper {
         }
         int settled = 0;
         for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.AWAITING_REVIEW, now, BATCH)) {
+            if (row.state() == State.REFUSED) {
+                // Closed for good (a stranded turn whose conversation was deleted): no
+                // reply can follow, and the row must not stay due ahead of live reviews.
+                ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
+                continue;
+            }
             if (row.state() != State.DONE) {
                 // Still submitted: the stranded-turn resolution closes it first.
                 continue;
@@ -366,7 +387,7 @@ public class EmailInboundSweeper {
                     state = null;
                 }
                 if (state == ConversationState.IN_PROGRESS) {
-                    ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
+                    postponeReview(row, now);
                     continue;
                 }
                 SimpleConversationMemorySnapshot snapshot = state == null ? null : readFull(row.conversationId());
@@ -385,7 +406,7 @@ public class EmailInboundSweeper {
                     LOGGER.infof("Email integration %s: the reply review of mail %s was settled by the sweep", sanitize(row.integrationId()),
                             row.id());
                 } else {
-                    ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
+                    postponeReview(row, now);
                 }
             } catch (RuntimeException e) {
                 // Postponed like a review that still waits, so a row that fails on every
@@ -393,7 +414,7 @@ public class EmailInboundSweeper {
                 // reviews behind it. The write has its own try: a store that is down
                 // leaves the row due, and the next sweep tries again.
                 try {
-                    ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
+                    postponeReview(row, now);
                 } catch (RuntimeException postponeFailed) {
                     LOGGER.debugf("The reply review of mail %s could not be postponed either: %s", row.id(), postponeFailed.getMessage());
                 }
@@ -426,6 +447,12 @@ public class EmailInboundSweeper {
                     settled++;
                     metrics.stranded("held_gone");
                 }
+                continue;
+            }
+            if (row.state() == State.REFUSED) {
+                // Closed for good (a stranded turn whose conversation was deleted): no
+                // reply can follow, and the row must not stay due ahead of live reviews.
+                ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
                 continue;
             }
             if (row.state() != State.DONE) {
