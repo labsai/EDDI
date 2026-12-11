@@ -61,7 +61,8 @@ class EmailSenderRolesTest {
     @DisplayName("onRefused and review are carried through, and keep an otherwise role-less control alive")
     void keepsHeldMailSettings() {
         var withBoth = new EmailControl(null, new EmailControl.OnRefused("review", null, null),
-                new EmailControl.Review("P3D", 5, null, List.of("boss@contoso.com")), null, null);
+                new EmailControl.Review("P3D", 5, null, List.of("boss@contoso.com")),
+                (List<EmailControl.SenderRole>) null, null);
 
         var normalised = EmailSenderRoles.validate(withBoth, TARGETS, 50);
 
