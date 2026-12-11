@@ -230,7 +230,7 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Path("/{id}/email-roles")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read the sender roles of an email integration's current version: {\"version\", \"senderRoles\": "
-            + "[{\"role\", \"senders\": [...]}], \"rolePolicies\": {role: {\"targets\", \"tools\", \"maxTurnsPerSenderPerDay\"}}}. "
+            + "[{\"role\", \"senders\": [...]}], \"rolePolicies\": {\"role\": {\"targets\", \"tools\", \"maxTurnsPerSenderPerDay\"}}}. "
             + "A role binds to the authenticated sender of an aligned DKIM pass only; an unauthenticated mail is 'anonymous'. "
             + "Needs view access.")
     EmailSenderRoles.View readEmailRoles(@PathParam("id") String id);
