@@ -30,6 +30,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
@@ -233,17 +234,30 @@ class EmailInboundProcessorTest {
         }
 
         @Test
-        @DisplayName("a skipped turn (e.g. a failed tool-ceiling refresh) leaves the mail due for a retry, never a terminal DONE")
+        @DisplayName("a turn skipped before it ran (failed tool-ceiling refresh) leaves the mail due for a retry, never a terminal DONE")
         void skippedTurnIsRetried() throws Exception {
             EmailTestMail mail = EmailTestMail.mail();
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
 
-            handlers.get(0).onSkipped(snapshot(ConversationState.READY, 0));
+            SimpleConversationMemorySnapshot notRun = snapshot(ConversationState.READY, 0);
+            notRun.setError(new TurnError(TurnError.CEILING_REFRESH_FAILED, true, null, "not run"));
+            handlers.get(0).onSkipped(notRun);
 
             LedgerEntry after = row(mail);
             assertEquals(State.RECEIVED, after.state(), "the mail is released, not closed");
             assertEquals("turn_skipped", after.lastError());
             assertNotNull(after.nextAttemptAt(), "backed off, so it is retried later");
+        }
+
+        @Test
+        @DisplayName("a skip that is not a pre-run refusal (e.g. a lease loss after an allowed POST) is not retried")
+        void leaseLossSkipIsNotRetried() throws Exception {
+            EmailTestMail mail = EmailTestMail.mail();
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+
+            handlers.get(0).onSkipped(snapshot(ConversationState.IN_PROGRESS, 0));
+
+            assertEquals(State.DONE, row(mail).state(), "settled as before, so the POST cannot be repeated");
         }
 
         @Test

@@ -590,6 +590,9 @@ class ConversationStepRunner {
         } catch (CeilingRefreshFailedException e) {
             LOGGER.warnf("Turn of conversation %s not run: %s — reporting it as busy; the input was not consumed", sanitize(conversationId),
                     e.getMessage());
+            if (processingTurn != null) {
+                processingTurn.markCeilingRefreshFailed();
+            }
             return skipAsBusy(submittedMemory, loggingContext, skipNotifier);
         }
         if (reloaded != null && rebuildTurn == null) {
@@ -2263,10 +2266,8 @@ class ConversationStepRunner {
      * ceiling: it is reported busy and retried.
      */
     private static void failClosedUnderCeiling(IConversationMemory memory, String why) {
-        // An empty ceiling already allows no tool and a queued turn can only narrow
-        // it further, so a stale empty snapshot is never wider than the stored one.
-        Set<String> ceiling = memory.getToolCeiling();
-        if (ceiling != null && !ceiling.isEmpty()) {
+        // Any ceiling, an empty one included: its staleness could widen access.
+        if (memory.getToolCeiling() != null) {
             throw new CeilingRefreshFailedException(why);
         }
     }

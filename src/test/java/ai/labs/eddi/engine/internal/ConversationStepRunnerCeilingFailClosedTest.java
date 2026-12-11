@@ -79,9 +79,10 @@ class ConversationStepRunnerCeilingFailClosedTest {
     }
 
     @Test
-    @DisplayName("an empty ceiling allows no tool, so it cannot be stale-wide and does not refuse the turn")
+    @DisplayName("an empty ceiling is still a ceiling: an unknown revision refuses the turn")
     void unknownRevisionWithEmptyCeiling() {
         when(store.getRevision(ID)).thenReturn(null);
-        assertNull(runner.reloadIfSuperseded(ID, memory(Set.of()), Map.of()));
+        assertThrows(ConversationStepRunner.CeilingRefreshFailedException.class,
+                () -> runner.reloadIfSuperseded(ID, memory(Set.of()), Map.of()));
     }
 }

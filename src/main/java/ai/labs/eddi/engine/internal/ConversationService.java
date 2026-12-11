@@ -701,6 +701,19 @@ public class ConversationService implements IConversationService, UserErasurePar
             return droppedForCaller.get();
         }
 
+        /**
+         * Set when the turn was refused before it ran because its ceiling went stale.
+         */
+        private final AtomicBoolean ceilingRefreshFailed = new AtomicBoolean(false);
+
+        void markCeilingRefreshFailed() {
+            ceilingRefreshFailed.set(true);
+        }
+
+        boolean ceilingRefreshFailed() {
+            return ceilingRefreshFailed.get();
+        }
+
         /** Gives the capacity permit back, exactly once. */
         void returnPermit() {
             if (finished.compareAndSet(false, true)) {
@@ -2218,6 +2231,10 @@ public class ConversationService implements IConversationService, UserErasurePar
                 SimpleConversationMemorySnapshot memorySnapshot = convertSimpleConversationMemorySnapshot(skippedMemory,
                         returnDetailed, returnCurrentStepOnly, returningFields);
                 memorySnapshot.setEnvironment(environment);
+                if (processingTurn.ceilingRefreshFailed()) {
+                    memorySnapshot.setError(new TurnError(TurnError.CEILING_REFRESH_FAILED, true, null,
+                            "The turn was not run: its tool authorization could not be refreshed"));
+                }
                 recordMetrics(timerConversationProcessing, counterConversationProcessing, startTime);
                 processingTurn.release();
                 if (processingTurn.wasDroppedForCaller()) {

@@ -39,6 +39,7 @@ import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
@@ -1173,12 +1174,15 @@ public class EmailInboundProcessor {
                 : state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED
                         ? "turn_failed"
                         : state == ConversationState.AWAITING_HUMAN ? "awaiting_human" : null;
-        if (skipped) {
-            // A skipped turn did not consume the input (for instance a tool-ceiling refresh
-            // that
-            // failed, reported as busy): the mail is not answered yet. Releasing it is a
-            // retry; a
-            // terminal DONE would lose it. After MAX_ATTEMPTS it settles as before.
+        // Only a skip from BEFORE the turn ran is retried: a lease loss reports the
+        // same skipped outcome after an allowed POST may have executed, and a retry
+        // would repeat it. Those settle as before.
+        boolean notRun = skipped && snapshot != null && snapshot.getError() != null
+                && TurnError.CEILING_REFRESH_FAILED.equals(snapshot.getError().code());
+        if (notRun) {
+            // The turn did not run (its tool-ceiling refresh failed, reported as busy), so
+            // the mail is not answered yet. Releasing it is a retry; a terminal DONE would
+            // lose it. After MAX_ATTEMPTS it settles as before.
             int attempt = row.attempts() + 1;
             if (attempt < MAX_ATTEMPTS) {
                 LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); retrying it (attempt %d)",
