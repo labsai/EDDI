@@ -612,7 +612,8 @@ class McpConnectionCredentialTest {
         @DisplayName("a direct ${caller:token} key is never cacheable")
         void callerTokenKeyIsNotCacheable() {
             ToolExecutor inner = (request, memoryId) -> "ok";
-            var gated = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${caller:token}"), SecretAccess.agent(GRANTED))
+            var gated = (GrantCheckedToolExecutor) manager()
+                    .grantChecked(Map.of("lookup", inner), config("${caller:token}"), SecretAccess.agent(GRANTED))
                     .get("lookup");
             assertFalse(gated.cacheable(gated.requireGrant()));
         }
