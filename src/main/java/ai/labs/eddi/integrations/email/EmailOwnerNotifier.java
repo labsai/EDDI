@@ -472,6 +472,17 @@ public class EmailOwnerNotifier {
      */
     public boolean notifyHeld(String integrationId, String integrationName, EmailChannelSettings settings, int waiting, Instant newestHeldAt,
                               Instant now) {
+        return notifyHeld(integrationId, integrationName, settings, waiting, newestHeldAt, null, now);
+    }
+
+    /**
+     * As above, naming the earliest stored review deadline of the waiting rows. A
+     * row keeps the deadline it was held under, so the expiry setting now in force
+     * can differ from the one the sweeper enforces; {@code null} (no row carries
+     * one) falls back to the current setting.
+     */
+    public boolean notifyHeld(String integrationId, String integrationName, EmailChannelSettings settings, int waiting, Instant newestHeldAt,
+                              Instant earliestDeadline, Instant now) {
         if (newestHeldAt == null || waiting <= 0) {
             return false;
         }

@@ -147,6 +147,30 @@ class EmailChannelPiecesTest {
         }
 
         @Test
+        @DisplayName("the held-mail notice reports the stored deadline of the waiting rows, not the expiry setting now in force")
+        void notifyHeldReportsStoredDeadline() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            // Held under a 1-day setting; the setting in force now is the 7-day default.
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T14:10:00Z");
+            Instant deadline = Instant.parse("2026-11-23T14:00:00Z");
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 1, now.minusSeconds(5), deadline, now));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer).send(sent.capture(), anyList());
+            String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("2026-11-23T14:00"), text);
+            assertFalse(text.contains("7 day(s)"), text);
+        }
+
+        @Test
         @DisplayName("held mail (v3 §7.2): one notice per batch and hour, counts only - never a sender or a subject")
         void notifyHeld() throws Exception {
             SystemMailer mailer = mock(SystemMailer.class);

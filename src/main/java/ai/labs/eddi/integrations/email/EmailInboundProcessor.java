@@ -939,7 +939,12 @@ public class EmailInboundProcessor {
             // this hour's notice is announced on a poll of the next hour.
             List<LedgerEntry> waiting = ledger.findHeld(ctx.integrationId(), EmailOwnerNotifier.MAX_HELD_COUNTED);
             Instant newest = null;
+            Instant earliestDeadline = null;
             for (LedgerEntry row : waiting) {
+                // The deadline the row was held under, which the sweeper enforces.
+                if (row.nextAttemptAt() != null && (earliestDeadline == null || row.nextAttemptAt().isBefore(earliestDeadline))) {
+                    earliestDeadline = row.nextAttemptAt();
+                }
                 if (row.heldAt() != null && (newest == null || row.heldAt().isAfter(newest))) {
                     newest = row.heldAt();
                 }
@@ -947,7 +952,7 @@ public class EmailInboundProcessor {
             if (newest == null) {
                 return;
             }
-            ownerNotifier.notifyHeld(ctx.integrationId(), ctx.integration().getName(), ctx.settings(), waiting.size(), newest, now);
+            ownerNotifier.notifyHeld(ctx.integrationId(), ctx.integration().getName(), ctx.settings(), waiting.size(), newest, earliestDeadline, now);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email integration %s: the held-mail notice could not be sent: %s", sanitize(ctx.integrationId()), e.getMessage());
         }

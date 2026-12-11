@@ -463,7 +463,7 @@ class EmailInboundProcessorHeldMailTest {
         verify(notifier, never()).notifyHeld(anyString(), any(), any(), any(Integer.class), any(), any());
         processor.process(ctx, EmailTestMail.mail().from(STRANGER).polled(1), Instant.now());
         processor.notifyHeld(ctx, Instant.now());
-        verify(notifier).notifyHeld(eq(INTEGRATION), eq("Invoices"), any(), eq(1), any(Instant.class), any());
+        verify(notifier).notifyHeld(eq(INTEGRATION), eq("Invoices"), any(), eq(1), any(Instant.class), any(Instant.class), any());
     }
 
     @Test
