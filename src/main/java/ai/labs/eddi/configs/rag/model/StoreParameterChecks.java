@@ -117,7 +117,7 @@ public final class StoreParameterChecks {
             "connection_grants", "connection_name_claims",
             "connection_oauth_states", "connection_settings", "config_changes", "conversation_checkpoints", "conversation_memories",
             "conversation_ratings",
-            "database_logs", "deployments", "eddi_schedule_fire_logs",
+            "database_logs", "deployments", "document_spend_days", "eddi_schedule_fire_logs",
             "eddi_schedules", "email_mailbox_notices", "email_mailbox_state",
             "email_message_ledger", "email_suppressions", "erasure_meta", "erasure_pending_removals", "erasure_tombstones", "gdpr_erased_subjects",
             "global_variables",

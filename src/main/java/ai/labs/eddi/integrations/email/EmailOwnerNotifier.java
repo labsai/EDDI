@@ -35,6 +35,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -109,7 +110,14 @@ public class EmailOwnerNotifier {
                 + "'required') waited eddi.email.smime.max-hold and was given up, unsent; check the email ledger rows of kind REPLY in "
                 + "state FAILED with reason smime_unavailable:expired, and fix the signing certificate"),
         /** The daily mail digest ({@code ownerDigest: daily}). */
-        DIGEST("digest", "the daily mail digest (ownerDigest: daily)");
+        DIGEST("digest", "the daily mail digest (ownerDigest: daily)"),
+        /**
+         * Mail would have been held for review, but today's cap
+         * ({@code emailControl.review.maxHeldPerDay}) is reached (v3 phase C3).
+         */
+        REVIEW_FULL("review_full", "its held-mail review queue reached emailControl.review.maxHeldPerDay for today, so further mail "
+                + "that would have been held is dropped until the next UTC day; deciding the held mail does not free the cap "
+                + "(it counts mail by the day it was held), so raise the cap or wait for the next UTC day");
 
         private final String id;
         private final String text;
@@ -132,6 +140,11 @@ public class EmailOwnerNotifier {
         boolean isSigningProblem() {
             return this == CERTIFICATE_EXPIRING || this == SMIME_UNAVAILABLE;
         }
+
+        /** About held mail; mail intake goes on. */
+        boolean isReviewProblem() {
+            return this == REVIEW_FULL;
+        }
     }
 
     private final SystemMailer mailer;
@@ -142,8 +155,9 @@ public class EmailOwnerNotifier {
     private final Duration retention;
 
     /**
-     * For the digest's absolute mail-log link. Field-injected so the constructor
-     * stays the one the tests use.
+     * For the Manager links of the digest's mail log and of held-mail notices.
+     * Field-injected so the constructor stays the one the tests use; absent, a
+     * notice names the page without a link.
      */
     @Inject
     Instance<ConnectionsConfig> connectionsConfig;
@@ -187,7 +201,9 @@ public class EmailOwnerNotifier {
             return false;
         }
         LOGGER.warnf(
-                reason.isReplyProblem() || reason.isSigningProblem() ? "Email integration %s: %s." : "Email integration %s stopped taking mail: %s.",
+                reason.isReplyProblem() || reason.isSigningProblem() || reason.isReviewProblem()
+                        ? "Email integration %s: %s."
+                        : "Email integration %s stopped taking mail: %s.",
                 sanitize(integrationId),
                 reason.text);
         if (mailer == null || !mailer.isEnabled() || settings == null || settings.ownerNotifyAddresses().isEmpty()) {
@@ -383,7 +399,11 @@ public class EmailOwnerNotifier {
         String name = flatten(integrationName == null ? integrationId : integrationName);
         String subject;
         String text;
-        if (reason.isSigningProblem()) {
+        if (reason.isReviewProblem()) {
+            subject = "[EDDI] Email integration review queue full: " + name;
+            text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text
+                    + ".\n\nNo content of any mail is included here.\n";
+        } else if (reason.isSigningProblem()) {
             subject = "[EDDI] Email integration S/MIME certificate: " + name;
             text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text
                     + ".\n\nMail keeps being processed. No content of any conversation is included here.\n";
@@ -432,6 +452,170 @@ public class EmailOwnerNotifier {
                     now.plus(retention)));
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not record the notice ledger row: %s", e.getMessage());
+        }
+    }
+
+    /** Held rows a notice counts at most ("50 or more"). */
+    public static final int MAX_HELD_COUNTED = 200;
+
+    /** The Manager page where held mail is decided. */
+    static final String APPROVALS_PATH = "/manage/approvals";
+
+    /**
+     * Tells the reviewers that mail is waiting for review (v3 plan §7.2): one
+     * notice per poll batch that held mail, at most one per integration and UTC
+     * hour cluster-wide, to {@code ownerNotifyAddresses} through the system mailer.
+     * It counts, and links to the Manager approvals page; it never names a sender
+     * or a subject — that is what the authenticated preview is for.
+     *
+     * @return whether this call was the one that notified
+     */
+    public boolean notifyHeld(String integrationId, String integrationName, EmailChannelSettings settings, int waiting, Instant newestHeldAt,
+                              Instant now) {
+        return notifyHeld(integrationId, integrationName, settings, waiting, newestHeldAt, null, now);
+    }
+
+    /**
+     * As above, naming the earliest stored review deadline of the waiting rows. A
+     * row keeps the deadline it was held under, so the expiry setting now in force
+     * can differ from the one the sweeper enforces; {@code null} (no row carries
+     * one) falls back to the current setting.
+     */
+    public boolean notifyHeld(String integrationId, String integrationName, EmailChannelSettings settings, int waiting, Instant newestHeldAt,
+                              Instant earliestDeadline, Instant now) {
+        if (newestHeldAt == null || waiting <= 0) {
+            return false;
+        }
+        String hour = heldNoticeKey(now);
+        boolean claimed;
+        try {
+            // Nothing held since the last notice (this hour's or the last one's):
+            // nothing to say. Held later than it: say so, but at most once per hour — a
+            // mail held just after this hour's notice is announced by the next hour's.
+            Instant last = later(stateStore.noticeClaimedAt(integrationId, hour).orElse(null),
+                    stateStore.noticeClaimedAt(integrationId, heldNoticeKey(now.minus(Duration.ofHours(1)))).orElse(null));
+            if (last != null && !newestHeldAt.isAfter(last)) {
+                // Carry the watermark into this hour: the next hour looks back one hour
+                // only, and would otherwise find none and announce the same mail again.
+                stateStore.claimNotice(integrationId, hour, last);
+                return false;
+            }
+            claimed = stateStore.claimNotice(integrationId, hour, now);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email integration %s: could not record the held-mail notice: %s", sanitize(integrationId), e.getMessage());
+            return false;
+        }
+        if (!claimed) {
+            return false;
+        }
+        LOGGER.infof("Email integration %s: %d mail(s) held for review are waiting.", sanitize(integrationId), waiting);
+        if (mailer == null || !mailer.isEnabled() || settings == null || settings.ownerNotifyAddresses().isEmpty()) {
+            return true;
+        }
+        MailAddress from = mailer.from().orElse(null);
+        if (from == null) {
+            return true;
+        }
+        String name = flatten(integrationName == null ? integrationId : integrationName);
+        String link = approvalsUrl();
+        String subject = "[EDDI] Mail held for review: " + name;
+        String text = "The email integration '" + name + "' (" + integrationId + ") held mail for review instead of dropping it: "
+                + (waiting >= MAX_HELD_COUNTED ? MAX_HELD_COUNTED + " or more" : String.valueOf(waiting))
+                + " are waiting for a decision.\n\nDecide them (discard, run once, or run and allow the sender) in the EDDI Manager"
+                + (link == null ? ", on the Approvals page." : ": " + link) + "\n" + dropNotice(settings, earliestDeadline)
+                + " No content of any mail is included here.\n";
+        // Normalized, deduplicated and policy-checked: Ops@x and ops@x are one owner.
+        for (String recipient : allowedOwners(settings, true)) {
+            deliver(integrationId, "held", hour, from, recipient, subject, text, now);
+        }
+        return true;
+    }
+
+    /**
+     * When undecided held mail is dropped. A row keeps the deadline stored when it
+     * was held, so the earliest stored deadline is reported; the expiry setting now
+     * in force applies only to mail held from now on, and is the fallback when no
+     * stored deadline is known.
+     */
+    private String dropNotice(EmailChannelSettings settings, Instant earliestDeadline) {
+        if (earliestDeadline != null) {
+            return "The earliest undecided mail is dropped at "
+                    + earliestDeadline.truncatedTo(ChronoUnit.MINUTES).toString().replace("Z", " UTC") + ".";
+        }
+        return "Undecided mail is dropped after " + describe(EmailInboundProcessor.effectiveReviewExpiry(settings.reviewExpiry(), retention))
+                + ".";
+    }
+
+    static String heldNoticeKey(Instant at) {
+        return at.atZone(ZoneOffset.UTC).toLocalDateTime().truncatedTo(ChronoUnit.HOURS) + ":held";
+    }
+
+    private static Instant later(Instant a, Instant b) {
+        return a == null ? b : b == null || a.isAfter(b) ? a : b;
+    }
+
+    /** "7 day(s)", or "12 hour(s)" for an expiry under a day. */
+    static String describe(Duration expiry) {
+        return expiry.toDays() >= 1 && expiry.toHours() % 24 == 0 ? expiry.toDays() + " day(s)" : Math.max(1, expiry.toHours()) + " hour(s)";
+    }
+
+    /**
+     * The Manager approvals page, or null when no usable public base URL is set.
+     */
+    String approvalsUrl() {
+        if (connectionsConfig == null || !connectionsConfig.isResolvable()) {
+            return null;
+        }
+        try {
+            ConnectionsConfig config = connectionsConfig.get();
+            String base = config.getPublicBaseUrl();
+            if (base == null || base.isBlank() || config.publicBaseUrlProblem().isPresent()) {
+                return null;
+            }
+            return (base.endsWith("/") ? base.substring(0, base.length() - 1) : base) + APPROVALS_PATH;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Sends one held-mail notice and records its NOTICE row. */
+    private void deliver(String integrationId, String reasonId, String window, MailAddress from, String recipient, String subject, String text,
+                         Instant now) {
+        String messageId = MessageIds.generate(from.domain());
+        State state;
+        String error = null;
+        String provider = null;
+        try {
+            var rendered = PlainTextMailRenderer.render(new OutboundMail(from, List.of(new MailAddress(recipient, null)), List.of(), subject, text,
+                    messageId, null, null, OutboundMail.Kind.AUTO_GENERATED, now));
+            provider = mailer.send(rendered, List.of(new MailAddress(recipient, null))).serverResponse();
+            state = State.SENT;
+            count("sent");
+        } catch (MailSendException | IllegalArgumentException | IllegalStateException e) {
+            state = State.FAILED;
+            error = e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "" : e.getMessage());
+            if (error.length() > 300) {
+                error = error.substring(0, 300) + "…";
+            }
+            count("failed");
+            LOGGER.warnf("Email integration %s: the %s notice could not be sent: %s", sanitize(integrationId), reasonId, error);
+        }
+        try {
+            ledger.insertIfAbsent(new LedgerEntry(UUID.randomUUID().toString(), integrationId, Kind.NOTICE, Direction.OUT, messageId, null, reasonId,
+                    noticeKey(integrationId, window, reasonId, recipient), recipient, state, 1, null, null, provider, error, now, now,
+                    now.plus(retention)));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not record the notice ledger row: %s", e.getMessage());
+        }
+    }
+
+    static String noticeKey(String integrationId, String window, String reasonId, String recipient) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(("NOTICE\n" + integrationId + "\n" + window + "\n" + reasonId + "\n" + recipient).getBytes(StandardCharsets.UTF_8));
+            return "notice:" + HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
