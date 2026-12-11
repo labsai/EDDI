@@ -1174,7 +1174,24 @@ public class EmailInboundProcessor {
                         ? "turn_failed"
                         : state == ConversationState.AWAITING_HUMAN ? "awaiting_human" : null;
         if (skipped) {
-            LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); the mail is not retried",
+            // A skipped turn did not consume the input (for instance a tool-ceiling refresh
+            // that
+            // failed, reported as busy): the mail is not answered yet. Releasing it is a
+            // retry; a
+            // terminal DONE would lose it. After MAX_ATTEMPTS it settles as before.
+            int attempt = row.attempts() + 1;
+            if (attempt < MAX_ATTEMPTS) {
+                LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); retrying it (attempt %d)",
+                        sanitize(integrationId), row.id(), state, attempt);
+                try {
+                    release(row, now.plus(RETRY_SHORT.multipliedBy(attempt)), "turn_skipped", now);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Email integration %s: mail %s could not be released for a retry: %s", sanitize(integrationId), row.id(),
+                            e.getMessage());
+                }
+                return;
+            }
+            LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s) on its last attempt; not retried",
                     sanitize(integrationId), row.id(), state);
         }
         try {

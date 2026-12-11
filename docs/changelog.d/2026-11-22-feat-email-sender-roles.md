@@ -135,3 +135,5 @@ ledger index, the group `origin` schema version and the `SenderAuthenticator` re
 #1519 and its predecessors already merged.
 
 The sender-role adoption now restores the stored roles even when the S/MIME reset leaves the draft control null, and the email-roles test mock keeps roles and version per integration across a save.
+
+Follow-up: a turn under a tool ceiling whose stored revision cannot be read is refused (answered busy) like one whose reload fails; a turn the conversation skipped releases its mail for a backed-off retry (up to the attempt limit) instead of closing it DONE; the email-roles test mock answers 409 to a stale `expectedVersion` and keeps the accepted roles.

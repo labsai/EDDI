@@ -5888,6 +5888,13 @@ export const backupSyncHandlers = [
       rolePolicies: Record<string, unknown>;
     };
     const state = emailRolesState(params.id as string);
+    if (change.expectedVersion !== state.version) {
+      // A stale writer: the real endpoint answers 409 with the current roles and keeps them.
+      return HttpResponse.json(
+        { version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies },
+        { status: 409 },
+      );
+    }
     state.version = change.expectedVersion + 1;
     state.senderRoles = change.senderRoles;
     state.rolePolicies = change.rolePolicies;

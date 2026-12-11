@@ -70,6 +70,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -229,6 +230,20 @@ class EmailInboundProcessorTest {
             handlers.get(0).onComplete(snapshot(ConversationState.READY, 0.25));
             assertEquals(State.DONE, row(mail).state());
             assertEquals(0.25, stateStore.read(INTEGRATION).orElseThrow().spentUsd(), 1e-9, "the turn's cost counts against the day");
+        }
+
+        @Test
+        @DisplayName("a skipped turn (e.g. a failed tool-ceiling refresh) leaves the mail due for a retry, never a terminal DONE")
+        void skippedTurnIsRetried() throws Exception {
+            EmailTestMail mail = EmailTestMail.mail();
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+
+            handlers.get(0).onSkipped(snapshot(ConversationState.READY, 0));
+
+            LedgerEntry after = row(mail);
+            assertEquals(State.RECEIVED, after.state(), "the mail is released, not closed");
+            assertEquals("turn_skipped", after.lastError());
+            assertNotNull(after.nextAttemptAt(), "backed off, so it is retried later");
         }
 
         @Test

@@ -2226,7 +2226,14 @@ class ConversationStepRunner {
                                            Long knownRevision, boolean revisionKnown) {
         try {
             Long storedRevision = revisionKnown ? knownRevision : conversationMemoryStore.getRevision(conversationId);
-            if (storedRevision == null || storedRevision == memory.getRevision()) {
+            if (storedRevision == null) {
+                // Unknown is not "current": under a tool ceiling a turn queued ahead may
+                // have narrowed it, so an unreadable revision must not let this turn run
+                // on the stale (wider) ceiling.
+                failClosedUnderCeiling(memory, "its stored revision could not be read");
+                return null;
+            }
+            if (storedRevision == memory.getRevision()) {
                 return null;
             }
             IConversationMemory reloaded = loadConversationMemory(conversationId);
