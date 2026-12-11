@@ -46,6 +46,7 @@ import {
   withEmailFixedKeys,
   withoutEmailTargetRules,
 } from "@/lib/email-channel";
+import { EmailReplyReviewSection } from "@/components/channels/email-reply-review";
 import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
 import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
@@ -415,6 +416,8 @@ export function ChannelDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   // The Save that would empty the email sender allowlist, waiting for confirmation.
   const [confirmOpenSave, setConfirmOpenSave] = useState(false);
+  // The reply-review domain field holds text that is not a valid domain yet.
+  const [replyReviewPendingInvalid, setReplyReviewPendingInvalid] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [packageVersion, setPackageVersion] = useState("1.0.0");
@@ -562,12 +565,26 @@ export function ChannelDetailPage() {
         toast.error(emailProblemMessage(problems[0]!, t));
         return;
       }
+      // A domain typed but not valid never reached the draft: saving now would drop it
+      // and, with no internal domain left, send every reply to review.
+      if (replyReviewPendingInvalid) {
+        toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
+        return;
+      }
       const controlProblems = emailControlProblems(draft.emailControl);
       if (controlProblems.length > 0) {
         toast.error(emailControlProblemMessage(controlProblems[0]!, t));
         return;
       }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
+      // Trigger mode never replies: the backend refuses a reply review there, so a
+      // mode left over from conversation mode is dropped rather than saved.
+      if (emailMode(toSave.platformConfig) !== "conversation" && toSave.emailControl?.replyReview) {
+        const emailControl = { ...toSave.emailControl };
+        delete emailControl.replyReview;
+        toSave = { ...toSave, emailControl: Object.keys(emailControl).length > 0 ? emailControl : undefined };
+        if (!toSave.emailControl) delete toSave.emailControl;
+      }
       // Emptying a non-empty allowlist opens the integration to every sender: the
       // backend refuses that save unless it is confirmed, so ask first.
       if (!confirmOpen && emptiesSenderAllowlist(config?.platformConfig, toSave.platformConfig)) {
@@ -924,6 +941,20 @@ export function ChannelDetailPage() {
         </div>
         )}
       </section>
+
+      {isEmail && (
+        <EmailReplyReviewSection
+          emailControl={draft.emailControl}
+          conversation={emailMode(draft.platformConfig ?? {}) === "conversation"}
+          onPendingInvalidChange={setReplyReviewPendingInvalid}
+          onChange={(emailControl) => setDraft((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, emailControl };
+            if (emailControl === undefined) delete next.emailControl;
+            return next;
+          })}
+        />
+      )}
 
       {/* Email: no endpoint to show — EDDI polls the mailbox. */}
       {isEmail && (

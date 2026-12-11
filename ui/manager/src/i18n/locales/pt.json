@@ -4049,7 +4049,9 @@
     "noReason": "Sem motivo",
     "reasonLabel": "Motivo (de uma rejeição ou alteração)",
     "reviewerEdit": "Alteração do revisor",
-    "showOriginal": "Mostrar o original"
+    "showOriginal": "Mostrar o original",
+    "replyReviewTitle": "Resposta por e-mail a aguardar revisão",
+    "replyReviewHint": "Este é o rascunho da resposta que {{productName}} enviará. A integração de e-mail escolhe o destinatário, e o e-mail final pode acrescentar o seu modelo e um aviso. Aprove-o, edite-o e aprove-o, ou rejeite-o; uma revisão rejeitada ou expirada não envia nada. O destinatário e o assunto não podem ser alterados."
   },
   "chatDrawer": {
     "deploying": "Implantando agente…",
@@ -6100,6 +6102,7 @@
       "smimeCertificateUnusable": "Salvo, mas o certificado S/MIME não pode assinar os e-mails desta caixa (endereço errado, uso de chave ausente, expirado ou cadeia incompleta), então os e-mails saem sem assinatura.",
       "smimeCertificateExpiring": "Salvo. O certificado S/MIME expira em até 30 dias: renove-o e atualize a conexão SMIME_SIGNING.",
       "smimeUntrustedChain": "Salvo, mas o certificado S/MIME não leva a uma raiz publicamente confiável, então os clientes de e-mail dos destinatários mostrarão a assinatura como não confiável.",
+      "replyReviewNoInternalDomains": "Guardado. A revisão aplica-se a respostas externas, mas nenhum domínio interno está indicado: todas as respostas aguardam revisão.",
       "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails não autenticados liberados da revisão nunca — ficam limitados às ferramentas somente leitura."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
@@ -6217,7 +6220,27 @@
     "smimeSignRequiredHint": "Um certificado ausente, expirado ou incompatível retém os e-mails enviados e avisa os responsáveis; nada sai sem assinatura.",
     "smimeSignHint": "Os clientes de e-mail dos destinatários mostram os e-mails assinados como vindos desta caixa. Os e-mails do remetente do sistema (avisos aos responsáveis) não são assinados.",
     "smimeConnection": "Conexão do certificado de assinatura",
-    "smimeConnectionHint": "O nome de uma conexão SMIME_SIGNING com um certificado emitido para o endereço da caixa; a sua lista de permissões deve conter a origem SMTP."
+    "smimeConnectionHint": "O nome de uma conexão SMIME_SIGNING com um certificado emitido para o endereço da caixa; a sua lista de permissões deve conter a origem SMTP.",
+    "replyReview": {
+      "title": "Revisão de respostas",
+      "triggerNote": "O modo de gatilho nunca responde, por isso não há resposta para rever.",
+      "modeLabel": "Rever as respostas antes de serem enviadas",
+      "mode": {
+        "never": "Nunca",
+        "always": "Todas as respostas",
+        "firstContact": "A resposta ao primeiro e-mail de um remetente",
+        "external": "Respostas para endereços externos"
+      },
+      "hint": {
+        "never": "As respostas são enviadas tal como o agente as escreveu.",
+        "always": "Cada resposta aguarda na página Aprovações até uma pessoa a aprovar, editar ou rejeitar.",
+        "firstContact": "A resposta ao primeiro e-mail de um remetente para um destino aguarda revisão; as seguintes são enviadas diretamente.",
+        "external": "Uma resposta para um endereço fora dos domínios internos aguarda revisão."
+      },
+      "internalDomainsLabel": "Domínios internos",
+      "internalDomainsHint": "Domínios cujos endereços contam como internos, como contoso.com ou *.contoso.com (apenas subdomínios). Sem nenhum, todos os destinatários são externos.",
+      "internalDomainInvalid": "Introduza um domínio como contoso.com, ou *.contoso.com para os seus subdomínios."
+    }
   },
   "emailSenders": {
     "loading": "Carregando as listas de remetentes…",

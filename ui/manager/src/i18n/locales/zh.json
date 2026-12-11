@@ -4013,7 +4013,9 @@
     "noReason": "无原因",
     "reasonLabel": "原因（用于拒绝或修改）",
     "reviewerEdit": "审核人修改",
-    "showOriginal": "显示原文"
+    "showOriginal": "显示原文",
+    "replyReviewTitle": "等待审核的邮件回复",
+    "replyReviewHint": "这是 {{productName}} 将发送的回复草稿。收件人由邮件集成选择，最终邮件可能会加上其模板和披露声明。请批准、编辑后批准或拒绝；被拒绝或已过期的审核不会发送任何内容。收件人和主题无法更改。"
   },
   "chatDrawer": {
     "deploying": "正在部署智能体…",
@@ -6045,6 +6047,7 @@
       "smimeCertificateUnusable": "已保存，但 S/MIME 证书无法为此邮箱的邮件签名（地址错误、缺少密钥用途、已过期或证书链不完整），因此邮件将不签名发出。",
       "smimeCertificateExpiring": "已保存。S/MIME 证书将在 30 天内过期：请续期并更新 SMIME_SIGNING 连接。",
       "smimeUntrustedChain": "已保存，但 S/MIME 证书无法追溯到公开受信任的根证书，因此收件人的邮件客户端会将签名显示为不受信任。",
+      "replyReviewNoInternalDomains": "已保存。回复审核设置为外部回复，但未列出内部域：每条回复都需要审核。",
       "anonymousTools": "已保存。未验证的邮件会被处理：它会以匿名方式使用目标代理的全部工具运行。从审核中放行的未验证邮件不会——它仅限只读工具。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
@@ -6162,7 +6165,27 @@
     "smimeSignRequiredHint": "证书缺失、过期或不匹配时，外发邮件会被暂扣并通知负责人；不会有任何邮件未签名发出。",
     "smimeSignHint": "收件人的邮件客户端会将已签名邮件显示为来自此邮箱。系统邮件发送器发送的邮件（负责人通知）不签名。",
     "smimeConnection": "签名证书连接",
-    "smimeConnectionHint": "一个 SMIME_SIGNING 连接的名称，其中的证书颁发给该邮箱地址；其允许列表必须包含 SMTP 来源。"
+    "smimeConnectionHint": "一个 SMIME_SIGNING 连接的名称，其中的证书颁发给该邮箱地址；其允许列表必须包含 SMTP 来源。",
+    "replyReview": {
+      "title": "回复审核",
+      "triggerNote": "触发模式从不回复，因此没有需要审核的回复。",
+      "modeLabel": "发送前审核回复",
+      "mode": {
+        "never": "从不",
+        "always": "每条回复",
+        "firstContact": "对发件人首封邮件的回复",
+        "external": "发往外部地址的回复"
+      },
+      "hint": {
+        "never": "回复按代理撰写的内容发送。",
+        "always": "每条回复都会在审批页面等待，直到有人批准、编辑或拒绝。",
+        "firstContact": "发件人发往目标的首封邮件的回复需要审核；之后的回复直接发送。",
+        "external": "发往内部域以外地址的回复需要审核。"
+      },
+      "internalDomainsLabel": "内部域",
+      "internalDomainsHint": "其地址视为内部的域，例如 contoso.com 或 *.contoso.com（仅子域）。未设置时，所有收件人都是外部。",
+      "internalDomainInvalid": "请输入 contoso.com 这样的域，或用 *.contoso.com 表示其子域。"
+    }
   },
   "emailSenders": {
     "loading": "正在加载发件人列表…",

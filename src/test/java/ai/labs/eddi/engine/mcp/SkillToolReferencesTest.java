@@ -90,6 +90,8 @@ class SkillToolReferencesTest {
             "mimeType", // field of an `attachments` entry (SKILL.md, Talk to an agent)
             // email channel target fields and policy values (SKILL.md, Channels)
             "approvalPolicy", "readOnlyTools", "rejectedReply", "firstContact", "everyTurn",
+            // HITL pause result field (SKILL.md, reply review)
+            "approvalContext",
             // held-mail decision values and list_held_email result fields (SKILL.md,
             // Channels)
             "runOnce", "runAndAllow", "runAndAllowOffered", "runsAnonymously");

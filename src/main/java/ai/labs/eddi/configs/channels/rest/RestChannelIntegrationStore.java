@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailLogView;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
@@ -1252,6 +1253,20 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     static final int MAX_REJECTED_REPLY_CHARS = 2000;
 
     /**
+     * {@code emailControl.replyReview} is refused with a GROUP target: a group
+     * discussion's synthesis is sent when the discussion ends and has no turn that
+     * could wait for a reviewer, so the setting could not hold it.
+     */
+    static void validateReplyReviewTarget(ChannelTarget target, ChannelIntegrationConfiguration config, boolean email) {
+        if (email && target.getType() == ChannelTarget.TargetType.GROUP && config.getEmailControl() != null
+                && EmailChannelSettings.from(config).replyReview() != EmailControl.ReplyReview.NEVER) {
+            throw new BadRequestException("Target '" + target.getName() + "': emailControl.replyReview is not supported with GROUP "
+                    + "targets — a group discussion's answer has no turn that could wait for review. Set replyReview to 'never' "
+                    + "or target an agent.");
+        }
+    }
+
+    /**
      * The email approval gate's per-target fields (email plan v3 §8.1): email
      * integrations only, never on a GROUP target (a group turn auto-rejects tool
      * approvals, so the gate could not do what it says), {@code readOnlyTools} in
@@ -1397,6 +1412,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                         "Target '" + target.getName() + "' must have a targetId.");
             }
             validateEmailApprovalFields(target, email);
+            validateReplyReviewTarget(target, config, email);
             if (!descriptor.supportsObserveMode() && target.isObserveMode()) {
                 // An observer watches chat traffic it was not addressed in. A mailbox or
                 // a webhook has no such traffic — every mail and event is addressed to

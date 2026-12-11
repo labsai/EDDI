@@ -4013,7 +4013,9 @@
     "noReason": "사유 없음",
     "reasonLabel": "사유(거부 또는 수정 시)",
     "reviewerEdit": "검토자 수정",
-    "showOriginal": "원본 보기"
+    "showOriginal": "원본 보기",
+    "replyReviewTitle": "검토 대기 중인 이메일 답장",
+    "replyReviewHint": "이것은 {{productName}}이(가) 보낼 답장의 초안입니다. 수신자는 이메일 통합이 선택하며, 최종 이메일에는 템플릿과 고지 문구가 추가될 수 있습니다. 승인하거나, 수정 후 승인하거나, 거부하세요. 거부되거나 만료된 검토는 아무것도 보내지 않습니다. 수신자와 제목은 변경할 수 없습니다."
   },
   "chatDrawer": {
     "deploying": "에이전트 배포 중…",
@@ -6045,6 +6047,7 @@
       "smimeCertificateUnusable": "저장했지만 S/MIME 인증서로 이 메일함의 메일에 서명할 수 없습니다(주소 불일치, 키 용도 누락, 만료 또는 불완전한 체인). 그래서 메일이 서명 없이 나갑니다.",
       "smimeCertificateExpiring": "저장했습니다. S/MIME 인증서가 30일 이내에 만료됩니다. 갱신하고 SMIME_SIGNING 연결을 업데이트하세요.",
       "smimeUntrustedChain": "저장했지만 S/MIME 인증서가 공개적으로 신뢰할 수 있는 루트로 이어지지 않아, 수신자의 메일 클라이언트에서 서명이 신뢰할 수 없다고 표시됩니다.",
+      "replyReviewNoInternalDomains": "저장했습니다. 답장 검토가 외부 답장으로 설정되었지만 내부 도메인이 없어 모든 답장이 검토를 기다립니다.",
       "anonymousTools": "저장했습니다. 미인증 메일이 처리됩니다: 대상 에이전트의 모든 도구로 익명 실행됩니다. 검토에서 해제된 미인증 메일은 예외로 읽기 전용 도구로 제한됩니다."
     },
     "defaultTargetHint": "기본 대상은 플러스 태그(invoices+urgent@…)나 제목이 다른 대상의 트리거와 일치하지 않는 모든 메일을 받습니다. 생성 후 대상을 더 추가할 수 있습니다.",
@@ -6162,7 +6165,27 @@
     "smimeSignRequiredHint": "인증서가 없거나 만료되었거나 일치하지 않으면 보내는 메일을 보류하고 소유자에게 알립니다. 서명 없이 나가는 메일은 없습니다.",
     "smimeSignHint": "수신자의 메일 클라이언트는 서명된 메일을 이 메일함에서 온 것으로 표시합니다. 시스템 메일러가 보내는 메일(소유자 알림)은 서명되지 않습니다.",
     "smimeConnection": "서명 인증서 연결",
-    "smimeConnectionHint": "메일함 주소로 발급된 인증서를 담은 SMIME_SIGNING 연결의 이름입니다. 해당 허용 목록에 SMTP 출처가 있어야 합니다."
+    "smimeConnectionHint": "메일함 주소로 발급된 인증서를 담은 SMIME_SIGNING 연결의 이름입니다. 해당 허용 목록에 SMTP 출처가 있어야 합니다.",
+    "replyReview": {
+      "title": "답장 검토",
+      "triggerNote": "트리거 모드는 답장하지 않으므로 검토할 답장이 없습니다.",
+      "modeLabel": "보내기 전에 답장 검토",
+      "mode": {
+        "never": "안 함",
+        "always": "모든 답장",
+        "firstContact": "발신자의 첫 메일에 대한 답장",
+        "external": "외부 주소로 보내는 답장"
+      },
+      "hint": {
+        "never": "답장은 에이전트가 작성한 그대로 전송됩니다.",
+        "always": "모든 답장은 담당자가 승인, 편집 또는 거부할 때까지 승인 페이지에서 대기합니다.",
+        "firstContact": "발신자가 대상에 보낸 첫 메일에 대한 답장은 검토를 기다리며, 이후 답장은 바로 전송됩니다.",
+        "external": "내부 도메인 밖의 주소로 보내는 답장은 검토를 기다립니다."
+      },
+      "internalDomainsLabel": "내부 도메인",
+      "internalDomainsHint": "주소를 내부로 간주할 도메인(예: contoso.com 또는 하위 도메인만 *.contoso.com). 없으면 모든 수신자가 외부입니다.",
+      "internalDomainInvalid": "contoso.com 같은 도메인을 입력하거나, 하위 도메인에는 *.contoso.com을 입력하세요."
+    }
   },
   "emailSenders": {
     "loading": "발신자 목록을 불러오는 중…",
