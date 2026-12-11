@@ -603,10 +603,13 @@ public class EmailInboundProcessor {
         // by the target whose gate this mail runs under.
         // firstContact asks about the agent that answers: the conversation's own, which
         // equal gates (gateTargetOf) do not establish.
+        // An answering agent that cannot be read fails closed: the mail is reviewed.
         ChannelTarget reviewTarget = existingConversation == null || settings.replyReview() != EmailControl.ReplyReview.FIRST_CONTACT
                 ? gateSource
                 : agentTargetOf(ctx.integration(), gateSource, existingConversation);
-        Context replyReview = replyReviewOf(id, settings, reviewTarget, row, parsed, sender, authenticated);
+        boolean agentUnresolved = reviewTarget == null;
+        Context replyReview = replyReviewOf(id, settings, agentUnresolved ? gateSource : reviewTarget, row, parsed, sender,
+                authenticated && !agentUnresolved);
 
         // 14. The claim. Nothing has left EDDI yet: a claim whose node dies is given
         // back and the (unmarked) mail processed again.
@@ -959,17 +962,20 @@ public class EmailInboundProcessor {
 
     /**
      * The agent target of {@code conversationId}'s own agent: {@code routed} when
-     * it names that agent, else the target that does, else {@code routed} (an agent
-     * that cannot be read or matched leaves {@code firstContact} to count no
-     * earlier contact, which only asks for more review).
+     * it names that agent, else the target that does, else {@code routed} when the
+     * agent is readable but matches no target. Null when the conversation's agent
+     * cannot be read at all: the caller then fails closed and reviews the mail.
      */
     ChannelTarget agentTargetOf(ChannelIntegrationConfiguration integration, ChannelTarget routed, String conversationId) {
         String agentId;
         try {
             var snapshot = conversationService.readConversation(conversationId, false, true, List.of());
-            agentId = snapshot == null ? null : snapshot.getAgentId();
+            if (snapshot == null) {
+                return null;
+            }
+            agentId = snapshot.getAgentId();
         } catch (Exception e) {
-            return routed;
+            return null;
         }
         if (agentId == null || agentId.equals(routed.getTargetId()) || integration == null || integration.getTargets() == null) {
             return routed;

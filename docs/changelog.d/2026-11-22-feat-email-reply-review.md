@@ -167,3 +167,5 @@ output, not the approved text, so upgrade every node before setting `emailContro
   once its note is on the row; a continuation is read only from the mail's own step when it is the last output; the sweep
   retires `REFUSED` review rows and postpones a review without restoring a note an approval cleared; the Manager commits a
   typed but not added domain on blur; the banner hint names the draft and the integration's recipient choice (11 locales).
+
+- Reply review under `firstContact` fails closed: when the conversation's answering agent cannot be read, the mail is held for review. The skill asks for the full redacted draft (`pauseDetails.editableAnswer.draft`) before approving or editing past the 3,000-character preview, and the docs state the edit limit as max(`review.maxEditChars`, draft + 2,000), capped at 65,536.

@@ -450,7 +450,9 @@ class EmailInboundProcessorApprovalGateTest {
         when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(opsThread);
 
         assertSame(ops, processor.agentTargetOf(integration, faq, "conv-ops"));
-        assertSame(faq, processor.agentTargetOf(integration, faq, "conv-unknown"), "unreadable: the routed target, which only asks for more review");
+        when(conversations.readConversation(eq("conv-broken"), any(), any(), any())).thenThrow(new IllegalStateException("store down"));
+        assertNull(processor.agentTargetOf(integration, faq, "conv-broken"), "a read failure fails closed too");
+        assertNull(processor.agentTargetOf(integration, faq, "conv-unknown"), "unreadable: null, so the caller fails closed and reviews the mail");
     }
 
     @Test

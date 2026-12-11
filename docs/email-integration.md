@@ -922,7 +922,7 @@ with credential shapes redacted (its first 3,000 characters).
   **Approve with `editedAnswer`** — the approver's text replaces
   the whole reply: it is what is rendered with the reply template, S/MIME-signed when signing is on, and sent, on
   every attempt and after an S/MIME hold. The recipient and the subject cannot be changed. The edit is checked like
-  any edit (not blank, at most `review.maxEditChars` — 16,000 by default, at least the draft plus 2,000, never more than
+  any edit (not blank, at most max(`review.maxEditChars` — 16,000 by default, the draft's length plus 2,000), capped at
   the 65,536-character hard ceiling, so a draft near the ceiling can be shortened or approved but not extended — no control
   characters, no redaction placeholder left from the served view). An edit identical to the draft is a plain approval.
   The edit is data, and it is **what the conversation remembers**: the mail step's `output` becomes the sent text (its

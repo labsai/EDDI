@@ -264,6 +264,8 @@ audit trail → server log → the configuration that produced it. Follow
   shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,
   `Reply` (REST says `pauseDetails.replyReview` instead). `Reply` is a preview, cut at 3,000
   characters: never present it as the complete draft when composing a whole-reply `editedAnswer`.
+  When the reply is longer than the preview, get the full redacted draft (REST approval status,
+  `pauseDetails.editableAnswer.draft`) before approving or editing it; if it is unavailable, do not approve.
   Decide it with `resume_conversation` (`editedAnswer` sends the edited text instead; a rejection
   sends nothing).
 - **Groups** of agents: [groups.md](references/groups.md).
