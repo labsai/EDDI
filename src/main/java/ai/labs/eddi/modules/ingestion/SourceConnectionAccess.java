@@ -125,6 +125,22 @@ public class SourceConnectionAccess {
         }
     }
 
+    /**
+     * Like {@link #requireMayUseAll}, but only for the enabled sources: a disabled
+     * source is never run, so a connection the caller may not use does not block
+     * what only runs the others (a re-embed).
+     */
+    public void requireMayUseEnabled(RagConfiguration knowledgeBase) {
+        if (knowledgeBase == null || knowledgeBase.getSources() == null) {
+            return;
+        }
+        for (IngestionSource source : knowledgeBase.getSources()) {
+            if (source != null && source.isEnabled()) {
+                requireMayUse(source);
+            }
+        }
+    }
+
     /** The connection a source names, or null for a source that names none. */
     static String connectionOf(IngestionSource source) {
         if (source == null || source.getGoogleDrive() == null) {

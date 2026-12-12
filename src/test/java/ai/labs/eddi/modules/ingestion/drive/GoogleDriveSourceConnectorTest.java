@@ -49,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -546,6 +547,15 @@ class GoogleDriveSourceConnectorTest {
                     GoogleDriveSourceConnector.withoutEmbeddedImages("pre ![x](data:image/png;base64,AAAA) post"));
             assertEquals("![x](a.png) keep this [data](data:text/plain,hi)",
                     GoogleDriveSourceConnector.withoutEmbeddedImages("![x](a.png) keep this [data](data:text/plain,hi)"));
+            // Several images on one line, in any case, are all removed in one pass.
+            assertEquals("a  b  c",
+                    GoogleDriveSourceConnector.withoutEmbeddedImages(
+                            "a ![x](data:image/png;base64,AA) b ![y](DATA:image/png;base64,BB) c"));
+            // A very long line of many images stays linear and is removed entirely.
+            String image = "![i](data:image/png;base64,AAAA)";
+            String longLine = image.repeat(20_000) + "end";
+            assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertEquals("end", GoogleDriveSourceConnector.withoutEmbeddedImages(longLine)));
         }
     }
 

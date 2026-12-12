@@ -54,7 +54,7 @@ public class EmailHitlResumeObserver {
 
     void onResumeCompleted(@ObservesAsync HitlResumeCompletedEvent event) {
         try {
-            replies.onResumeCompleted(event.conversationId(), event.verdict(), Instant.now());
+            replies.onResumeCompleted(event.conversationId(), event.verdict(), event.pauseId(), Instant.now());
         } catch (RuntimeException e) {
             LOGGER.warnf("Email continuation for conversation %s failed: %s", sanitize(event.conversationId()), e.getMessage());
         }

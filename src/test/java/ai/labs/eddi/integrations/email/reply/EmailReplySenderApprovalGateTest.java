@@ -359,6 +359,16 @@ class EmailReplySenderApprovalGateTest {
     }
 
     @Test
+    @DisplayName("an approved resume that ends without agent text stays an unanswered contact")
+    void neutralNoticeKeepsAwaitingNote() throws Exception {
+        storeInbound("awaiting_human");
+        conversation(ConversationState.READY, output("", mail()));
+
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+        assertEquals("awaiting_human", stored().lastError());
+    }
+
+    @Test
     @DisplayName("the rejection marker is read from the mail's own step")
     void rejectedBeforeRunReadsMailStep() {
         assertTrue(EmailReplySender.rejectedBeforeRun(List.of(rejectedStep("x")), MESSAGE_ID));

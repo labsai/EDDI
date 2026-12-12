@@ -525,29 +525,48 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * payload.
      */
     private static String removeInlineDataImages(String line) {
-        String current = line;
+        // One forward pass over the original line: no per-iteration copy or
+        // lower-casing.
+        StringBuilder out = null;
+        int copied = 0;
         int from = 0;
         int marker;
-        while ((marker = current.toLowerCase(Locale.ROOT).indexOf("](data:", from)) >= 0) {
-            int end = current.indexOf(')', marker);
-            int start = current.lastIndexOf("![", marker);
-            // The opener must own this destination: a "](" between it and the marker
-            // closes an earlier construct, and the prose after that is not ours to cut.
-            if (start >= 0 && current.indexOf("](", start) != marker) {
-                start = -1;
-            }
+        while ((marker = indexOfDataDestination(line, from)) >= 0) {
+            int end = line.indexOf(')', marker);
             if (end < 0) {
                 break;
             }
-            if (start < 0) {
+            int start = line.lastIndexOf("![", marker);
+            // The opener must own this destination: a "](" between it and the marker
+            // closes an earlier construct, and the prose after that is not ours to cut.
+            if (start < copied || line.indexOf("](", start) != marker) {
                 // A data link that is not an image: leave it, and look further on.
                 from = marker + 1;
                 continue;
             }
-            current = current.substring(0, start) + current.substring(end + 1);
-            from = start;
+            if (out == null) {
+                out = new StringBuilder(line.length());
+            }
+            out.append(line, copied, start);
+            copied = end + 1;
+            from = copied;
         }
-        return current;
+        if (out == null) {
+            return line;
+        }
+        return out.append(line, copied, line.length()).toString();
+    }
+
+    /** The index of {@code ](data:} (any case) at or after {@code from}, or -1. */
+    private static int indexOfDataDestination(String line, int from) {
+        final String needle = "](data:";
+        int last = line.length() - needle.length();
+        for (int i = line.indexOf(']', from); i >= 0 && i <= last; i = line.indexOf(']', i + 1)) {
+            if (line.regionMatches(true, i, needle, 0, needle.length())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**

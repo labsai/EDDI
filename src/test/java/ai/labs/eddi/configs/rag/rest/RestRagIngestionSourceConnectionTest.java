@@ -49,13 +49,14 @@ class RestRagIngestionSourceConnectionTest {
     private static final String FORBIDDEN = "drive-finance-sa";
     private static final String FORBIDDEN_ID = "c0ffee000000000000000002";
 
+    private IRestRagStore restRagStore;
     private RagSourceIngestionService sourceIngestionService;
     private KnowledgeBaseReembedService reembedService;
     private RestRagIngestion rest;
 
     @BeforeEach
     void setUp() throws Exception {
-        IRestRagStore restRagStore = mock(IRestRagStore.class);
+        restRagStore = mock(IRestRagStore.class);
         sourceIngestionService = mock(RagSourceIngestionService.class);
         ResourceAccessGuard accessGuard = mock(ResourceAccessGuard.class);
         rest = new RestRagIngestion(restRagStore, mock(RagIngestionService.class), sourceIngestionService,
@@ -122,6 +123,19 @@ class RestRagIngestionSourceConnectionTest {
     @DisplayName("a re-embed on a connection the caller may use goes ahead")
     void reembedOnUsableConnection() {
         Response response = rest.reembed(KB_ID, 1);
+
+        assertEquals(Response.Status.ACCEPTED.getStatusCode(), response.getStatus());
+        verify(reembedService).reembed(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a re-embed is not blocked by a disabled source on a connection the caller may not use")
+    void reembedIgnoresDisabledSourceOnForbiddenConnection() throws Exception {
+        RagConfiguration config = knowledgeBase(FORBIDDEN);
+        config.getSources().get(0).setEnabled(false);
+        when(restRagStore.readRag(KB_ID, 3)).thenReturn(config);
+
+        Response response = rest.reembed(KB_ID, 3);
 
         assertEquals(Response.Status.ACCEPTED.getStatusCode(), response.getStatus());
         verify(reembedService).reembed(anyString(), any());
