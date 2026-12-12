@@ -120,12 +120,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Reservations</b> ({@value #RESERVATIONS_COLLECTION}) hold quota for writes
  * in flight and count as usage of their buckets until they expire by the
  * server's {@code $$NOW}; a TTL index removes stragglers. They are written
-<<<<<<< origin/main
  * under the same lease locks as an upload, and deleted with their conversation,
  * under its lock. A writer re-checks that it still holds its leases once its
  * write is visible, and takes the write back if one was taken over.
-=======
- * under the same lease locks as an upload, and deleted with their conversation.
  * <p>
  * <b>Large files.</b> A streamed upload above
  * {@code eddi.attachments.max-size-bytes} keeps its bytes in a blob backend
@@ -135,7 +132,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * of such a file records a tombstone in {@value #TOMBSTONES_COLLECTION} before
  * the file goes, then deletes the object; an upload records an intent tombstone
  * before its first byte. See {@link #sweepTombstones}.
->>>>>>> HEAD
  *
  * @since 6.0.0
  */
@@ -607,8 +603,15 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return attachment;
         } finally {
             if (!stored) {
-                // Used up either way: converted above, or given back here.
-                release(reservation.id());
+                // Used up either way: converted above, or given back here. A failed release
+                // never replaces the upload's own exception and never skips the sweep below:
+                // the reservation expires by itself.
+                try {
+                    release(reservation.id());
+                } catch (RuntimeException releaseFailure) {
+                    LOGGER.warnf(releaseFailure, "Could not release attachment quota reservation %s; it expires on its own",
+                            reservation.id());
+                }
             }
             sweepTombstonesQuietly();
         }
@@ -1391,20 +1394,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
 
     private long deleteByConversation(String conversationId, List<String> deletedRefs, List<AttachmentRootDeleted> roots) {
         List<String> rootRefs = new ArrayList<>();
-<<<<<<< origin/main
-        for (GridFSFile file : deleteReservationsAndScan(conversationId)) {
-            boolean removed = deleteIfPresent(file.getObjectId());
-=======
         List<Map.Entry<BlobLocator, String>> retired = new ArrayList<>();
-        // The quota this conversation's writes in flight held, before the blobs:
-        // deleted after them, a blob stored after the scan below could still be
-        // converted and would survive the erasure. Deleted first, every later convert
-        // is refused and its writer deletes the blob, and a blob converted before
-        // this line was stored before it, so the scan sees it.
-        reservationsCollection.deleteMany(Filters.eq(META_CONVERSATION_ID, conversationId));
-        for (GridFSFile file : primaryReadBucket.find(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId))) {
+        for (GridFSFile file : deleteReservationsAndScan(conversationId)) {
             boolean removed = deleteFile(file, retired);
->>>>>>> HEAD
             String ref = canonicalRef(file);
             deletedRefs.add(ref);
             if (meta(file, META_ROOT_REF) == null) {
@@ -1926,6 +1918,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         QuotaReservation.validateRequest(owner, conversationId, userId, bytes, count, ttl, mode);
         // A large upload's bytes are the user's to carry, not the conversation's.
         long conversationBytes = mode == QuotaMode.LARGE_PER_USER ? 0 : bytes;
+        // The conversation's byte limit is not this upload's to enforce either: a
+        // conversation already over a lowered cap would refuse a large upload that adds
+        // nothing to it. The file count and both user checks still apply.
+        long conversationBytesLimit = mode == QuotaMode.LARGE_PER_USER ? 0 : maxTotalBytesPerConversation;
         boolean conversationQuota = maxPerConversation > 0 || maxTotalBytesPerConversation > 0;
         boolean userQuota = userId != null && (maxPerUser > 0 || maxTotalBytesPerUser > 0);
         String id = UUID.randomUUID().toString();
@@ -1941,7 +1937,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             if (conversationQuota) {
                 long[] usage = usage(META_CONVERSATION_ID, conversationId);
                 AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_CONVERSATION, usage[0], usage[1], count, conversationBytes,
-                        maxPerConversation, maxTotalBytesPerConversation);
+                        maxPerConversation, conversationBytesLimit);
             }
             if (userQuota) {
                 long[] usage = usage(META_USER_ID, userId);

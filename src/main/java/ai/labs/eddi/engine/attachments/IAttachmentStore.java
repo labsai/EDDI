@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -400,18 +401,13 @@ public interface IAttachmentStore {
      * reservation stores its blob uncharged and then converts — on PostgreSQL in
      * the same transaction. Converting only once the blob is visible is what keeps
      * usage from ever reading "neither": in between it reads "both", which can
-<<<<<<< origin/main
-     * refuse a concurrent upload but never admits one over the quota. No write
-     * stores against a reservation yet; the streaming store will.
+     * refuse a concurrent upload but never admits one over the quota. The streaming
+     * {@link #store(InputStream, long, String, String, String, String, String, String, QuotaMode)
+     * store} writes this way.
      * <p>
      * One reservation converts into one root, and the whole hold is given back by
      * it. The reservation must therefore hold at least one file: a bytes-only hold
      * never had a file admitted against the file limit, so it cannot become a root.
-=======
-     * refuse a concurrent upload but never admits one over the quota. The streaming
-     * {@link #store(InputStream, long, String, String, String, String, String, String, QuotaMode)
-     * store} writes this way.
->>>>>>> HEAD
      *
      * @param reservationId
      *            the reservation
@@ -512,11 +508,22 @@ public interface IAttachmentStore {
         if (workDir == null) {
             throw new IllegalArgumentException("materialize needs a work directory");
         }
+        Path file = null;
         try (InputStream in = open(storageRef, requestingConversationId)) {
-            return StreamedUpload.copyToNewFile(in, workDir);
+            file = StreamedUpload.copyToNewFile(in, workDir);
         } catch (IOException e) {
+            // The copy may have completed and only the close failed: the caller was never
+            // told the path, so the file is removed here
+            if (file != null) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException deleteFailure) {
+                    e.addSuppressed(deleteFailure);
+                }
+            }
             throw new AttachmentStoreException("Failed to copy the attachment to a file", e);
         }
+        return file;
     }
 
     /**

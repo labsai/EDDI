@@ -88,15 +88,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Reservations</b> ({@code attachment_reservations}) hold quota for writes
  * in flight. Usage is the bucket's rows plus its live reservations, read in one
-<<<<<<< origin/main
  * statement; expiry is compared with the database's
  * {@code statement_timestamp()}, so a lock waited on does not make an expired
  * reservation count. A reservation is written under the same advisory locks as
  * an upload, and deleted with its conversation, under its conversation lock.
-=======
- * statement; expiry is compared with the database's {@code NOW()}. A
- * reservation is written under the same advisory locks as an upload, and
- * deleted with its conversation.
  * <p>
  * <b>Large files.</b> A streamed upload above
  * {@code eddi.attachments.max-size-bytes} keeps its bytes in a blob backend
@@ -105,7 +100,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * such a row records a tombstone in {@code attachment_blob_tombstones} in its
  * transaction and then deletes the object; an upload records an intent
  * tombstone before its first byte. See {@link #sweepTombstones}.
->>>>>>> HEAD
  *
  * @since 6.0.0
  */
@@ -333,7 +327,6 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-<<<<<<< origin/main
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresAttachmentStore", stmt -> {
                 stmt.execute(CREATE_TABLE);
@@ -352,32 +345,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 stmt.execute(CREATE_INDEX_RESERVATIONS_CONV);
                 stmt.execute(CREATE_INDEX_RESERVATIONS_USER);
                 stmt.execute(CREATE_INDEX_RESERVATIONS_EXPIRY);
+                for (String column : ADD_BLOB_COLUMNS) {
+                    stmt.execute(column);
+                }
+                stmt.execute(CREATE_TOMBSTONES_TABLE);
+                stmt.execute(CREATE_INDEX_TOMBSTONES_DUE);
+                stmt.execute(CREATE_INDEX_TOMBSTONES_OWNER);
             });
-=======
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(ADD_GRANTS_COLUMN);
-            stmt.execute(CREATE_INDEX_CONV);
-            stmt.execute(CREATE_INDEX_TENANT);
-            stmt.execute(ADD_USER_COLUMN);
-            stmt.execute(CREATE_INDEX_USER);
-            for (String column : ADD_LINEAGE_COLUMNS) {
-                stmt.execute(column);
-            }
-            stmt.execute(CREATE_GRANTS_TABLE);
-            stmt.execute(CREATE_INDEX_GRANTS_CONV);
-            stmt.execute(CREATE_BACKFILL_TABLE);
-            stmt.execute(CREATE_RESERVATIONS_TABLE);
-            stmt.execute(CREATE_INDEX_RESERVATIONS_CONV);
-            stmt.execute(CREATE_INDEX_RESERVATIONS_USER);
-            stmt.execute(CREATE_INDEX_RESERVATIONS_EXPIRY);
-            for (String column : ADD_BLOB_COLUMNS) {
-                stmt.execute(column);
-            }
-            stmt.execute(CREATE_TOMBSTONES_TABLE);
-            stmt.execute(CREATE_INDEX_TOMBSTONES_DUE);
-            stmt.execute(CREATE_INDEX_TOMBSTONES_OWNER);
->>>>>>> HEAD
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialize attachments table", e);
@@ -469,8 +443,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return attachment;
         } finally {
             if (!stored) {
-                // Used up either way: converted above, or given back here.
-                release(reservation.id());
+                // Used up either way: converted above, or given back here. A failed release
+                // never replaces the upload's own exception and never skips the sweep below:
+                // the reservation expires by itself.
+                try {
+                    release(reservation.id());
+                } catch (RuntimeException releaseFailure) {
+                    LOGGER.warnf(releaseFailure, "Could not release attachment quota reservation %s; it expires on its own",
+                            reservation.id());
+                }
             }
             sweepTombstonesQuietly();
         }
@@ -1899,16 +1880,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * converted meanwhile is seen either as itself or as its blob. The count is of
      * uploads (roots) only, the bytes are the uploads' plus their media views' —
      * the only derived bytes that count toward an owner's quota. A reservation
-<<<<<<< origin/main
      * counts until it expires by the database's clock, read when this statement
      * starts ({@code statement_timestamp()}): {@code NOW()} is when the transaction
      * began, before its lock waits, and would still count a reservation that
-     * expired while the caller waited.
-=======
-     * counts until it expires by the database's clock. In the conversation's bucket
-     * the bytes of {@link QuotaMode#LARGE_PER_USER} uploads and reservations do not
-     * count — they count in the user's — though their files do.
->>>>>>> HEAD
+     * expired while the caller waited. In the conversation's bucket the bytes of
+     * {@link QuotaMode#LARGE_PER_USER} uploads and reservations do not count — they
+     * count in the user's — though their files do.
      *
      * @param where
      *            {@code conversation_id = ?} or {@code user_id = ?}: the columns
@@ -1921,17 +1898,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT a.files + r.files, a.bytes + r.bytes FROM "
                         + "(SELECT COUNT(*) FILTER (WHERE root_ref IS NULL) AS files, "
-<<<<<<< origin/main
-                        + "COALESCE(SUM(size_bytes) FILTER (WHERE root_ref IS NULL OR kind IN " + MEDIA_KINDS_SQL + "), 0) AS bytes "
-                        + "FROM attachments WHERE " + where + ") a, "
-                        + "(SELECT COALESCE(SUM(count), 0) AS files, COALESCE(SUM(bytes), 0) AS bytes "
-                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > statement_timestamp()) r")) {
-=======
                         + "COALESCE(SUM(size_bytes) FILTER (WHERE (root_ref IS NULL OR kind IN " + MEDIA_KINDS_SQL + ")" + largeExempt
                         + "), 0) AS bytes FROM attachments WHERE " + where + ") a, "
                         + "(SELECT COALESCE(SUM(count), 0) AS files, COALESCE(SUM(bytes) FILTER (WHERE TRUE" + largeExempt + "), 0) AS bytes "
-                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > NOW()) r")) {
->>>>>>> HEAD
+                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > statement_timestamp()) r")) {
             ps.setString(1, value);
             ps.setString(2, value);
             try (ResultSet rs = ps.executeQuery()) {
@@ -1950,6 +1920,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         QuotaReservation.validateRequest(owner, conversationId, userId, bytes, count, ttl, mode);
         // A large upload's bytes are the user's to carry, not the conversation's.
         long conversationBytes = mode == QuotaMode.LARGE_PER_USER ? 0 : bytes;
+        // The conversation's byte limit is not this upload's to enforce either: a
+        // conversation already over a lowered cap would refuse a large upload that adds
+        // nothing to it. The file count and both user checks still apply.
+        long conversationBytesLimit = mode == QuotaMode.LARGE_PER_USER ? 0 : maxTotalBytesPerConversation;
         ensureSchema();
         boolean conversationQuota = maxPerConversation > 0 || maxTotalBytesPerConversation > 0;
         boolean userQuota = userId != null && (maxPerUser > 0 || maxTotalBytesPerUser > 0);
@@ -1971,26 +1945,20 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 if (conversationQuota) {
                     long[] usage = usage(conn, "conversation_id = ?", conversationId);
                     AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_CONVERSATION, usage[0], usage[1], count, conversationBytes,
-                            maxPerConversation, maxTotalBytesPerConversation);
+                            maxPerConversation, conversationBytesLimit);
                 }
                 if (userQuota) {
                     long[] usage = usage(conn, "user_id = ?", userId);
                     AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_USER, usage[0], usage[1], count, bytes, maxPerUser,
                             maxTotalBytesPerUser);
                 }
-<<<<<<< origin/main
                 // One clock_timestamp() read stamps both columns: created_at's NOW()
                 // default is the transaction start, before the lock wait, so a
                 // separate default would record a longer lifetime than was granted
                 try (PreparedStatement ps = conn.prepareStatement("WITH clock AS (SELECT clock_timestamp() AS ts) "
-                        + "INSERT INTO attachment_reservations (id, owner_key, conversation_id, user_id, bytes, count, created_at, expires_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, (SELECT ts FROM clock), (SELECT ts FROM clock) + ? * INTERVAL '1 millisecond') "
+                        + "INSERT INTO attachment_reservations (id, owner_key, conversation_id, user_id, bytes, count, created_at, expires_at, quota_mode) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, (SELECT ts FROM clock), (SELECT ts FROM clock) + ? * INTERVAL '1 millisecond', ?) "
                         + "RETURNING expires_at")) {
-=======
-                try (PreparedStatement ps = conn.prepareStatement("INSERT INTO attachment_reservations "
-                        + "(id, owner_key, conversation_id, user_id, bytes, count, expires_at, quota_mode) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, NOW() + ? * INTERVAL '1 millisecond', ?) RETURNING expires_at")) {
->>>>>>> HEAD
                     ps.setString(1, id);
                     ps.setString(2, owner.ownerKey());
                     ps.setString(3, conversationId);

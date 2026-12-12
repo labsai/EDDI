@@ -43,3 +43,11 @@ WP-4.2 (windowed PDFBox) reads large files with `materialize`; WP-4.5 accepts la
 
 - **A MongoDB streamed upload no longer deletes bytes a file record may still name.** When recording or converting fails after the bytes were written, the bytes are discarded only once the file record is known to be gone (its delete succeeded). When the record's existence is unknown — `uploadFromStream` failed after the server may have applied the insert, or the record's delete failed — the intent tombstone is made due at once instead, and the sweep deletes the bytes only if no file names them; PostgreSQL already handled the unknown outcome this way. The guide and the `IAttachmentStore` Javadoc say so. This path runs only against a real MongoDB (`StreamingAttachmentStoreContract`); it was compiled here, not run, and no fault-injection case for it was added.
 - **Left for the owner:** `load()` refuses an inline file above a lowered `max-size-bytes` (the comment in both stores says this is on purpose), and the REST download reports it as a 500 store error at ERROR level. The options: guard only backend-located blobs until the callers move to `open()`, map `AttachmentTooLargeForMemoryException` to 413 in the download endpoint, or keep the refusal and document what lowering the limit does. **Not done:** the PostgreSQL tombstone sweep still holds a pooled connection in its transaction while a `pg-chunks` delete takes a second one; moving the backend delete out of the claiming transaction is a larger change than this round.
+
+### Review follow-ups
+
+- `StreamedUpload` no longer closes the caller's input when an upload is read to its end, and `copyToNewFile` writes through the file it created, so the owner-only mode survives the copy.
+- `IAttachmentStore.materialize` deletes a completed copy when closing the source fails.
+- A failed quota-reservation release no longer replaces the upload's own exception or skips the tombstone sweep (MongoDB and PostgreSQL).
+- A `LARGE_PER_USER` reservation no longer checks the conversation's byte limit, which it does not use.
+- The attachments guide, `metrics.md`, the configuration reference and the dashboard (blob throughput in bytes per second) now say what the tombstone sweep and counter do and do not cover.
