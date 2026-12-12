@@ -10,6 +10,9 @@ import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteDialect;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteEndpoint;
@@ -179,6 +182,25 @@ class A2AOutboundFilesTest {
             List<Map<String, Object>> parts = parts(sentBody());
             assertEquals(1, parts.size());
             assertEquals(Map.of("text", "hi"), parts.get(0));
+        }
+
+        @Test
+        @DisplayName("a turn under a sender role's tool ceiling sends no files to a peer")
+        void ceilingRefusesFileDelegation() throws Exception {
+            var principals = new ResolutionPrincipalContext();
+            principals.bind(new ResolutionPrincipal("email:x:ann@customer-a.com", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
+                    Set.of("kb_search")));
+            try {
+                var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+                A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+
+                assertFalse(result.sent());
+                assertTrue(result.text().startsWith("Refused"), result.text());
+                verify(http, never()).send(any(), any());
+            } finally {
+                principals.clear();
+            }
         }
 
         @Test

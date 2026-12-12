@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -1003,6 +1004,14 @@ public class A2AToolProviderManager {
 
     @SuppressWarnings("unchecked")
     private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request) throws Exception {
+
+        // A sender role's tool ceiling does not cross the protocol: the peer starts its
+        // conversation with none. Naming the A2A tool in a role does not lift that.
+        var ceilingRefusal = TurnToolCeiling.refuseDelegation();
+        if (ceilingRefusal.isPresent()) {
+            return ceilingRefusal.get();
+        }
+
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
         String message = (String) args.getOrDefault("message", "");
         return send(endpoint, config, message, List.of(), new boolean[1]);
@@ -1064,6 +1073,11 @@ public class A2AToolProviderManager {
      *         client
      */
     FileCallResult executeWithFiles(PeerBinding peer, String message, List<EgressGate.ClearedFile> files) {
+        // The same ceiling as the plain call: files do not let a delegation past it
+        var ceilingRefusal = TurnToolCeiling.refuseDelegation();
+        if (ceilingRefusal.isPresent()) {
+            return new FileCallResult(ceilingRefusal.get(), false);
+        }
         if (peer.endpoint().dialect() == RemoteDialect.LEGACY) {
             return new FileCallResult("Error calling A2A agent: this agent speaks the pre-0.2 A2A protocol, to which this deployment "
                     + "sends no files. Send the message without attachments.", false);
