@@ -30,3 +30,30 @@ New `QuotaReservationContract`, run on both databases by `GridFsAttachmentStoreI
 ### What's next
 
 WP-4.1b (streaming store) inserts against a reservation and converts in the same transaction; WP-5a.1 adds the library buckets and lets `USER` owners reserve.
+
+### Review fixes (2026-12-02)
+
+- **PostgreSQL `reserve` dates the expiry from `clock_timestamp()`**, as `convert` already did: `NOW()` is the transaction start, before the advisory-lock wait, so a reservation was shorter than asked under contention and could come back already expired.
+- **MongoDB `convert` refuses when the reservation is gone by the time it is deleted.** Release, the sweep and erasure take no bucket lock, so the delete count, not the earlier liveness check, says whether there was still a reservation to convert; a delete that removed nothing was reported as success.
+- **PostgreSQL `deleteByConversation` also sweeps expired reservations**, so rows naming a user do not wait for the next `reserve` on the deployment.
+- These three run only against real databases (`QuotaReservationContract`); they were compiled here, not run, and no race test was added.
+- **Left for the owner:** `convert` ignores the reservation's `count`, so a bytes-only reservation (count 0, the documented case of a job's output) converts into a root the file limit never admitted, and a multi-file reservation is used up by its first blob. The options are to refuse `convert` when count < 1 (which breaks the documented bytes-only use if that output becomes a root), to decrement count and bytes on each convert instead of deleting, or to restrict `reserve` to count ≤ 1 until partial conversion exists.
+
+### Retargeted to `main` (2026-12-08)
+
+- `origin/main` was merged in. Main's squash-merged version of the shared wave-1 code is kept. `PostgresAttachmentStore` keeps main's `PostgresSchema.runOnce(...)` and runs the reservation DDL inside it.
+- **PostgreSQL `reserve` stamps `created_at` and `expires_at` from one `clock_timestamp()` read** (a CTE). The column default `NOW()` is the transaction start, before the lock wait, so the stored lifetime came out longer than the one asked for, and `QuotaReservationContract.theExpiryIsTheDatabasesNowPlusTheLifetime` failed against a real database.
+- `attachment_reservations` is listed in `StoreParameterChecks.EDDI_TABLES`. That is main's guard against a knowledge base being pointed at an EDDI table, and `StoreParameterChecksTablesTest` requires every created table to be listed.
+
+### CodeRabbit review fixes (2026-12-08)
+
+- **A reservation of no file cannot become a root** (both stores): `convert` refuses with scope `reservation` when the reservation holds `count < 1`. One reservation converts into one root and its whole hold is given back; a bytes-only hold never had a file admitted against the file limit. This settles the question left open on 2026-12-02. Bytes-only reservations stay valid; they cannot be converted into a root.
+- **Erasure is ordered against reservations by the conversation lock.** `reserve` now takes the conversation's bucket lock even with the quotas off, and `deleteByConversation` takes it too: on PostgreSQL for the whole erasure transaction, on MongoDB around the reservation delete and the file scan (the files are then deleted after the lock is released, so the 60 s lease does not have to outlast a long delete; a lease lost part way scans again, at most three times, then the erasure fails and is retried by its caller). A reservation is therefore either deleted by the erasure, or taken after it by a write that started after it. Before, a reservation taken between the reservation delete and the file scan could convert a blob the scan had missed. An erasure is no tombstone: `DELETE /{conversationId}/attachments` clears a conversation that lives on.
+- **MongoDB writers that lost their lease take their write back.** `store` and `reserve` now check, once their write is visible, that they still hold every lease they checked the quotas under, as `storeDerived` already did; if one was taken over (a writer stalled past 60 s), the blob or reservation is deleted and the call fails with a retry message. `convert` and `release` only lower usage and need no such check.
+- **MongoDB `reserve` writes and reads its reservation in one `findOneAndUpdate`** (upsert, return-after), so a failed separate read can no longer lose the id needed to release it.
+- **MongoDB `convert` deletes the reservation only while it is still live**, so one that expires between the check and the delete (the TTL monitor runs once a minute) is refused rather than converted.
+- **PostgreSQL usage compares expiry with `statement_timestamp()`**, not `NOW()` (the transaction start, before the lock wait), so a reservation that expired while an upload waited for its lock no longer counts against it. The expiry sweep uses it too.
+- **PostgreSQL `reserve` sweeps expired rows in its own commit before the locked transaction**, so a refused reservation no longer rolls the sweep back.
+- **`QuotaReservation.validateRequest` compares the lifetime as a `Duration`**: `toMillis()` overflowed (an `ArithmeticException`) for a lifetime far out of range instead of the documented `IllegalArgumentException`.
+- `docs/gdpr-compliance.md` describes the erasure ordering and PostgreSQL's batched removal of expired rows (at most 100 per later reservation or erasure).
+- Tests: unit tests per fix in `QuotaReservationTest`, `GridFsAttachmentQuotaTest`, `GridFsAttachmentStoreTest` and `PostgresAttachmentQuotaTest`; `QuotaReservationContract` gains no-file and one-file conversion and reserve-after-erasure cases (run by the two ITs in CI).

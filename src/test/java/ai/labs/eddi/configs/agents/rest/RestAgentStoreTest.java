@@ -213,14 +213,37 @@ class RestAgentStoreTest {
             IAgent unrelated = mock(IAgent.class);
             when(unrelated.getAgentId()).thenReturn(OTHER_AGENT_ID);
             when(unrelated.getAgentVersion()).thenReturn(3);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
 
             verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
             verify(agentFactory).undeployAgent(Deployment.Environment.test, AGENT_ID, 1);
             verify(agentFactory, never()).undeployAgent(any(), eq(OTHER_AGENT_ID), anyInt());
+        }
+
+        @Test
+        @DisplayName("undeploys an older registered version that has no record next to a newer recorded one")
+        void undeploysOlderUnrecordedVersion() throws Exception {
+            // v1 deployed with autoDeploy=false writes no record; v2 has one. The latest
+            // version per agent id is v2 alone, so only the full registry names v1.
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(deployed(Deployment.Environment.production, AGENT_ID, 2)));
+            IAgent older = mock(IAgent.class);
+            when(older.getAgentId()).thenReturn(AGENT_ID);
+            when(older.getAgentVersion()).thenReturn(1);
+            IAgent newer = mock(IAgent.class);
+            when(newer.getAgentId()).thenReturn(AGENT_ID);
+            when(newer.getAgentVersion()).thenReturn(2);
+            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(older, newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
+
+            restAgentStore.deleteAgent(AGENT_ID, 2, false, false);
+
+            verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
+            verify(agentFactory, times(1)).undeployAgent(Deployment.Environment.production, AGENT_ID, 2);
         }
 
         @Test
@@ -231,8 +254,8 @@ class RestAgentStoreTest {
             IAgent running = mock(IAgent.class);
             when(running.getAgentId()).thenReturn(AGENT_ID);
             when(running.getAgentVersion()).thenReturn(1);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(running));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
 
@@ -1380,10 +1403,10 @@ class RestAgentStoreTest {
             Response response = store.createSigningKey(AGENT_ID, 1);
 
             assertEquals(200, response.getStatus(), "201 makes DocumentDescriptorFilter create a second descriptor");
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             assertNotNull(descriptor.getLastModifiedOn());
-            verify(documentDescriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
         }
 
         /**
@@ -1405,9 +1428,9 @@ class RestAgentStoreTest {
 
             assertEquals(200, response.getStatus());
             var order = inOrder(documentDescriptorStore, AgentStore);
-            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             order.verify(AgentStore).update(eq(AGENT_ID), eq(2), any(), eq(true));
-            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(2), same(atTwo));
+            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(2), same(atTwo), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=3"), atTwo.getResource());
         }
@@ -1433,7 +1456,7 @@ class RestAgentStoreTest {
             assertEquals(200, response.getStatus());
             assertTrue(response.getLocation().toString().endsWith(AGENT_ID + "?version=2"), response.getLocation().toString());
             assertNotNull(vaultKey(1), "the declared key's private half is kept");
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
         }
 
         @Test
@@ -1656,7 +1679,7 @@ class RestAgentStoreTest {
             assertEquals(v1.publicKeyB64(), keys.get(0).publicKeyB64(), "the entry stays, so entries it signed are recognised and refused");
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey("agent-signing-key:" + AGENT_ID + ":v1"));
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v2"));
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
         }
 
@@ -1808,7 +1831,7 @@ class RestAgentStoreTest {
             Response response = store.revokeSigningKey(AGENT_ID, 1, 2);
 
             assertEquals(200, response.getStatus());
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             verify(AgentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
         }
@@ -1821,8 +1844,8 @@ class RestAgentStoreTest {
             store.revokeSigningKey(AGENT_ID, 1, 1);
 
             // Only the revoke's own move, from 1 to 2: no catch-up from 0.
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
-            verify(documentDescriptorStore, never()).updateDescriptor(eq(AGENT_ID), eq(0), any());
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(eq(AGENT_ID), eq(0), any(), any());
         }
 
         @Test
@@ -1859,7 +1882,7 @@ class RestAgentStoreTest {
 
             assertEquals(200, response.getStatus());
             assertTrue(response.getLocation().toString().endsWith(AGENT_ID + "?version=2"), response.getLocation().toString());
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey("agent-signing-key:" + AGENT_ID + ":v1"));
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v2"), "the other key is untouched");
@@ -1881,7 +1904,7 @@ class RestAgentStoreTest {
             Response response = store.revokeSigningKey(AGENT_ID, 0, 1);
 
             assertEquals(200, response.getStatus());
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey("agent-signing-key:" + AGENT_ID));
         }
 
@@ -1908,7 +1931,7 @@ class RestAgentStoreTest {
 
             assertEquals("socket closed", e.getMessage());
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v1"), "still declared unrevoked, so still needed");
-            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any(), any());
         }
 
         /**
@@ -1936,7 +1959,7 @@ class RestAgentStoreTest {
             assertThrows(IllegalStateException.class, () -> store.revokeSigningKey(AGENT_ID, 0, 1));
 
             assertEquals("legacy-private-key", vaultKey("agent-signing-key:" + AGENT_ID), "still declared, so still needed");
-            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any(), any());
         }
 
         @Test
@@ -1949,7 +1972,7 @@ class RestAgentStoreTest {
 
             assertEquals("socket closed", e.getMessage());
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v1"));
-            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any(), any());
         }
 
         @Test
@@ -2214,6 +2237,27 @@ class RestAgentStoreTest {
             var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(AgentStore).create(captor.capture());
             assertNull(captor.getValue().getDynamicOrigin());
+        }
+
+        /**
+         * A POST naming another user and conversation used to be stored as sent: the
+         * agent then counted against that user's standalone sub-agent cap and was
+         * deleted by that conversation's cleanup and teardown_agent.
+         */
+        @Test
+        @DisplayName("a create cannot plant a marker naming another user's conversation")
+        void createDropsTheBodysOrigin() throws Exception {
+            when(AgentStore.create(any())).thenReturn(resourceId(AGENT_ID, 1));
+            AgentConfiguration body = new AgentConfiguration();
+            body.setWorkflows(new ArrayList<>());
+            body.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("victim-parent", "victim-conv", "victim-gc", "victim-user"));
+
+            restAgentStore.createAgent(body);
+
+            var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(AgentStore).create(captor.capture());
+            assertNull(captor.getValue().getDynamicOrigin());
+            verify(AgentStore, never()).stampDynamicOrigin(anyString(), anyInt(), any());
         }
     }
 

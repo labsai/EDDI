@@ -443,6 +443,14 @@ what it finds. Off by default. Worth knowing before touching it:
   new default. **Changing the prompt, the allow-list or the gate means bumping
   the revision**: `operator-revision.test.ts` pins a fingerprint of all three
   and fails until you do, printing the new fingerprint.
+  **The prompt is a Qute template on the server**, and most of it is documentation
+  that looks like expressions (`metric_total{reason}`, `/agents/{agentId}`,
+  `{input}`). `buildOperatorSystemPrompt` escapes every brace (`qute-literal.ts`),
+  so write the text naturally and do not reword or hand-wrap braces; the only live
+  syntax is the per-turn context: the block in `context-block.ts`, matched as that exact text, and the exact `{context.<key>}` / `{#if context.<key>}…{/if}` expressions any shipped block read, kept wherever a customized body has them (an allow-list in `qute-literal.ts`; add a key there when the block gains one). `qute-literal.test.ts` fails on anything
+  else, and its rule is held to the real engine by the Java
+  `OperatorPromptQuteCorpusTest` through `qute-literal-corpus.json`. Add a case
+  there before changing the rule.
 - **`authMode: "caller-identity"`** makes tool calls run as the signed-in user
   via the backend's `${caller:token}` resolver (EDDI 6.2.0+). `"none"` is
   blocked at activation when OIDC is on, because every tool call would 401.
@@ -456,6 +464,17 @@ what it finds. Off by default. Worth knowing before touching it:
   canaries, the tool generator or a tool's argument shape can break the stub's
   assumptions too: it calls `readAgentDescriptors` for "list the agents" and the
   tool the write canary names, filling arguments from the tool's own schema.
+  Two more tiers use the same stub. `operator-upgrade` (`*.upgrade.spec.ts`, same
+  CI job) activates the operator on the **previous release's** image through that
+  release's own Manager, swaps in the image under test on the same MongoDB volume
+  and upgrades it; the release it starts from is pinned in
+  `e2e/operator/previous-release.json` and bumped after each GA release
+  (`docs/release-versioning.md`). `operator-oidc` (`*.oidc.spec.ts`, in the
+  `Auth E2E (Keycloak)` job) activates it with `caller-identity` under Keycloak
+  and checks the admin-action audit records an approved write under the signed-in
+  user. The stub reads a tool result from inside the engine's
+  `[tool result — …]` envelope; reading the raw text once let every refused call
+  pass as `OPERATOR_E2E_TOOL_OK`.
 
 #### 4b. Router, navigation guard and route labels
 

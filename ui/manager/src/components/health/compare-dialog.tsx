@@ -21,6 +21,13 @@ function indexMeasures(...sides: Array<AgentHealth["sections"]>): Map<string, Me
   return out;
 }
 
+/** True when at least one measure of the sections has a value. */
+function hasNoValues(sections: AgentHealth["sections"]): boolean {
+  // Restricted sections hide their measures: they say nothing about turns.
+  const open = Object.values(sections).filter((s) => s && !s.restricted);
+  return open.length > 0 && !open.some((s) => s!.measures?.some((m) => m.value !== null && m.value !== undefined));
+}
+
 /** The per-measure comparison of two versions: both values, the delta and a verdict. Verdicts are neutral unless the backend marks the change significant and directional (see `compareVerdict`). */
 export function CompareTable({ data }: { data: HealthCompare }) {
   const { t } = useTranslation();
@@ -103,8 +110,13 @@ export function CompareDialog({
   const defaultFrom = to !== null && to > 1 ? to - 1 : null;
   const from = chosenFrom !== null && to !== null && chosenFrom < to ? chosenFrom : defaultFrom;
   const compare = useHealthCompare(agentId, open ? from : null, open ? to : null, days);
-  // Both resolved sides stay selectable even when the cap cut them off (v1 against v2 of a 26-version agent).
-  const options = versionOptions(latestVersion, undefined, [from, to]);
+  // The newer side keeps its resolved version even when the cap cut it off. The older side lists
+  // the versions just below the newer one (capped like the rest), so the derived default is always
+  // selectable even when the newer one sits at the bottom of the list; a stale or resolved choice
+  // further down stays listed rather than leaving the select without its value (v1 against v2 of a
+  // 26-version agent).
+  const options = versionOptions(latestVersion, undefined, [to]);
+  const olderOptions = to === null ? [...options] : versionOptions(to - 1, undefined, [from]);
 
   return (
     <AccessibleDialog open={open} onClose={onClose} title={t("health.compare.title", "Compare versions")} maxWidth="max-w-3xl" testId="health-compare-dialog">
@@ -120,7 +132,7 @@ export function CompareDialog({
               data-testid="health-compare-from"
             >
               {from === null && <option value="">—</option>}
-              {options.filter((v) => to === null || v < to).map((v) => (
+              {olderOptions.map((v) => (
                 <option key={v} value={v}>{`v${v}`}</option>
               ))}
             </select>
@@ -163,6 +175,15 @@ export function CompareDialog({
                 .map((side) => `v${side.version}: ${side.window.from} – ${side.window.to}`)
                 .join(" · ")}
             </p>
+            {[compare.data.from, compare.data.to].map(
+              (side) =>
+                hasNoValues(side.sections) && (
+                  // A version without turns in its window answers with empty values, not an error.
+                  <p key={side.version} className="text-sm text-muted-foreground" data-testid="health-compare-no-turns">
+                    {t("health.compare.noTurns", { version: side.version, defaultValue: "v{{version}} has no turns in its window, so it has no values." })}
+                  </p>
+                ),
+            )}
             <CompareTable data={compare.data} />
           </>
         )}

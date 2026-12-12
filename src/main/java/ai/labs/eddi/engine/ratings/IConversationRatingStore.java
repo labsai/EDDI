@@ -50,6 +50,19 @@ public interface IConversationRatingStore {
      */
     List<ConversationRating> readByConversation(String conversationId);
 
+    /**
+     * {@link #readByConversation}, read from what has committed: on MongoDB the
+     * primary at majority read concern, since the client default ({@code nearest})
+     * may be a lagging secondary that misses a rating just saved. For a reader
+     * whose answer is stored as final — the Agent Health outcome evaluation, which
+     * would otherwise judge a session as silence and clear the mark the rating set.
+     * PostgreSQL reads its one primary, where a committed rating is always visible,
+     * so the plain read is the committed one.
+     */
+    default List<ConversationRating> readByConversationCommitted(String conversationId) {
+        return readByConversation(conversationId);
+    }
+
     /** One page of ratings matching {@code filter}. */
     List<ConversationRating> query(RatingFilter filter, RatingSort sort, int index, int limit);
 

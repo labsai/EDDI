@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.descriptors.mongo;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.changes.ConfigChangeRecorder;
 import ai.labs.eddi.datastore.DescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStorage;
@@ -22,8 +24,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * Tests for {@link DocumentDescriptorStore} — verifying pure delegation to
- * internal DescriptorStore.
+ * Tests for {@link DocumentDescriptorStore}: delegation to the internal
+ * DescriptorStore, and the change-log row each write records.
  */
 @SuppressWarnings("unchecked")
 @DisplayName("DocumentDescriptorStore")
@@ -31,6 +33,7 @@ class DocumentDescriptorStoreTest {
 
     private DocumentDescriptorStore store;
     private DescriptorStore<DocumentDescriptor> internalStore;
+    private ConfigChangeRecorder recorder;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -39,7 +42,8 @@ class DocumentDescriptorStoreTest {
         IResourceStorage<DocumentDescriptor> storage = mock(IResourceStorage.class);
         doReturn(storage).when(storageFactory).create(anyString(), any(), any());
 
-        store = new DocumentDescriptorStore(storageFactory, documentBuilder);
+        recorder = mock(ConfigChangeRecorder.class);
+        store = new DocumentDescriptorStore(storageFactory, documentBuilder, recorder);
 
         // Replace internal descriptorStore with a mock for test isolation
         internalStore = mock(DescriptorStore.class);
@@ -95,29 +99,47 @@ class DocumentDescriptorStoreTest {
         assertSame(expected, result);
     }
 
-    // ==================== updateDescriptor ====================
+    // ==================== writes, and what they record ====================
 
-    @Test
-    @DisplayName("updateDescriptor delegates and returns new version")
-    void updateDescriptor() throws Exception {
+    private static final URI AGENT_V2 = URI.create("eddi://ai.labs.agent/agentstore/agents/res-1?version=2");
+
+    private static DocumentDescriptor describing(URI resource) {
         DocumentDescriptor descriptor = new DocumentDescriptor();
-        doReturn(2).when(internalStore).updateDescriptor("res-1", 1, descriptor);
-
-        Integer version = store.updateDescriptor("res-1", 1, descriptor);
-
-        assertEquals(2, version);
+        descriptor.setResource(resource);
+        return descriptor;
     }
 
-    // ==================== setDescriptor ====================
+    @Test
+    @DisplayName("updateDescriptor delegates, returns the new version and records the update against the version before")
+    void updateDescriptor() throws Exception {
+        DocumentDescriptor descriptor = describing(AGENT_V2);
+        doReturn(2).when(internalStore).updateDescriptor("res-1", 1, descriptor);
+
+        Integer version = store.updateDescriptor("res-1", 1, descriptor, ChangeKind.UPDATE);
+
+        assertEquals(2, version);
+        verify(recorder).record(ChangeKind.UPDATE, AGENT_V2, 1);
+    }
 
     @Test
-    @DisplayName("setDescriptor delegates to internal store")
-    void setDescriptor() throws Exception {
-        DocumentDescriptor descriptor = new DocumentDescriptor();
+    @DisplayName("an update of another kind carries no base version")
+    void updateOfAnotherKind() throws Exception {
+        DocumentDescriptor descriptor = describing(AGENT_V2);
 
-        store.setDescriptor("res-1", 1, descriptor);
+        store.updateDescriptor("res-1", 1, descriptor, ChangeKind.SYNC);
+
+        verify(recorder).record(ChangeKind.SYNC, AGENT_V2, null);
+    }
+
+    @Test
+    @DisplayName("setDescriptor delegates and records its kind")
+    void setDescriptor() throws Exception {
+        DocumentDescriptor descriptor = describing(AGENT_V2);
+
+        store.setDescriptor("res-1", 1, descriptor, ChangeKind.RENAME);
 
         verify(internalStore).setDescriptor("res-1", 1, descriptor);
+        verify(recorder).record(ChangeKind.RENAME, AGENT_V2, null);
     }
 
     @Test
@@ -126,33 +148,33 @@ class DocumentDescriptorStoreTest {
         DocumentDescriptor conversation = new DocumentDescriptor();
         conversation.setResource(URI.create("eddi://ai.labs.conversation/conversationstore/conversations/conv-1?version=0"));
 
-        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.setDescriptor("conv-1", 0, conversation));
-        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.updateDescriptor("conv-1", 0, conversation));
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.setDescriptor("conv-1", 0, conversation, ChangeKind.UPDATE));
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.updateDescriptor("conv-1", 0, conversation, ChangeKind.UPDATE));
         verify(internalStore, never()).setDescriptor(anyString(), anyInt(), any());
         verify(internalStore, never()).updateDescriptor(anyString(), anyInt(), any());
+        verifyNoInteractions(recorder);
     }
 
     @Test
-    @DisplayName("a configuration descriptor is written as before")
-    void configurationDescriptorIsWritten() throws Exception {
-        DocumentDescriptor agent = new DocumentDescriptor();
-        agent.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/res-1?version=1"));
+    @DisplayName("a refused write records nothing")
+    void aRefusedWriteRecordsNothing() throws Exception {
+        DocumentDescriptor descriptor = describing(AGENT_V2);
+        doThrow(new IResourceStore.ResourceModifiedException("stale")).when(internalStore).updateDescriptor("res-1", 1, descriptor);
 
-        store.setDescriptor("res-1", 1, agent);
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.updateDescriptor("res-1", 1, descriptor, ChangeKind.UPDATE));
 
-        verify(internalStore).setDescriptor("res-1", 1, agent);
+        verifyNoInteractions(recorder);
     }
 
-    // ==================== createDescriptor ====================
-
     @Test
-    @DisplayName("createDescriptor delegates to internal store")
+    @DisplayName("createDescriptor delegates and records its kind")
     void createDescriptor() throws Exception {
-        DocumentDescriptor descriptor = new DocumentDescriptor();
+        DocumentDescriptor descriptor = describing(AGENT_V2);
 
-        store.createDescriptor("res-1", 1, descriptor);
+        store.createDescriptor("res-1", 2, descriptor, ChangeKind.CREATE);
 
-        verify(internalStore).createDescriptor("res-1", 1, descriptor);
+        verify(internalStore).createDescriptor("res-1", 2, descriptor);
+        verify(recorder).record(ChangeKind.CREATE, AGENT_V2, null);
     }
 
     // ==================== getCurrentResourceId ====================
@@ -168,24 +190,44 @@ class DocumentDescriptorStoreTest {
         assertSame(expected, result);
     }
 
-    // ==================== deleteDescriptor ====================
+    // ==================== removals ====================
 
     @Test
-    @DisplayName("deleteDescriptor delegates to internal store")
+    @DisplayName("deleteDescriptor reads what it removes first, so the row names the resource")
     void deleteDescriptor() throws Exception {
-        store.deleteDescriptor("res-1", 1);
+        doReturn(describing(AGENT_V2)).when(internalStore).readDescriptorWithHistory("res-1", 1);
+
+        store.deleteDescriptor("res-1", 1, ChangeKind.DELETE);
 
         verify(internalStore).deleteDescriptor("res-1", 1);
+        verify(recorder).record(ChangeKind.DELETE, AGENT_V2, null);
     }
 
-    // ==================== deleteAllDescriptor ====================
-
     @Test
-    @DisplayName("deleteAllDescriptor delegates to internal store")
+    @DisplayName("deleteAllDescriptor reads the current descriptor first; with none, the row is recorded by id")
     void deleteAllDescriptor() throws Exception {
-        store.deleteAllDescriptor("res-1");
+        IResourceStore.IResourceId current = mockResourceId("res-1", 2);
+        doReturn(current).when(internalStore).getCurrentResourceId("res-1");
+        doReturn(describing(AGENT_V2)).when(internalStore).readDescriptorWithHistory("res-1", 2);
+
+        store.deleteAllDescriptor("res-1", ChangeKind.DELETE_PERMANENT);
 
         verify(internalStore).deleteAllDescriptor("res-1");
+        verify(recorder).record(ChangeKind.DELETE_PERMANENT, AGENT_V2, null);
+
+        doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(internalStore).getCurrentResourceId("res-2");
+        store.deleteAllDescriptor("res-2", ChangeKind.ROLLBACK);
+        verify(recorder).record(ChangeKind.ROLLBACK, null, "res-2", null, null);
+    }
+
+    @Test
+    @DisplayName("a NONE removal does not even read the descriptor")
+    void noneRemovalReadsNothing() throws Exception {
+        store.deleteAllDescriptor("conv-1", ChangeKind.NONE);
+
+        verify(internalStore).deleteAllDescriptor("conv-1");
+        verify(internalStore, never()).getCurrentResourceId(anyString());
+        verify(recorder).record(ChangeKind.NONE, null, "conv-1", null, null);
     }
 
     // ==================== findByOriginId ====================

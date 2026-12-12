@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.a2a.A2ATaskHandler.StreamEvent;
 import ai.labs.eddi.engine.a2a.A2ATaskHandler.TaskEvent;
 import ai.labs.eddi.engine.a2a.A2AWireFormat.MethodRef;
 import ai.labs.eddi.engine.internal.SseStreams;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -40,6 +41,7 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.HttpHeaders;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -94,6 +96,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 @Consumes(MediaType.APPLICATION_JSON)
 @Tag(name = "Integrations / A2A Protocol", description = "Agent-to-Agent protocol endpoints")
 @ApplicationScoped
+@OrgBound
 public class RestA2AEndpoint {
 
     private static final Logger LOGGER = Logger.getLogger(RestA2AEndpoint.class);
@@ -327,7 +330,26 @@ public class RestA2AEndpoint {
     @Produces({MediaType.APPLICATION_JSON, MediaType.SERVER_SENT_EVENTS})
     @RolesAllowed({"eddi-admin", "eddi-editor", "eddi-user"})
     public Response handleJsonRpc(@PathParam("agentId") String agentId, @HeaderParam(A2AModels.VERSION_HEADER) String protocolVersion,
-                                  JsonRpcRequest request) {
+                                  @HeaderParam(TurnOrigin.HEADER) String turnOrigin, JsonRpcRequest request) {
+        // A peer EDDI sends the origin taint of the turn that called it (email plan v3
+        // §5.3), so a mail-started turn cannot shed it by going through A2A. Taken from
+        // anyone: it only ever restricts the conversations it lands in.
+        String origin = TurnOrigin.normalise(turnOrigin);
+        try {
+            return TurnOrigin.callWith(origin, () -> handleJsonRpc(agentId, protocolVersion, request));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            // handleJsonRpc answers every failure itself; nothing checked escapes it.
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * {@link #handleJsonRpc(String, String, String, JsonRpcRequest)} without an
+     * origin taint.
+     */
+    public Response handleJsonRpc(String agentId, String protocolVersion, JsonRpcRequest request) {
         if (request == null || request.method() == null) {
             count("invalid", "none", "error");
             return jsonRpcError(request == null || !A2AWireFormat.isAcceptableRequestId(request.id()) ? null : request.id(),

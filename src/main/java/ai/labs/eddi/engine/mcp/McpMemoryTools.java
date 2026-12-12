@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import io.quarkiverse.mcp.server.Tool;
@@ -50,6 +51,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
 @ApplicationScoped
 @McpErrorResults
 @McpAuditBinding
+@OrgBound
 public class McpMemoryTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpMemoryTools.class);
@@ -248,7 +250,7 @@ public class McpMemoryTools {
             return errorJson("value is required");
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
-        if (IUserMemoryStore.isReservedKey(key))
+        if (IUserMemoryStore.isRefusedWriteKey(key))
             return errorJson(safeMessage(new IUserMemoryStore.ReservedMemoryKeyException(key), "The key is reserved"));
         try {
             var vis = visibility != null && !visibility.isBlank() ? Visibility.valueOf(visibility.trim().toLowerCase()) : Visibility.self;

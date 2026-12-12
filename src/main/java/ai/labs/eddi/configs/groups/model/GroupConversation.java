@@ -234,6 +234,13 @@ public class GroupConversation {
      */
     private HandoffRunState handoffState;
     private int depth;
+    /**
+     * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
+     * {@code null}: a mail, or a turn a mail started, started it. Every member
+     * conversation and nested discussion it starts inherits it (email plan v3
+     * §5.3). An old document reads as untainted.
+     */
+    private String origin;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -1728,6 +1735,21 @@ public class GroupConversation {
         this.depth = depth;
     }
 
+    public String getOrigin() {
+        return origin;
+    }
+
+    /**
+     * Sets the taint once: a set value is never cleared nor replaced (like
+     * {@code ConversationMemory#setOrigin}), so a caller that passes {@code null} —
+     * an untainted follow-up, a stale copy — cannot untaint the discussion.
+     */
+    public void setOrigin(String origin) {
+        if (this.origin == null) {
+            this.origin = origin;
+        }
+    }
+
     public int getRound() {
         return round;
     }
@@ -1901,6 +1923,68 @@ public class GroupConversation {
             createdAgentIds.remove(agentId);
             retainedAgentIds.remove(agentId);
             return first;
+        }
+    }
+
+    /**
+     * Creations admitted by {@link #tryReserveAgentCreation} whose agent is not on
+     * {@link #createdAgentIds} yet. Guarded by {@link #dynamicTrackingMutex};
+     * runtime state only, like the mutex.
+     */
+    @JsonIgnore
+    private transient int pendingAgentCreations;
+
+    /**
+     * Claims one of the discussion's {@code maxCreatedAgentsPerDiscussion} slots,
+     * atomically. Members of a parallel phase each used to check the created-agent
+     * total they were handed when their turn was dispatched, so N members could
+     * each create up to the cap. Counted here: the created agents plus every
+     * creation in flight.
+     *
+     * @return {@code false} when the cap is reached
+     */
+    public boolean tryReserveAgentCreation(int cap) {
+        synchronized (dynamicTrackingMutex) {
+            if (createdAgentIds.size() + pendingAgentCreations >= cap) {
+                return false;
+            }
+            pendingAgentCreations++;
+            return true;
+        }
+    }
+
+    /**
+     * Turns a reservation into a created agent: the id goes on
+     * {@link #createdAgentIds} now, not when the creating member's turn ends, so it
+     * keeps its slot (and is cleaned up) even if that turn never completes.
+     */
+    public void commitAgentCreation(String agentId) {
+        commitAgentCreation(agentId, false);
+    }
+
+    /**
+     * {@link #commitAgentCreation(String)} for an agent its creator asked to keep:
+     * the retention goes on {@link #retainedAgentIds} in the same critical section,
+     * and before the id is published, so terminal cleanup never sees the created id
+     * without its retention. Waiting for the creating member's turn to merge it
+     * meant a discussion that ended first deleted an agent the model had retained.
+     */
+    public void commitAgentCreation(String agentId, boolean retain) {
+        synchronized (dynamicTrackingMutex) {
+            pendingAgentCreations = Math.max(0, pendingAgentCreations - 1);
+            if (agentId != null && !tornDownAgentIds.contains(agentId) && !createdAgentIds.contains(agentId)) {
+                if (retain) {
+                    retainedAgentIds.add(agentId);
+                }
+                createdAgentIds.add(agentId);
+            }
+        }
+    }
+
+    /** Gives back a reservation whose creation failed. */
+    public void releaseAgentCreation() {
+        synchronized (dynamicTrackingMutex) {
+            pendingAgentCreations = Math.max(0, pendingAgentCreations - 1);
         }
     }
 

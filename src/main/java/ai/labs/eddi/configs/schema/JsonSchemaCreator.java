@@ -4,11 +4,10 @@
  */
 package ai.labs.eddi.configs.schema;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.victools.jsonschema.generator.*;
 import com.github.victools.jsonschema.module.jackson.JacksonModule;
 import com.github.victools.jsonschema.module.jackson.JacksonOption;
+import tools.jackson.databind.json.JsonMapper;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -17,7 +16,18 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
 public class JsonSchemaCreator implements IJsonSchemaCreator {
-    private final ObjectMapper objectMapper;
+    /**
+     * The Jackson 3 mapper Quarkus produces, configured for REST by
+     * {@code RestJsonMapperCustomizer}. Two reasons it is not EDDI's Jackson 2
+     * mapper:
+     * <ul>
+     * <li>victools 5 is built on Jackson 3, and the MCP server (3.x) needs that
+     * line of the library on the classpath;</li>
+     * <li>the schema describes the REST wire format, and this is the mapper that
+     * writes it.</li>
+     * </ul>
+     */
+    private final JsonMapper objectMapper;
 
     /**
      * A class's JSON schema is a pure function of its (immutable) structure, so it
@@ -32,12 +42,12 @@ public class JsonSchemaCreator implements IJsonSchemaCreator {
     private final Map<Class<?>, String> schemaCache = new ConcurrentHashMap<>();
 
     @Inject
-    public JsonSchemaCreator(ObjectMapper objectMapper) {
+    public JsonSchemaCreator(JsonMapper objectMapper) {
         this.objectMapper = objectMapper;
     }
 
     @Override
-    public String generateSchema(Class<?> clazz) throws JsonProcessingException {
+    public String generateSchema(Class<?> clazz) {
         String cached = schemaCache.get(clazz);
         if (cached != null) {
             return cached;
@@ -51,7 +61,7 @@ public class JsonSchemaCreator implements IJsonSchemaCreator {
         return raced != null ? raced : schema;
     }
 
-    private String buildSchema(Class<?> clazz) throws JsonProcessingException {
+    private String buildSchema(Class<?> clazz) {
         JacksonModule jacksonModule = new JacksonModule(JacksonOption.RESPECT_JSONPROPERTY_ORDER, JacksonOption.RESPECT_JSONPROPERTY_REQUIRED,
                 JacksonOption.FLATTENED_ENUMS_FROM_JSONVALUE);
 

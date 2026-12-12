@@ -66,9 +66,11 @@ class ConfigurationReferenceCoverageTest {
 
     /**
      * Programmatic lookup, e.g.
-     * {@code config.getOptionalValue("eddi.deployment.env", …)}.
+     * {@code config.getOptionalValue("eddi.deployment.env", …)}, or a raw read
+     * {@code config.getConfigValue("eddi.…")}, the one lookup that tells an
+     * explicitly empty value from an unset one.
      */
-    private static final Pattern LOOKED_UP = Pattern.compile("getOptionalValue\\(\\s*\"(eddi\\.[\\w.\\-]+)\"");
+    private static final Pattern LOOKED_UP = Pattern.compile("(?:getOptionalValue|getConfigValue)\\(\\s*\"(eddi\\.[\\w.\\-]+)\"");
 
     /**
      * Expression form, e.g. {@code @Scheduled(every =
@@ -105,7 +107,7 @@ class ConfigurationReferenceCoverageTest {
      * ({@code SourceUrlValidator.REQUIRE_HTTPS_PROPERTY}) anywhere else, so a
      * same-named constant in an unrelated class cannot vouch for this one.
      */
-    private static final String CONFIG_USE = "(?:@ConfigProperty\\(\\s*name\\s*=\\s*|getOptionalValue\\(\\s*|getValue\\(\\s*)(?:\\w+\\.)*%s\\b";
+    private static final String CONFIG_USE = "(?:@ConfigProperty\\(\\s*name\\s*=\\s*|getOptionalValue\\(\\s*|getValue\\(\\s*|getConfigValue\\(\\s*)(?:\\w+\\.)*%s\\b";
 
     /**
      * Any {@code `eddi.…`} code span in the reference — how every property is
@@ -267,7 +269,10 @@ class ConfigurationReferenceCoverageTest {
             "EDDI_BIND", "EDDI_I_UNDERSTAND_PUBLIC",
             // The backend the Manager's Vite dev server proxies to
             // (ui/manager/vite.config.ts).
-            "EDDI_BACKEND_URL");
+            "EDDI_BACKEND_URL",
+            // The opt-in gcp/provision-vm.sh reads at provision time to let a VM run
+            // an install.sh that the release checksums do not list (docs/security.md).
+            "EDDI_ALLOW_UNVERIFIED_INSTALLER");
 
     /**
      * Names a document quotes deliberately because they do <em>not</em> work.

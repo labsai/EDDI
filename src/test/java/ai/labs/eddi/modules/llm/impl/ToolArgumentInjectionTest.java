@@ -274,8 +274,8 @@ class ToolArgumentInjectionTest {
         SecretResolver secretResolver = mock(SecretResolver.class);
         GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
         CallerIdentityResolver callerIdentityResolver = mock(CallerIdentityResolver.class);
-        when(secretResolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
-        when(secretResolver.resolveValue("${vault:limit}")).thenReturn("5");
+        when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secretResolver.resolveValue(eq("${vault:limit}"), any())).thenReturn("5");
         // Deployment variables as configured: values are not JSON-escaped when they
         // expand, and one may hold a line break.
         when(globalVariableResolver.resolveValue(anyString())).thenAnswer(inv -> {

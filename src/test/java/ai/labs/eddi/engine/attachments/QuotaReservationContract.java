@@ -267,6 +267,47 @@ public interface QuotaReservationContract {
         assertEquals(1, reservationRows());
     }
 
+    @Test
+    default void aReservationOfNoFileCannotBecomeARoot() throws Exception {
+        // One file allowed and taken: a bytes-only hold still fits, but turning it into
+        // a second root would put two in the bucket
+        setQuotas(1, 0, 0, 0);
+        assertNotNull(upload(CONVERSATION, null, 10));
+        QuotaReservation bytesOnly = reserve(CONVERSATION, null, 10, 0);
+        String blob = storeUncharged(CONVERSATION, null, bytes(10));
+
+        var refused = assertThrows(AttachmentQuotaExceededException.class, () -> store().convert(bytesOnly.id(), blob));
+        assertEquals(AttachmentQuotaExceededException.SCOPE_RESERVATION, refused.getScope());
+        assertEquals(1, reservationRows(), "the refused hold stays until it is released or expires");
+    }
+
+    @Test
+    default void aReservationOfOneFileBecomesARoot() throws Exception {
+        setQuotas(1, 0, 0, 0);
+        QuotaReservation oneFile = reserve(CONVERSATION, null, 10, 1);
+        String blob = storeUncharged(CONVERSATION, null, bytes(10));
+
+        store().convert(oneFile.id(), blob);
+
+        assertEquals(0, reservationRows());
+        assertThrows(AttachmentQuotaExceededException.class, () -> upload(CONVERSATION, null, 10), "the root now holds the one file");
+    }
+
+    @Test
+    default void aReservationTakenAfterAnErasureIsANewWrite() throws Exception {
+        // An erasure is no tombstone: the conversation's attachments can be cleared
+        // while it lives on, and its later writes reserve as before
+        reserve(CONVERSATION, null, 10, 1);
+        store().deleteByConversation(CONVERSATION);
+        QuotaReservation after = reserve(CONVERSATION, null, 10, 1);
+        String blob = storeUncharged(CONVERSATION, null, bytes(10));
+
+        store().convert(after.id(), blob);
+
+        assertEquals(0, reservationRows());
+        assertEquals(1, store().listByConversation(CONVERSATION).size());
+    }
+
     // ------------------------------------------------------- erasure, input
 
     @Test

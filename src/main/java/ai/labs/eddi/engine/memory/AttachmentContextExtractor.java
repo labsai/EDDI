@@ -130,13 +130,13 @@ public final class AttachmentContextExtractor {
             }
 
             try {
-                Attachment attachment = parseAttachment(entry.getKey(), ctx);
+                Attachment attachment = parseAttachment(ctx);
                 if (attachment != null) {
                     attachments.add(attachment);
                 }
             } catch (Exception e) {
-                LOGGER.warnv("Failed to parse attachment from context key '{0}': {1}",
-                        entry.getKey(), e.getMessage());
+                LOGGER.warnv("Failed to parse an attachment context entry: {0}",
+                        e.getClass().getSimpleName());
             }
         }
 
@@ -144,11 +144,11 @@ public final class AttachmentContextExtractor {
     }
 
     @SuppressWarnings("unchecked")
-    private static Attachment parseAttachment(String contextKey, Context ctx) {
+    private static Attachment parseAttachment(Context ctx) {
         Object value = ctx.getValue();
 
         if (!(value instanceof Map<?, ?> map)) {
-            LOGGER.debugv("Attachment context '{0}' value is not a Map, skipping", contextKey);
+            LOGGER.debug("Attachment context value is not a Map, skipping");
             return null;
         }
 
@@ -174,7 +174,7 @@ public final class AttachmentContextExtractor {
 
         String mimeType = getStringField(attachMap, "mimeType");
         if (mimeType == null || mimeType.isBlank()) {
-            LOGGER.warnv("Attachment context '{0}' missing required 'mimeType' field", contextKey);
+            LOGGER.warn("Attachment context is missing the required 'mimeType' field");
             return null;
         }
 
@@ -198,7 +198,7 @@ public final class AttachmentContextExtractor {
             return attachment;
         }
 
-        LOGGER.warnv("Attachment context '{0}' has no 'url' or 'data' field", contextKey);
+        LOGGER.warn("Attachment context has no 'url' or 'data' field");
         return null;
     }
 
@@ -208,11 +208,22 @@ public final class AttachmentContextExtractor {
     }
 
     private static void copyPartField(Map<String, Object> map, String field, Attachment attachment, String metadataKey) {
-        String value = getStringField(map, field);
-        if (value == null || value.isBlank()) {
+        Object raw = map.get(field);
+        String stripped;
+        if (raw == null) {
             return;
+        } else if (raw instanceof String value) {
+            if (value.isBlank()) {
+                return;
+            }
+            stripped = value.strip();
+        } else {
+            // A part was asked for, but not as a string (e.g. "pages": 4). Kept and
+            // marked like an overlong value so it can never parse: the part is refused,
+            // never widened to the whole file by being ignored.
+            String shown = String.valueOf(raw).strip();
+            stripped = shown.substring(0, Math.min(shown.length(), MAX_PART_FIELD_CHARS - 1)) + "…";
         }
-        String stripped = value.strip();
         if (stripped.length() > MAX_PART_FIELD_CHARS) {
             // Too long to be a page range, unit or split. Kept, cut and marked so it can
             // never parse, so the part is refused rather than silently widened to the
@@ -295,7 +306,8 @@ public final class AttachmentContextExtractor {
      * document is reported in {@link ExtractionResult#errors()} and the attachment
      * is dropped; it never falls back to the whole file. Without a resolver, any
      * part is dropped the same way. A part counts as one attachment against
-     * {@code maxPerTurn}, like any other.
+     * {@code maxPerTurn} whether or not it resolves: resolving one may load and
+     * parse the whole file, so a refused part uses its slot too.
      *
      * @param partResolver
      *            resolves parts; {@code null} refuses every part
@@ -305,11 +317,19 @@ public final class AttachmentContextExtractor {
         List<Attachment> out = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         int cap = maxPerTurn > 0 ? maxPerTurn : Integer.MAX_VALUE;
+        // Slots used: every attachment passed on, and every part that was tried and
+        // refused. Resolving a part can load and parse the whole file, so a refused
+        // part must cost a slot too, or one request naming the same broken file fifty
+        // thousand times would parse it fifty thousand times.
+        int used = 0;
+        int skipped = 0;
 
         for (Attachment att : parsed) {
-            if (out.size() >= cap) {
-                errors.add("Attachment '" + displayName(att) + "' skipped: per-turn limit of "
-                        + maxPerTurn + " attachment(s) reached.");
+            if (used >= cap) {
+                if (skipped++ < MAX_SKIP_NOTES) {
+                    errors.add("Attachment '" + displayName(att) + "' skipped: per-turn limit of "
+                            + maxPerTurn + " attachment(s) reached.");
+                }
                 continue;
             }
             if (att.getContentSource() == Attachment.ContentSource.STORED) {
@@ -328,12 +348,14 @@ public final class AttachmentContextExtractor {
                     if (hasPart(att)) {
                         String refusal = resolvePart(att, conversationId, partResolver);
                         if (refusal != null) {
+                            used++;
                             errors.add("Stored attachment '" + att.getStorageRef() + "': the requested part was not sent: "
                                     + refusal + ".");
                             continue;
                         }
                     }
                     out.add(att);
+                    used++;
                 } catch (IAttachmentStore.AttachmentStoreException e) {
                     // One fixed reason, never the store's own: its messages tell "not
                     // found" from "belongs to another conversation", and this note is
@@ -342,10 +364,20 @@ public final class AttachmentContextExtractor {
                 }
             } else {
                 out.add(att);
+                used++;
             }
+        }
+        if (skipped > MAX_SKIP_NOTES) {
+            errors.add((skipped - MAX_SKIP_NOTES) + " more attachment(s) skipped: per-turn limit of " + maxPerTurn
+                    + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
     }
+
+    /**
+     * Skipped attachments named one by one before the rest are counted in one note.
+     */
+    private static final int MAX_SKIP_NOTES = 20;
 
     /**
      * Replaces the part fields of {@code att} with the resolved selector's.

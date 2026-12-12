@@ -335,15 +335,15 @@ class RestImportServiceCompatibleTest {
         @DisplayName("passes the declaration to the upgrade, breaking by default")
         void declarationReachesTheUpgrade() throws Exception {
             stubEmptyZip();
-            when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean())).thenReturn(written());
+            when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any())).thenReturn(written());
 
             importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null, true);
-            verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), eq(true));
-            verify(upgradeExecutor, never()).executeUpgrade(any(), anyString(), any(), any(), eq(false));
+            verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), eq(true), any());
+            verify(upgradeExecutor, never()).executeUpgrade(any(), anyString(), any(), any(), eq(false), any());
 
             importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null, null);
             importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null);
-            verify(upgradeExecutor, times(2)).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), eq(false));
+            verify(upgradeExecutor, times(2)).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), eq(false), any());
         }
 
         private UpgradeResult written() {

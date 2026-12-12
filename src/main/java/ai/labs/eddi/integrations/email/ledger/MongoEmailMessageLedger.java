@@ -7,6 +7,8 @@ package ai.labs.eddi.integrations.email.ledger;
 import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Accumulators;
+import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
@@ -19,14 +21,20 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
+import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * MongoDB implementation of {@link IEmailMessageLedger}.
@@ -38,6 +46,13 @@ import java.util.concurrent.TimeUnit;
  * and due: the first sweeper's update moves {@code nextAttemptAt} past
  * {@code now}, so the second one's filter no longer matches. A TTL index on
  * {@code expiresAt} backs up the explicit retention sweep.
+ * <p>
+ * The indexes that arrived after ledgers already held rows
+ * ({@link #LATE_INDEXES}) are built off the constructor, on a virtual thread,
+ * like the PostgreSQL ledger's late indexes: the ledger is usable at once, and
+ * a slow or failing build never delays or prevents its initialisation. Until
+ * such an index exists the query it serves scans the integration's rows; the
+ * results are the same.
  */
 @ApplicationScoped
 @DefaultBean
@@ -65,13 +80,69 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     static final String F_CREATED = "createdAt";
     static final String F_UPDATED = "updatedAt";
     static final String F_EXPIRES = "expiresAt";
+    static final String F_THREAD = "threadKey";
+    static final String F_APPROVAL = "approvalState";
+    static final String F_CONTENT_HASH = "contentHash";
     /** OUT rows: whether the message left S/MIME-signed; absent when not known. */
     static final String F_SIGNED = "signed";
+    /** Inbound rows held for review: the authentication verdict when held. */
+    static final String F_AUTH_VERDICT = "authVerdict";
+    /** Inbound rows held for review: where the review stands. */
+    static final String F_REVIEW = "review";
+    /** Inbound rows held for review: when they were held. */
+    static final String F_HELD_AT = "heldAt";
+
+    private static final Logger LOGGER = Logger.getLogger(MongoEmailMessageLedger.class);
+
+    /** Delays before the retries of a late index build that failed. */
+    static final long[] RETRY_DELAYS_MILLIS = {30_000L, 120_000L, 600_000L};
+
+    /**
+     * Indexes added after ledgers already held rows, built in the background (see
+     * the class comment): the per-thread reply cap, the mail log and the held-mail
+     * queue.
+     */
+    static final List<LateIndex> LATE_INDEXES = List.of(
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_THREAD), Indexes.ascending(F_KIND),
+                    Indexes.ascending(F_CREATED)), "idx_email_ledger_thread"),
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.descending(F_CREATED), Indexes.descending(F_ID)),
+                    "idx_email_ledger_integration_created"),
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_APPROVAL), Indexes.ascending(F_NEXT)), "idx_email_ledger_approval", true),
+            // Held mail (v3 phase C3): the held queue and the daily caps, by hold time
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_STATE), Indexes.ascending(F_CREATED)),
+                    "idx_email_ledger_held"),
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_HELD_AT)), "idx_email_ledger_held_at", true));
+
+    /**
+     * @param sparse
+     *            whether the index skips rows without the field (the approval
+     *            index: most rows never carry an approval hold)
+     */
+    record LateIndex(Bson keys, String name, boolean sparse) {
+        LateIndex(Bson keys, String name) {
+            this(keys, name, false);
+        }
+    }
+
+    /** Waits between retries; a test swaps it to retry at once. */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
 
     private final MongoCollection<Document> rows;
 
     @Inject
     public MongoEmailMessageLedger(MongoDatabase database) {
+        this(database, task -> Thread.ofVirtual().name("mongo-email-ledger-index-build").start(task));
+    }
+
+    /**
+     * @param indexBuildLauncher
+     *            where the late index build runs: a virtual thread in production; a
+     *            test passes one that never runs it, or one that runs it inline.
+     */
+    MongoEmailMessageLedger(MongoDatabase database, Consumer<Runnable> indexBuildLauncher) {
         this.rows = database.getCollection(COLLECTION);
         rows.createIndex(Indexes.ascending(F_IDEMPOTENCY), new IndexOptions().name("idx_email_ledger_idempotency").unique(true));
         rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_DIRECTION), Indexes.ascending(F_MESSAGE_ID)),
@@ -87,6 +158,48 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_CONVERSATION), Indexes.ascending(F_KIND), Indexes.ascending(F_CREATED)),
                 new IndexOptions().name("idx_email_ledger_conversation"));
         rows.createIndex(Indexes.ascending(F_EXPIRES), new IndexOptions().name("idx_email_ledger_ttl").expireAfter(0L, TimeUnit.SECONDS));
+        MongoCollection<Document> collection = rows;
+        try {
+            indexBuildLauncher.accept(() -> buildLateIndexesWithRetries(collection, Thread::sleep));
+        } catch (RuntimeException e) {
+            // The ledger works without them; the next restart tries again.
+            LOGGER.warnf(
+                    "Could not start the email ledger's late index build (%s); thread reply caps and the mail log scan an integration's rows until it runs",
+                    e.toString());
+        }
+    }
+
+    /** Builds every {@link #LATE_INDEXES} entry once, without the retries. */
+    static void buildLateIndexes(MongoCollection<Document> rows) {
+        for (LateIndex index : LATE_INDEXES) {
+            rows.createIndex(index.keys(), new IndexOptions().name(index.name()).sparse(index.sparse()));
+        }
+    }
+
+    /**
+     * Builds every {@link #LATE_INDEXES} entry, retrying with back-off; logs and
+     * gives up after the last retry (the next restart tries again). Never throws.
+     */
+    static void buildLateIndexesWithRetries(MongoCollection<Document> rows, Sleeper sleeper) {
+        for (int attempt = 0;; attempt++) {
+            try {
+                buildLateIndexes(rows);
+                return;
+            } catch (RuntimeException e) {
+                if (attempt >= RETRY_DELAYS_MILLIS.length) {
+                    LOGGER.warnf("Could not build the email ledger indexes %s (%s). Thread reply caps and the mail log scan an integration's rows "
+                            + "until then; the next restart retries.", LATE_INDEXES.stream().map(LateIndex::name).toList(), e.getMessage());
+                    return;
+                }
+                LOGGER.infof("Email ledger index build failed (%s); retrying in %d s", e.getMessage(), RETRY_DELAYS_MILLIS[attempt] / 1000);
+                try {
+                    sleeper.sleep(RETRY_DELAYS_MILLIS[attempt]);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
     }
 
     @Override
@@ -230,8 +343,84 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     public List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit) {
         List<LedgerEntry> result = new ArrayList<>();
         for (Document document : rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_STATE, State.RECEIVED.name()),
-                Filters.eq(F_KIND, Kind.TRIGGER.name()), Filters.ne(F_CONVERSATION, null), Filters.lte(F_NEXT, Date.from(now))))
+                Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.or(Filters.ne(F_CONVERSATION, null), Filters.regex(F_REVIEW, "^" + Pattern.quote(EmailReviewState.RELEASED))),
+                Filters.lte(F_NEXT, Date.from(now))))
                 .sort(Sorts.ascending(F_NEXT)).limit(limit)) {
+            result.add(toEntry(document));
+        }
+        return result;
+    }
+
+    @Override
+    public boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash, Instant nextAttemptAt,
+                                    String lastError, Instant expiresAt, Instant now) {
+        List<Bson> updates = new ArrayList<>();
+        updates.add(Updates.set(F_STATE, to.name()));
+        updates.add(Updates.set(F_REVIEW, IEmailMessageLedger.cap(review, MAX_REVIEW)));
+        updates.add(Updates.set(F_NEXT, date(nextAttemptAt)));
+        updates.add(Updates.set(F_ERROR, IEmailMessageLedger.cap(lastError, MAX_LAST_ERROR)));
+        updates.add(Updates.set(F_UPDATED, Date.from(now)));
+        if (authVerdict != null) {
+            updates.add(Updates.set(F_AUTH_VERDICT, IEmailMessageLedger.cap(authVerdict, MAX_AUTH_VERDICT)));
+        }
+        if (contentHash != null) {
+            updates.add(Updates.set(F_CONTENT_HASH, contentHash));
+        }
+        if (to == State.HELD) {
+            updates.add(Updates.set(F_HELD_AT, Date.from(now)));
+        }
+        if (expiresAt != null) {
+            updates.add(Updates.max(F_EXPIRES, Date.from(expiresAt)));
+        }
+        return rows.updateOne(Filters.and(Filters.eq(F_ID, id), Filters.eq(F_STATE, from.name())), Updates.combine(updates))
+                .getModifiedCount() == 1;
+    }
+
+    @Override
+    public List<LedgerEntry> findHeld(String integrationId, int limit) {
+        List<LedgerEntry> result = new ArrayList<>();
+        for (Document document : rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_STATE, State.HELD.name()),
+                Filters.eq(F_KIND, Kind.TRIGGER.name()))).sort(Sorts.ascending(F_CREATED, F_ID)).limit(limit)) {
+            result.add(toEntry(document));
+        }
+        return result;
+    }
+
+    @Override
+    public long countHeldSince(String integrationId, String senderDomain, Boolean aligned, Instant since) {
+        List<Bson> filters = new ArrayList<>(List.of(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.gte(F_HELD_AT, Date.from(since))));
+        if (Boolean.TRUE.equals(aligned)) {
+            filters.add(Filters.eq(F_AUTH_VERDICT, EmailReviewState.ALIGNED_PASS));
+            if (senderDomain != null) {
+                filters.add(Filters.regex(F_RECIPIENT, "@" + Pattern.quote(senderDomain) + "$"));
+            }
+        } else if (Boolean.FALSE.equals(aligned)) {
+            filters.add(Filters.ne(F_AUTH_VERDICT, EmailReviewState.ALIGNED_PASS));
+        }
+        return rows.countDocuments(Filters.and(filters));
+    }
+
+    @Override
+    public boolean transitionApproval(String id, String from, String to, String contentHash, Instant now) {
+        List<Bson> updates = new ArrayList<>();
+        updates.add(Updates.set(F_APPROVAL, IEmailMessageLedger.cap(to, MAX_APPROVAL_STATE)));
+        updates.add(Updates.set(F_UPDATED, Date.from(now)));
+        if (contentHash != null) {
+            updates.add(Updates.set(F_CONTENT_HASH, contentHash));
+        }
+        // eq(field, null) also matches a document written before the field existed.
+        return rows.updateOne(Filters.and(Filters.eq(F_ID, id), Filters.eq(F_APPROVAL, from)), Updates.combine(updates))
+                .getModifiedCount() == 1;
+    }
+
+    @Override
+    public List<LedgerEntry> findByApprovalState(String approvalState, Instant now, int limit) {
+        List<LedgerEntry> result = new ArrayList<>();
+        // A row with no nextAttemptAt (closed by the stranded sweep while held) is due.
+        for (Document document : rows.find(Filters.and(Filters.eq(F_APPROVAL, approvalState), Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.or(Filters.eq(F_NEXT, null), Filters.lte(F_NEXT, Date.from(now))))).sort(Sorts.ascending(F_NEXT)).limit(limit)) {
             result.add(toEntry(document));
         }
         return result;
@@ -266,6 +455,15 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since) {
+        if (threadKey == null) {
+            return 0;
+        }
+        return rows.countDocuments(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, threadKey),
+                Filters.eq(F_KIND, kind.name()), Filters.gte(F_CREATED, Date.from(since)), Filters.ne(F_STATE, State.SUPPRESSED.name())));
+    }
+
+    @Override
     public List<LedgerEntry> findByRecipient(String recipient) {
         List<LedgerEntry> result = new ArrayList<>();
         for (Document document : rows.find(Filters.eq(F_RECIPIENT, recipient))) {
@@ -279,6 +477,68 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         return rows.deleteMany(Filters.eq(F_RECIPIENT, recipient)).getDeletedCount();
     }
 
+    @Override
+    public LedgerPage findByIntegration(String integrationId, LedgerQuery query) {
+        List<Bson> filters = new ArrayList<>();
+        filters.add(Filters.eq(F_INTEGRATION, integrationId));
+        if (query.direction() != null) {
+            filters.add(Filters.eq(F_DIRECTION, query.direction().name()));
+        }
+        if (query.kind() != null) {
+            filters.add(Filters.eq(F_KIND, query.kind().name()));
+        }
+        if (query.state() != null) {
+            filters.add(Filters.eq(F_STATE, query.state().name()));
+        }
+        if (query.reasonCategory() != null) {
+            // The whole category (LedgerQuery#inCategory), never a prefix of the text.
+            filters.add(Filters.or(Filters.eq(F_ERROR, query.reasonCategory()),
+                    Filters.regex(F_ERROR, "^" + Pattern.quote(query.reasonCategory() + ":"))));
+        }
+        if (query.since() != null) {
+            filters.add(Filters.gte(F_CREATED, ceilToMillis(query.since())));
+        }
+        if (query.until() != null) {
+            filters.add(Filters.lt(F_CREATED, ceilToMillis(query.until())));
+        }
+        if (!query.includeMarkers()) {
+            filters.add(Filters.ne(F_ERROR, MARKER_REASON));
+        }
+        if (query.after() != null) {
+            Date at = Date.from(query.after().createdAt());
+            filters.add(Filters.or(Filters.lt(F_CREATED, at), Filters.and(Filters.eq(F_CREATED, at), Filters.lt(F_ID, query.after().id()))));
+        }
+        List<LedgerEntry> readAhead = new ArrayList<>();
+        for (Document document : rows.find(Filters.and(filters)).sort(Sorts.descending(F_CREATED, F_ID)).limit(query.limit() + 1)) {
+            readAhead.add(toEntry(document));
+        }
+        return LedgerPage.of(readAhead, query.limit());
+    }
+
+    @Override
+    public Map<String, Long> countInboundByOutcome(String integrationId, Instant since, Instant until) {
+        Bson match = Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.gte(F_CREATED, ceilToMillis(since)), Filters.lt(F_CREATED, ceilToMillis(until)), Filters.ne(F_ERROR, MARKER_REASON));
+        Document groupKey = new Document("state", "$" + F_STATE).append("error", "$" + F_ERROR);
+        Map<String, Long> counts = new TreeMap<>();
+        for (Document group : rows.aggregate(List.of(Aggregates.match(match), Aggregates.group(groupKey, Accumulators.sum("n", 1L))))) {
+            Document key = group.get("_id", Document.class);
+            Number n = group.get("n", Number.class);
+            counts.merge(IEmailMessageLedger.outcomeKey(State.valueOf(key.getString("state")), key.getString("error")), n.longValue(), Long::sum);
+        }
+        return counts;
+    }
+
+    /**
+     * The smallest millisecond at or after {@code instant}. A BSON date holds
+     * milliseconds and {@code Date.from} truncates, which would move a finer
+     * {@code since}/{@code until} across a row stored at that millisecond.
+     */
+    static Date ceilToMillis(Instant instant) {
+        Instant truncated = instant.truncatedTo(ChronoUnit.MILLIS);
+        return Date.from(truncated.equals(instant) ? instant : truncated.plusMillis(1));
+    }
+
     static Document toDocument(LedgerEntry entry) {
         return new Document(F_ID, entry.id()).append(F_INTEGRATION, entry.integrationId()).append(F_KIND, entry.kind().name())
                 .append(F_DIRECTION, entry.direction().name()).append(F_MESSAGE_ID, entry.messageId()).append(F_CONVERSATION, entry.conversationId())
@@ -287,7 +547,10 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 .append(F_CLAIM, entry.claimToken()).append(F_PROVIDER, IEmailMessageLedger.cap(entry.providerId(), MAX_PROVIDER_ID))
                 .append(F_ERROR, IEmailMessageLedger.cap(entry.lastError(), MAX_LAST_ERROR))
                 .append(F_CREATED, date(entry.createdAt())).append(F_UPDATED, date(entry.updatedAt())).append(F_EXPIRES, date(entry.expiresAt()))
-                .append(F_SIGNED, entry.signed());
+                .append(F_THREAD, entry.threadKey())
+                .append(F_APPROVAL, IEmailMessageLedger.cap(entry.approvalState(), MAX_APPROVAL_STATE)).append(F_CONTENT_HASH, entry.contentHash())
+                .append(F_SIGNED, entry.signed()).append(F_AUTH_VERDICT, IEmailMessageLedger.cap(entry.authVerdict(), MAX_AUTH_VERDICT))
+                .append(F_REVIEW, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW)).append(F_HELD_AT, date(entry.heldAt()));
     }
 
     static LedgerEntry toEntry(Document document) {
@@ -297,7 +560,9 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 document.getString(F_SOURCE), document.getString(F_IDEMPOTENCY), document.getString(F_RECIPIENT),
                 State.valueOf(document.getString(F_STATE)), attempts == null ? 0 : attempts, instant(document.getDate(F_NEXT)),
                 document.getString(F_CLAIM), document.getString(F_PROVIDER), document.getString(F_ERROR), instant(document.getDate(F_CREATED)),
-                instant(document.getDate(F_UPDATED)), instant(document.getDate(F_EXPIRES)), document.getBoolean(F_SIGNED));
+                instant(document.getDate(F_UPDATED)), instant(document.getDate(F_EXPIRES)), document.getString(F_THREAD),
+                document.getString(F_APPROVAL), document.getString(F_CONTENT_HASH), document.getBoolean(F_SIGNED), document.getString(F_AUTH_VERDICT),
+                document.getString(F_REVIEW), instant(document.getDate(F_HELD_AT)));
     }
 
     private static Date date(Instant instant) {

@@ -177,6 +177,9 @@ class ConverseWithAgentToolAttachmentsTest {
         assertEquals(u3.firstPage() + "-" + u3.lastPage(), value.get(AttachmentContextExtractor.FIELD_PAGES));
         assertEquals("u3", value.get(AttachmentContextExtractor.FIELD_UNIT));
         assertEquals(SplitConfig.defaults().hash(), value.get(AttachmentContextExtractor.FIELD_SPLIT));
+        // No part label as a file name: the delegate's intake takes the stored name,
+        // the one its readAttachment and share listing know.
+        assertNull(value.get("fileName"), value.toString());
         // The delegate's intake reads the same pages back.
         List<Attachment> parsed = AttachmentContextExtractor.extractAttachments(sentInput().getContext());
         assertEquals(u3.firstPage() + "-" + u3.lastPage(), AttachmentSelector.fromAttachment(parsed.get(0)).pages());

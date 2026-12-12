@@ -127,6 +127,22 @@ class RestRagStoreScheduleSyncTest {
         verify(sourceIngestionService, never()).forgetStateAfterRename(any(), any());
     }
 
+    @Test
+    @DisplayName("an update to version 0 reads and replaces one and the same version")
+    void currentVersionIsResolvedOnceForReadAndWrite() throws Exception {
+        // version=0 means "current". Resolved separately for the read and the write,
+        // a version saved in between would be replaced although the restricted-
+        // provider check and the schedule cleanup compared against the older one.
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(KB_ID, 3), resourceId(KB_ID, 4));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBaseWithScheduledSource());
+        when(ragStore.update(eq(KB_ID), anyInt(), any(RagConfiguration.class))).thenReturn(5);
+
+        restRagStore.updateRag(KB_ID, 0, knowledgeBaseWithScheduledSource());
+
+        verify(ragStore).read(KB_ID, 3);
+        verify(ragStore).update(eq(KB_ID), eq(3), any(RagConfiguration.class));
+    }
+
     private static IResourceStore.IResourceId resourceId(String id, int version) {
         return new IResourceStore.IResourceId() {
             @Override

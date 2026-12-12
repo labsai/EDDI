@@ -13,10 +13,13 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
+import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.transport.UidFolderSession;
+import ai.labs.eddi.utils.LogCaptureSupport;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.mail.AuthenticationFailedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -199,6 +202,23 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("a refused IMAP login whose server reply echoes the password reaches neither the mailbox state nor the log")
+    void refusedLoginDoesNotLeakServerText() {
+        String password = "Hunter2-fake-imap-pw";
+        transport.failure = ImapMailTransport.loginRefused("imap.example.com", "support-mailbox", "PLAIN LOGIN",
+                new AuthenticationFailedException("[AUTHENTICATIONFAILED] LOGIN support@company.example " + password + " rejected"));
+
+        List<String> logged = LogCaptureSupport.captureLogsOf(EmailMailboxPoller.class, () -> poller.poll(ID));
+
+        String lastError = state.read(ID).orElseThrow().lastError();
+        assertTrue(lastError.startsWith("AUTHENTICATION"), lastError);
+        assertTrue(lastError.contains("[AUTHENTICATIONFAILED]"), "the response code survives for diagnosis: " + lastError);
+        assertFalse(lastError.contains(password), "mailbox state: " + lastError);
+        assertTrue(logged.stream().anyMatch(line -> line.contains("refused the login")), "the failure is logged: " + logged);
+        assertTrue(logged.stream().noneMatch(line -> line.contains(password)), "log: " + logged);
+    }
+
+    @Test
     @DisplayName("a deleted integration removes its own schedule and touches no mailbox")
     void deletedIntegration() {
         when(directory.find(ID)).thenReturn(Optional.empty());
@@ -276,9 +296,23 @@ class EmailMailboxPollerTest {
                 }
 
                 @Override
+                public Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings s, long maxBytes, String preferredSourceRef,
+                                                              String expectedSha256)
+                        throws MailboxException {
+                    events.add("find:" + messageId + ":" + preferredSourceRef + ":" + expectedSha256);
+                    return findByMessageId(messageId, s, maxBytes);
+                }
+
+                @Override
                 public MarkResult markProcessed(MailboxMessage message, EmailChannelSettings s) {
                     events.add("mark:" + message.uid());
                     return MarkResult.FLAGGED;
+                }
+
+                @Override
+                public MarkResult markHeld(MailboxMessage message, EmailChannelSettings s) {
+                    events.add("hold:" + message.uid());
+                    return MarkResult.MOVED;
                 }
 
                 @Override
@@ -309,6 +343,98 @@ class EmailMailboxPollerTest {
         verify(processor).resubmissionTooLarge(any(), eq(big), any());
         verify(processor, never()).resubmissionLost(any(), eq(big), any());
         verify(processor).process(any(), argThat(m -> m != null && "<ok@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
+    @DisplayName("an incomplete search is not proof the mail is gone: the row is not refused, the poll goes on without backing off")
+    void incompleteSearchKeepsTheRow() {
+        initialise(0);
+        Instant now = Instant.now();
+        var row = new LedgerEntry("row-inc", ID, Kind.TRIGGER, Direction.IN, "<inc@x.com>", "conv-1", "imap:INBOX:1:1", "in:inc", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "resubmit", now, now, now.plus(Duration.ofDays(30)));
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(row));
+        transport.byMessageId.put("<inc@x.com>", new MailboxException(MailboxException.Category.INCOMPLETE, "budget", null));
+
+        var report = poller.poll(ID);
+
+        assertFalse(report.failed(), report.message());
+        assertEquals(0, state.read(ID).orElseThrow().failures(), "no back-off");
+        verify(processor, never()).resubmissionLost(any(), eq(row), any());
+        verify(processor, never()).process(any(), argThat(m -> m != null && "<inc@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
+    @DisplayName("an approved held mail is fetched again by what was approved: its hash, then where it was first seen")
+    void resubmissionAsksForTheApprovedMail() {
+        initialise(0);
+        Instant now = Instant.now();
+        String hash = "ab".repeat(32);
+        var held = new LedgerEntry("row-held", ID, Kind.TRIGGER, Direction.IN, "<held@x.com>", "conv-1", "imap:INBOX:1:7", "in:held", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "email_gate:start_approved", now, now, now.plus(Duration.ofDays(30)),
+                "email_gate:start_approved", hash);
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(held));
+        transport.byMessageId.put("<held@x.com>", new MailTransport.FoundMessage(EmailTestMail.mail().bytes(), now, "imap:INBOX:1:7"));
+
+        poller.poll(ID);
+
+        assertTrue(events.contains("find:<held@x.com>:imap:INBOX:1:7:" + hash), events.toString());
+    }
+
+    @Test
+    @DisplayName("held mail (v3 §7.2) is marked as held, never pins the cursor, and the batch gets one notice")
+    void heldMailAdvancesTheCursor() {
+        initialise(9);
+        transport.add(10, Instant.now());
+        transport.add(11, Instant.now());
+        transport.add(12, Instant.now());
+        dispositions.put(10L, Disposition.HELD);
+        dispositions.put(11L, Disposition.HELD);
+
+        var report = poller.poll(ID);
+
+        assertEquals(List.of("ledger:10", "hold:10", "ledger:11", "hold:11", "ledger:12", "mark:12"), events);
+        assertEquals(12, state.read(ID).orElseThrow().lastUid(), "the cursor passes held mail");
+        verify(processor).notifyHeld(argThat(ctx -> ID.equals(ctx.integrationId())), any());
+        assertTrue(report.message().contains("2 held"), report.message());
+    }
+
+    @Test
+    @DisplayName("a released held mail is resubmitted only as the mail that was held: another mail with its Message-ID counts as lost")
+    void releasedResubmissionChecksTheHash() {
+        initialise(0);
+        Instant now = Instant.now();
+        byte[] held = EmailTestMail.mail().bytes();
+        var released = new LedgerEntry("row-rel", ID, Kind.TRIGGER, Direction.IN, "<rel@x.com>", null, "imap:EDDI/Held:1:7", "in:rel", "a@x.com",
+                State.RECEIVED, 0, now, null, null, "review_released", now, now, now.plus(Duration.ofDays(30)), null,
+                new MailTransport.FoundMessage(held, now, "x").sha256(), null, "fail", "released:runOnce:unauthenticated");
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(released));
+        transport.byMessageId.put("<rel@x.com>", new MailTransport.FoundMessage(EmailTestMail.mail().body("other").bytes(), now, "imap:INBOX:1:9"));
+
+        poller.poll(ID);
+
+        verify(processor).resubmissionLost(any(), eq(released), any());
+        verify(processor, never()).process(any(), argThat(m -> m != null && "<rel@x.com>".equals(m.envelopeMessageId())), any());
+
+        transport.byMessageId.put("<rel@x.com>", new MailTransport.FoundMessage(held, now, "imap:EDDI/Held:1:7"));
+        poller.poll(ID);
+        verify(processor).process(any(), argThat(m -> m != null && "<rel@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
+    @DisplayName("a handed-back mail that is held on resubmission is counted and announced")
+    void resubmissionHeld() {
+        initialise(0);
+        Instant now = Instant.now();
+        var back = new LedgerEntry("row-back", ID, Kind.TRIGGER, Direction.IN, "<back@x.com>", "conv-1", "imap:INBOX:1:8", "in:back", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "resubmit", now, now, now.plus(Duration.ofDays(30)));
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(back));
+        transport.byMessageId.put("<back@x.com>", new MailTransport.FoundMessage(EmailTestMail.mail().bytes(), now, "imap:INBOX:1:8"));
+        dispositions.put(-1L, Disposition.HELD); // a refetched message has no UID
+
+        var report = poller.poll(ID);
+
+        verify(processor).notifyHeld(argThat(ctx -> ID.equals(ctx.integrationId())), any());
+        assertTrue(report.message().contains("1 held"), report.message());
     }
 
     @Test

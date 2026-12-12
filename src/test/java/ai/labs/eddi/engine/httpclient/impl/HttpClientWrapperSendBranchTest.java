@@ -12,7 +12,7 @@ import io.vertx.core.AsyncResult;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.ext.web.client.HttpRequest;
 import io.vertx.ext.web.client.HttpResponse;
 import io.vertx.ext.web.client.WebClient;
@@ -60,7 +60,7 @@ class HttpClientWrapperSendBranchTest {
         when(mockVertxRequest.putHeader(anyString(), anyString())).thenReturn(mockVertxRequest);
         when(mockVertxRequest.addQueryParam(anyString(), anyString())).thenReturn(mockVertxRequest);
         when(mockVertxRequest.timeout(anyLong())).thenReturn(mockVertxRequest);
-        var headers = HeadersMultiMap.httpHeaders();
+        var headers = HttpHeaders.headers();
         when(mockVertxRequest.headers()).thenReturn(headers);
         when(webClient.requestAbs(any(), anyString())).thenReturn(mockVertxRequest);
 
@@ -75,7 +75,7 @@ class HttpClientWrapperSendBranchTest {
         when(response.statusCode()).thenReturn(status);
         when(response.statusMessage()).thenReturn(message);
         when(response.getHeader("Content-Length")).thenReturn(contentLength);
-        when(response.headers()).thenReturn(HeadersMultiMap.httpHeaders());
+        when(response.headers()).thenReturn(HttpHeaders.headers());
         return response;
     }
 

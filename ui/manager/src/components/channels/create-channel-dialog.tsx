@@ -8,7 +8,15 @@ import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { SchemeHint } from "./webhook-settings";
 import { EmailPlatformFields } from "./email-settings";
-import { emailConfigProblems, initialEmailPlatformConfig, withEmailFixedKeys } from "@/lib/email-channel";
+import { TeamsPlatformFields } from "./teams-settings";
+import { teamsConfigProblems } from "@/lib/teams-channel";
+import {
+  emailConfigProblems,
+  emailControlProblems,
+  initialEmailPlatformConfig,
+  withEmailFixedKeys,
+  type EmailControlLike,
+} from "@/lib/email-channel";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { isEmptyOrReference } from "@/lib/channel-secrets";
@@ -48,6 +56,8 @@ export function CreateChannelDialog({
   const [signingSecret, setSigningSecret] = useState("");
   const [signatureScheme, setSignatureScheme] = useState("eddi-v1");
   const [emailConfig, setEmailConfig] = useState<Record<string, string>>(initialEmailPlatformConfig);
+  const [teamsConfig, setTeamsConfig] = useState<Record<string, string>>({});
+  const [emailControl, setEmailControl] = useState<EmailControlLike | null>(null);
   const [targetAgentId, setTargetAgentId] = useState(defaultAgentId ?? "");
 
   const reset = useCallback(() => {
@@ -59,11 +69,14 @@ export function CreateChannelDialog({
     setSigningSecret("");
     setSignatureScheme("eddi-v1");
     setEmailConfig(initialEmailPlatformConfig());
+    setTeamsConfig({});
+    setEmailControl(null);
     setTargetAgentId(defaultAgentId ?? "");
   }, [defaultAgentId]);
 
   const isWebhook = channelType === "webhook";
   const isEmail = channelType === "email";
+  const isTeams = channelType === "teams";
   const stepIndex = STEPS.indexOf(step);
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === STEPS.length - 1;
@@ -78,7 +91,8 @@ export function CreateChannelDialog({
         // required (the backend refuses to save one without it).
         if (isWebhook) return signingSecret.trim().length > 0 && isEmptyOrReference(signingSecret);
         // The backend re-checks every rule; this only spares a round trip.
-        if (isEmail) return emailConfigProblems(emailConfig).length === 0;
+        if (isEmail) return emailConfigProblems(emailConfig).length === 0 && emailControlProblems(emailControl).length === 0;
+        if (isTeams) return teamsConfigProblems(teamsConfig).length === 0;
         return channelId.trim().length > 0 && isEmptyOrReference(botToken) && isEmptyOrReference(signingSecret);
       case "target": return targetAgentId.trim().length > 0;
     }
@@ -93,6 +107,8 @@ export function CreateChannelDialog({
       channelType,
       platformConfig: isEmail
         ? withEmailFixedKeys(emailConfig)
+        : isTeams
+        ? { ...teamsConfig }
         : isWebhook
         ? { signingSecret: signingSecret.trim(), signatureScheme }
         : {
@@ -100,7 +116,10 @@ export function CreateChannelDialog({
             botToken: botToken.trim(),
             signingSecret: signingSecret.trim(),
           },
-      targets: [createDefaultTarget(targetAgentId.trim())],
+      // A new email integration holds a stranger's mail for review instead of
+      // dropping it (email channel v3 §15 Q4); it can be switched back to drop.
+      ...(isEmail ? { emailControl: { ...emailControl, onRefused: { notAllowlisted: "review" as const } } } : {}),
+      targets: [createDefaultTarget(targetAgentId.trim(), isEmail)],
       defaultTargetName: "default",
     };
 
@@ -198,9 +217,17 @@ export function CreateChannelDialog({
             </>
           )}
           {step === "credentials" && isEmail && (
-            <EmailPlatformFields platformConfig={emailConfig} onChange={setEmailConfig} />
+            <EmailPlatformFields
+              platformConfig={emailConfig}
+              onChange={setEmailConfig}
+              emailControl={emailControl}
+              onEmailControlChange={setEmailControl}
+            />
           )}
-          {step === "credentials" && !isWebhook && !isEmail && (
+          {step === "credentials" && isTeams && (
+            <TeamsPlatformFields platformConfig={teamsConfig} onChange={setTeamsConfig} />
+          )}
+          {step === "credentials" && !isWebhook && !isEmail && !isTeams && (
             <>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground" htmlFor="create-channel-id">
