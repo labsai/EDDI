@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertTriangle } from "lucide-react";
@@ -31,12 +31,15 @@ export function EmailSenderRolesEditor({
   canEdit = true,
   disabled = false,
   onChanged,
+  onUnappliedChange,
 }: {
   integrationId: string;
   /** The caller may edit the integration; without it only the summary is shown. */
   canEdit?: boolean;
   disabled?: boolean;
   onChanged: (version: number) => void;
+  /** Tells the page whether the editor holds role edits not yet applied: a channel Save unmounts it and loses them. */
+  onUnappliedChange?: (unapplied: boolean) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
@@ -49,7 +52,12 @@ export function EmailSenderRolesEditor({
   const [baseVersion, setBaseVersion] = useState<number | null>(null);
   const [reason, setReason] = useState("");
   // An edit of the roles alone is unsaved work too: leaving or reloading must warn.
-  useUnsavedChangesGuard(canEdit && text !== null && data !== undefined && text !== toText({ senderRoles: data.senderRoles, rolePolicies: data.rolePolicies }));
+  const unapplied = canEdit && text !== null && data !== undefined && text !== toText({ senderRoles: data.senderRoles, rolePolicies: data.rolePolicies });
+  useUnsavedChangesGuard(unapplied);
+  useEffect(() => {
+    onUnappliedChange?.(unapplied);
+    return () => onUnappliedChange?.(false);
+  }, [unapplied, onUnappliedChange]);
 
   if (isError && !data) {
     return (
@@ -119,6 +127,18 @@ export function EmailSenderRolesEditor({
         <ul className="space-y-1 text-xs" data-testid="email-roles-summary">
           {data.senderRoles.map((r) => {
             const policy = data.rolePolicies[r.role];
+            if (!policy) {
+              // A role without a policy refuses its senders' mail (blocked:role_without_policy);
+              // the fallbacks below are for a policy that exists and omits a field.
+              return (
+                <li key={r.role} data-testid={`email-role-blocked-${r.role}`}>
+                  <span className="font-medium">{r.role}</span>{" "}
+                  <span className="text-destructive">
+                    {r.senders.join(", ")} → {t("emailRoles.noPolicy", "no policy: mail from this role is blocked")}
+                  </span>
+                </li>
+              );
+            }
             return (
               <li key={r.role}>
                 <span className="font-medium">{r.role}</span>{" "}

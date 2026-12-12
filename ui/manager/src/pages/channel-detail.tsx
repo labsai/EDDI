@@ -446,6 +446,9 @@ export function ChannelDetailPage() {
   // Sender entries added or removed but not applied, per channel like the above.
   // Held here because a save or a type switch unmounts their editor, and kept
   // apart from `isDirty`, which disables that editor.
+  // Role edits typed into the roles editor but not applied: a channel Save would
+  // unmount that editor while the page re-seeds, and they would be lost.
+  const [rolesUnapplied, setRolesUnapplied] = useState(false);
   const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
   const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
   const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
@@ -549,6 +552,10 @@ export function ChannelDetailPage() {
 
   const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
+    if (rolesUnapplied) {
+      toast.error(t("emailRoles.unappliedBlocksSave", "Apply or discard your changes to the sender roles first: saving the channel would lose them."));
+      return;
+    }
     // Bot token and signing secret are references only. A plaintext value is
     // returned verbatim by GET /channelstore/channels/{id} to anyone who can
     // read the channel and travels into every export; the backend only logs a
@@ -889,6 +896,7 @@ export function ChannelDetailPage() {
                     integrationId={id}
                     canEdit={access.canEdit}
                     disabled={isDirty}
+                    onUnappliedChange={setRolesUnapplied}
                     onChanged={(newVersion) => {
                       if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
                       setPendingSender({ id, version: newVersion });

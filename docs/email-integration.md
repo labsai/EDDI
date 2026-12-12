@@ -899,6 +899,12 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
   sender's mail (`blocked:role_without_policy`) rather than guess.
 - Without any `senderRoles` **and** any `rolePolicies`, nothing changes: every sender is `default`. Roles apply as soon
   as either is non-empty: a lone `anonymous` or `default` policy is a restriction and is enforced as one.
+- **Upgrade every node before you configure roles.** Only a node running this version reads `senderRoles` and
+  `rolePolicies`: an older node ignores both when it loads the integration and processes the mail without any role
+  restriction (a role with `tools: []` included), and it also drops a conversation's stored tool ceiling when it loads
+  and saves the conversation (the stored document has no schema bump that would stop it). During a rolling upgrade, and
+  after a rollback to an older release, leave both fields unset until no polling node of the old version is left; a
+  conversation an older node touched takes its ceiling again from the integration on its next turn on a current node.
 - **`anonymous` gets no tools at all:** the plan gives it the target's `readOnlyTools`; the approval gate is configured
   per target and a role does not read it, so `anonymous` gets **no tools**, and once roles are active, unauthenticated mail
   cannot reach a GROUP target either.

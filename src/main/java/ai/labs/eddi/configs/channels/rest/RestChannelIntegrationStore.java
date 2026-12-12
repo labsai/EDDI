@@ -656,7 +656,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 // roles drops the stored roles just the same, so what counts is whether the
                 // saved control still has any.
                 EmailControl savedControl = channelConfiguration.getEmailControl();
-                if (!rolesEdit && storedControl != null && storedControl.isActive() && (savedControl == null || !savedControl.isActive())) {
+                // Assignments are judged on their own, not with the policies: a save that
+                // keeps a 'default' policy but drops every assignment is still active, yet
+                // puts each former role's senders on that wider fallback.
+                boolean controlDropped = storedControl != null && storedControl.isActive() && (savedControl == null || !savedControl.isActive());
+                boolean assignmentsDropped = storedControl != null && storedControl.hasRoles() && (savedControl == null || !savedControl.hasRoles());
+                if (!rolesEdit && (controlDropped || assignmentsDropped)) {
                     throw new BadRequestException(ROLES_DROPPED);
                 }
                 roleChanges = EmailSenderRoles.diff(storedControl, channelConfiguration.getEmailControl());

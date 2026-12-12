@@ -110,6 +110,30 @@ describe("EmailSenderRolesEditor", () => {
     expect(screen.getByTestId("email-roles-summary").textContent).toContain("anonymous");
   });
 
+  it("shows a role without a policy as blocked, not as reaching every target", async () => {
+    server.use(
+      http.get("*/channelstore/channels/:id/email-roles", () =>
+        HttpResponse.json({ version: 1, senderRoles: [{ role: "exec", senders: ["cfo@x.com"] }], rolePolicies: {} }),
+      ),
+    );
+    render();
+    await waitFor(() => expect(screen.getByTestId("email-role-blocked-exec")).toBeInTheDocument());
+    expect(screen.getByTestId("email-role-blocked-exec").textContent).toContain("blocked");
+    expect(screen.getByTestId("email-roles-summary").textContent).not.toContain("targets: *");
+  });
+
+  it("reports unapplied role edits to the page, and clears the report when the editor goes", async () => {
+    const onUnapplied = vi.fn();
+    const { unmount } = renderWithProviders(<EmailSenderRolesEditor integrationId="mail1" onChanged={vi.fn()} onUnappliedChange={onUnapplied} />);
+    await waitFor(() => expect(screen.getByTestId("email-roles-json")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("email-roles-json"), {
+      target: { value: JSON.stringify({ senderRoles: [{ role: "exec", senders: ["cfo@x.com"] }], rolePolicies: { exec: {} } }) },
+    });
+    await waitFor(() => expect(onUnapplied).toHaveBeenLastCalledWith(true));
+    unmount();
+    expect(onUnapplied).toHaveBeenLastCalledWith(false);
+  });
+
   it("parses only an object of roles and policies", () => {
     expect(parseRolesDocument("{}")).toEqual({ senderRoles: [], rolePolicies: {} });
     expect(parseRolesDocument("[]")).toBeNull();

@@ -207,6 +207,16 @@ class RestChannelIntegrationStoreEmailRolesTest {
     }
 
     @Test
+    @DisplayName("a whole-document save that drops every assignment but keeps a default policy is refused")
+    void wholeSaveCannotDropAssignmentsKeepingDefaultPolicy() throws Exception {
+        var config = email(null);
+        config.setEmailControl(new EmailControl(null, Map.of("default", new RolePolicy(List.of("support", "finance"), null, null, null, null))));
+
+        assertThrows(BadRequestException.class, () -> sut.updateChannel(ID, 3, null, config));
+        verify(channelStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
     @DisplayName("a lone anonymous policy (no roles) is protected from a silent drop too")
     void wholeSaveCannotDropPolicies() throws Exception {
         stored = new EmailControl(null, Map.of("anonymous", new RolePolicy(List.of("support"), null, null, null, null)));
