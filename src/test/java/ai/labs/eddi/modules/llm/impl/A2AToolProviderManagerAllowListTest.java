@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -33,6 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -55,7 +57,7 @@ class A2AToolProviderManagerAllowListTest {
         var globals = mock(GlobalVariableResolver.class);
         var secrets = mock(SecretResolver.class);
         doReturn("k").when(globals).resolveValue(anyString());
-        doReturn("k").when(secrets).resolveValue(anyString());
+        doReturn("k").when(secrets).resolveValue(anyString(), any());
         manager = new A2AToolProviderManager(globals, secrets, true);
     }
 
@@ -108,7 +110,7 @@ class A2AToolProviderManagerAllowListTest {
             config.setUrl("http://127.0.0.1:" + port() + "/a2a");
             config.setName("peer");
             config.setTimeoutMs(5000L);
-            return manager.discoverTools(List.of(config));
+            return manager.discoverTools(List.of(config), SecretAccess.agent("agent-1"));
         }
 
         @Test

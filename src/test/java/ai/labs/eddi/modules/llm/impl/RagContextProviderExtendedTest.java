@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.KnowledgeBaseReference;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.RagDefaults;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -188,9 +189,30 @@ class RagContextProviderExtendedTest {
             ragContextProvider.retrieveContext(memory, task, "what is the refund policy?");
 
             var role = ArgumentCaptor.forClass(EmbeddingInputType.class);
-            verify(embeddingModelFactory, atLeastOnce()).getOrCreate(any(), role.capture());
+            verify(embeddingModelFactory, atLeastOnce()).getOrCreate(any(), role.capture(), any());
             assertEquals(EmbeddingInputType.QUERY, role.getValue(),
                     "the search key must be embedded as a QUERY; embedding it as a DOCUMENT is the defect");
+        }
+
+        @Test
+        @DisplayName("retrieval resolves the model's and the store's secrets for the turn's agent, at both factories (#1179)")
+        void retrievalResolvesForTheTurnsAgent() {
+            var ref = new KnowledgeBaseReference();
+            ref.setName("product-docs");
+
+            var task = new LlmConfiguration.Task();
+            task.setId("task1");
+            task.setKnowledgeBases(List.of(ref));
+
+            setupWorkflowWithSuccessfulRetrieval("product-docs", "Relevant content about products");
+
+            ragContextProvider.retrieveContext(memory, task, "what is the refund policy?");
+
+            verify(embeddingModelFactory, atLeastOnce()).getOrCreate(any(), eq(EmbeddingInputType.QUERY), eq(SecretAccess.agent("agent-1")));
+            verify(embeddingStoreFactory, atLeastOnce()).getOrCreate(anyString(), any(), eq(SecretAccess.agent("agent-1")));
+            verify(embeddingModelFactory, never()).getOrCreate(any(), any(), argThat(access -> !SecretAccess.agent("agent-1").equals(access)));
+            verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(),
+                    argThat(access -> !SecretAccess.agent("agent-1").equals(access)));
         }
 
         @Test
@@ -321,7 +343,7 @@ class RagContextProviderExtendedTest {
 
             setupWorkflowWithRagConfig("kb-error");
 
-            when(embeddingModelFactory.getOrCreate(any(), any())).thenThrow(
+            when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenThrow(
                     new RuntimeException("Model creation failed"));
 
             String result = ragContextProvider.retrieveContext(memory, task, "query");
@@ -455,13 +477,13 @@ class RagContextProviderExtendedTest {
         setupWorkflowWithRagConfig(kbName);
 
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
 
         var embedding = Embedding.from(new float[]{0.1f, 0.2f, 0.3f});
         when(embeddingModel.embed(anyString())).thenReturn(Response.from(embedding));
 
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
 
         var match = new EmbeddingMatch<>(0.9, "id-1", embedding, TextSegment.from(contentText));
         when(store.search(any(EmbeddingSearchRequest.class)))
@@ -473,13 +495,13 @@ class RagContextProviderExtendedTest {
         setupWorkflowWithRagConfig(kbName);
 
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
 
         var embedding = Embedding.from(new float[]{0.1f, 0.2f, 0.3f});
         when(embeddingModel.embed(anyString())).thenReturn(Response.from(embedding));
 
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
 
         when(store.search(any(EmbeddingSearchRequest.class)))
                 .thenReturn(new EmbeddingSearchResult<>(List.of()));

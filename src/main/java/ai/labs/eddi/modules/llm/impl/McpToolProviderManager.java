@@ -21,8 +21,11 @@ import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -46,6 +49,7 @@ import dev.langchain4j.mcp.client.transport.McpTransport;
 import dev.langchain4j.mcp.client.transport.http.StreamableHttpMcpTransport;
 import dev.langchain4j.mcp.protocol.McpClientRequest;
 import dev.langchain4j.invocation.InvocationContext;
+import dev.langchain4j.invocation.InvocationParameters;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.service.tool.AiServiceTool;
 import dev.langchain4j.service.tool.ToolExecutionResult;
@@ -73,6 +77,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -478,13 +483,13 @@ public class McpToolProviderManager {
 
     /** Recent breaker failures recorded for a server (testing). */
     int recentFailureCount(McpServerConfig config) {
-        List<Instant> failures = failureTimestamps.get(cacheKey(config));
+        List<Instant> failures = failureTimestamps.get(cacheKey(keyedAsNow(config)));
         return failures == null ? 0 : failures.size();
     }
 
     /** Callers waiting on a client build in progress for a server (testing). */
     int buildWaiterCount(McpServerConfig config) {
-        CompletableFuture<McpClient> claim = clientCache.getIfPresent(cacheKey(config));
+        CompletableFuture<McpClient> claim = clientCache.getIfPresent(cacheKey(keyedAsNow(config)));
         return claim == null ? 0 : claim.getNumberOfDependents();
     }
 
@@ -704,28 +709,38 @@ public class McpToolProviderManager {
      *
      * @param mcpServers
      *            list of MCP server configurations
+     * @param access
+     *            the agent (or other caller) the tools are assembled for. Every
+     *            vault secret behind a server's apiKey must be granted to it; this
+     *            is checked before the tool and client caches, which are shared by
+     *            every agent using the same server configuration
      * @return combined tools from all reachable servers, plus per-server failures
      */
-    public McpToolsResult discoverTools(List<McpServerConfig> mcpServers) {
-        return discover(mcpServers, false);
+    public McpToolsResult discoverTools(List<McpServerConfig> mcpServers, SecretAccess access) {
+        return discover(mcpServers, false, access);
     }
 
     /**
      * Discovery for a one-off probe
-     * ({@code POST /mcpcallsstore/mcpcalls/discover-tools}): the same validation
-     * and governance as {@link #discoverTools}, but on a client that is built for
-     * the call and closed after it, and without reading or writing the tool cache:
-     * a probe reports what the server answers now, not a list cached minutes ago.
+     * ({@code POST /mcpcallsstore/mcpcalls/discover-tools}): the same validation,
+     * governance and secret-grant checks as {@link #discoverTools}, but on a client
+     * that is built for the call and closed after it, and without reading or
+     * writing the tool cache: a probe reports what the server answers now, not a
+     * list cached minutes ago.
      * <p>
      * The probe names whatever URL its caller chooses. Caching its client let a
      * loop over {@code https://host/mcp?n=1..N} leave N clients, connections and
      * tool lists behind; a probe now leaves nothing.
+     *
+     * @param access
+     *            the caller the probe runs for; every vault secret behind a
+     *            server's apiKey must be granted to it
      */
-    public McpToolsResult probeTools(List<McpServerConfig> mcpServers) {
-        return discover(mcpServers, true);
+    public McpToolsResult probeTools(List<McpServerConfig> mcpServers, SecretAccess access) {
+        return discover(mcpServers, true, access);
     }
 
-    private McpToolsResult discover(List<McpServerConfig> mcpServers, boolean probe) {
+    private McpToolsResult discover(List<McpServerConfig> mcpServers, boolean probe, SecretAccess access) {
         if (mcpServers == null || mcpServers.isEmpty()) {
             return new McpToolsResult(List.of(), Map.of());
         }
@@ -734,7 +749,22 @@ public class McpToolProviderManager {
         Map<String, ToolExecutor> allExecutors = new HashMap<>();
         List<McpServerFailure> failures = new ArrayList<>();
 
-        for (McpServerConfig serverConfig : mcpServers) {
+        for (McpServerConfig configured : mcpServers) {
+            // Validated, grant-checked, cached and connected with ONE expansion of a
+            // ${vars:…} apiKey: a variable repointed to another secret is another
+            // cache key, never a hit on a session built with the old secret (#1179).
+            McpServerConfig serverConfig;
+            try {
+                serverConfig = bindCredential(configured);
+            } catch (IllegalArgumentException e) {
+                // A variable assembling a reference: this server's configuration fault,
+                // reported as one, never the end of the other servers' discovery.
+                String name = configured.getName() != null ? configured.getName() : configured.getUrl();
+                LOGGER.errorf("MCP server '%s' was NOT contacted because its apiKey could not be expanded: %s", sanitize(name),
+                        sanitize(e.getMessage()));
+                failures.add(new McpServerFailure(name, configured.getUrl(), McpFailureKind.INVALID_CONFIGURATION, e.getMessage()));
+                continue;
+            }
             String url = serverConfig.getUrl();
             String serverName = serverConfig.getName() != null ? serverConfig.getName() : url;
 
@@ -742,17 +772,6 @@ public class McpToolProviderManager {
                 LOGGER.errorf("MCP server '%s' has no URL configured — it contributes no tools", sanitize(serverName));
                 failures.add(new McpServerFailure(serverName, url, McpFailureKind.INVALID_CONFIGURATION,
                         "MCP server URL must not be empty"));
-                continue;
-            }
-
-            // Circuit breaker: skip servers that failed too often recently
-            String circuitKey = cacheKey(serverConfig);
-            if (isCircuitOpen(circuitKey)) {
-                count("circuit_open");
-                LOGGER.warnf("Circuit breaker OPEN for MCP server '%s' — skipping (>=%d failures in last %ds)",
-                        sanitize(serverName), CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_WINDOW_SECONDS);
-                failures.add(new McpServerFailure(serverName, url, McpFailureKind.CIRCUIT_OPEN,
-                        "Circuit breaker open after " + CIRCUIT_FAILURE_THRESHOLD + " or more recent failures"));
                 continue;
             }
 
@@ -773,11 +792,27 @@ public class McpToolProviderManager {
                 validateCallerBoundKey(serverConfig);
                 validateConnectionBoundKey(serverConfig);
                 validateSecretDestination(serverConfig);
+                // From here on the config carries the connection binding whose grant
+                // was just checked: the tool list, the client and the handshake's
+                // credential are all keyed on that one read (#1179).
+                serverConfig = grantBound(serverConfig, access);
             } catch (IllegalArgumentException e) {
                 LOGGER.errorf("MCP server '%s' was NOT contacted because its configuration is invalid: %s — "
                         + "the agent runs without this server's tools until the config is fixed",
                         sanitize(serverName), sanitize(e.getMessage()));
                 failures.add(new McpServerFailure(serverName, url, McpFailureKind.INVALID_CONFIGURATION, e.getMessage()));
+                continue;
+            }
+
+            // Circuit breaker: skip servers that failed too often recently. After the
+            // grant check, because the key includes the binding that check read.
+            String circuitKey = cacheKey(serverConfig);
+            if (isCircuitOpen(circuitKey)) {
+                count("circuit_open");
+                LOGGER.warnf("Circuit breaker OPEN for MCP server '%s' — skipping (>=%d failures in last %ds)",
+                        sanitize(serverName), CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_WINDOW_SECONDS);
+                failures.add(new McpServerFailure(serverName, url, McpFailureKind.CIRCUIT_OPEN,
+                        "Circuit breaker open after " + CIRCUIT_FAILURE_THRESHOLD + " or more recent failures"));
                 continue;
             }
 
@@ -796,7 +831,8 @@ public class McpToolProviderManager {
                 clientCache.getIfPresent(circuitKey);
                 LOGGER.debugf("Serving %d cached tools for MCP server '%s'", cached.toolSpecs().size(), sanitize(serverName));
                 count("cache_hit");
-                mergeServerTools(allSpecs, allExecutors, cached.toolSpecs(), cached.executors(), serverName);
+                mergeServerTools(allSpecs, allExecutors, cached.toolSpecs(), grantChecked(cached.executors(), serverConfig, access),
+                        serverName);
                 continue;
             }
 
@@ -871,7 +907,7 @@ public class McpToolProviderManager {
                     toolCache.compute(toolCacheKey,
                             (key, previous) -> clientEvictions.getOrDefault(key, 0L) == evictionsBefore ? discovered : previous);
                 }
-                mergeServerTools(allSpecs, allExecutors, serverSpecs, serverExecutors, serverName);
+                mergeServerTools(allSpecs, allExecutors, serverSpecs, grantChecked(serverExecutors, serverConfig, access), serverName);
 
                 // Success — clear failure history for this server
                 recordSuccess(circuitKey);
@@ -1028,7 +1064,7 @@ public class McpToolProviderManager {
         for (AiServiceTool tool : result.aiServiceTools()) {
             ToolExecutor executor = tool.toolExecutor();
             if (executor instanceof McpToolExecutor) {
-                executor = new ClientResolvingToolExecutor(serverConfig, key, tool.toolSpecification().name(), client, executor);
+                executor = new ClientResolvingToolExecutor(retained(serverConfig), key, tool.toolSpecification().name(), client, executor);
             }
             builder.add(tool.toolSpecification(), executor, tool.returnBehavior());
         }
@@ -1077,13 +1113,14 @@ public class McpToolProviderManager {
          * a successful one clears the server's failures, as a successful discovery
          * does.
          */
-        private McpClient leaseForCall() {
+        private McpClient leaseForCall(InvocationContext context) {
             boolean cached = clientCache.getIfPresent(key) != null;
             if (!cached && isCircuitOpen(key)) {
                 throw new IllegalStateException("MCP server '" + serverOf(key) + "' is unavailable: its circuit breaker is open after "
                         + CIRCUIT_FAILURE_THRESHOLD + " or more recent failures");
             }
-            McpClient client = leaseClient(serverConfig, key);
+            // A cold build is pinned to the calling agent's grant (see coldBuildConfig).
+            McpClient client = leaseClient(cached ? serverConfig : coldBuildConfig(serverConfig, key, context), key);
             if (!cached) {
                 recordSuccess(key);
             }
@@ -1092,7 +1129,7 @@ public class McpToolProviderManager {
 
         @Override
         public String execute(ToolExecutionRequest request, Object memoryId) {
-            McpClient client = leaseForCall();
+            McpClient client = leaseForCall(null);
             try {
                 return executorFor(client).execute(request, memoryId);
             } finally {
@@ -1102,7 +1139,7 @@ public class McpToolProviderManager {
 
         @Override
         public ToolExecutionResult executeWithContext(ToolExecutionRequest request, InvocationContext context) {
-            McpClient client = leaseForCall();
+            McpClient client = leaseForCall(context);
             try {
                 return executorFor(client).executeWithContext(request, context);
             } finally {
@@ -1112,7 +1149,7 @@ public class McpToolProviderManager {
 
         @Override
         public CompletableFuture<ToolExecutionResult> executeAsync(ToolExecutionRequest request, InvocationContext context) {
-            McpClient client = leaseForCall();
+            McpClient client = leaseForCall(context);
             CompletableFuture<ToolExecutionResult> result;
             try {
                 result = executorFor(client).executeAsync(request, context);
@@ -1245,7 +1282,10 @@ public class McpToolProviderManager {
     /** Builds and connects a client on {@code transport}. Seam for tests. */
     McpClient buildClient(McpTransport transport) {
         return new DefaultMcpClient.Builder().transport(transport).clientName("eddi-mcp-client")
-                .metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
+                // The client is shared by callers whose credential can differ (a variable-
+                // backed key may select a PER_USER or caller-supplied connection), and its
+                // own resource-list cache answers before the call's credential is used.
+                .cacheResourceList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
     }
 
     /**
@@ -1323,7 +1363,10 @@ public class McpToolProviderManager {
      * <p>
      * The context carries no per-user state and is deliberately shared: it is a
      * discriminator ("this is a tool call"), not an identity. The identity comes
-     * from the thread-bound caller, exactly as it does for a normal tool call.
+     * from the thread-bound caller, exactly as it does for a normal tool call. It
+     * is the fallback for a call made without a context: one that
+     * {@link #grantChecked} wraps carries the calling agent in its own context, and
+     * the bridged tools pass that one on instead.
      */
     private static final InvocationContext RESOURCE_BRIDGE_INVOCATION = InvocationContext.builder()
             .interfaceName(McpToolProviderManager.class.getName()).methodName("mcpResourceBridge").build();
@@ -1357,16 +1400,19 @@ public class McpToolProviderManager {
      *             static-configuration rejections {@link #discoverTools} applies,
      *             so the caller reports them identically
      */
-    public McpResourceBridge resourceBridgeTools(McpServerConfig serverConfig) {
-        String url = serverConfig.getUrl();
+    public McpResourceBridge resourceBridgeTools(McpServerConfig configured, SecretAccess access) {
+        McpServerConfig expanded = bindCredential(configured);
+        String url = expanded.getUrl();
         if (isNullOrEmpty(url)) {
             throw new IllegalArgumentException("MCP server URL must not be empty");
         }
         validateServerUrl(url);
-        validateTransport(serverConfig.getTransport());
-        validateCallerBoundKey(serverConfig);
-        validateConnectionBoundKey(serverConfig);
-        validateSecretDestination(serverConfig);
+        validateTransport(expanded.getTransport());
+        validateCallerBoundKey(expanded);
+        validateConnectionBoundKey(expanded);
+        validateSecretDestination(expanded);
+        // Keyed, like discovery, on the connection binding this grant check read.
+        McpServerConfig serverConfig = grantBound(expanded, access);
 
         String serverName = serverConfig.getName() != null ? serverConfig.getName() : url;
         String prefix = toolNamePrefix(serverName, url);
@@ -1392,39 +1438,71 @@ public class McpToolProviderManager {
         // closeClient or a secret rotation during the call defers the close until the
         // call has returned, instead of closing the client under it.
         String key = cacheKey(serverConfig);
-        ToolExecutor listExecutor = (request, memoryId) -> {
+        // Kept for later builds: without the secret state this one grant check read.
+        McpServerConfig retainedConfig = retained(serverConfig);
+        ToolExecutor listExecutor = bridgeExecutor((_, invocation) -> {
             try {
-                McpClient client = leaseClient(serverConfig, key);
+                McpClient client = leaseClient(coldBuildConfig(retainedConfig, key, invocation), key);
                 try {
-                    return renderResourceList(client, serverName);
+                    return renderResourceList(client, serverName, invocation);
                 } finally {
                     releaseClient(key, client);
                 }
+            } catch (ToolFailureException e) {
+                throw e;
             } catch (Exception e) {
                 LOGGER.warnf("MCP list_resources failed for '%s': %s", sanitize(serverName), e.getMessage());
-                return "Error listing resources from MCP server '" + serverName + "': " + e.getMessage();
+                // Thrown, not returned: a returned string is a result the tool-result cache
+                // may keep, so a refused client build (the checked binding no longer
+                // current) would be replayed for the whole TTL. The model gets this text.
+                throw new ToolFailureException("Error listing resources from MCP server '" + serverName + "': " + e.getMessage());
             }
-        };
-        ToolExecutor readExecutor = (request, memoryId) -> {
+        });
+        ToolExecutor readExecutor = bridgeExecutor((request, invocation) -> {
             String uri = resourceUriArgument(request);
             if (isNullOrEmpty(uri)) {
                 return "Error: the 'uri' argument is required - call " + listName + " for the available uris.";
             }
             try {
-                McpClient client = leaseClient(serverConfig, key);
+                McpClient client = leaseClient(coldBuildConfig(retainedConfig, key, invocation), key);
                 try {
-                    return renderResourceContents(client.readResource(uri, RESOURCE_BRIDGE_INVOCATION), uri, serverName);
+                    return renderResourceContents(client.readResource(uri, invocation), uri, serverName);
                 } finally {
                     releaseClient(key, client);
                 }
+            } catch (ToolFailureException e) {
+                throw e;
             } catch (Exception e) {
                 LOGGER.warnf("MCP read_resource failed for '%s' uri '%s': %s", sanitize(serverName), sanitize(uri), e.getMessage());
-                return "Error reading resource '" + uri + "' from MCP server '" + serverName + "': " + e.getMessage();
+                throw new ToolFailureException("Error reading resource '" + uri + "' from MCP server '" + serverName + "': " + e.getMessage());
             }
-        };
+        });
 
         return new McpResourceBridge(List.of(listSpec, readSpec),
-                Map.of(listName, listExecutor, readName, readExecutor));
+                grantChecked(Map.of(listName, listExecutor, readName, readExecutor), serverConfig, access));
+    }
+
+    /**
+     * A bridged tool's executor that hands the request the invocation it is called
+     * with: {@link #grantChecked} attaches the calling agent there, and the
+     * credential lookup of a list or read checks that agent, as a tool call's does
+     * (#1179). Called without one (the context-free overload), the request is still
+     * a tool call, never the discovery handshake:
+     * {@link #RESOURCE_BRIDGE_INVOCATION}.
+     */
+    private static ToolExecutor bridgeExecutor(BiFunction<ToolExecutionRequest, InvocationContext, String> body) {
+        return new ToolExecutor() {
+            @Override
+            public String execute(ToolExecutionRequest request, Object memoryId) {
+                return body.apply(request, RESOURCE_BRIDGE_INVOCATION);
+            }
+
+            @Override
+            public ToolExecutionResult executeWithContext(ToolExecutionRequest request, InvocationContext context) {
+                return ToolExecutionResult.builder().resultText(body.apply(request, context != null ? context : RESOURCE_BRIDGE_INVOCATION))
+                        .build();
+            }
+        };
     }
 
     /** The {@code uri} argument of a read_resource call, or null. */
@@ -1470,9 +1548,9 @@ public class McpToolProviderManager {
      * the aggregate cap is an actual ceiling rather than a threshold noticed one
      * append too late.
      */
-    private static String renderResourceList(McpClient client, String serverName) {
+    private static String renderResourceList(McpClient client, String serverName, InvocationContext invocation) {
         var sb = new StringBuilder(remoteContentHeader(serverName));
-        List<McpResource> resources = client.listResources(RESOURCE_BRIDGE_INVOCATION);
+        List<McpResource> resources = client.listResources(invocation);
         if (resources == null || resources.isEmpty()) {
             sb.append("No resources.\n");
         } else {
@@ -1485,7 +1563,7 @@ public class McpToolProviderManager {
         }
         // Templates are parameterised uris (e.g. eddi://docs/{name}) - listed so
         // the model knows the shape, even though only concrete uris can be read.
-        List<McpResourceTemplate> templates = safeListTemplates(client);
+        List<McpResourceTemplate> templates = safeListTemplates(client, invocation);
         if (templates != null && !templates.isEmpty()) {
             sb.append("Resource templates (").append(templates.size()).append("):\n");
             for (McpResourceTemplate template : templates) {
@@ -1536,9 +1614,9 @@ public class McpToolProviderManager {
      * Templates are optional in the protocol and some servers reject the call
      * outright - that must not fail a listing whose resources half succeeded.
      */
-    private static List<McpResourceTemplate> safeListTemplates(McpClient client) {
+    private static List<McpResourceTemplate> safeListTemplates(McpClient client, InvocationContext invocation) {
         try {
-            return client.listResourceTemplates(RESOURCE_BRIDGE_INVOCATION);
+            return client.listResourceTemplates(invocation);
         } catch (Exception e) {
             return List.of();
         }
@@ -1614,7 +1692,10 @@ public class McpToolProviderManager {
      * becomes a map key that could reach a heap dump or a log line. The value is
      * taken <em>unresolved</em>, so two configs sharing one vault reference still
      * share a client — the distinction that matters is which credential a config
-     * names, not what it resolves to.
+     * names, not what it resolves to. A {@code ${connection:…}} key names a
+     * connection, which can be rebound to another credential without the reference
+     * changing; so for one, the binding its grant was checked on
+     * ({@link ConnectionBoundConfig}) is digested with it.
      * <p>
      * This does not multiply clients per user: a {@code ${caller:...}} config
      * yields one client whose header supplier reads the caller per request, so
@@ -1630,13 +1711,18 @@ public class McpToolProviderManager {
         if (isNullOrEmpty(apiKey)) {
             return config.getUrl() + "|anonymous" + timeout;
         }
+        // A ${connection:…} key also carries what the connection was bound to when the
+        // agent's grant was checked (grantBound): a connection rebound to another
+        // secret is another client and another tool list, never a hit on the session
+        // established with the old one (#1179). Other keys digest exactly as before.
+        String material = config instanceof ConnectionBoundConfig bound ? apiKey + "\n" + bound.connectionBinding() : apiKey;
         try {
-            var digest = MessageDigest.getInstance("SHA-256").digest(apiKey.getBytes(StandardCharsets.UTF_8));
+            var digest = MessageDigest.getInstance("SHA-256").digest(material.getBytes(StandardCharsets.UTF_8));
             return config.getUrl() + "|" + HexFormat.of().formatHex(digest) + timeout;
         } catch (NoSuchAlgorithmException e) {
             // SHA-256 is mandated by the platform; if it is truly absent, fall back to
             // isolating by identity so distinct credentials still cannot share.
-            return config.getUrl() + "|" + System.identityHashCode(apiKey) + timeout;
+            return config.getUrl() + "|" + System.identityHashCode(material) + timeout;
         }
     }
 
@@ -1829,6 +1915,556 @@ public class McpToolProviderManager {
         } catch (VaultHostAllowlist.HostNotAllowedException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
+    }
+
+    /**
+     * The server name a grant refusal carries: the configured name, or else the
+     * scheme, host and port of the URL. The refusal reaches the model and an
+     * mcpcalls error entry, and a URL may carry userinfo or a token in its path or
+     * query.
+     */
+    static String refusalLabel(McpServerConfig config) {
+        if (config.getName() != null && !config.getName().isBlank()) {
+            return config.getName();
+        }
+        try {
+            URI uri = URI.create(config.getUrl().strip());
+            if (uri.getScheme() != null && uri.getHost() != null) {
+                return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() != -1 ? ":" + uri.getPort() : "");
+            }
+        } catch (RuntimeException e) {
+            // falls through to the fixed label
+        }
+        return "unnamed MCP server";
+    }
+
+    /**
+     * Refuses a server whose apiKey names a vault secret, directly, through a
+     * {@code ${vars:…}} or behind a {@code ${connection:…}}, that is not granted to
+     * {@code access}.
+     * <p>
+     * Before the caches, like the URL check above: the tool cache and the client
+     * cache are keyed on the server configuration, not on the agent, so a client
+     * one agent built with its secret would otherwise serve every other agent whose
+     * configuration names the same server (#1179). Reported as a configuration
+     * error ({@code INVALID_CONFIGURATION}) and kept away from the circuit breaker,
+     * which would otherwise suppress the server for the agents that ARE granted.
+     * The session that follows resolves under {@link #MCP_SESSION}. Discovery and
+     * the resource bridge call it through {@link #grantBound}, which also binds the
+     * session to the connection document a {@code ${connection:…}} check read.
+     *
+     * @throws IllegalArgumentException
+     *             when refused
+     */
+    void validateSecretGrant(McpServerConfig config, SecretAccess access) {
+        grantedBinding(config, access);
+    }
+
+    /**
+     * {@link #validateSecretGrant}, returning the credential binding the grant was
+     * checked for: the bound apiKey, and for a {@code ${connection:…}} one also the
+     * fingerprint of the connection document the check read
+     * ({@link ConnectionResolver#requireGrantedBinding}); {@code null} when there
+     * is no apiKey. Key material, never logged.
+     *
+     * @throws IllegalArgumentException
+     *             when refused
+     */
+    String grantedBinding(McpServerConfig config, SecretAccess access) {
+        String apiKey = config.getApiKey();
+        if (isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)) {
+            return isNullOrEmpty(apiKey) ? null : apiKey;
+        }
+        String serverName = refusalLabel(config);
+        try {
+            if (ConnectionResolver.containsReference(apiKey)) {
+                return connectionResolver == null ? apiKey : apiKey + "|" + connectionResolver.requireGrantedBinding(apiKey, access);
+            }
+            // The bound apiKey (see bindCredential) is the final credential; one that still
+            // holds a variable — deleted, cyclic, nested past the limit — is refused as it
+            // stands, never expanded again, since a second expansion could name another
+            // secret than the cached session uses.
+            if (access != null && access.checksGrant() && GlobalVariableResolver.containsReference(apiKey)) {
+                // A variable that does not resolve (deleted, nested past the limit, a
+                // cycle) names no secret: a grant check over it would pass vacuously while
+                // a session cached for the credential it used to name is still served.
+                throw new IllegalArgumentException("The apiKey of MCP server '" + serverName + "' names a global variable that does not "
+                        + "resolve to a value, so its vault grant cannot be checked. Restore the variable or use a ${vault:…} reference.");
+            }
+            secretResolver.requireGranted(VaultHostAllowlist.referencesIn(List.of(apiKey)), access, "MCP server '" + serverName + "'");
+            return apiKey;
+        } catch (SecretResolver.SecretNotGrantedException | ConnectionException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The executors handed to one agent, each reading that agent's grant again when
+     * it is called. The executors themselves are cached and shared by every agent
+     * naming the server, and their session resolves the credential under
+     * {@link #MCP_SESSION}; without this a grant narrowed between tool assembly and
+     * the call, or a connection repointed to a secret the agent is not granted,
+     * would still let the call carry the credential (#1179). The check reads the
+     * grant cache, so it costs no store round trip. A refusal is thrown as an
+     * {@link McpGrantRefusedException}, before the server is contacted.
+     */
+    Map<String, ToolExecutor> grantChecked(Map<String, ToolExecutor> executors, McpServerConfig config, SecretAccess access) {
+        if (executors.isEmpty() || isNullOrEmpty(config.getApiKey()) || access == null || !access.checksGrant()) {
+            return executors;
+        }
+        String serverName = refusalLabel(config);
+        Map<String, ToolExecutor> checked = new HashMap<>();
+        executors.forEach((name, executor) -> checked.put(name, new GrantCheckedExecutor(name, serverName, executor, config, access)));
+        return Map.copyOf(checked);
+    }
+
+    /**
+     * An MCP tool's executor, handed to one agent, that reads that agent's grant
+     * again before each call: see {@link #grantChecked}. A
+     * {@link GrantCheckedToolExecutor}, so the result cache asks the same question
+     * before it answers a call (#1179).
+     */
+    final class GrantCheckedExecutor implements GrantCheckedToolExecutor {
+
+        private final String name;
+        private final String serverName;
+        private final ToolExecutor executor;
+        private final McpServerConfig config;
+        private final SecretAccess access;
+
+        GrantCheckedExecutor(String name, String serverName, ToolExecutor executor, McpServerConfig config, SecretAccess access) {
+            this.name = name;
+            this.serverName = serverName;
+            this.executor = executor;
+            this.config = config;
+            this.access = access;
+        }
+
+        @Override
+        public String requireGrant() {
+            String binding = grantedBinding(config, access);
+            String apiKey = config.getApiKey();
+            if (binding == null || isNullOrEmpty(apiKey) || ConnectionResolver.containsReference(apiKey)
+                    || CallerIdentityResolver.containsReference(apiKey)) {
+                return binding;
+            }
+            // A direct vault reference names the secret, not its value: replaced by the
+            // key of another remote account under the same reference, the result cache
+            // would still answer with the old account's result. The value's revision
+            // joins the partition; one that cannot be read bypasses the cache.
+            StringBuilder revisions = new StringBuilder();
+            try {
+                for (String reference : new TreeSet<>(VaultHostAllowlist.referencesIn(List.of(apiKey)))) {
+                    String revision = secretResolver.grantRevision(reference);
+                    if (revision != null) {
+                        revisions.append(reference).append('=').append(revision).append('\n');
+                    }
+                }
+            } catch (SecretResolver.CredentialBindingUnavailableException e) {
+                throw new IllegalStateException("The credential revision of MCP server '" + sanitize(serverName)
+                        + "' could not be read, so its results are not cached.");
+            }
+            return revisions.isEmpty() ? binding : binding + "|rev:" + revisions;
+        }
+
+        @Override
+        public boolean cacheable(String checkedBinding) {
+            // A caller-supplied credential comes with each request and is no part of the
+            // binding: a cached result could be served to a call that presents none. A
+            // PER_USER fingerprint is the same for every linked user, and the 'global'
+            // cache scope does not partition by user. A direct ${caller:...} key has no
+            // connection fingerprint at all and is request-specific by definition.
+            String apiKey = config.getApiKey();
+            if (apiKey != null && apiKey.contains(CALLER_OPENER)) {
+                return false;
+            }
+            return !ConnectionResolver.containsReference(apiKey)
+                    || !ConnectionResolver.isNonServiceFingerprint(checkedFingerprint(apiKey, checkedBinding));
+        }
+
+        @Override
+        public String execute(ToolExecutionRequest request, Object memoryId) {
+            return run(request, memoryId, null);
+        }
+
+        /**
+         * Resolves the connection document {@code checkedBinding} names, or refuses the
+         * call: the result cache partitioned it by that binding (#1179).
+         */
+        @Override
+        public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+            return run(request, memoryId, checkedBinding);
+        }
+
+        private String run(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+            try {
+                validateSecretGrant(config, access);
+            } catch (IllegalArgumentException e) {
+                LOGGER.warnf("MCP tool '%s' of server '%s' refused: %s", sanitize(name), sanitize(serverName), sanitize(e.getMessage()));
+                // Thrown, not returned: a returned string is a result, which the LLM
+                // path cached and the mcpcalls task stored as a response and ran
+                // postResponse on with status 200. The LLM loop still hands the model
+                // exactly this text (a ToolFailureException); the mcpcalls task takes
+                // its failure branch without retrying.
+                throw new McpGrantRefusedException("Error: the MCP server '" + serverName + "' cannot be used by this agent: " + e.getMessage());
+            }
+            // The agent travels with the call, so the request's own credential lookup
+            // checks it on the connection document it resolves: an edit landing
+            // between the check above and that lookup is refused there.
+            String fingerprint = ConnectionResolver.containsReference(config.getApiKey())
+                    ? checkedFingerprint(config.getApiKey(), checkedBinding)
+                    : null;
+            Map<String, Object> parameters = new HashMap<>();
+            parameters.put(SECRET_ACCESS_PARAMETER, access);
+            if (fingerprint != null) {
+                parameters.put(CHECKED_BINDING_PARAMETER, fingerprint);
+            }
+            InvocationContext context = InvocationContext.builder().chatMemoryId(memoryId).invocationParameters(InvocationParameters.from(parameters))
+                    .build();
+            return executor.executeWithContext(request, context).resultText();
+        }
+    }
+
+    /**
+     * An MCP tool call refused because the calling agent is no longer granted a
+     * vault secret behind the server's apiKey (see {@link #grantChecked}). Nothing
+     * was sent. Its message is written for the model, as every
+     * {@link ToolFailureException}'s is, so the LLM tool loop reports it and goes
+     * on; the {@code mcpcalls} task treats it as a non-retryable failure of the
+     * call.
+     */
+    public static final class McpGrantRefusedException extends ToolFailureException {
+        private static final long serialVersionUID = 1L;
+
+        public McpGrantRefusedException(String modelMessage) {
+            super(modelMessage);
+        }
+    }
+
+    /**
+     * {@link #validateSecretGrant}, returning the config every later step uses. For
+     * a {@code ${connection:…}} apiKey the grant is checked on one read of the
+     * connection, and the returned config carries that read's binding
+     * ({@link ConnectionBoundConfig}): it keys the tool list and the client
+     * ({@link #cacheKey}), and the session's handshake sends a credential only
+     * while the connection is still bound that way ({@link #authorizationHeader}).
+     * A grant checked on one read and a session or a cached tool list established
+     * on another let an agent granted only the new binding's secret see the old
+     * binding's tools, or send its credential (#1179). Any other apiKey is returned
+     * as it is.
+     *
+     * @throws IllegalArgumentException
+     *             when refused, as {@link #validateSecretGrant}
+     */
+    McpServerConfig grantBound(McpServerConfig config, SecretAccess access) {
+        String apiKey = config.getApiKey();
+        if (connectionResolver == null || isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)
+                || !ConnectionResolver.containsReference(apiKey)) {
+            validateSecretGrant(config, access);
+            return vaultBound(config, access);
+        }
+        String binding;
+        try {
+            binding = connectionResolver.requireGrantedBinding(apiKey, access);
+        } catch (ConnectionException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+        return binding == null ? config : boundTo(config, binding);
+    }
+
+    /**
+     * Binds the grant decision for a static vault apiKey to the state of the secret
+     * it was made on: the grant is checked against one settled snapshot of the
+     * secret ({@link SecretResolver#bindingAdmits}) and that snapshot's fingerprint
+     * travels with the config, so the transport read the discovery builds
+     * afterwards ({@link #createTransport}) takes the key only if the secret is
+     * still in that state. A rotation, or a grant edit, landing between the check
+     * and the build is refused there (SECRET_CHANGING), where a plain read under
+     * {@link #MCP_SESSION}, which is outside agent grants, would have sent the
+     * replacement value to an agent whose grant excludes it (#1179).
+     * <p>
+     * Returned unchanged when no agent grant applies, or the apiKey is not exactly
+     * one vault reference (there is then no single state to bind to).
+     *
+     * @throws IllegalArgumentException
+     *             when the grant refuses the agent, the secret's state could not be
+     *             read, or the secret kept changing while it was checked
+     */
+    private McpServerConfig vaultBound(McpServerConfig config, SecretAccess access) {
+        String apiKey = config.getApiKey();
+        if (secretResolver == null || access == null || !access.checksGrant() || isNullOrEmpty(apiKey)
+                || CallerIdentityResolver.containsReference(apiKey)
+                // Under warn and off the grant refuses nothing, so a state it cannot be bound
+                // to
+                // withholds nothing either.
+                || secretResolver.grantEnforcement() != VaultGrantGate.Mode.ENFORCE) {
+            return config;
+        }
+        String serverName = refusalLabel(config);
+        try {
+            String binding = secretResolver.credentialBinding(apiKey, false);
+            if (binding == null) {
+                return config;
+            }
+            if (!secretResolver.bindingAdmits(apiKey, binding, access, "MCP server '" + serverName + "'")) {
+                throw new IllegalArgumentException("The secret behind the apiKey of MCP server '" + serverName
+                        + "' changed while its grant was checked, so it is not used on this turn. Retry shortly.");
+            }
+            var bound = new VaultBoundConfig(binding);
+            bound.setUrl(config.getUrl());
+            bound.setName(config.getName());
+            bound.setTransport(config.getTransport());
+            bound.setTimeoutMs(config.getTimeoutMs());
+            bound.setApiKey(config.getApiKey());
+            return bound;
+        } catch (SecretResolver.SecretNotGrantedException | SecretResolver.CredentialBindingUnavailableException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * {@code config} as a later client build may use it: without the secret state
+     * one discovery's grant check read. The executors cached for the tool-cache TTL
+     * rebuild an evicted client with the config they were made with, and a rotation
+     * is exactly what evicts one, so a config that still demanded the old state
+     * would refuse every rebuild after the rotation, for every agent naming the
+     * server, until the entry expired. The cache key does not change.
+     */
+    private static McpServerConfig retained(McpServerConfig config) {
+        if (!(config instanceof VaultBoundConfig)) {
+            return config;
+        }
+        var plain = new McpServerConfig();
+        plain.setUrl(config.getUrl());
+        plain.setName(config.getName());
+        plain.setTransport(config.getTransport());
+        plain.setTimeoutMs(config.getTimeoutMs());
+        plain.setApiKey(config.getApiKey());
+        return plain;
+    }
+
+    /**
+     * The config a call leases its client with. A warm client is reused whatever
+     * the config says, so {@code retained} (without the secret state one discovery
+     * checked) is all it needs. A COLD build reads the static vault key for the
+     * handshake, under {@link #MCP_SESSION}, which is outside agent grants: a
+     * rotation landing after the call's own grant check would then send the
+     * replacement to an agent whose grant excludes it. So on a miss the config is
+     * bound again to the calling agent's grant, on one settled snapshot of the
+     * secret ({@link #vaultBound}), and the build refuses with SECRET_CHANGING when
+     * the record it reads is not that snapshot. Never stored: the durable config
+     * stays free of the state, so a rotation does not strand later rebuilds.
+     *
+     * @throws McpGrantRefusedException
+     *             when the grant no longer admits the agent
+     */
+    McpServerConfig coldBuildConfig(McpServerConfig retained, String key, InvocationContext context) {
+        if (context == null || context.invocationParameters() == null || clientCache.getIfPresent(key) != null
+                || !(context.invocationParameters().get(SECRET_ACCESS_PARAMETER) instanceof SecretAccess access)) {
+            return retained;
+        }
+        try {
+            return vaultBound(retained, access);
+        } catch (IllegalArgumentException e) {
+            throw new McpGrantRefusedException("Error: the MCP server '" + refusalLabel(retained) + "' cannot be used by this agent: "
+                    + e.getMessage());
+        }
+    }
+
+    /**
+     * A server config whose static vault apiKey had its grant checked on the secret
+     * state fingerprinted {@link #vaultBinding()} ({@link #vaultBound}). Not part
+     * of {@link #cacheKey}: it only gates the one read that builds a transport. Key
+     * material, never logged.
+     */
+    static final class VaultBoundConfig extends McpServerConfig {
+        private final String vaultBinding;
+
+        VaultBoundConfig(String vaultBinding) {
+            this.vaultBinding = vaultBinding;
+        }
+
+        String vaultBinding() {
+            return vaultBinding;
+        }
+    }
+
+    /**
+     * Reads the static apiKey for a transport. A key whose grant was bound to a
+     * state of the secret ({@link VaultBoundConfig}) is read together with the
+     * fingerprint of the record it came from and refused when that is not the state
+     * the grant was checked on; any other is read as it always was.
+     *
+     * @throws ConnectionException
+     *             {@code SECRET_CHANGING} when the secret moved since the check
+     */
+    private String resolveStaticKey(String apiKey, McpServerConfig config) {
+        if (!(config instanceof VaultBoundConfig bound)) {
+            return secretResolver.resolveValue(apiKey, MCP_SESSION);
+        }
+        SecretResolver.BoundValue read = secretResolver.resolveWithBinding(apiKey, MCP_SESSION);
+        if (!bound.vaultBinding().equals(read.binding())) {
+            throw new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "The secret behind the apiKey of MCP server '"
+                    + refusalLabel(config) + "' was changed after its grant was checked for this session, so its new value is not sent. "
+                    + "The next discovery checks the new state.");
+        }
+        return read.value();
+    }
+
+    /**
+     * {@code config} keyed as discovery keys it now, without a grant check: a
+     * {@code ${connection:…}} apiKey with the connection's current binding. For the
+     * lookups that identify a server by its configuration ({@link #isCircuitOpen}
+     * and the test probes), so they find the entries discovery made.
+     */
+    private McpServerConfig keyedAsNow(McpServerConfig config) {
+        String apiKey = config.getApiKey();
+        if (config instanceof ConnectionBoundConfig || connectionResolver == null || isNullOrEmpty(apiKey)
+                || CallerIdentityResolver.containsReference(apiKey) || !ConnectionResolver.containsReference(apiKey)) {
+            return config;
+        }
+        String binding = connectionResolver.bindingFingerprint(apiKey);
+        return binding == null ? config : boundTo(config, binding);
+    }
+
+    private static McpServerConfig boundTo(McpServerConfig config, String binding) {
+        var bound = new ConnectionBoundConfig(binding);
+        bound.setUrl(config.getUrl());
+        bound.setName(config.getName());
+        bound.setTransport(config.getTransport());
+        bound.setTimeoutMs(config.getTimeoutMs());
+        bound.setApiKey(config.getApiKey());
+        return bound;
+    }
+
+    /**
+     * A server config whose {@code ${connection:…}} apiKey had its grant checked on
+     * the connection bound as {@link #connectionBinding()}
+     * ({@link ConnectionResolver#requireGrantedBinding}). The binding is key
+     * material: digested into {@link #cacheKey}, never logged.
+     */
+    static final class ConnectionBoundConfig extends McpServerConfig {
+        private final String connectionBinding;
+
+        ConnectionBoundConfig(String connectionBinding) {
+            this.connectionBinding = connectionBinding;
+        }
+
+        String connectionBinding() {
+            return connectionBinding;
+        }
+    }
+
+    /**
+     * {@code config} with a {@code ${vars:…}} apiKey replaced by its expansion, or
+     * {@code config} itself when there is nothing to expand. Everything downstream
+     * (validation, the grant check, the tool and client cache keys, the transport)
+     * then reads the same credential binding.
+     *
+     * @throws IllegalArgumentException
+     *             when the expansion carries a {@code ${caller:…}} reference the
+     *             configured apiKey does not
+     */
+    McpServerConfig bindCredential(McpServerConfig config) {
+        String apiKey = config.getApiKey();
+        if (isNullOrEmpty(apiKey) || !GlobalVariableResolver.containsReference(apiKey) || globalVariableResolver == null) {
+            return config;
+        }
+        String expanded = GlobalVariableResolver.expandFully(globalVariableResolver, apiKey);
+        if (expanded == null || expanded.equals(apiKey)) {
+            return config;
+        }
+        if (occurrencesOf(expanded, CALLER_OPENER) > occurrencesOf(apiKey, CALLER_OPENER)) {
+            // Only an author role may save ${caller:token} (CallerTokenAuthorPolicy), and
+            // that check reads the configuration as written, while any editor may write a
+            // variable holding one. The transport treats a caller reference in the bound
+            // key as the caller's own, so a variable would forward every user's bearer
+            // token to this server. Refused, as ApiCallExecutor refuses it in a header.
+            String serverName = config.getName() != null ? config.getName() : config.getUrl();
+            throw new IllegalArgumentException("The apiKey of MCP server '" + serverName + "' receives a ${caller:...} reference from a "
+                    + "${vars:...} value. Write ${caller:token} in the apiKey itself, where saving it is restricted to "
+                    + "eddi.caller-identity.author-roles.");
+        }
+        var bound = new McpServerConfig();
+        bound.setUrl(config.getUrl());
+        bound.setName(config.getName());
+        bound.setTransport(config.getTransport());
+        bound.setTimeoutMs(config.getTimeoutMs());
+        bound.setApiKey(expanded);
+        return bound;
+    }
+
+    /**
+     * Opens every caller reference, with or without the {@code $}, as
+     * {@link CallerIdentityResolver} matches them.
+     */
+    private static final String CALLER_OPENER = "{caller:";
+
+    private static int occurrencesOf(String value, String needle) {
+        int count = 0;
+        for (int at = value.indexOf(needle); at >= 0; at = value.indexOf(needle, at + needle.length())) {
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * What a cached MCP session resolves its own credential as. The session is
+     * shared by every agent whose configuration names the server, so it has no
+     * agent of its own; the agent grant is read for the asking agent in
+     * {@link #grantBound}, on every tool assembly, before the session is handed
+     * out. For a {@code ${connection:…}} key the handshake sends a credential only
+     * while the connection is still bound as it was for that check.
+     */
+    static final SecretAccess MCP_SESSION = SecretAccess.outsideAgentGrants("MCP client session (agent grant checked at tool assembly)");
+
+    /**
+     * The {@link InvocationParameters} key under which {@link #grantChecked} hands
+     * the calling agent's {@link SecretAccess} to the transport, per call. The
+     * client is shared, so the agent cannot be a property of it; the invocation is
+     * the one thing the header supplier sees that belongs to a single call.
+     */
+    static final String SECRET_ACCESS_PARAMETER = "eddi.mcp.secretAccess";
+
+    /**
+     * The invocation parameter carrying the connection document fingerprint a
+     * call's grant was checked on: the call resolves exactly that document or is
+     * refused, so a connection rebound between the check and the call cannot send
+     * its new credential under the old binding's result cache partition (#1179).
+     */
+    static final String CHECKED_BINDING_PARAMETER = "eddi.mcp.checkedBinding";
+
+    /**
+     * The connection fingerprint inside {@link #grantedBinding}'s value for
+     * {@code apiKey}, or {@code null} when there is none.
+     */
+    static String checkedFingerprint(String apiKey, String checkedBinding) {
+        String prefix = apiKey + "|";
+        return apiKey != null && checkedBinding != null && checkedBinding.startsWith(prefix) ? checkedBinding.substring(prefix.length()) : null;
+    }
+
+    static String checkedBindingOf(McpCallContext callContext) {
+        if (callContext == null || callContext.invocationContext() == null || callContext.invocationContext().invocationParameters() == null) {
+            return null;
+        }
+        return callContext.invocationContext().invocationParameters().get(CHECKED_BINDING_PARAMETER) instanceof String fingerprint
+                ? fingerprint
+                : null;
+    }
+
+    /**
+     * The agent a tool call runs for, as {@link #grantChecked} attached it, or
+     * {@link #MCP_SESSION} for a request that carries none (discovery, a
+     * resource-bridge call made without a context, an executor not wrapped because
+     * no grant applies).
+     */
+    static SecretAccess callerAccess(McpCallContext callContext) {
+        if (callContext == null || callContext.invocationContext() == null
+                || callContext.invocationContext().invocationParameters() == null) {
+            return MCP_SESSION;
+        }
+        Object access = callContext.invocationContext().invocationParameters().get(SECRET_ACCESS_PARAMETER);
+        return access instanceof SecretAccess secretAccess ? secretAccess : MCP_SESSION;
     }
 
     private void requireSecretsAllowedAt(String apiKey, McpServerConfig config) {
@@ -2078,7 +2714,7 @@ public class McpToolProviderManager {
             // Checked again here, immediately before resolution, because a transport
             // is also built for a tool call on a client the discovery pass never saw.
             requireSecretsAllowedAt(apiKey, config);
-            apiKey = secretResolver.resolveValue(apiKey);
+            apiKey = resolveStaticKey(apiKey, config);
         }
 
         // StreamableHttpMcpTransport (recommended, replaces deprecated
@@ -2346,7 +2982,13 @@ public class McpToolProviderManager {
                 // Discovery. A PER_USER connection has nothing a shared, cached session
                 // may carry; a SERVICE one is the same credential for everybody, so
                 // withholding it only produced a 401 and an agent with no tools at all.
-                var discovery = connectionResolver.resolveForDiscovery(configuredKey, URI.create(config.getUrl()));
+                // Only the binding whose grant was checked for the agent this session
+                // was built for, read in the same load as the credential: a connection
+                // rebound since then is refused here, unsent, rather than establishing
+                // a session (and a tool list) on a credential no grant check covered.
+                String expectedBinding = config instanceof ConnectionBoundConfig bound ? bound.connectionBinding() : null;
+                var discovery = connectionResolver.resolveForDiscovery(configuredKey, URI.create(config.getUrl()), MCP_SESSION,
+                        expectedBinding);
                 if (discovery.isEmpty()) {
                     // The ACTUAL binding, not an assumed PER_USER: CALLER_SUPPLIED is
                     // withheld for the same reason, and a warning that names the wrong
@@ -2360,8 +3002,12 @@ public class McpToolProviderManager {
                 return Map.of(discovery.get().headerName(), discovery.get().headerValue());
             }
             // No principal offered: the resolver reads the turn's bound one, which is
-            // the only place a per-user decision can be taken from here.
-            var credential = connectionResolver.resolve(configuredKey, URI.create(config.getUrl()), null);
+            // the only place a per-user decision can be taken from here. The agent's
+            // grant is read on the very document resolved (#1179).
+            String checked = checkedBindingOf(callContext);
+            var credential = checked == null
+                    ? connectionResolver.resolve(configuredKey, URI.create(config.getUrl()), null, callerAccess(callContext))
+                    : connectionResolver.resolveBound(configuredKey, URI.create(config.getUrl()), null, callerAccess(callContext), checked);
             return Map.of(credential.headerName(), credential.headerValue());
         }
         if (!callerBound) {
@@ -2540,7 +3186,7 @@ public class McpToolProviderManager {
      *            the server whose circuit is in question
      */
     boolean isCircuitOpen(McpServerConfig config) {
-        return isCircuitOpen(cacheKey(config));
+        return isCircuitOpen(cacheKey(keyedAsNow(config)));
     }
 
     /**

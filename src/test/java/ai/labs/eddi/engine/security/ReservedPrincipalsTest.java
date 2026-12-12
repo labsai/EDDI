@@ -91,6 +91,7 @@ class ReservedPrincipalsTest {
             Map.entry("doclib:",
                     "kbId chunk tag of a document index (KnowledgeBaseStorage.DOCLIB_KB_ID_PREFIX + RAG configuration id), never a principal"),
             Map.entry("s:", "hash input tag"),
+            Map.entry("location:", "hash input of a knowledge-base destination key (IngestionPipeline.destinationOf), never a principal"),
             Map.entry("c:", "hash input tag"),
             Map.entry("h:", "hash input tag"),
             Map.entry("h1:", "hash input tag"),

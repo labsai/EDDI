@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -280,6 +281,125 @@ public interface IIngestionStateStore {
      */
     void recordStoreFingerprint(String sourceId, String fingerprint);
 
+    /**
+     * {@link #recordStoreFingerprint} for a record another claim guards: written
+     * only while {@code claimId} still holds the claim on {@code claimSourceId} (a
+     * knowledge base's re-embed claim, for the record it marks as being rebuilt).
+     * PostgreSQL makes the claim part of the write itself, so a claim reaped and
+     * taken over cannot land a stale mark; MongoDB cannot condition a write on a
+     * row of another collection and reads the claim immediately before the write.
+     *
+     * @return {@code true} when written; {@code false} when the claim is no longer
+     *         held, with nothing written
+     */
+    boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId);
+
+    /**
+     * The generation of this source's ingestion state and the vector destination it
+     * was written against, as last recorded by {@link #recordStateGeneration}.
+     *
+     * <p>
+     * A generation is the lifetime of one body of document state: it starts when a
+     * run finds no state it can trust for the destination it writes to, and ends
+     * when that state is purged. An owed removal remembers the generation whose
+     * vectors it is to remove ({@link PendingCleanup#stateGeneration()}), so that
+     * its retry purges that state and never the state of a later run — a source
+     * re-added and run since, at the same location or another one (#1179).
+     *
+     * <p>
+     * Empty for a source whose state predates generations, or that has none.
+     * Removed by {@link #purgeSource} and {@link #purgeSourceGeneration}, with the
+     * store fingerprint, which lives in the same per-source record.
+     */
+    Optional<StateGeneration> stateGeneration(String sourceId);
+
+    /**
+     * Records the generation this source's state is now written under. Not fenced,
+     * like {@link #recordStoreFingerprint}: written by the run that has just
+     * claimed the source, after it has invalidated whatever it could not trust.
+     */
+    void recordStateGeneration(String sourceId, StateGeneration generation);
+
+    /**
+     * Records the generation this source's state is now written under, only while
+     * {@code runId} still holds the source's claim — one conditional write in the
+     * store, ordered against the reaper and against a replacement run's claim.
+     * Without the fence a run reaped after its claim check could overwrite the
+     * generation a replacement run recorded, and the owed removal that remembers
+     * the replacement's generation would then purge the wrong state.
+     *
+     * @return {@code true} when the generation was written; {@code false} when the
+     *         claim is no longer held (nothing is written)
+     */
+    boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId);
+
+    /**
+     * Forgets a source's state — documents, runs and its per-source record — but
+     * only the state of one generation, and only while a claim is still held.
+     *
+     * <p>
+     * For an owed removal that has just removed the vectors one generation of state
+     * vouched for. Purging by the source key alone, as {@link #purgeSource} does,
+     * took the state of a source re-added and run since — its document tracking and
+     * history — and left that run's vectors in place, so documents later gone from
+     * the source were never removed again.
+     *
+     * <p>
+     * What is removed, and in this order so that a crash part-way leaves state that
+     * re-embeds rather than state that vouches for vectors that are gone:
+     * <ol>
+     * <li>the document rows the claim owns — fenced like every document write: a
+     * row a newer claim took over, or a row reaping released, is not one of
+     * them;</li>
+     * <li>the runs claimed before {@code claimId}, never the claim itself or a
+     * later one (the claim is released by its caller, which keeps the claim
+     * sequence counting on);</li>
+     * <li>last, the per-source record — fingerprint and generation — conditional on
+     * the generation still being {@code expectedGeneration}.</li>
+     * </ol>
+     *
+     * @param expectedGeneration
+     *            the generation the caller's vectors belonged to; {@code null}
+     *            means "state with no generation recorded" — state written before
+     *            generations existed — and matches only a source whose record
+     *            carries none
+     * @param claimId
+     *            the maintenance claim the caller holds on the source
+     * @return {@link PurgeOutcome#PURGED}; {@link PurgeOutcome#NOT_CURRENT} when
+     *         the source's state belongs to another generation, which is left
+     *         exactly as it is; {@link PurgeOutcome#CLAIM_LOST} when
+     *         {@code claimId} is no longer the source's running claim, in which
+     *         case nothing at all is removed (or, on MongoDB, which cannot make the
+     *         statements one transaction, nothing a newer claim owns: the
+     *         per-source record is deleted under an ownership token that every
+     *         write to it and every claim sets, and a record a newer run touched
+     *         meanwhile is kept and answered {@code CLAIM_LOST} as well)
+     */
+    PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId);
+
+    /** What {@link #purgeSourceGeneration} did. */
+    enum PurgeOutcome {
+        /** The generation's state is gone. */
+        PURGED,
+        /** The source's state is of another generation; nothing was removed. */
+        NOT_CURRENT,
+        /** The caller's claim was reaped or replaced; nothing was purged. */
+        CLAIM_LOST
+    }
+
+    /**
+     * One generation of a source's state.
+     *
+     * @param generation
+     *            opaque token, unique per generation
+     * @param destination
+     *            where the generation's vectors are — the digest of
+     *            {@code IngestionPipeline.destinationOf}; {@code null} when it
+     *            could not be told
+     */
+    record StateGeneration(String generation, String destination) {
+    }
+
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);
 
@@ -307,12 +427,13 @@ public interface IIngestionStateStore {
      *
      * @param staleAfter
      *            when this run counts as abandoned if it is still {@code RUNNING} —
-     *            fixed at the claim, from the time budget the run was started
-     *            under. {@link #reapStaleRuns} judges the run by this and nothing
-     *            else, so lowering the source's budget while it runs cannot have it
-     *            reaped, and its worker fenced, while it is still working.
-     *            {@code null} leaves the run to the start-time rule, as for runs
-     *            claimed before deadlines were recorded.
+     *            set at the claim, from the time budget the run was started under,
+     *            and moved only by its holder ({@link #renewRun}).
+     *            {@link #reapStaleRuns} judges the run by this and nothing else, so
+     *            lowering the source's budget while it runs cannot have it reaped,
+     *            and its worker fenced, while it is still working. {@code null}
+     *            leaves the run to the start-time rule, as for runs claimed before
+     *            deadlines were recorded.
      */
     Optional<String> startRun(String sourceId, Instant staleAfter);
 
@@ -322,6 +443,33 @@ public interface IIngestionStateStore {
     default Optional<String> startRun(String sourceId) {
         return startRun(sourceId, null);
     }
+
+    /**
+     * Moves the deadline of a claim its holder is still working under — the
+     * heartbeat of a maintenance claim whose work (a removal from the vector store)
+     * can outlast the deadline it was claimed with (#1179).
+     *
+     * <p>
+     * One conditional write, on the claim's own row and only while it is still
+     * {@code RUNNING}: {@link #reapStaleRuns} fails the row in one conditional
+     * write too, so the database orders the two. Either the renewal lands first —
+     * the deadline has moved and the reaper no longer matches the row — or the
+     * reaper does, and the renewal matches nothing. A claim that was reaped, closed
+     * or purged is never revived.
+     *
+     * <p>
+     * The deadline only moves forward: the store keeps the later of the stored and
+     * the proposed one, in that same write, so a heartbeat that computed its
+     * deadline earlier and stalled before writing it cannot shorten what a
+     * confirmation stored in between.
+     *
+     * @param staleAfter
+     *            the new deadline, as {@link #startRun(String, Instant)} takes it
+     * @return whether {@code runId} is still the source's running claim, with that
+     *         deadline or a later one; false once it is not, which the holder must
+     *         treat as having lost it
+     */
+    boolean renewRun(String sourceId, String runId, Instant staleAfter);
 
     /** Closes a run with its outcome and counters. */
     void finishRun(IngestionRun run);
@@ -382,6 +530,168 @@ public interface IIngestionStateStore {
      * @return how many runs were reaped
      */
     int reapStaleRuns(String sourceId, Instant startedBefore);
+
+    /**
+     * Records a removed source whose content could not be taken out of its
+     * knowledge base, so a later update, run or restart can try again (#1179).
+     *
+     * <p>
+     * Kept apart from the source's own state on purpose: {@link #purgeSource}
+     * forgets that state on paths that remove no vectors, and a record cleared
+     * there would be cleared without the content having gone. Only
+     * {@link #clearPendingCleanup} removes it. Recording the same
+     * {@link PendingCleanup#cleanupKey()} again replaces the earlier record with a
+     * new one — a new {@link PendingCleanup#recordId()}, which late writes of a
+     * retry of the earlier one no longer match.
+     */
+    void recordPendingCleanup(PendingCleanup cleanup);
+
+    /** The cleanups still owed for one knowledge base, oldest first. */
+    List<PendingCleanup> pendingCleanups(String ragConfigId);
+
+    /**
+     * Cleanups still owed for any knowledge base, at most {@code limit} (none for a
+     * limit of zero or less) — for the sweep that retries those whose knowledge
+     * base was deleted and so sees no later update or run.
+     *
+     * <p>
+     * Least recently attempted first: never attempted before any attempted one,
+     * then by {@link PendingCleanup#lastAttemptAt()}, then by
+     * {@link PendingCleanup#recordedAt()} and the key. A retry that does not settle
+     * a record notes the attempt ({@link #notePendingCleanupAttempt}), which moves
+     * it behind the others — so a bounded sweep cannot keep selecting the same
+     * refused records while later ones are never tried.
+     */
+    List<PendingCleanup> listPendingCleanups(int limit);
+
+    /** The owed cleanup recorded under this key, if there is one. */
+    Optional<PendingCleanup> pendingCleanup(String cleanupKey);
+
+    /**
+     * Notes a retry of {@code cleanup} that did not settle it: one more attempt, at
+     * {@code at}. Also writes the record's minimal form (its
+     * {@link PendingCleanup#knowledgeBase()} and {@link PendingCleanup#source()}),
+     * and its {@link PendingCleanup#destination()} where none was pinned yet —
+     * never over a pinned one.
+     *
+     * <p>
+     * Only ever these fields. Two retries can run over one record, and the one that
+     * read it before the other acknowledged the vectors' removal must not write
+     * {@link PendingCleanup#vectorsRemoved()} back to false: only
+     * {@link #markPendingCleanupVectorsRemoved} writes it, and only to true.
+     *
+     * <p>
+     * Scoped to the record's identity — its key <em>and</em> its
+     * {@link PendingCleanup#recordId()} — and never records one again: a late retry
+     * of a record that was settled, or replaced by a new removal under the same
+     * key, changes nothing.
+     *
+     * @return whether that record was still there
+     */
+    boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at);
+
+    /**
+     * Acknowledges that the vectors {@code cleanup} owes are gone. Monotonic: sets
+     * {@link PendingCleanup#vectorsRemoved()} and nothing ever clears it. Scoped to
+     * the record's identity like {@link #notePendingCleanupAttempt}; also pins the
+     * destination where none was pinned yet.
+     *
+     * @return whether that record was still there
+     */
+    boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup);
+
+    /**
+     * Forgets an owed cleanup once its content is gone — that record, by key and
+     * {@link PendingCleanup#recordId()}: a removal recorded again under the key
+     * meanwhile is another record and stays. A missing one is a no-op.
+     */
+    void clearPendingCleanup(String cleanupKey, String recordId);
+
+    /**
+     * A source's content that is still owed a removal.
+     *
+     * @param cleanupKey
+     *            the record's identity, composed by the caller from the source and
+     *            where its vectors are, so two locations of one source are two
+     *            records
+     * @param ragConfigId
+     *            the knowledge base the source belonged to
+     * @param knowledgeBase
+     *            what of the knowledge base configuration says where the vectors
+     *            are — only that, never its embedding settings or other sources —
+     *            serialized by the caller; opaque to the store
+     * @param source
+     *            the removed source's identity (id, name, kind), serialized by the
+     *            caller — opaque to the store
+     * @param recordedAt
+     *            when the removal was last refused
+     * @param destination
+     *            a digest of where the vectors were when the removal was owed, with
+     *            global variables expanded — what a retry must still address before
+     *            it may delete or acknowledge anything; {@code null} for a record
+     *            written before it was pinned
+     * @param attempts
+     *            how many retries have not settled it
+     * @param lastAttemptAt
+     *            when the last unsettled retry ran; {@code null} before the first
+     * @param vectorsRemoved
+     *            the vectors are gone — and with them the state that vouched for
+     *            them — and only the uploaded files are still owed; acknowledged
+     *            apart, so a file-store failure cannot clear the record with files
+     *            left behind. Never goes back to false
+     * @param recordId
+     *            this record's identity within its key: a removal recorded again
+     *            under the key is a new record with a new id, and every write a
+     *            retry makes is scoped to the id it read. {@code null} for a record
+     *            written before ids were
+     * @param stateGeneration
+     *            the generation of the source's state ({@link #stateGeneration})
+     *            when the removal was owed — the state the owed vectors belong to,
+     *            and the only state a retry may purge. {@code null} when the source
+     *            had state of no recorded generation, or none at all (a record of
+     *            files only, written after the state was already purged); see
+     *            {@link #purgeSourceGeneration} for what {@code null} matches
+     */
+    record PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source,
+            Instant recordedAt, String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved,
+            String recordId, String stateGeneration) {
+
+        /** A record nothing has retried yet, with no pinned destination. */
+        public PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source, Instant recordedAt) {
+            this(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, null, 0, null, false, null, null);
+        }
+
+        /** A record without an id or a state generation. */
+        public PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source, Instant recordedAt,
+                String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved) {
+            this(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts, lastAttemptAt, vectorsRemoved,
+                    null, null);
+        }
+
+        /** This record after a retry at {@code at} that did not settle it. */
+        public PendingCleanup attempted(Instant at) {
+            return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts + 1, at,
+                    vectorsRemoved, recordId, stateGeneration);
+        }
+
+        /** This record once its vectors are gone. */
+        public PendingCleanup withVectorsRemoved() {
+            return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts,
+                    lastAttemptAt, true, recordId, stateGeneration);
+        }
+
+        /** This record with what it owes rewritten: its content and destination. */
+        public PendingCleanup rewritten(String knowledgeBase, String source, String destination) {
+            return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts,
+                    lastAttemptAt, vectorsRemoved, recordId, stateGeneration);
+        }
+
+        /** Whether {@code other} is this very record: the same key and id. */
+        public boolean sameRecord(PendingCleanup other) {
+            return other != null && Objects.equals(cleanupKey, other.cleanupKey)
+                    && Objects.equals(recordId, other.recordId);
+        }
+    }
 
     /**
      * What a previous run knows about a document.

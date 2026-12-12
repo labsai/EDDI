@@ -353,26 +353,6 @@ public class SecretResolver {
     }
 
     /**
-     * What the transitional overloads below resolve for: outside agent grants,
-     * which is what every resolution did before #1179 (no grant was read).
-     * <p>
-     * Part 1 of the split of PR #1463 keeps the old signatures for the call sites
-     * part 2 migrates (the LLM pipeline, RAG, ingestion, the parser, Dream, group
-     * summaries), so that part 1 compiles on its own. Part 2 removes them, and with
-     * them this constant.
-     */
-    private static final SecretAccess NOT_YET_MIGRATED = SecretAccess.outsideAgentGrants("call site not yet migrated to SecretAccess");
-
-    /**
-     * Transitional: {@link #resolveSecrets(Map, SecretAccess)} for a call site not
-     * yet migrated, resolved as before #1179. Removed by part 2 of the split of PR
-     * #1463.
-     */
-    public Map<String, String> resolveSecrets(Map<String, String> params) {
-        return resolveSecrets(params, NOT_YET_MIGRATED);
-    }
-
-    /**
      * Resolve all vault references in a parameter map. Values not containing vault
      * references pass through unchanged.
      * <p>
@@ -554,15 +534,6 @@ public class SecretResolver {
         public MisconfiguredVaultReferenceException(String message, Throwable cause) {
             super(message, cause);
         }
-    }
-
-    /**
-     * Transitional: {@link #resolveValue(String, SecretAccess)} for a call site not
-     * yet migrated, resolved as before #1179. Removed by part 2 of the split of PR
-     * #1463.
-     */
-    public String resolveValue(String value) {
-        return resolveValue(value, NOT_YET_MIGRATED);
     }
 
     /**
@@ -769,7 +740,7 @@ public class SecretResolver {
             // Fail closed: a grant that cannot be read is not a grant that admits.
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
                     sanitize(e.getMessage()));
-            refuse(ref, access, null, "its grant could not be read");
+            refuse(ref, access, null, "its grant could not be read", true);
             return fullMatch; // not reached under enforce, the only mode that comes here
         }
         if (!cached.bound() || !Objects.equals(cached.revision(), grant.revision())) {
@@ -882,7 +853,7 @@ public class SecretResolver {
         if (!recordSeen && grantEnforcement == VaultGrantGate.Mode.ENFORCE && access.checksGrant()) {
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
                     sanitize(cause.getMessage()));
-            refuse(ref, access, null, "its grant could not be read");
+            refuse(ref, access, null, "its grant could not be read", true);
         }
         LOGGER.errorf("Failed to resolve vault reference: %s — %s", SecretReference.describe(fullMatch), sanitize(cause.getMessage()));
         return fullMatch;
@@ -1345,6 +1316,49 @@ public class SecretResolver {
     }
 
     /**
+     * The revision (the stored row's checksum) of the one secret {@code reference}
+     * names, as the grant cache holds it: the revision of the grant a grant check
+     * reads now, the same one a cached value is matched against before it is
+     * released ({@link #resolveHit}).
+     * <p>
+     * For a cache outside this class that holds something fetched with the secret,
+     * and must not hand it to an agent granted a later revision only: the A2A agent
+     * card. A grant-only edit keeps the checksum, so it keeps the revision.
+     *
+     * @param reference
+     *            exactly one {@code ${vault:…}} reference, after {@code ${vars:…}}
+     *            expansion
+     * @return the revision, or {@code null} when there is none to take: the vault
+     *         is not available, {@code reference} is not one vault reference or
+     *         names a reserved key, the secret does not exist, or its row carries
+     *         no checksum
+     * @throws CredentialBindingUnavailableException
+     *             when the metadata could not be read
+     */
+    public String grantRevision(String reference) {
+        if (reference == null || !secretProvider.isAvailable()) {
+            return null;
+        }
+        SecretReference ref;
+        try {
+            ref = SecretReference.parse(reference.strip());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (SecretReference.isReservedKeyName(ref.keyName())) {
+            return null;
+        }
+        try {
+            return grantEntry(ref, false).revision();
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return null;
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            throw new CredentialBindingUnavailableException("The stored state of " + ref.toReferenceString()
+                    + " could not be read, so something fetched with it cannot be checked against it: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    /**
      * {@link #credentialBinding} could not read the secret's stored state.
      * Transient for the caller: the binding is neither confirmed nor refuted.
      */
@@ -1385,7 +1399,7 @@ public class SecretResolver {
             // Fail closed: a grant that cannot be read is not a grant that admits.
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
                     sanitize(e.getMessage()));
-            return refuse(ref, access, usedFor, "its grant could not be read");
+            return refuse(ref, access, usedFor, "its grant could not be read", true);
         }
         if (access.permits(grant)) {
             return true;
@@ -1395,6 +1409,17 @@ public class SecretResolver {
 
     /** Refuses under {@code enforce}; logs once and admits under {@code warn}. */
     private boolean refuse(SecretReference ref, SecretAccess access, String usedFor, String why) {
+        return refuse(ref, access, usedFor, why, false);
+    }
+
+    /**
+     * @param unavailable
+     *            the grant could not be read at all (a provider outage), which says
+     *            nothing about what it allows: still refused, but as a temporary
+     *            condition ({@link SecretChangingException}: 503, not counted as a
+     *            refusal, retried by background work instead of dead-lettered)
+     */
+    private boolean refuse(SecretReference ref, SecretAccess access, String usedFor, String why, boolean unavailable) {
         String message = "Vault secret " + ref.toReferenceString() + " is not resolved for " + access.describe()
                 + (usedFor != null ? " (" + usedFor + ")" : "") + ": " + why + ". The grant is checked whenever a secret is resolved, "
                 + "not only when an agent is deployed. " + fixFor(ref, access);
@@ -1404,6 +1429,10 @@ public class SecretResolver {
                 LOGGER.warn(sanitize(message) + " Resolved anyway (eddi.vault.grant-enforcement=warn); set it to 'enforce' to refuse.");
             }
             return true;
+        }
+        if (unavailable) {
+            LOGGER.warn(sanitize(message));
+            throw new SecretChangingException(message + " This is temporary: retry shortly.");
         }
         grantRefusalCounter.increment();
         LOGGER.warn(sanitize(message));

@@ -18,6 +18,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.exception.AuthenticationException;
@@ -30,8 +31,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -63,6 +66,7 @@ class IngestionPipelineVectorSpaceTest {
     private RecordingEmbeddingStore embeddingStore;
     private EmbeddingModel embeddingModel;
     private IngestionPipeline pipeline;
+    private EmbeddingStoreFactory storeFactory;
 
     @BeforeEach
     void setUp() {
@@ -70,11 +74,11 @@ class IngestionPipelineVectorSpaceTest {
         fileStore = new InMemoryIngestedFileStore();
         embeddingStore = new RecordingEmbeddingStore();
         embeddingModel = mock(EmbeddingModel.class);
-        EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
+        storeFactory = mock(EmbeddingStoreFactory.class);
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(embeddingModel);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(embeddingModel);
         embedding(2);
 
         pipeline = new IngestionPipeline(new WebCrawler(new FakeSite()), new HtmlToMarkdownConverter(), stateStore, fileStore,
@@ -90,7 +94,7 @@ class IngestionPipelineVectorSpaceTest {
         // the matcher's null.
         doAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[dimension])).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[dimension])));
         }).when(embeddingModel).embedAll(any());
     }
 
@@ -196,6 +200,40 @@ class IngestionPipelineVectorSpaceTest {
     }
 
     @Test
+    @DisplayName("a store grant narrowed while the provider embeds records no model, so a corrected configuration is accepted (#1179)")
+    void aGrantRefusedAfterEmbeddingRecordsNoModel() {
+        upload("a.txt", "Refunds within 47 days.");
+        AtomicBoolean embedded = new AtomicBoolean();
+        AtomicBoolean revoked = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            embedded.set(true);
+            List<TextSegment> segments = invocation.getArgument(0);
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[2])));
+        }).when(embeddingModel).embedAll(any());
+        // Refused from the moment the provider has answered: the first check after the
+        // embedding call is the one that fails.
+        doAnswer(_ -> {
+            if (revoked.get() && embedded.get()) {
+                throw new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
+            }
+            return null;
+        }).when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+
+        IngestionReport refused = pipeline.run(KB_ID, knowledgeBase("emb-8"), uploadSource(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.FAILED, refused.outcome());
+        assertEquals(0, embeddingStore.segments().size());
+
+        // Nothing was stored, so nothing may hold the empty knowledge base to the model
+        // of the refused run.
+        revoked.set(false);
+        IngestionReport report = pipeline.run(KB_ID, knowledgeBase("other-8"), uploadSource(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(1, report.documentsIngested());
+    }
+
+    @Test
     @DisplayName("rejected credentials stop the run at the first document instead of trying every one")
     void rejectedCredentialsStopTheRun() {
         doThrow(new AuthenticationException("401 sk-live-secret")).when(embeddingModel).embedAll(any());
@@ -216,7 +254,7 @@ class IngestionPipelineVectorSpaceTest {
     void aStoreFailureMessageIsFixedText() {
         upload("a.txt", "Refunds within 47 days.");
         EmbeddingStoreFactory down = mock(EmbeddingStoreFactory.class);
-        when(down.getOrCreateForIngestion(anyString(), any(RagConfiguration.class)))
+        when(down.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any()))
                 .thenThrow(new IllegalStateException("jdbc:postgresql://secret-host/db: password authentication failed"));
         var failing = new IngestionPipeline(new WebCrawler(new FakeSite()), new HtmlToMarkdownConverter(), stateStore, fileStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class), down,

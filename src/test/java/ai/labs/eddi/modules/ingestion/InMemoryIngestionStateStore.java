@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -241,10 +242,166 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     /**
+     * Production keeps these on the same per-source row as the fingerprint, so
+     * {@link #purgeSource} takes both.
+     */
+    private final Map<String, StateGeneration> stateGenerations = new HashMap<>();
+
+    @Override
+    public synchronized boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId,
+                                                                 String claimId) {
+        IngestionRun claim = runs.get(claimId);
+        if (claim == null || !claim.sourceId().equals(claimSourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        storeFingerprints.put(sourceId, fingerprint);
+        return true;
+    }
+
+    @Override
+    public synchronized Optional<StateGeneration> stateGeneration(String sourceId) {
+        return Optional.ofNullable(stateGenerations.get(sourceId));
+    }
+
+    @Override
+    public synchronized void recordStateGeneration(String sourceId, StateGeneration generation) {
+        stateGenerations.put(sourceId, generation);
+    }
+
+    @Override
+    public synchronized boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId) {
+        IngestionRun claim = runs.get(runId);
+        if (claim == null || !claim.sourceId().equals(sourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        stateGenerations.put(sourceId, generation);
+        return true;
+    }
+
+    @Override
+    public synchronized PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
+        IngestionRun claim = runs.get(claimId);
+        if (claim == null || !claim.sourceId().equals(sourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return PurgeOutcome.CLAIM_LOST;
+        }
+        StateGeneration current = stateGenerations.get(sourceId);
+        if (!Objects.equals(current == null ? null : current.generation(), expectedGeneration)) {
+            return PurgeOutcome.NOT_CURRENT;
+        }
+        // The rows the claim owns, as both backends fence the delete.
+        String prefix = sourceId + KEY_SEPARATOR;
+        List<String> owned = fencingRunIds.entrySet().stream()
+                .filter(fence -> fence.getKey().startsWith(prefix) && claimId.equals(fence.getValue()))
+                .map(Map.Entry::getKey)
+                .toList();
+        for (String documentKey : owned) {
+            documents.remove(documentKey);
+            fencingRunIds.remove(documentKey);
+            fencingGenerations.remove(documentKey);
+        }
+        long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
+        runs.values().removeIf(run -> run.sourceId().equals(sourceId)
+                && runGenerations.getOrDefault(run.runId(), 0L) < claimGeneration);
+        storeFingerprints.remove(sourceId);
+        stateGenerations.remove(sourceId);
+        return PurgeOutcome.PURGED;
+    }
+
+    /** For a test: state as it was before generations were recorded. */
+    synchronized void forgetStateGeneration(String sourceId) {
+        stateGenerations.remove(sourceId);
+    }
+
+    /**
      * For a test: state as it was before a fingerprint was recorded under this key.
      */
     synchronized void forgetStoreFingerprint(String key) {
         storeFingerprints.remove(key);
+    }
+
+    /** Production keeps these in a table of their own, which purgeSource leaves. */
+    private final Map<String, PendingCleanup> pendingCleanups = new LinkedHashMap<>();
+
+    @Override
+    public synchronized void recordPendingCleanup(PendingCleanup cleanup) {
+        pendingCleanups.put(cleanup.cleanupKey(), cleanup);
+    }
+
+    @Override
+    public synchronized List<PendingCleanup> pendingCleanups(String ragConfigId) {
+        return pendingCleanups.values().stream()
+                .filter(cleanup -> cleanup.ragConfigId().equals(ragConfigId))
+                .sorted(PENDING_CLEANUP_ORDER)
+                .toList();
+    }
+
+    @Override
+    public synchronized List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        return pendingCleanups.values().stream()
+                .sorted(SWEEP_ORDER)
+                .limit(limit)
+                .toList();
+    }
+
+    /**
+     * As both backends sort: never attempted first, then least recently attempted.
+     */
+    private static final Comparator<PendingCleanup> SWEEP_ORDER = Comparator
+            .comparing(PendingCleanup::lastAttemptAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized Optional<PendingCleanup> pendingCleanup(String cleanupKey) {
+        return Optional.ofNullable(pendingCleanups.get(cleanupKey));
+    }
+
+    @Override
+    public synchronized boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at) {
+        PendingCleanup existing = pendingCleanups.get(cleanup.cleanupKey());
+        if (!cleanup.sameRecord(existing)) {
+            return false;
+        }
+        // Only the attempt, the minimal form and an unpinned destination -- never the
+        // progress, which another retry may have acknowledged meanwhile.
+        pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
+                cleanup.knowledgeBase(), cleanup.source(), existing.recordedAt(),
+                existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts() + 1, at,
+                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
+        PendingCleanup existing = pendingCleanups.get(cleanup.cleanupKey());
+        if (!cleanup.sameRecord(existing)) {
+            return false;
+        }
+        // A record pinned to another destination than the one the vectors were removed
+        // at is not acknowledged: it stays owed for the destination it names.
+        if (existing.destination() != null && !existing.destination().equals(cleanup.destination())) {
+            return false;
+        }
+        pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
+                existing.knowledgeBase(), existing.source(), existing.recordedAt(),
+                existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts(),
+                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration()));
+        return true;
+    }
+
+    private static final Comparator<PendingCleanup> PENDING_CLEANUP_ORDER = Comparator
+            .comparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized void clearPendingCleanup(String cleanupKey, String recordId) {
+        PendingCleanup existing = pendingCleanups.get(cleanupKey);
+        if (existing != null && Objects.equals(existing.recordId(), recordId)) {
+            pendingCleanups.remove(cleanupKey);
+        }
     }
 
     @Override
@@ -260,6 +417,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
         storeFingerprints.remove(sourceId);
+        stateGenerations.remove(sourceId);
         String prefix = sourceId + KEY_SEPARATOR;
         fencingRunIds.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
@@ -280,6 +438,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         runGenerations.put(runId, generation);
         takeOwnership(sourceId, runId, generation);
         return Optional.of(runId);
+    }
+
+    @Override
+    public synchronized boolean renewRun(String sourceId, String runId, Instant staleAfter) {
+        IngestionRun run = runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        staleAfters.merge(runId, staleAfter, (stored, proposed) -> proposed.isAfter(stored) ? proposed : stored);
+        return true;
     }
 
     @Override
@@ -347,6 +515,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         runs.put(runId, new IngestionRun(run.runId(), run.sourceId(), run.status(), startedAt, run.finishedAt(),
                 run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(), run.documentsFailed(),
                 run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
+    }
+
+    /**
+     * Lets every RUNNING run of {@code sourceId} that was claimed with a deadline
+     * pass it, without reaping it: a claim whose lease ran out and that nobody has
+     * reaped yet, the one state in which a renewal has something to write.
+     */
+    public synchronized void expireClaimDeadlines(String sourceId) {
+        for (IngestionRun run : runs.values()) {
+            if (run.sourceId().equals(sourceId) && run.status() == IngestionRun.Status.RUNNING && staleAfters.containsKey(run.runId())) {
+                staleAfters.put(run.runId(), Instant.now().minusSeconds(60));
+            }
+        }
     }
 
     @Override

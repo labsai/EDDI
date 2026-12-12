@@ -67,6 +67,8 @@ import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
 import ai.labs.eddi.engine.lifecycle.IAnswerEditingTask;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -1064,7 +1066,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // default fails the turn fast with the class that opened the circuit.
                 throw new LlmCircuitOpenException(circuitTicket.denial().message(circuitKey), circuitTicket.denial().failure());
             }
-            var chatModel = cascadeActive ? null : chatModelRegistry.getOrCreate(resolvedType, processedParams);
+            var chatModel = cascadeActive ? null : chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
+            if (!cascadeActive && memory.isCancelled()) {
+                // The grant lookup above can wait: a turn cancelled meanwhile stops here,
+                // before any provider request is dispatched.
+                throw new LifecycleException.LifecycleInterruptedException("LLM task cancelled while its model was being acquired");
+            }
             prePostUtils.executePreRequestPropertyInstructions(memory, templateDataObjects, task.getPreRequest());
 
             // === Multi-Model Cascade Branch ===
@@ -1240,7 +1247,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // A streamTextField answer that may be re-asked streams anyway, to a client
                     // that can take text back: each attempt streams its field, and a re-ask
                     // retracts what the previous one showed (liveAnswer.live()).
-                    var streamingModel = bufferOutput ? null : chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams);
+                    var streamingModel = bufferOutput
+                            ? null
+                            : chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams, secretAccessOf(memory));
                     if (streamingModel != null && retryPolicy != null) {
                         var chatResult = executeStreamingWithRecovery(retryPolicy, streamingModel, messages, task, jsonPolicy, contextShrinker,
                                 retryListener, currentStep, circuitGate, memory, resolvedType, processedParams, liveAnswer);
@@ -2696,7 +2705,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // The models are built inside the guarded phase below: a provider the registry
         // refuses (a variable re-pointed to a restricted type while the call awaited
         // approval) is a failure of the model phase, so onError and the pause cleanup
-        // apply to it like to any other.
+        // apply to it like to any other. So is a key whose grant was narrowed while the
+        // call waited for approval (#1179): refused before any approved tool runs.
         ChatModel chatModel = null;
         ToolLoopStreamingChatModel resumeBridge = null;
 
@@ -2714,14 +2724,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         AgentOrchestrator.ExecutionResult result = null;
         try {
+            // Neither refusal reaches ToolLoopResumer, which is what restores the calls
+            // completed before the pause (an ungated write among them) into the turn's
+            // trace. They ride on the refusal instead, so the failed-phase handling below
+            // stores them uncommitted, as for a resumed loop that fails (#1179). Only the
+            // trace: the pre-pause spend was recorded when the pause passed through.
             if (spendRefusal != null) {
-                throw new LlmSpendGate.SpendRefusedException(spendRefusal);
+                throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), batch.getTraceSoFar());
             }
-            chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams);
-            resumeBridge = bufferOutput
-                    ? null
-                    : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed, resolvedType,
-                            processedParams, task, memory, liveAnswer);
+            try {
+                chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
+                resumeBridge = bufferOutput
+                        ? null
+                        : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
+                                resolvedType, processedParams, task, memory, liveAnswer);
+            } catch (SecretResolver.SecretNotGrantedException refused) {
+                throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
+            }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
                     toolHitlEnabled, jsonPolicy);
             // A live streamTextField answer re-asks through the bridge, so the re-ask
@@ -3225,7 +3244,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             resolvedType = stepModel.modelType();
             processedParams = stepModel.params();
         }
-        final var chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams);
+        final var chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
         boolean convertObject = Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT));
         var jsonPolicy = JsonResponseFormatPolicy.of(convertObject, resolvedType, task.getJsonResponseFormat(),
                 processedParams.get(KEY_RESPONSE_SCHEMA), capabilityParams(resolvedType, processedParams));
@@ -4143,6 +4162,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * step's circuit, keyed as the cascade keys it. Agent-mode steps re-ask their
      * final answer over their tool transcript.
      */
+    /**
+     * The agent this turn's models are built for: the conversation's. Every vault
+     * secret a model's parameters name must be granted to it, checked by
+     * {@link ChatModelRegistry} before its cache (see {@link SecretAccess}).
+     */
+    static SecretAccess secretAccessOf(IConversationMemory memory) {
+        return SecretAccess.agent(memory != null ? memory.getAgentId() : null);
+    }
+
     private Reprompter cascadeReprompter(LlmConfiguration.ModelCascadeConfig cascadeConfig, CascadingModelExecutor.CascadeResult cascadeResult,
                                          Task task, Map<String, String> processedParams, Map<String, Object> templateDataObjects,
                                          IConversationMemory memory, boolean jsonMode, String agentSystemMessage,
@@ -4167,8 +4195,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
             ChatModel stepChat;
             try {
-                stepChat = chatModelRegistry.getOrCreate(stepModel.modelType(), stepModel.params());
-            } catch (ChatModelRegistry.UnsupportedLlmTaskException e) {
+                stepChat = chatModelRegistry.getOrCreate(stepModel.modelType(), stepModel.params(), secretAccessOf(memory));
+            } catch (ChatModelRegistry.UnsupportedLlmTaskException | SecretResolver.SecretNotGrantedException e) {
+                // A refused key (#1179) goes through the reprompt's failure path like any
+                // other failure, so onError and the cascade's recorded spend still apply.
                 throw new LifecycleException(e.getLocalizedMessage(), e);
             }
             var stepPolicy = JsonResponseFormatPolicy.of(jsonMode, stepModel.modelType(), task.getJsonResponseFormat(),
@@ -4213,7 +4243,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 || (liveAnswer != null && !liveAnswer.live())) {
             return null;
         }
-        var streamingModel = chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams);
+        var streamingModel = chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams, secretAccessOf(memory));
         if (streamingModel == null) {
             return null;
         }

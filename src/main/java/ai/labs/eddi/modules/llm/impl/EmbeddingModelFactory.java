@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -81,6 +82,16 @@ public class EmbeddingModelFactory {
      * the model.
      */
     private final Cache<EmbeddingModel, VectorSpace> spaces = Caffeine.newBuilder().weakKeys().build();
+    /**
+     * The binding — expanded parameters, what the model was cached under — each
+     * model this factory built holds its credential by. Kept beside the model, not
+     * read back from {@link #cache}: an entry invalidated (a rotation, a variable
+     * edit) while a caller still holds its model would otherwise leave that model
+     * with no binding to re-check, and the current expansion may name another
+     * secret than the one the model carries (#1179). Weak keys, so compared by
+     * identity and gone with the model.
+     */
+    private final Cache<EmbeddingModel, Map<String, String>> bindings = Caffeine.newBuilder().weakKeys().build();
     private final GlobalVariableResolver globalVariableResolver;
     private final SecretResolver secretResolver;
     /**
@@ -205,19 +216,36 @@ public class EmbeddingModelFactory {
      *            {@link EmbeddingInputType#DOCUMENT} when ingesting,
      *            {@link EmbeddingInputType#QUERY} when retrieving
      *
+     * @param access
+     *            the agent (or other caller) the model is for. Checked against
+     *            every vault secret the embedding parameters name BEFORE the cache,
+     *            which is keyed on the configuration and so shared by every agent
+     *            using it (#1179)
      * @return a model for that role; for the providers that do not accept an input
      *         type this is the provider's model unchanged
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
      *
      * @see InputTypedEmbeddingModel
      */
-    public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType) {
+    public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType, SecretAccess access) {
+        Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
+        // One expansion for the grant check, the cache key and the build: a variable
+        // repointed to another secret is another key, so a model built with the old
+        // secret is never handed to an agent checked against the new one (#1179).
+        Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        secretResolver.requireGranted(params, access, "embedding model '" + config.getEmbeddingProvider() + "'");
         // The role is part of the key: to an asymmetric provider the two roles are
         // two different models, and sharing one entry is precisely the defect.
         // A structural key, not a concatenated TreeMap.toString(): that rendering has
         // no unambiguous entry boundaries ({a='x, b=y'} looks like {a='x', b='y'}), so
         // two configurations could share one client — and its endpoint.
-        var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), config.getEmbeddingParameters(), inputType);
-        return cache.get(cacheKey, k -> build(config, inputType));
+        var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), params, inputType);
+        return cache.get(cacheKey, k -> {
+            EmbeddingModel built = build(config, params, inputType, access);
+            bindings.put(built, k.parameters() != null ? k.parameters() : Map.of());
+            return built;
+        });
     }
 
     /**
@@ -244,9 +272,62 @@ public class EmbeddingModelFactory {
         }
     }
 
-    private EmbeddingModel build(RagConfiguration config, EmbeddingInputType inputType) {
+    /**
+     * The grant check of {@link #getOrCreate}, without building or looking up a
+     * model: for a caller that holds a model across many calls (an ingestion run)
+     * and must notice a grant narrowed meanwhile.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
+     */
+    public void requireGranted(RagConfiguration config, SecretAccess access) {
+        requireGranted(config, credentialBinding(config), access);
+    }
+
+    /**
+     * The embedding parameters with their global variables expanded: what a model
+     * is built from and cached under. See
+     * {@link EmbeddingStoreFactory#credentialBinding}.
+     */
+    public Map<String, String> credentialBinding(RagConfiguration config) {
         Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
-        Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        Map<String, String> expanded = globalVariableResolver.resolveAll(rawParams);
+        return expanded != null ? expanded : rawParams;
+    }
+
+    /**
+     * The binding {@code model} was built with — the expanded parameters it was
+     * cached under — for as long as the model is alive, whether or not its cache
+     * entry still is; {@code null} for a model this factory did not build. See
+     * {@link EmbeddingStoreFactory#bindingOf}.
+     */
+    public Map<String, String> bindingOf(EmbeddingModel model) {
+        return model == null ? null : bindings.getIfPresent(model);
+    }
+
+    /**
+     * The grant check against a binding recorded earlier; see
+     * {@link #credentialBinding}.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}, or
+     *             when {@code binding} is {@code null}
+     */
+    public void requireGranted(RagConfiguration config, Map<String, String> binding, SecretAccess access) {
+        if (binding == null) {
+            // Never the current expansion instead: a ${vars:...} repointed since the
+            // model was built names another secret than the one it carries, and its
+            // grant says nothing about the credential the caller is about to use
+            // (#1179). Every model this factory builds keeps its binding, so this is a
+            // model it did not build.
+            throw new SecretResolver.SecretNotGrantedException("The credential the embedding model '" + config.getEmbeddingProvider()
+                    + "' was built with could not be verified (no binding is recorded for it). Retry the ingestion.");
+        }
+        secretResolver.requireGranted(binding, access, "embedding model '" + config.getEmbeddingProvider() + "'");
+    }
+
+    private EmbeddingModel build(RagConfiguration config, Map<String, String> expandedParams, EmbeddingInputType inputType, SecretAccess access) {
+        Map<String, String> params = expandedParams;
         // Before vault references are resolved, as VectorSpaceGuard resolves them.
         VectorSpace space = spaceOrNull(config, params);
         ConnectionParameterGuard.rejectConnectionReferences(params);
@@ -286,7 +367,7 @@ public class EmbeddingModelFactory {
         // after a rotation is still scrubbed of exactly what this client holds.
         List<String> captured = new ArrayList<>();
         List<String> heldOnly = new ArrayList<>();
-        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of()),
+        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of(), access),
                 "embedding model '" + provider + "'");
         Set<String> unrecognised = EmbeddingParameters.unrecognised(provider, params);
         if (!unrecognised.isEmpty()) {

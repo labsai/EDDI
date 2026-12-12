@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
@@ -23,8 +24,16 @@ import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager.McpFailureKind;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.secrets.SecretResolver;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.invocation.InvocationContext;
+import dev.langchain4j.invocation.InvocationParameters;
+import dev.langchain4j.mcp.McpToolExecutor;
 import dev.langchain4j.mcp.client.McpCallContext;
+import dev.langchain4j.mcp.client.McpClient;
+import dev.langchain4j.service.tool.ToolExecutionResult;
+import dev.langchain4j.service.tool.ToolExecutor;
+import dev.langchain4j.service.tool.ToolProviderResult;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,20 +45,29 @@ import org.mockito.Answers;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -315,7 +333,7 @@ class McpConnectionCredentialTest {
             // A connection supplies the WHOLE header value. "Bearer ${connection:crm}"
             // used to drop the word Bearer silently and send a bare token, and the 401
             // that came back named nothing at all.
-            var result = rejectingManager().discoverTools(List.of(config("Bearer ${connection:crm}")));
+            var result = rejectingManager().discoverTools(List.of(config("Bearer ${connection:crm}")), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, result.failures().size());
             var failure = result.failures().get(0);
@@ -331,7 +349,8 @@ class McpConnectionCredentialTest {
         @Test
         @DisplayName("two references in one value are refused rather than silently using the first")
         void refusesTwoReferences() {
-            var result = rejectingManager().discoverTools(List.of(config("${connection:crm} ${connection:billing}")));
+            var result = rejectingManager().discoverTools(List.of(config("${connection:crm} ${connection:billing}")),
+                    SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, result.failures().size());
             var failure = result.failures().get(0);
@@ -350,7 +369,7 @@ class McpConnectionCredentialTest {
             McpToolProviderManager manager = spy(manager());
             doReturn(null).when(manager).fetchToolsFromServer(any());
 
-            var result = manager.discoverTools(List.of(config("${connection:crm}")));
+            var result = manager.discoverTools(List.of(config("${connection:crm}")), SecretAccess.outsideAgentGrants("test"));
 
             verify(manager).fetchToolsFromServer(any());
             assertTrue(result.failures().isEmpty(), () -> "a well-formed reference must not be rejected: " + result.failures());
@@ -374,7 +393,7 @@ class McpConnectionCredentialTest {
         private McpToolProviderManager fourTurns(RuntimeException failure, McpFailureKind expected, McpServerConfig config) {
             McpToolProviderManager manager = failingWith(failure);
             for (int turn = 1; turn <= 4; turn++) {
-                var result = manager.discoverTools(List.of(config));
+                var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
                 assertEquals(expected, result.failures().get(0).kind(), "turn " + turn + " was classified wrongly");
             }
             return manager;
@@ -418,12 +437,14 @@ class McpConnectionCredentialTest {
                     new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "token endpoint 503"));
 
             for (int turn = 1; turn <= 3; turn++) {
-                assertEquals(McpFailureKind.CONNECTION_FAILURE, manager.discoverTools(List.of(config)).failures().get(0).kind(),
+                assertEquals(McpFailureKind.CONNECTION_FAILURE,
+                        manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test")).failures().get(0).kind(),
                         "turn " + turn);
             }
 
             assertTrue(manager.isCircuitOpen(config), "a genuinely transient failure is exactly what the breaker is for");
-            assertEquals(McpFailureKind.CIRCUIT_OPEN, manager.discoverTools(List.of(config)).failures().get(0).kind());
+            assertEquals(McpFailureKind.CIRCUIT_OPEN,
+                    manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test")).failures().get(0).kind());
             verify(manager, times(3)).fetchToolsFromServer(any());
         }
 
@@ -450,7 +471,8 @@ class McpConnectionCredentialTest {
             McpToolProviderManager manager = failingWith(new RuntimeException("Connection reset after reading 401 bytes"));
 
             for (int turn = 1; turn <= 3; turn++) {
-                assertEquals(McpFailureKind.CONNECTION_FAILURE, manager.discoverTools(List.of(config)).failures().get(0).kind(),
+                assertEquals(McpFailureKind.CONNECTION_FAILURE,
+                        manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test")).failures().get(0).kind(),
                         "turn " + turn);
             }
 
@@ -498,6 +520,274 @@ class McpConnectionCredentialTest {
             first.initCause(second);
 
             assertFalse(McpToolProviderManager.isAuthenticationChallenge(first));
+        }
+    }
+
+    @Nested
+    @DisplayName("the calling agent's grant on the request itself (#1179)")
+    class CallerGrantOnTheRequest {
+
+        private static final String GRANTED = "aaaaaaaaaaaaaaaaaaaaaaaa";
+        private static final String LEFT_OUT = "bbbbbbbbbbbbbbbbbbbbbbbb";
+
+        /** A tool call as {@code grantChecked} sends it: the agent rides along. */
+        private McpCallContext toolCallFor(String agentId) {
+            InvocationContext invocation = InvocationContext.builder().chatMemoryId("m")
+                    .invocationParameters(InvocationParameters.from(McpToolProviderManager.SECRET_ACCESS_PARAMETER, SecretAccess.agent(agentId)))
+                    .build();
+            return new McpCallContext(invocation, null);
+        }
+
+        @Test
+        @DisplayName("the header lookup reads the agent's grant on the connection it resolves, so an edit after the per-call check is refused")
+        void headerLookupChecksTheCallingAgent() {
+            // The connection as the request finds it: its secret's grant leaves this
+            // agent out, whatever the per-call check read a moment earlier.
+            register(serviceConnection());
+            doThrow(new SecretResolver.SecretNotGrantedException("vault secret 'mcp-token' is not granted to the agent")).when(secretResolver)
+                    .requireGranted(any(Iterable.class), eq(SecretAccess.agent(LEFT_OUT)), anyString());
+
+            var e = assertThrows(ConnectionException.class, () -> headerFor(config("${connection:crm}"), toolCallFor(LEFT_OUT)));
+            assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason());
+
+            assertEquals(Map.of("Authorization", "Bearer live-token"), headerFor(config("${connection:crm}"), toolCallFor(GRANTED)));
+            // A request that carries no agent (discovery, a call made without a context)
+            // keeps the session's
+            // access; the per-call check is what covers it.
+            assertEquals(Map.of("Authorization", "Bearer live-token"), headerFor(config("${connection:crm}"), toolCall()));
+        }
+
+        @Test
+        @DisplayName("a call handed the binding its grant was checked on is refused when the connection is another by the time it resolves (#1179)")
+        void callResolvesTheCheckedConnectionOrIsRefused() {
+            register(serviceConnection());
+            InvocationContext invocation = InvocationContext.builder().chatMemoryId("m")
+                    .invocationParameters(InvocationParameters.from(Map.<String, Object>of(McpToolProviderManager.SECRET_ACCESS_PARAMETER,
+                            SecretAccess.agent(GRANTED), McpToolProviderManager.CHECKED_BINDING_PARAMETER, "fingerprint-of-another-connection")))
+                    .build();
+
+            var e = assertThrows(ConnectionException.class, () -> headerFor(config("${connection:crm}"), new McpCallContext(invocation, null)));
+
+            assertEquals(ConnectionException.Reason.SECRET_CHANGING, e.getReason());
+        }
+
+        @Test
+        @DisplayName("the checked fingerprint is the part of the grant binding after the apiKey, and only for a connection key")
+        void checkedFingerprintIsTheConnectionPart() {
+            assertEquals("fp", McpToolProviderManager.checkedFingerprint("${connection:crm}", "${connection:crm}|fp"));
+            assertNull(McpToolProviderManager.checkedFingerprint("${vault:k}", "${vault:k}"));
+            assertNull(McpToolProviderManager.checkedFingerprint("${connection:crm}", null));
+        }
+
+        @Test
+        @DisplayName("the real executor of a CALLER_SUPPLIED connection says its results are not cacheable; a SERVICE one's are")
+        void callerSuppliedConnectionIsNotCacheable() {
+            ToolExecutor inner = (request, memoryId) -> "ok";
+            var access = SecretAccess.agent(GRANTED);
+
+            var service = serviceConnection();
+            register(service);
+            var gatedService = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
+                    .get("lookup");
+            assertTrue(gatedService.cacheable(gatedService.requireGrant()), "a stable service credential keeps caching");
+
+            var supplied = serviceConnection();
+            supplied.setBinding(Binding.CALLER_SUPPLIED);
+            register(supplied);
+            var gatedSupplied = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
+                    .get("lookup");
+            assertFalse(gatedSupplied.cacheable(gatedSupplied.requireGrant()), "the caller's own credential must not be replayed from a cache");
+
+            // PER_USER: one fingerprint for every linked user, and the global cache scope
+            // does not partition by user.
+            var perUser = serviceConnection();
+            perUser.setBinding(Binding.PER_USER);
+            register(perUser);
+            var gatedPerUser = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
+                    .get("lookup");
+            assertFalse(gatedPerUser.cacheable(gatedPerUser.requireGrant()), "one user's result must not answer another from a shared cache");
+        }
+
+        @Test
+        @DisplayName("a direct ${caller:token} key is never cacheable")
+        void callerTokenKeyIsNotCacheable() {
+            ToolExecutor inner = (request, memoryId) -> "ok";
+            var gated = (GrantCheckedToolExecutor) manager()
+                    .grantChecked(Map.of("lookup", inner), config("${caller:token}"), SecretAccess.agent(GRANTED))
+                    .get("lookup");
+            assertFalse(gated.cacheable(gated.requireGrant()));
+        }
+
+        @Test
+        @DisplayName("grantChecked hands the shared executor the agent it checked")
+        void grantCheckedCarriesTheAgent() {
+            register(serviceConnection());
+            var seen = new AtomicReference<InvocationContext>();
+            ToolExecutor shared = new ToolExecutor() {
+                @Override
+                public String execute(ToolExecutionRequest request, Object memoryId) {
+                    throw new AssertionError("the context-free overload drops the agent");
+                }
+
+                @Override
+                public ToolExecutionResult executeWithContext(ToolExecutionRequest request, InvocationContext context) {
+                    seen.set(context);
+                    return ToolExecutionResult.builder().resultText("ok").build();
+                }
+            };
+            var request = ToolExecutionRequest.builder().name("lookup").arguments("{}").build();
+
+            String result = manager().grantChecked(Map.of("lookup", shared), config("${connection:crm}"), SecretAccess.agent(GRANTED))
+                    .get("lookup").execute(request, "memory-1");
+
+            assertEquals("ok", result);
+            assertEquals("memory-1", seen.get().chatMemoryId());
+            assertEquals(SecretAccess.agent(GRANTED), McpToolProviderManager.callerAccess(new McpCallContext(seen.get(), null)));
+        }
+
+        /**
+         * The executors discovery caches are langchain4j's own {@link McpToolExecutor}
+         * (no tool wrapper is configured), and only its context overload hands the
+         * invocation to the client, and so to the transport's header lookup.
+         */
+        @Test
+        @DisplayName("through the real MCP executor, the agent reaches the client's tool call")
+        void theAgentReachesTheClientThroughTheRealExecutor() {
+            register(serviceConnection());
+            McpClient client = mock(McpClient.class);
+            var sent = new AtomicReference<InvocationContext>();
+            when(client.executeTool(any(ToolExecutionRequest.class), any(InvocationContext.class))).thenAnswer(inv -> {
+                sent.set(inv.getArgument(1));
+                return ToolExecutionResult.builder().resultText("done").build();
+            });
+            var request = ToolExecutionRequest.builder().name("lookup").arguments("{}").build();
+
+            String result = manager()
+                    .grantChecked(Map.of("lookup", new McpToolExecutor(client)), config("${connection:crm}"), SecretAccess.agent(GRANTED))
+                    .get("lookup").execute(request, "memory-1");
+
+            assertEquals("done", result);
+            assertEquals(SecretAccess.agent(GRANTED), McpToolProviderManager.callerAccess(new McpCallContext(sent.get(), null)));
+        }
+    }
+
+    @Nested
+    @DisplayName("one read of the connection drives the grant check, the session and the cache key (#1179)")
+    class BindingCheckedForTheSession {
+
+        private static final String GRANTED = "aaaaaaaaaaaaaaaaaaaaaaaa";
+        private static final String ONLY_NEW = "cccccccccccccccccccccccc";
+
+        /** The same connection, rebound by an operator to another vault secret. */
+        private ConnectionConfiguration rebound() {
+            var connection = serviceConnection();
+            connection.getStaticAuth().setValueTemplate("Bearer ${vault:other-token}");
+            return connection;
+        }
+
+        /**
+         * A manager whose {@code tools/list} answers with one tool named after the
+         * fetch it is, so a test can tell which session a tool list came from.
+         */
+        private McpToolProviderManager listingManager(List<McpServerConfig> fetchedWith) {
+            McpToolProviderManager manager = spy(manager());
+            doAnswer(inv -> {
+                fetchedWith.add(inv.getArgument(0));
+                String name = "tool_" + fetchedWith.size();
+                ToolExecutor executor = (request, memoryId) -> name;
+                return ToolProviderResult.builder().add(ToolSpecification.builder().name(name).description("d").build(), executor).build();
+            }).when(manager).fetchToolsFromServer(any());
+            return manager;
+        }
+
+        private static List<String> names(McpToolProviderManager.McpToolsResult result) {
+            return result.toolSpecs().stream().map(ToolSpecification::name).toList();
+        }
+
+        @Test
+        @DisplayName("an unchanged binding reuses the cached tool list; a rebound one lists again and never serves the old list")
+        void reboundConnectionIsAnotherCacheEntry() {
+            register(serviceConnection());
+            // ONLY_NEW is granted the new secret but not the old one.
+            doThrow(new SecretResolver.SecretNotGrantedException("vault secret 'mcp-token' is not granted to the agent")).when(secretResolver)
+                    .requireGranted(argThat((Iterable<String> refs) -> refs != null && refs.toString().contains("mcp-token")),
+                            eq(SecretAccess.agent(ONLY_NEW)),
+                            anyString());
+            List<McpServerConfig> fetchedWith = new ArrayList<>();
+            McpToolProviderManager manager = listingManager(fetchedWith);
+            var config = config("${connection:crm}");
+
+            assertEquals(List.of("tool_1"), names(manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED))));
+            assertEquals(List.of("tool_1"), names(manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED))));
+            assertEquals(1, fetchedWith.size(), "an unchanged binding must keep using the cached list");
+
+            var refused = manager.discoverTools(List.of(config), SecretAccess.agent(ONLY_NEW));
+            assertTrue(refused.toolSpecs().isEmpty(), "the old binding's secret is not granted to this agent");
+
+            register(rebound());
+            var afterRebind = manager.discoverTools(List.of(config), SecretAccess.agent(ONLY_NEW));
+
+            assertEquals(List.of("tool_2"), names(afterRebind),
+                    "a warm hit here would show an agent granted only the new secret the tools listed with the old one");
+            assertEquals(2, fetchedWith.size());
+            assertNotEquals(McpToolProviderManager.cacheKey(fetchedWith.get(0)), McpToolProviderManager.cacheKey(fetchedWith.get(1)),
+                    "the client listed with the old credential must not be the one the new binding uses");
+        }
+
+        @Test
+        @DisplayName("the handshake sends the credential only while the connection is bound as it was for the grant check")
+        void handshakeRefusesABindingTheGrantCheckDidNotRead() {
+            register(serviceConnection());
+            McpServerConfig checked = manager().grantBound(config("${connection:crm}"), SecretAccess.agent(GRANTED));
+
+            assertEquals(Map.of("Authorization", "Bearer live-token"), headerFor(checked, discoveryCall()),
+                    "the binding the grant check read is the one the session authenticates with");
+
+            register(rebound());
+            var e = assertThrows(ConnectionException.class, () -> headerFor(checked, discoveryCall()));
+
+            assertEquals(ConnectionException.Reason.SECRET_CHANGING, e.getReason());
+            verify(secretResolver, never()).resolveValue(contains("other-token"), any());
+        }
+
+        @Test
+        @DisplayName("a variable repointed while the grant is checked: the check reads the secret the session is keyed on, never another")
+        void variableRepointedDuringTheCheckIsCheckedOnTheKeyedSecret() {
+            var connection = serviceConnection();
+            connection.getStaticAuth().setValueTemplate("Bearer ${vars:crm-token}");
+            register(connection);
+            // ONLY_NEW is granted other-token, not mcp-token.
+            doThrow(new SecretResolver.SecretNotGrantedException("vault secret 'mcp-token' is not granted to the agent")).when(secretResolver)
+                    .requireGranted(argThat((Iterable<String> refs) -> refs != null && refs.toString().contains("mcp-token")),
+                            eq(SecretAccess.agent(ONLY_NEW)), anyString());
+            // Expanded per read, the fingerprint saw mcp-token and the grant check
+            // other-token: a binding keyed on mcp-token was checked against other-token.
+            when(globalVariableResolver.resolveValue("Bearer ${vars:crm-token}")).thenReturn("Bearer ${vault:mcp-token}",
+                    "Bearer ${vault:other-token}");
+
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> manager().grantBound(config("${connection:crm}"), SecretAccess.agent(ONLY_NEW)));
+
+            assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, ((ConnectionException) e.getCause()).getReason(),
+                    "the check read the expansion the binding names");
+        }
+
+        @Test
+        @DisplayName("a handshake refused for a rebinding is a credential failure: nothing cached, breaker untouched, listed again next time")
+        void refusedHandshakeCachesNothing() {
+            register(serviceConnection());
+            McpToolProviderManager manager = spy(manager());
+            doThrow(new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "rebound")).when(manager).fetchToolsFromServer(any());
+            var config = config("${connection:crm}");
+
+            var first = manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED));
+            assertEquals(McpFailureKind.INVALID_CONFIGURATION, first.failures().getFirst().kind());
+            assertEquals(0, manager.recentFailureCount(config), "a rebinding says nothing about the server's health");
+
+            doReturn(null).when(manager).fetchToolsFromServer(any());
+            manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED));
+
+            verify(manager, times(2)).fetchToolsFromServer(any());
         }
     }
 }

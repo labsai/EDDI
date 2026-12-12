@@ -324,7 +324,7 @@ class GeminiToolChoiceGuardTest {
                 mock(IWorkflowStore.class), mock(IResourceClientLibrary.class), mock(IApiCallExecutor.class), mock(IJsonSerialization.class),
                 mock(IMemoryItemConverter.class), mock(IUserMemoryStore.class), truncator, tenantQuotaService, mock(MemorySnapshotService.class),
                 null, null, null, null, null, mock(IHitlToolJournalStore.class), new ConversationHistoryBuilder(), new TokenCounterFactory());
-        when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any())).thenAnswer(inv -> inv.getArgument(2));
+        when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any())).thenAnswer(inv -> inv.getArgument(2));
         when(tenantQuotaService.getDefaultTenantId()).thenReturn("t");
         when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);
         when(toolExecutionService.executeToolWrapped(any(ToolInvocation.class), anyString(), nullable(String.class), any(), any(Supplier.class),

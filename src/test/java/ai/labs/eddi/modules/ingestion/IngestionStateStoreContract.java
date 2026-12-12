@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -557,6 +559,55 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a renewed claim outlives the deadline it was claimed with: the reaper no longer matches it (#1179)")
+    default void renewedClaimIsNotReaped() {
+        String claim = store().startRun(SOURCE, Instant.now().minusSeconds(1)).orElseThrow();
+
+        assertTrue(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(1800)));
+
+        assertEquals(0, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)));
+        assertEquals(claim, store().activeRun(SOURCE).orElseThrow().runId());
+        assertTrue(store().startRun(SOURCE, Instant.now().plusSeconds(1800)).isEmpty(), "still exclusive");
+    }
+
+    @Test
+    @DisplayName("a renewal that arrives late with an earlier deadline does not shorten the stored one (#1179)")
+    default void lateRenewalDoesNotShortenTheLease() {
+        String claim = store().startRun(SOURCE, Instant.now().plusSeconds(60)).orElseThrow();
+        assertTrue(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(3600)));
+
+        // A heartbeat that computed its deadline before the one above and stalled
+        // before writing it: already in the past by the time it lands.
+        assertTrue(store().renewRun(SOURCE, claim, Instant.now().minusSeconds(5)), "the claim is still held, so the renewal matches");
+
+        assertEquals(0, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)), "the later deadline still holds");
+        assertEquals(claim, store().activeRun(SOURCE).orElseThrow().runId());
+    }
+
+    @Test
+    @DisplayName("a claim reaped before its renewal is not revived by it (#1179)")
+    default void reapedClaimIsNotRenewed() {
+        String claim = store().startRun(SOURCE, Instant.now().minusSeconds(1)).orElseThrow();
+        assertEquals(1, store().reapStaleRuns(SOURCE, Instant.now().minusSeconds(3600)));
+        String next = store().startRun(SOURCE, Instant.now().plusSeconds(1800)).orElseThrow();
+
+        assertFalse(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(3600)));
+
+        assertEquals(next, store().activeRun(SOURCE).orElseThrow().runId());
+    }
+
+    @Test
+    @DisplayName("a closed claim, or one of another source, is not renewed (#1179)")
+    default void onlyARunningClaimOfItsSourceIsRenewed() {
+        String claim = store().startRun(SOURCE, Instant.now().plusSeconds(60)).orElseThrow();
+
+        assertFalse(store().renewRun(OTHER_SOURCE, claim, Instant.now().plusSeconds(3600)), "another source's key");
+        closeRun(claim, SOURCE, IngestionRun.Status.MAINTENANCE);
+        assertFalse(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(3600)), "closed");
+        assertTrue(store().activeRun(SOURCE).isEmpty());
+    }
+
+    @Test
     @DisplayName("a healthy run is not reaped")
     default void healthyRunSurvivesReaping() {
         openRun(SOURCE);
@@ -990,6 +1041,380 @@ public interface IngestionStateStoreContract {
 
         assertTrue(store().storeFingerprint(SOURCE).isEmpty());
         assertEquals(Optional.of("store-epoch=x"), store().storeFingerprint(OTHER_SOURCE));
+    }
+
+    // === pending cleanups ===
+
+    @Test
+    @DisplayName("a pending cleanup is listed per knowledge base, oldest first, and replaced when recorded again")
+    default void pendingCleanupsAreListedPerKnowledgeBase() {
+        Instant first = Instant.parse("2026-01-01T00:00:00Z");
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@loc", "kb-1", "{\"kb\":1}", "{\"src\":\"a\"}", first.plusSeconds(60)));
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-b@loc", "kb-1", "{\"kb\":1}", "{\"src\":\"b\"}", first));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:src-a@loc", "kb-2", "{\"kb\":2}", "{\"src\":\"a\"}", first));
+
+        List<PendingCleanup> forKb1 = store().pendingCleanups("kb-1");
+        assertEquals(List.of("kb-1:src-b@loc", "kb-1:src-a@loc"), forKb1.stream().map(PendingCleanup::cleanupKey).toList());
+        assertEquals("{\"src\":\"b\"}", forKb1.get(0).source());
+        assertEquals("{\"kb\":1}", forKb1.get(0).knowledgeBase());
+        assertEquals(first, forKb1.get(0).recordedAt().truncatedTo(ChronoUnit.SECONDS));
+
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-b@loc", "kb-1", "{\"kb\":\"again\"}", "{\"src\":\"b\"}",
+                first.plusSeconds(120)));
+
+        forKb1 = store().pendingCleanups("kb-1");
+        assertEquals(List.of("kb-1:src-a@loc", "kb-1:src-b@loc"), forKb1.stream().map(PendingCleanup::cleanupKey).toList());
+        assertEquals("{\"kb\":\"again\"}", forKb1.get(1).knowledgeBase());
+        assertEquals(3, store().listPendingCleanups(10).size());
+        assertEquals(1, store().listPendingCleanups(1).size());
+        assertTrue(store().listPendingCleanups(0).isEmpty(), "a limit of zero asks for nothing");
+        assertTrue(store().listPendingCleanups(-1).isEmpty());
+    }
+
+    @Test
+    @DisplayName("the sweep lists never-attempted cleanups first, then the least recently attempted")
+    default void pendingCleanupSweepAdvancesPastUnsettledRecords() {
+        Instant first = Instant.parse("2026-01-01T00:00:00Z");
+        store().recordPendingCleanup(new PendingCleanup("kb-1:a@d", "kb-1", "{}", "{}", first));
+        store().recordPendingCleanup(new PendingCleanup("kb-1:b@d", "kb-1", "{}", "{}", first.plusSeconds(60)));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:c@d", "kb-2", "{}", "{}", first.plusSeconds(120)));
+
+        List<PendingCleanup> page = store().listPendingCleanups(2);
+        assertEquals(List.of("kb-1:a@d", "kb-1:b@d"), page.stream().map(PendingCleanup::cleanupKey).toList());
+
+        // Both stay refused. Noted as attempted, they move behind the one never tried:
+        // a bounded sweep must reach it instead of selecting the same two for ever.
+        Instant attempt = Instant.parse("2026-02-01T00:00:00Z");
+        assertTrue(store().notePendingCleanupAttempt(page.get(1), attempt));
+        assertTrue(store().notePendingCleanupAttempt(page.get(0), attempt.plusSeconds(60)));
+
+        assertEquals(List.of("kb-2:c@d", "kb-1:b@d"), store().listPendingCleanups(2).stream().map(PendingCleanup::cleanupKey).toList());
+        assertEquals(List.of("kb-2:c@d", "kb-1:b@d", "kb-1:a@d"),
+                store().listPendingCleanups(10).stream().map(PendingCleanup::cleanupKey).toList());
+        // The per-knowledge-base listing keeps the order the removals were owed in.
+        assertEquals(List.of("kb-1:a@d", "kb-1:b@d"), store().pendingCleanups("kb-1").stream().map(PendingCleanup::cleanupKey).toList());
+    }
+
+    private static PendingCleanup identified(String key, String recordId, String generation) {
+        return new PendingCleanup(key, "kb-1", "{\"kb\":1}", "{\"src\":1}", Instant.parse("2026-01-01T00:00:00Z"), "sha256:abc", 0, null,
+                false, recordId, generation);
+    }
+
+    @Test
+    @DisplayName("an attempt notes the attempt and the minimal form, keeps a pinned destination, and never resurrects a record")
+    default void pendingCleanupAttemptNeverResurrects() {
+        Instant recorded = Instant.parse("2026-01-01T00:00:00Z");
+        var cleanup = identified("kb-1:a@d", "record-1", "gen-1");
+        store().recordPendingCleanup(cleanup);
+
+        PendingCleanup read = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertEquals("sha256:abc", read.destination());
+        assertEquals(0, read.attempts());
+        assertNull(read.lastAttemptAt());
+        assertFalse(read.vectorsRemoved());
+        assertEquals("record-1", read.recordId());
+        assertEquals("gen-1", read.stateGeneration());
+        assertEquals(read, store().pendingCleanups("kb-1").get(0));
+
+        Instant attempt = Instant.parse("2026-01-02T00:00:00Z");
+        assertTrue(store().notePendingCleanupAttempt(cleanup.rewritten("{\"kb\":2}", "{\"src\":2}", "sha256:def"), attempt));
+
+        read = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertEquals("{\"kb\":2}", read.knowledgeBase());
+        assertEquals("{\"src\":2}", read.source());
+        assertEquals("sha256:abc", read.destination(), "a pinned destination is never rewritten");
+        assertEquals(1, read.attempts());
+        assertEquals(attempt, read.lastAttemptAt().truncatedTo(ChronoUnit.SECONDS));
+        assertEquals(recorded, read.recordedAt().truncatedTo(ChronoUnit.SECONDS), "an attempt is not a new refusal");
+        assertEquals("gen-1", read.stateGeneration());
+
+        // Cleared by another retry meanwhile: this one's notes must not bring it back.
+        store().clearPendingCleanup("kb-1:a@d", "record-1");
+        assertFalse(store().notePendingCleanupAttempt(read, attempt.plusSeconds(60)));
+        assertFalse(store().markPendingCleanupVectorsRemoved(read));
+        assertTrue(store().pendingCleanup("kb-1:a@d").isEmpty());
+        assertTrue(store().listPendingCleanups(10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a record with no destination is pinned by its first attempt")
+    default void anUnpinnedRecordIsPinnedOnce() {
+        store().recordPendingCleanup(new PendingCleanup("kb-1:a@d", "kb-1", "{}", "{}", Instant.now(), null, 0, null, false,
+                "record-1", null));
+        PendingCleanup read = store().pendingCleanup("kb-1:a@d").orElseThrow();
+
+        assertTrue(store().notePendingCleanupAttempt(read.rewritten("{}", "{}", "sha256:first"), Instant.now()));
+        assertTrue(store().notePendingCleanupAttempt(read.rewritten("{}", "{}", "sha256:second"), Instant.now()));
+
+        assertEquals("sha256:first", store().pendingCleanup("kb-1:a@d").orElseThrow().destination());
+    }
+
+    @Test
+    @DisplayName("an acknowledgment pins an unpinned record in the same write, and is refused for a record pinned elsewhere")
+    default void anAcknowledgmentNeverCrossesAPin() {
+        // Unpinned: the acknowledgment and the pin commit together.
+        store().recordPendingCleanup(new PendingCleanup("kb-1:a@d", "kb-1", "{}", "{}", Instant.now(), null, 0, null, false, "record-1", null));
+        PendingCleanup unpinned = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertTrue(store().markPendingCleanupVectorsRemoved(unpinned.rewritten("{}", "{}", "sha256:A").withVectorsRemoved()));
+        PendingCleanup acknowledged = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertTrue(acknowledged.vectorsRemoved());
+        assertEquals("sha256:A", acknowledged.destination());
+
+        // Pinned to B meanwhile: a retry that removed the vectors at A leaves it owed.
+        store().recordPendingCleanup(new PendingCleanup("kb-1:b@d", "kb-1", "{}", "{}", Instant.now(), null, 0, null, false, "record-2", null));
+        PendingCleanup other = store().pendingCleanup("kb-1:b@d").orElseThrow();
+        assertTrue(store().notePendingCleanupAttempt(other.rewritten("{}", "{}", "sha256:B"), Instant.now()));
+        assertFalse(store().markPendingCleanupVectorsRemoved(other.rewritten("{}", "{}", "sha256:A").withVectorsRemoved()));
+        PendingCleanup stillOwed = store().pendingCleanup("kb-1:b@d").orElseThrow();
+        assertFalse(stillOwed.vectorsRemoved(), "vectors removed at A are not B's removal");
+        assertEquals("sha256:B", stillOwed.destination());
+        assertEquals(1, stillOwed.attempts());
+    }
+
+    @Test
+    @DisplayName("overlapping retries: an attempt noted from a stale read never takes back a vector removal another retry acknowledged")
+    default void aStaleAttemptKeepsTheVectorAcknowledgment() {
+        store().recordPendingCleanup(identified("kb-1:a@d", "record-1", "gen-1"));
+        // Two retries read the record before either acted.
+        PendingCleanup first = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        PendingCleanup second = store().pendingCleanup("kb-1:a@d").orElseThrow();
+
+        // The first removes the vectors and says so (and then fails on the files).
+        assertTrue(store().markPendingCleanupVectorsRemoved(first.withVectorsRemoved()));
+        assertTrue(store().notePendingCleanupAttempt(first.withVectorsRemoved(), Instant.now()));
+        // The second, still holding its read, notes a refused attempt.
+        assertTrue(store().notePendingCleanupAttempt(second, Instant.now()));
+
+        PendingCleanup read = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertTrue(read.vectorsRemoved(), "an attempt does not write the removal's progress");
+        assertEquals(2, read.attempts(), "both attempts count");
+    }
+
+    @Test
+    @DisplayName("a late retry of a replaced record changes nothing of the record that replaced it")
+    default void aLateRetryCannotTouchAReplacement() {
+        store().recordPendingCleanup(identified("kb-1:a@d", "record-1", "gen-1"));
+        PendingCleanup old = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        // The source came back and was removed again: a new removal under the same key.
+        store().recordPendingCleanup(identified("kb-1:a@d", "record-2", "gen-2"));
+
+        assertFalse(store().notePendingCleanupAttempt(old, Instant.now()));
+        assertFalse(store().markPendingCleanupVectorsRemoved(old.withVectorsRemoved()));
+        store().clearPendingCleanup("kb-1:a@d", "record-1");
+
+        PendingCleanup current = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertEquals("record-2", current.recordId());
+        assertEquals("gen-2", current.stateGeneration());
+        assertEquals(0, current.attempts());
+        assertFalse(current.vectorsRemoved());
+    }
+
+    @Test
+    @DisplayName("a record written without an id is still that record to every scoped write")
+    default void aRecordWithoutAnIdIsAddressable() {
+        store().recordPendingCleanup(new PendingCleanup("kb-1:a@d", "kb-1", "{}", "{}", Instant.now()));
+        PendingCleanup read = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertNull(read.recordId());
+        assertNull(read.stateGeneration());
+
+        assertTrue(store().notePendingCleanupAttempt(read, Instant.now()));
+        assertTrue(store().markPendingCleanupVectorsRemoved(read));
+        store().clearPendingCleanup("kb-1:a@d", "some-id");
+        assertTrue(store().pendingCleanup("kb-1:a@d").isPresent(), "an id is not a missing id");
+        store().clearPendingCleanup("kb-1:a@d", null);
+        assertTrue(store().pendingCleanup("kb-1:a@d").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a pending cleanup survives a purge of its source and goes only when cleared")
+    default void pendingCleanupOutlivesAPurge() {
+        String key = IngestionPipeline.stateKeyForSourceId("kb-1", SOURCE);
+        store().recordPendingCleanup(identified(key + "@loc", "record-1", null));
+
+        // A purge forgets state on paths that remove no vectors: the record must not go
+        // with it.
+        store().purgeSource(key);
+        assertEquals(1, store().pendingCleanups("kb-1").size());
+
+        store().clearPendingCleanup(key + "@loc", "record-1");
+        store().clearPendingCleanup("never-recorded", null);
+        assertTrue(store().pendingCleanups("kb-1").isEmpty());
+        assertTrue(store().listPendingCleanups(10).isEmpty());
+    }
+
+    // === state generations ===
+
+    @Test
+    @DisplayName("a source's state generation is recorded beside its fingerprint and goes with a purge")
+    default void stateGenerationIsKeptPerSource() {
+        assertTrue(store().stateGeneration(SOURCE).isEmpty());
+        store().recordStoreFingerprint(SOURCE, "store-epoch=1");
+        assertTrue(store().stateGeneration(SOURCE).isEmpty(), "a fingerprint is not a generation");
+
+        store().recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        store().recordStateGeneration(OTHER_SOURCE, new StateGeneration("gen-x", "sha256:x"));
+        assertEquals(Optional.of(new StateGeneration("gen-1", "sha256:a")), store().stateGeneration(SOURCE));
+        assertEquals(Optional.of("store-epoch=1"), store().storeFingerprint(SOURCE), "the fingerprint is kept");
+
+        store().recordStateGeneration(SOURCE, new StateGeneration("gen-2", "sha256:b"));
+        assertEquals(Optional.of(new StateGeneration("gen-2", "sha256:b")), store().stateGeneration(SOURCE));
+
+        store().purgeSource(SOURCE);
+        assertTrue(store().stateGeneration(SOURCE).isEmpty());
+        assertEquals("gen-x", store().stateGeneration(OTHER_SOURCE).orElseThrow().generation());
+    }
+
+    @Test
+    @DisplayName("a record another claim guards is written only while that claim is held")
+    default void aGuardedRecordIsWrittenOnlyUnderItsClaim() {
+        String claimKey = "kb-1:reembed";
+        String record = "kb-1:model";
+        String first = store().startRun(claimKey).orElseThrow();
+        assertTrue(store().recordStoreFingerprintUnderClaim(record, "marked", claimKey, first));
+        assertEquals(Optional.of("marked"), store().storeFingerprint(record));
+
+        assertEquals(1, store().reapStaleRuns(claimKey, Instant.now().plusSeconds(60)));
+        String second = store().startRun(claimKey).orElseThrow();
+        assertFalse(store().recordStoreFingerprintUnderClaim(record, "stale", claimKey, first), "a reaped claim writes nothing");
+        assertEquals(Optional.of("marked"), store().storeFingerprint(record));
+        assertFalse(store().recordStoreFingerprintUnderClaim(record, "other", "another-key", second), "the claim must be on its own key");
+        assertTrue(store().recordStoreFingerprintUnderClaim(record, "fresh", claimKey, second));
+        assertEquals(Optional.of("fresh"), store().storeFingerprint(record));
+    }
+
+    @Test
+    @DisplayName("a generation is recorded only while the run still holds the claim")
+    default void aGenerationWriteIsFencedByTheClaim() {
+        String first = openRun(SOURCE);
+        assertTrue(store().recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"), first));
+        assertEquals("gen-1", store().stateGeneration(SOURCE).orElseThrow().generation());
+
+        // Reaped, then replaced by another run that records its own generation.
+        assertEquals(1, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)));
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-late", "sha256:z"), first),
+                "a reaped claim writes nothing");
+        String second = openRun(SOURCE);
+        assertTrue(store().recordStateGeneration(SOURCE, new StateGeneration("gen-2", "sha256:b"), second));
+
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-stale", "sha256:z"), first),
+                "the reaped run cannot overwrite the replacement's generation");
+        assertEquals(new StateGeneration("gen-2", "sha256:b"), store().stateGeneration(SOURCE).orElseThrow());
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-x", "sha256:x"), "no-such-run"));
+    }
+
+    @Test
+    @DisplayName("a run reaped on a source that had no row cannot create the row after its replacement claimed")
+    default void aReapedRunCannotCreateTheRowAfterAReplacementClaimed() {
+        String first = openRun(SOURCE);
+        assertEquals(1, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)));
+        String second = openRun(SOURCE);
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-late", "sha256:z"), first));
+        assertTrue(store().stateGeneration(SOURCE).isEmpty());
+        assertTrue(store().recordStateGeneration(SOURCE, new StateGeneration("gen-2", "sha256:b"), second));
+    }
+
+    @Test
+    @DisplayName("purging a generation under the claim forgets that state and keeps the claim")
+    default void purgingTheCurrentGenerationForgetsIt() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+        closeRun(run, SOURCE, IngestionRun.Status.COMPLETED);
+        store().recordStoreFingerprint(SOURCE, "store-epoch=1");
+        store().recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        String other = openRun(OTHER_SOURCE);
+        store().recordIngested(OTHER_SOURCE, DOC, "hash-o", null, null, other);
+        String claim = openRun(SOURCE);
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.PURGED, store().purgeSourceGeneration(SOURCE, "gen-1", claim));
+
+        assertTrue(store().lookup(SOURCE, DOC).isEmpty());
+        assertEquals(List.of(claim), store().listRuns(SOURCE, 10).stream().map(IngestionRun::runId).toList(),
+                "the runs before the claim go; the claim stays");
+        assertTrue(store().storeFingerprint(SOURCE).isEmpty());
+        assertTrue(store().stateGeneration(SOURCE).isEmpty());
+        assertEquals(claim, store().activeRun(SOURCE).orElseThrow().runId(), "the claim is its holder's to release");
+        assertTrue(store().lookup(OTHER_SOURCE, DOC).isPresent(), "another source is not touched");
+
+        // Released, the source can be claimed again as usual.
+        store().finishRun(new IngestionRun(claim, SOURCE, IngestionRun.Status.MAINTENANCE, null, Instant.now(), 0, 0, 0, 0, 0, 0, 0.0,
+                null));
+        String next = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, next);
+        assertEquals("hash-2", store().lookup(SOURCE, DOC).orElseThrow().contentHash());
+    }
+
+    @Test
+    @DisplayName("a generation that is no longer the source's purges nothing")
+    default void anOldGenerationPurgesNothing() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-new", null, null, run);
+        closeRun(run, SOURCE, IngestionRun.Status.COMPLETED);
+        // A run at another location began a new generation after the removal was owed.
+        store().recordStateGeneration(SOURCE, new StateGeneration("gen-2", "sha256:b"));
+        String claim = openRun(SOURCE);
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.NOT_CURRENT, store().purgeSourceGeneration(SOURCE, "gen-1", claim));
+        assertEquals(IIngestionStateStore.PurgeOutcome.NOT_CURRENT, store().purgeSourceGeneration(SOURCE, null, claim),
+                "no generation is not any generation");
+
+        assertEquals("hash-new", store().lookup(SOURCE, DOC).orElseThrow().contentHash());
+        List<String> history = store().listRuns(SOURCE, 10).stream().map(IngestionRun::runId).toList();
+        assertEquals(2, history.size(), history.toString());
+        assertTrue(history.contains(run), "the run history stays");
+        assertEquals("gen-2", store().stateGeneration(SOURCE).orElseThrow().generation());
+    }
+
+    @Test
+    @DisplayName("state with no generation recorded is purged by a removal that recorded none")
+    default void stateWithoutAGenerationMatchesNone() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-legacy", null, null, run);
+        closeRun(run, SOURCE, IngestionRun.Status.COMPLETED);
+        store().recordStoreFingerprint(SOURCE, "store-epoch=1");
+        String claim = openRun(SOURCE);
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.NOT_CURRENT, store().purgeSourceGeneration(SOURCE, "gen-1", claim));
+        assertEquals(IIngestionStateStore.PurgeOutcome.PURGED, store().purgeSourceGeneration(SOURCE, null, claim));
+
+        assertTrue(store().lookup(SOURCE, DOC).isEmpty());
+        assertTrue(store().storeFingerprint(SOURCE).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a claim that was reaped purges nothing, and a replacement's state survives")
+    default void aLostClaimPurgesNothing() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+        closeRun(run, SOURCE, IngestionRun.Status.COMPLETED);
+        store().recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        String claim = openRun(SOURCE);
+        // The removal outlived the claim's lease; a replacement run took the source.
+        supersede(claim);
+        String replacement = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-replacement", null, null, replacement);
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.CLAIM_LOST, store().purgeSourceGeneration(SOURCE, "gen-1", claim));
+
+        assertEquals("hash-replacement", store().lookup(SOURCE, DOC).orElseThrow().contentHash());
+        assertEquals("gen-1", store().stateGeneration(SOURCE).orElseThrow().generation());
+        assertEquals(replacement, store().activeRun(SOURCE).orElseThrow().runId());
+    }
+
+    @Test
+    @DisplayName("a generation purge takes only the rows its claim owns")
+    default void aGenerationPurgeIsFencedOnTheClaim() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+        store().recordIngested(SOURCE, DOC + "/other", "hash-2", null, null, run);
+        closeRun(run, SOURCE, IngestionRun.Status.COMPLETED);
+        String claim = openRun(SOURCE);
+        // A row the claim does not own — as one a newer claim had taken over would be.
+        forceDocumentOwner(SOURCE, DOC + "/other", "a-newer-claim");
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.PURGED, store().purgeSourceGeneration(SOURCE, null, claim));
+
+        assertTrue(store().lookup(SOURCE, DOC).isEmpty());
+        assertTrue(store().lookup(SOURCE, DOC + "/other").isPresent());
     }
 
     // === purge ===

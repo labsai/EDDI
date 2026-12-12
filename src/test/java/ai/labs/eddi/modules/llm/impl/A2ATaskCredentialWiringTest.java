@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
@@ -13,7 +15,9 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Hop;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
 import ai.labs.eddi.engine.tracing.TracePropagation;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
@@ -36,13 +40,20 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -112,7 +123,21 @@ class A2ATaskCredentialWiringTest {
         sent.clear();
         transportFailure.set(null);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
-        lenient().when(secretResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
+        lenient().when(secretResolver.resolveValue(anyString(), any())).thenAnswer(i -> i.getArgument(0));
+        lenient().when(connectionResolver.requireGrantedBinding(anyString(), any())).thenReturn(BINDING);
+        lenient().when(secretResolver.grantEnforcement()).thenReturn(VaultGrantGate.Mode.ENFORCE);
+    }
+
+    /**
+     * The binding fingerprint every stubbed connection lookup reports, so the
+     * binding a card is fetched with is the one its grant was checked for.
+     */
+    private static final String BINDING = "STATIC|SERVICE|${vault:sf-key}";
+
+    private static final SecretAccess AGENT_A = SecretAccess.agent("agent-a");
+
+    private static ConnectionResolver.DiscoveryCredential bound(Optional<ResolvedCredential> credential) {
+        return new ConnectionResolver.DiscoveryCredential(credential, BINDING);
     }
 
     private A2AToolProviderManager manager() {
@@ -151,7 +176,8 @@ class A2ATaskCredentialWiringTest {
                     A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES_PER_AGENT, connectionResolver,
                     TestOutbound.facade(engine, new TracePropagation(true)));
             try (Scope ignored = span.makeCurrent()) {
-                var executor = manager.discoverTools(List.of(config("sk-static"))).executors().get("peer_lookup");
+                var executor = manager.discoverTools(List.of(config("sk-static")), SecretAccess.outsideAgentGrants("test")).executors()
+                        .get("peer_lookup");
                 executor.execute(ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null);
             } finally {
                 span.end();
@@ -170,7 +196,8 @@ class A2ATaskCredentialWiringTest {
         @Test
         @DisplayName("a facade without propagation adds nothing")
         void nothingWithoutPropagator() {
-            var executor = manager().discoverTools(List.of(config("sk-static"))).executors().get("peer_lookup");
+            var executor = manager().discoverTools(List.of(config("sk-static")), SecretAccess.outsideAgentGrants("test")).executors()
+                    .get("peer_lookup");
             executor.execute(ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null);
 
             assertNull(header(sent.get(1), "traceparent"));
@@ -187,12 +214,14 @@ class A2ATaskCredentialWiringTest {
             // Two DIFFERENT tokens on purpose. Identical ones would let a task call
             // that simply reused the cached discovery header pass, and would let a
             // task call that re-resolved through the wrong entry point pass too.
-            when(connectionResolver.resolveForDiscovery(eq("${connection:sf}"), any(URI.class)))
-                    .thenReturn(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token")));
-            when(connectionResolver.resolve(eq("${connection:sf}"), any(URI.class), eq(null)))
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            when(connectionResolver.resolve(eq("${connection:sf}"), any(URI.class), eq(null), eq(AGENT_A)))
                     .thenReturn(new ResolvedCredential("Authorization", "Bearer task-token"));
 
-            var executors = manager().discoverTools(List.of(config("${connection:sf}"))).executors();
+            // Discovered for an agent: the task call must resolve the credential for that
+            // agent, so its grant is read again, and never as the shared peer session.
+            var executors = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors();
             var executor = executors.get("peer_lookup");
             assertNotNull(executor, () -> "discovery produced no tool to call: " + executors.keySet());
 
@@ -207,17 +236,142 @@ class A2ATaskCredentialWiringTest {
             assertEquals(AGENT_URL, sent.get(1).uri().toString());
             assertEquals("Bearer task-token", header(sent.get(1), "Authorization"),
                     "this request is the whole defect: it used to go out carrying the literal ${connection:…} text as its bearer token");
+            verify(connectionResolver).resolve(eq("${connection:sf}"), any(URI.class), isNull(), eq(AGENT_A));
+            verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any(), eq(A2AToolProviderManager.A2A_SESSION));
+            // The discovery's grant check is the calling agent's; only the shared card
+            // fetch below it resolves as the peer session.
+            verify(connectionResolver, atLeastOnce()).requireGrantedBinding(eq("${connection:sf}"), eq(AGENT_A));
+            verify(connectionResolver, never()).requireGrantedBinding(anyString(), eq(A2AToolProviderManager.A2A_SESSION));
+            verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), eq(A2AToolProviderManager.A2A_SESSION),
+                    any());
+        }
+
+        @Test
+        @DisplayName("an A2A tool tells the result cache when the calling agent's grant is revoked, without sending anything")
+        void executorReportsARevokedGrantToTheCache() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+            var gated = assertInstanceOf(GrantCheckedToolExecutor.class, executor);
+            int sentAtDiscovery = sent.size();
+
+            assertDoesNotThrow(() -> gated.requireGrant());
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A)))
+                    .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "revoked"));
+
+            assertThrows(ConnectionException.class, () -> gated.requireGrant());
+            assertEquals(sentAtDiscovery, sent.size(), "the grant check sends nothing");
+        }
+
+        @Test
+        @DisplayName("a CALLER_SUPPLIED connection's tool is never answered from the result cache, a SERVICE one's still is")
+        void callerSuppliedCredentialBypassesTheResultCache() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.empty()));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+
+            when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.SERVICE));
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A))).thenReturn("fingerprint-one");
+            String first = ToolLoopRunner.credentialPartition(executor, "peer_lookup");
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A))).thenReturn("fingerprint-two");
+            String second = ToolLoopRunner.credentialPartition(executor, "peer_lookup");
+            assertNotNull(first, "a SERVICE credential is partitioned, not bypassed");
+            assertNotNull(second, "the second SERVICE credential is partitioned too, not bypassed");
+            assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, first);
+            assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, second);
+            assertNotEquals(first, second, "a different credential is a different partition");
+
+            when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.CALLER_SUPPLIED));
+            assertNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"),
+                    "a request that carries no credential must not be answered with an earlier request's result");
+
+            // PER_USER: the 'global' result cache is not partitioned by user.
+            when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.PER_USER));
+            assertNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"),
+                    "one user's remote response must not answer another user from a shared cache");
+        }
+
+        @Test
+        @DisplayName("a connection refused for the calling agent fails the call without sending it, and is not a cacheable result")
+        void connectionRefusalIsAToolFailure() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            when(connectionResolver.resolve(eq("${connection:sf}"), any(URI.class), eq(null), eq(AGENT_A)))
+                    .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "vault secret 'sf-key' is not granted"));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+
+            var refused = assertThrows(ToolFailureException.class, () -> executor.execute(
+                    ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null));
+
+            assertTrue(refused.getMessage().startsWith("Error:"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("sf-key"), "the model gets the safe sentence, the log the detail");
+            assertEquals(1, sent.size(), "only the card fetch went out");
+        }
+
+        @Test
+        @DisplayName("a vault secret refused for the calling agent fails the call without sending it, and is not a cacheable result")
+        void vaultRefusalIsAToolFailure() {
+            when(secretResolver.resolveValue(eq("${vault:peer-key}"), eq(AGENT_A)))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("vault secret 'peer-key' is not granted"));
+            var executor = manager().discoverTools(List.of(config("${vault:peer-key}")), AGENT_A).executors().get("peer_lookup");
+
+            var refused = assertThrows(ToolFailureException.class, () -> executor.execute(
+                    ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null));
+
+            assertTrue(refused.getMessage().startsWith("Error:"), refused.getMessage());
+            assertEquals(1, sent.size(), "only the card fetch went out");
+        }
+
+        @Test
+        @DisplayName("a call handed the binding its cache partition was computed for resolves exactly that connection document (#1179)")
+        void callResolvesTheCheckedBinding() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            when(connectionResolver.resolveBound(eq("${connection:sf}"), any(URI.class), isNull(), eq(AGENT_A), eq(BINDING)))
+                    .thenReturn(new ResolvedCredential("Authorization", "Bearer task-token"));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+
+            // What ToolLoopRunner does: the grant check's binding is the partition's and
+            // the call's.
+            var check = ToolLoopRunner.credentialCheck(executor, "peer_lookup");
+            assertNotNull(check.partition());
+            String answer = assertInstanceOf(GrantCheckedToolExecutor.class, executor).executeChecked(
+                    ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null, check.binding());
+
+            assertEquals("done", answer);
+            assertEquals("Bearer task-token", header(sent.get(1), "Authorization"));
+            verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any(), eq(AGENT_A));
+        }
+
+        @Test
+        @DisplayName("a connection rebound between the cache partition's check and the call refuses the call without sending it (#1179)")
+        void reboundConnectionRefusesTheCheckedCall() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            // The document in force is not the one the partition was computed for.
+            when(connectionResolver.resolveBound(eq("${connection:sf}"), any(URI.class), isNull(), eq(AGENT_A), eq(BINDING)))
+                    .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "rebound after its grant was checked"));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+            var check = ToolLoopRunner.credentialCheck(executor, "peer_lookup");
+
+            var refused = assertThrows(ToolFailureException.class, () -> assertInstanceOf(GrantCheckedToolExecutor.class, executor)
+                    .executeChecked(ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null,
+                            check.binding()));
+
+            assertTrue(refused.getMessage().startsWith("Error:"), refused.getMessage());
+            assertEquals(1, sent.size(), "only the card fetch went out; the rebound credential was never sent");
         }
 
         @Test
         @DisplayName("a connection may name its own header on the task call too")
         void taskCallHonoursTheConnectionsHeaderName() {
-            when(connectionResolver.resolveForDiscovery(anyString(), any(URI.class)))
-                    .thenReturn(Optional.of(new ResolvedCredential("X-Api-Key", "discovery-key")));
-            when(connectionResolver.resolve(anyString(), any(URI.class), eq(null)))
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("X-Api-Key", "discovery-key"))));
+            when(connectionResolver.resolve(anyString(), any(URI.class), eq(null), any()))
                     .thenReturn(new ResolvedCredential("X-Api-Key", "task-key"));
 
-            var executor = manager().discoverTools(List.of(config("${connection:sf}"))).executors().get("peer_lookup");
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), SecretAccess.outsideAgentGrants("test")).executors()
+                    .get("peer_lookup");
             executor.execute(ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null);
 
             Hop taskRequest = sent.get(1);
@@ -237,25 +391,25 @@ class A2ATaskCredentialWiringTest {
             // The card is CACHED for five minutes and served to every conversation
             // after, so resolving it as an ordinary per-call credential would pin the
             // first caller's authority onto everybody behind them.
-            when(connectionResolver.resolveForDiscovery(anyString(), any(URI.class)))
-                    .thenReturn(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token")));
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
 
-            manager().discoverTools(List.of(config("${connection:sf}")));
+            manager().discoverTools(List.of(config("${connection:sf}")), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, sent.size());
             assertEquals("Bearer discovery-token", header(sent.get(0), "Authorization"));
-            verify(connectionResolver).resolveForDiscovery(eq("${connection:sf}"), any(URI.class));
-            verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any());
+            verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any());
+            verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any(), any());
         }
 
         @Test
         @DisplayName("a withheld PER_USER credential still sends the card fetch, unauthenticated")
         void withheldCredentialStillFetchesTheCard() {
-            // resolveForDiscovery returning empty means "let the peer decide", not
+            // resolveBoundForDiscovery returning empty means "let the peer decide", not
             // "give up": a peer whose card is public must still be discoverable.
-            when(connectionResolver.resolveForDiscovery(anyString(), any(URI.class))).thenReturn(Optional.empty());
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any())).thenReturn(bound(Optional.empty()));
 
-            var result = manager().discoverTools(List.of(config("${connection:sf}")));
+            var result = manager().discoverTools(List.of(config("${connection:sf}")), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, sent.size(), "the request must still go out");
             assertNull(header(sent.get(0), "Authorization"),
@@ -271,8 +425,8 @@ class A2ATaskCredentialWiringTest {
         @Test
         @DisplayName("a peer's redirect is never followed, so its credential never reaches the Location")
         void redirectIsNotFollowed() {
-            when(connectionResolver.resolveForDiscovery(anyString(), any(URI.class)))
-                    .thenReturn(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token")));
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
             OutboundEngine redirecting = hop -> {
                 sent.add(hop);
                 return new OutboundEngine.Received(307, null, Map.of("Location", List.of("https://203.0.113.50/steal")),
@@ -282,7 +436,7 @@ class A2ATaskCredentialWiringTest {
                     A2AToolProviderManager.DEFAULT_MAX_DESCRIPTION_CHARS, A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES,
                     A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES_PER_AGENT, connectionResolver, TestOutbound.facade(redirecting));
 
-            assertTrue(manager.discoverTools(List.of(config("${connection:sf}"))).executors().isEmpty());
+            assertTrue(manager.discoverTools(List.of(config("${connection:sf}")), SecretAccess.outsideAgentGrants("test")).executors().isEmpty());
 
             assertTrue(sent.stream().noneMatch(hop -> "203.0.113.50".equals(hop.uri().getHost())),
                     "the Location must never be requested: " + sent.stream().map(Hop::uri).toList());
@@ -299,19 +453,19 @@ class A2ATaskCredentialWiringTest {
             // Opening it here suppresses discovery for EVERY user because one of them
             // has no grant, and tells the operator the peer is unreachable when it is
             // perfectly healthy. Nothing about a missing grant is healed by waiting.
-            when(connectionResolver.resolveForDiscovery(anyString(), any(URI.class)))
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
                     .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_CONNECTED, "alice has not connected 'sf' yet"));
             var manager = manager();
             var config = config("${connection:sf}");
 
             for (int turn = 1; turn <= 4; turn++) {
-                assertTrue(manager.discoverTools(List.of(config)).executors().isEmpty(), "turn " + turn);
+                assertTrue(manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test")).executors().isEmpty(), "turn " + turn);
             }
 
             // The circuit state is private; the observable consequence of an open
             // circuit is that the fourth turn is skipped before resolution is even
             // attempted. Four attempts means the circuit stayed closed.
-            verify(connectionResolver, times(4)).resolveForDiscovery(anyString(), any(URI.class));
+            verify(connectionResolver, times(4)).resolveBoundForDiscovery(anyString(), any(URI.class), any(), any());
             assertTrue(sent.isEmpty(), "nothing may be sent when the credential cannot be resolved");
         }
 
@@ -325,7 +479,7 @@ class A2ATaskCredentialWiringTest {
             var config = config(null);
 
             for (int turn = 1; turn <= 4; turn++) {
-                assertTrue(manager.discoverTools(List.of(config)).executors().isEmpty(), "turn " + turn);
+                assertTrue(manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test")).executors().isEmpty(), "turn " + turn);
             }
 
             assertEquals(3, sent.size(), "three failed turns open the circuit; the fourth is skipped");

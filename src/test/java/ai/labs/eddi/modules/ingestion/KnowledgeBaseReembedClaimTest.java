@@ -88,13 +88,13 @@ class KnowledgeBaseReembedClaimTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        when(storeFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
         when(storeFactory.removeKnowledgeBaseVectors(anyString(), any())).thenReturn(RemovalOutcome.CHUNKS_DELETED);
 
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[SIZE])));
         models = mock(EmbeddingModelFactory.class);
-        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT))).thenReturn(model);
+        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenReturn(model);
 
         storageGuard = mock(KnowledgeBaseStorageGuard.class);
         when(storageGuard.sharersOf(anyString(), any(), any())).thenReturn(List.of());
@@ -181,7 +181,7 @@ class KnowledgeBaseReembedClaimTest {
     @DisplayName("the claim is released after a refusal before anything was removed, and after a busy source")
     void releasedAfterRefusalAndBusySource() {
         RagConfiguration knowledgeBase = withoutSources();
-        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT)))
+        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any()))
                 .thenThrow(new IllegalStateException("401 from the provider"));
 
         assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
@@ -189,7 +189,7 @@ class KnowledgeBaseReembedClaimTest {
 
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[SIZE])));
-        doReturn(model).when(models).getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT));
+        doReturn(model).when(models).getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any());
         IngestionSource busy = new IngestionSource();
         busy.setId("busy");
         busy.setName("Busy");
@@ -281,8 +281,8 @@ class KnowledgeBaseReembedClaimTest {
         };
         return new VectorSpaceGuard(stateStore, variables) {
             @Override
-            public String markRebuilding(String ragConfigId, RagConfiguration config) {
-                String before = super.markRebuilding(ragConfigId, config);
+            public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+                String before = super.markRebuildingUnderClaim(ragConfigId, config, claim);
                 if ("mark".equals(step) && newHolder.get() == null) {
                     takeOver.run();
                 }
@@ -307,6 +307,33 @@ class KnowledgeBaseReembedClaimTest {
         source.setType(IngestionSource.TYPE_UPLOAD);
         config.setSources(List.of(source));
         return config;
+    }
+
+    @Test
+    @DisplayName("a re-embed whose claim is taken over between its last check and the mark commit leaves no mark behind")
+    void aMarkCommittedAfterTheTakeOverIsRefusedByTheStore() {
+        RagConfiguration knowledgeBase = withoutSources();
+        String key = VectorSpaceGuard.reembedClaimKey(ID);
+        VectorSpaceGuard otherNode = new VectorSpaceGuard(stateStore, variables);
+        AtomicReference<String> newHolder = new AtomicReference<>();
+        KnowledgeBaseReembedService stalled = serviceOn(new VectorSpaceGuard(stateStore, variables) {
+            @Override
+            public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+                // The claim passed its check, then stalled: it is reaped and taken over
+                // before the mark is committed.
+                stateStore.finishRun(new IngestionRun(claim, key, IngestionRun.Status.FAILED, null, Instant.now(), 0, 0, 0, 0, 0, 0,
+                        0.0, "reaped"));
+                newHolder.set(otherNode.claimReembed(ID).orElseThrow());
+                return super.markRebuildingUnderClaim(ragConfigId, config, claim);
+            }
+        });
+
+        assertThrows(IllegalStateException.class, () -> stalled.reembed(ID, knowledgeBase));
+
+        assertFalse(new VectorSpaceGuard(stateStore, variables).status(ID, knowledgeBase).rebuilding(),
+                "the stale mark was refused in the store, so a completed knowledge base is not left marked");
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        assertEquals(newHolder.get(), claim().orElseThrow().runId());
     }
 
     @Test

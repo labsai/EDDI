@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.shared.CallCancelledException;
@@ -35,6 +36,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.JudgeModelConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.apicalls.impl.ConfigReferenceGuard;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.exception.AuthenticationException;
 import dev.langchain4j.exception.ContentFilteredException;
@@ -476,26 +478,10 @@ class CascadingModelExecutor {
         String effectiveStrategy = resolveEffectiveStrategy(cascade.getEvaluationStrategy(), convertToObject, useAgentMode, cascade);
         HeuristicConfig heuristicConfig = cascade.getHeuristic();
 
-        // Build the judge model once if the effective strategy needs it.
-        ChatModel judgeModel = null;
-        if (EvaluationStrategy.fromConfig(effectiveStrategy) == EvaluationStrategy.JUDGE_MODEL && cascade.getJudgeModel() != null) {
-            judgeModel = buildJudgeModel(cascade.getJudgeModel(), heuristicConfig, templateDataObjects, memory);
-        }
-
-        ConversationEventSink eventSink = memory.getEventSink();
-        // What a live-streamed step writes its tokens to: through the live answer's
-        // filter when there is one (only a streamTextField, the shown-text record).
-        ConversationEventSink answerSink = liveAnswer != null && eventSink != null ? liveAnswer.liveSink() : eventSink;
-        increment("eddi.llm.cascade.executions", "agentMode", String.valueOf(useAgentMode));
-
-        List<Map<String, Object>> trace = new ArrayList<>();
-        List<String> errors = new ArrayList<>();
-        CascadeResult bestSoFar = null;
-        // Whether bestSoFar passed its step's retry policy. Tracked apart from its
-        // confidence: a usable answer whose judge was unavailable ranks at 0.0, the
-        // same as an unusable reply, and must still win over one.
-        boolean bestSoFarUsable = false;
-
+        // The cascade's clock starts here, before the judge is acquired: that lookup
+        // can
+        // wait on a vault metadata read and counts against the duration ceiling and the
+        // turn's deadline like any step.
         Long maxTotalDurationMs = cascade.getMaxTotalDurationMs();
         Double maxCostPerRun = cascade.getMaxCostPerRun();
         long cascadeStart = clock.getAsLong();
@@ -514,6 +500,39 @@ class CascadingModelExecutor {
                 maxTotalDurationMs = left;
             }
         }
+        // Build the judge model once if the effective strategy needs it.
+        ChatModel judgeModel = null;
+        if (EvaluationStrategy.fromConfig(effectiveStrategy) == EvaluationStrategy.JUDGE_MODEL && cascade.getJudgeModel() != null) {
+            Long judgeBudgetMs = maxTotalDurationMs == null ? null : maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
+            try {
+                judgeModel = lookupWithin(judgeBudgetMs,
+                        () -> buildJudgeModel(cascade.getJudgeModel(), heuristicConfig, templateDataObjects, memory));
+            } catch (TimeoutException e) {
+                // Unavailable like a judge that failed to build: the heuristic scores, and
+                // no step starts on a budget the lookup spent.
+                LOGGER.warnf("Cascade judge not acquired within the cascade's budget; scoring with the heuristic");
+            } catch (RuntimeException | LifecycleException e) {
+                // The lookup's own refusal (a restricted judge type) keeps its message.
+                throw e;
+            } catch (Exception e) {
+                throw new LifecycleException("Cascade judge lookup failed", e);
+            }
+        }
+
+        ConversationEventSink eventSink = memory.getEventSink();
+        // What a live-streamed step writes its tokens to: through the live answer's
+        // filter when there is one (only a streamTextField, the shown-text record).
+        ConversationEventSink answerSink = liveAnswer != null && eventSink != null ? liveAnswer.liveSink() : eventSink;
+        increment("eddi.llm.cascade.executions", "agentMode", String.valueOf(useAgentMode));
+
+        List<Map<String, Object>> trace = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        CascadeResult bestSoFar = null;
+        // Whether bestSoFar passed its step's retry policy. Tracked apart from its
+        // confidence: a usable answer whose judge was unavailable ranks at 0.0, the
+        // same as an unusable reply, and must still win over one.
+        boolean bestSoFarUsable = false;
+
         // Run totals, accumulated across every attempted step: a 3-model escalation
         // spends three models' tokens (and three steps' tool budgets), and reporting
         // only the accepted step's usage made the ledger's tokens contradict its own
@@ -681,14 +700,18 @@ class CascadingModelExecutor {
                         && (fieldStreams || !RescueOptions.of(task).rewritesReply())
                         && EvaluationStrategy.fromConfig(effectiveStrategy) != EvaluationStrategy.STRUCTURED_OUTPUT
                         && guaranteedAccept && isLastStep;
-                StreamingChatModel streamingModel = streamLiveCandidate ? registry.getOrCreateStreaming(modelType, mergedParams) : null;
-                stepStreamedLive = streamingModel != null;
-                if (stepStreamedLive && liveAnswer != null) {
+                long lookupStart = clock.getAsLong();
+                StreamingChatModel streamingModel = streamLiveCandidate
+                        ? lookupWithin(maxTotalDurationMs == null ? null : maxTotalDurationMs - (lookupStart - cascadeStart),
+                                () -> registry.getOrCreateStreaming(modelType, mergedParams, LlmTask.secretAccessOf(memory)))
+                        : null;
+                // stepStreamedLive stays false until the buffered model below is in hand too.
+                if (streamingModel != null && liveAnswer != null) {
                     liveAnswer.startRound(false);
                 }
                 // Wraps the live answer's filtered sink when there is one, so the fence also
                 // cuts off a provider that keeps writing after the step was given up on.
-                liveSink = stepStreamedLive && eventSink != null ? new TextObservingEventSink(answerSink) : null;
+                liveSink = streamingModel != null && eventSink != null ? new TextObservingEventSink(answerSink) : null;
                 ConversationEventSink stepSink = liveSink != null ? liveSink : answerSink;
 
                 // A live stream is terminal and MUST NOT be cancelled mid-flight: cancelling
@@ -716,8 +739,42 @@ class CascadingModelExecutor {
                 // an HTTP request already in flight. A streamed step keeps its own bound.
                 // Built after the timeout is known because the model's cache key includes
                 // the (clamped) timeout.
-                ChatModel chatModel = registry.getOrCreate(modelType,
-                        streamingModel != null ? mergedParams : clampModelTimeout(mergedParams, stepTimeout, stepTrace));
+                // Bounded by what is left of the step (buffered) or of the cascade's duration
+                // (streamed): the lookup can wait on a vault metadata read, and that wait must
+                // not come on top of the step's own timeout.
+                Map<String, String> modelParams = streamingModel != null ? mergedParams : clampModelTimeout(mergedParams, stepTimeout, stepTrace);
+                long remainingForStep = maxTotalDurationMs == null ? Long.MAX_VALUE : maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
+                long lookupBudgetMs = streamingModel != null
+                        ? remainingForStep
+                        : Math.min(stepTimeout - (clock.getAsLong() - lookupStart),
+                                remainingForStep);
+                ChatModel chatModel = lookupWithin(lookupBudgetMs == Long.MAX_VALUE ? null : lookupBudgetMs,
+                        () -> registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory)));
+                if (streamingModel == null) {
+                    // What the lookups took is gone from the step: the call below gets the rest.
+                    long afterLookups = maxTotalDurationMs == null
+                            ? Long.MAX_VALUE
+                            : maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
+                    stepTimeout = Math.max(1L, Math.min(stepTimeout - (clock.getAsLong() - lookupStart), afterLookups));
+                }
+                // The two grant lookups above can wait on a metadata read: a turn that was
+                // cancelled, or whose deadline passed, meanwhile starts no provider request
+                // (the stream's own cancellation check runs only after it has dispatched).
+                // Separate conditions, each checked here; nothing has streamed yet.
+                if (memory != null && memory.isCancelled()) {
+                    throw new LifecycleException.LifecycleInterruptedException("Model cascade cancelled while the model grants were checked");
+                }
+                // Only for the live stream, whose own bound floors an expired budget at one
+                // second instead of refusing the request; a buffered step is refused by its
+                // own deadline-bounded call.
+                if (streamingModel != null && turnDeadline != null && turnDeadline.isExpired()) {
+                    increment("eddi.llm.turn.deadline.exceeded", "stage", "cascade");
+                    throw new LifecycleException.LifecycleInterruptedException("The turn deadline passed while the model grants were checked");
+                }
+                // Only once both models are in hand: a lookup refused between the two
+                // (a grant narrowed meanwhile, #1179) has streamed nothing yet, and the
+                // reply carried forward must still be emitted.
+                stepStreamedLive = streamingModel != null;
 
                 // Per-step policy: the provider is the STEP's provider, not the task
                 // default, so an escalation from e.g. mistral to gemini stops sending the
@@ -1378,7 +1435,19 @@ class CascadingModelExecutor {
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
-            return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>());
+            // The type resolved once, above, for the refusal decision and the build alike.
+            return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>(), LlmTask.secretAccessOf(memory));
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // Loud, like the credential reference above: a judge whose key the agent is
+            // not granted is a configuration error, not a reason to judge differently —
+            // unless the author opted into the heuristic for an unavailable judge. The
+            // judge is not built either way and no secret is read; the opt-in only
+            // chooses what scores the answer instead.
+            if (heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable())) {
+                LOGGER.warnf("Cascade judge not built: %s; scoring with the heuristic (fallbackWhenJudgeUnavailable)", e.getMessage());
+                return null;
+            }
+            throw e;
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; falling back to heuristic", e.getMessage());
             return null;
@@ -1500,6 +1569,38 @@ class CascadingModelExecutor {
                 throw ex;
             }
             throw new LifecycleException("Cascade step execution failed", cause instanceof Exception ex ? ex : new RuntimeException(cause));
+        }
+    }
+
+    /**
+     * Runs a model lookup — which can read the vault's grant metadata — for at most
+     * {@code budgetMs}; {@code null} means no bound. A lookup that outlasts the
+     * budget is cancelled and {@link TimeoutException} is thrown, so the caller
+     * starts no provider request on a budget the lookup spent, and one that
+     * completes late starts none either.
+     */
+    private static <T> T lookupWithin(Long budgetMs, Callable<T> lookup) throws Exception {
+        if (budgetMs == null) {
+            return lookup.call();
+        }
+        if (budgetMs <= 0) {
+            throw new TimeoutException("the cascade's budget was spent before the model lookup");
+        }
+        Future<T> future = TIMEOUT_EXECUTOR.submit(OrgPropagation.wrap(lookup));
+        try {
+            return future.get(budgetMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw e;
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            throw e;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception ex) {
+                throw ex;
+            }
+            throw new LifecycleException("Cascade model lookup failed", new RuntimeException(cause));
         }
     }
 

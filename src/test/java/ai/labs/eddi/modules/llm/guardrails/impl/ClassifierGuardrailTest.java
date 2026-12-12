@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
@@ -103,7 +105,7 @@ class ClassifierGuardrailTest {
     }
 
     private StubModel install(StubModel model) throws Exception {
-        when(registry.getOrCreate(eq("ollama"), any())).thenReturn(model);
+        when(registry.getOrCreate(eq("ollama"), any(), any())).thenReturn(model);
         return model;
     }
 
@@ -316,6 +318,18 @@ class ClassifierGuardrailTest {
         assertEquals(0.002, ex.costUsd(), 1e-12);
     }
 
+    @Test
+    @DisplayName("a model key the vault grant withholds from the agent is undecided, recorded as a refusal rather than an unreachable model (#1179)")
+    void grantRefusal_undecided() throws Exception {
+        when(registry.getOrCreate(eq("ollama"), any(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("not granted"));
+        var ex = assertThrows(GuardrailUndecidedException.class, () -> classifier.evaluate("hello", input(params())));
+        assertEquals(ClassifierGuardrail.REASON_UNAVAILABLE, ex.reason());
+        assertEquals(1, meterRegistry.find(ClassifierGuardrail.METRIC_DURATION).tag("provider", "secret_refused").timers().size(),
+                "the refusal is told apart from a model that could not be reached");
+        assertEquals(1L, meterRegistry.find(ClassifierGuardrail.METRIC_DURATION).tag("provider", "secret_refused").tag("outcome", "unavailable")
+                .timer().count(), "the refusal's timer recorded exactly one sample");
+    }
+
     // === transport ===
 
     @Test
@@ -327,7 +341,7 @@ class ClassifierGuardrailTest {
 
         @SuppressWarnings("unchecked")
         var captor = ArgumentCaptor.forClass(Map.class);
-        verify(registry).getOrCreate(eq("ollama"), captor.capture());
+        verify(registry).getOrCreate(eq("ollama"), captor.capture(), eq(SecretAccess.agent(AGENT)));
         Map<String, String> sent = captor.getValue();
         assertEquals("shieldgemma:2b", sent.get("model"));
         assertEquals("http://classifier.guardrails.svc:11434", sent.get("baseUrl"));
@@ -377,7 +391,7 @@ class ClassifierGuardrailTest {
     @Test
     @DisplayName("an unsupported provider is unavailable")
     void unsupportedProvider() throws Exception {
-        when(registry.getOrCreate(eq("nope"), any())).thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type nope"));
+        when(registry.getOrCreate(eq("nope"), any(), any())).thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type nope"));
         var ex = assertThrows(GuardrailUndecidedException.class, () -> classifier.evaluate("x", input(params("provider", "nope"))));
         assertEquals(ClassifierGuardrail.REASON_UNAVAILABLE, ex.reason());
     }
@@ -420,6 +434,26 @@ class ClassifierGuardrailTest {
         assertTrue(tookMs < 3_000, "took " + tookMs + "ms");
         assertEquals(1L, meterRegistry.get(ClassifierGuardrail.METRIC_DURATION).tag("provider", "ollama").tag("outcome", "timeout").timer()
                 .count());
+    }
+
+    @Test
+    @DisplayName("a model lookup slower than timeoutMs counts against it: the guardrail is undecided and the provider is never called")
+    void aSlowModelLookupCountsAgainstTheTimeout() throws Exception {
+        StubModel model = StubModel.answering("No");
+        when(registry.getOrCreate(eq("ollama"), any(), any())).thenAnswer(invocation -> {
+            // The vault's grant metadata read, slower than the guardrail's whole budget.
+            Thread.sleep(2_000);
+            return model;
+        });
+        long start = System.nanoTime();
+
+        var ex = assertThrows(GuardrailUndecidedException.class, () -> classifier.evaluate("x", input(params("timeoutMs", "100"))));
+
+        long tookMs = (System.nanoTime() - start) / 1_000_000;
+        assertEquals(ClassifierGuardrail.REASON_UNAVAILABLE, ex.reason());
+        assertTrue(tookMs < 1_500, "the caller was not held for the lookup: " + tookMs + "ms");
+        Thread.sleep(2_200);
+        assertTrue(model.requests.isEmpty(), "a lookup that completes late starts no provider request");
     }
 
     @Test

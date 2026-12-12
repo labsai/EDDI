@@ -158,7 +158,8 @@ public final class ToolOutcomeClassifier {
         if (!isErrorText(text)) {
             return Outcome.SUCCESS;
         }
-        if (text.startsWith("Error: Budget exceeded") || text.startsWith("Error: the turn deadline has passed")) {
+        if (text.startsWith("Error: Budget exceeded") || text.startsWith("Error: the turn deadline has passed")
+                || text.startsWith("Error: the turn was cancelled")) {
             return Outcome.NOT_EXECUTED;
         }
         if (text.startsWith("Error: Tool '") && text.contains("' not found")) {

@@ -117,7 +117,21 @@ public class CredentialReferenceResolver {
      *             {@code access}
      */
     public String resolveRequired(String template, String connectionName, String what, URI destination, SecretAccess access) {
-        String expanded = globalVariableResolver.resolveValue(template);
+        return resolveRequiredExpanded(template, globalVariableResolver.resolveValue(template), connectionName, what, destination, access);
+    }
+
+    /**
+     * {@link #resolveRequired(String, String, String, URI, SecretAccess)} for a
+     * {@code template} whose {@code ${vars:…}} the caller already expanded into
+     * {@code expanded}, so that a grant check, a binding fingerprint and the
+     * resolution all read one expansion rather than one each: a variable repointed
+     * and pointed back between those reads would otherwise pass a comparison of the
+     * first and the last while the middle one saw the other secret (#1179). The
+     * template is still passed, because the plaintext-variable rule compares the
+     * two.
+     */
+    public String resolveRequiredExpanded(String template, String expanded, String connectionName, String what, URI destination,
+                                          SecretAccess access) {
         if (template != null && !template.equals(expanded) && !ConnectionConfiguration.isAcceptableValueTemplate(expanded)) {
             // A ${vars:} in a header template may stand for a vault reference or for
             // the scaffolding around one ("Bearer "). It may not stand for the
@@ -175,7 +189,17 @@ public class CredentialReferenceResolver {
         if (template == null || template.isBlank()) {
             return;
         }
-        String expanded = globalVariableResolver.resolveValue(template);
+        requireHostsAllowedExpanded(template, globalVariableResolver.resolveValue(template), destination, connectionName, what);
+    }
+
+    /**
+     * {@link #requireHostsAllowed} for a {@code template} already expanded into
+     * {@code expanded}; see {@link #resolveRequiredExpanded}.
+     */
+    public void requireHostsAllowedExpanded(String template, String expanded, String destination, String connectionName, String what) {
+        if (template == null || template.isBlank()) {
+            return;
+        }
         String effective = expanded == null ? template : expanded;
         if (VaultHostAllowlist.referencesIn(List.of(effective)).isEmpty()) {
             return; // nothing vaulted in it, so no secret's list to consult
@@ -255,14 +279,21 @@ public class CredentialReferenceResolver {
      *             with {@code SECRET_NOT_GRANTED}
      */
     public void requireGranted(String template, SecretAccess access, String connectionName, String what) {
-        requireGrantedExpanded(expandVariables(template), access, connectionName, what);
-    }
-
-    /** {@link #requireGranted} over a field already expanded. */
-    private void requireGrantedExpanded(String effective, SecretAccess access, String connectionName, String what) {
-        if (effective == null || effective.isBlank()) {
+        if (template == null || template.isBlank()) {
             return;
         }
+        requireGrantedExpanded(template, globalVariableResolver.resolveValue(template), access, connectionName, what);
+    }
+
+    /**
+     * {@link #requireGranted} for a {@code template} already expanded into
+     * {@code expanded}; see {@link #resolveRequiredExpanded}.
+     */
+    public void requireGrantedExpanded(String template, String expanded, SecretAccess access, String connectionName, String what) {
+        if (template == null || template.isBlank()) {
+            return;
+        }
+        String effective = expanded == null ? template : expanded;
         if (checksShape(access) && GlobalVariableResolver.containsReference(effective)) {
             // A ${vars:…} the expansion left in place (a deleted variable) names no
             // secret, so a grant check over it would pass while a token minted from the
@@ -298,7 +329,7 @@ public class CredentialReferenceResolver {
      *             otherwise as {@link #requireGranted}
      */
     public void requireGrantedVaultBacked(String template, SecretAccess access, String connectionName, String what) {
-        checkGrantedVaultBacked(template, access, connectionName, what);
+        requireGrantedVaultBackedExpanded(template, expandVariables(template), access, connectionName, what);
     }
 
     /**
@@ -335,7 +366,9 @@ public class CredentialReferenceResolver {
      *             under does not admit {@code access}
      */
     public void requireGrantedVaultBackedFor(String template, SecretAccess access, String connectionName, String what, String tokenBinding) {
-        String effective = checkGrantedVaultBacked(template, access, connectionName, what);
+        // One expansion for the grant check and the fingerprints compared below.
+        String effective = expandVariables(template);
+        requireGrantedVaultBackedExpanded(template, effective, access, connectionName, what);
         if (!checksShape(access) || secretResolver.grantEnforcement() != VaultGrantGate.Mode.ENFORCE) {
             return;
         }
@@ -379,10 +412,12 @@ public class CredentialReferenceResolver {
     }
 
     /**
-     * {@link #requireGrantedVaultBacked}, returning the expansion it checked.
+     * {@link #requireGrantedVaultBacked} for a {@code template} already expanded
+     * into {@code expanded} ({@link #expandVariables}); see
+     * {@link #resolveRequiredExpanded}.
      */
-    private String checkGrantedVaultBacked(String template, SecretAccess access, String connectionName, String what) {
-        String expanded = expandVariables(template);
+    public void requireGrantedVaultBackedExpanded(String template, String expanded, SecretAccess access, String connectionName,
+                                                  String what) {
         if (checksShape(access)) {
             if (expanded == null || expanded.isBlank()) {
                 throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "The " + what + " for connection '"
@@ -397,8 +432,7 @@ public class CredentialReferenceResolver {
                                 + " Its vault grant cannot be checked, so no token minted from it is handed out.");
             }
         }
-        requireGrantedExpanded(expanded, access, connectionName, what);
-        return expanded;
+        requireGrantedExpanded(template, expanded, access, connectionName, what);
     }
 
     /**
@@ -537,7 +571,30 @@ public class CredentialReferenceResolver {
      * {@link #resolveRequired(String, String, String, URI)}.
      */
     public String resolveVaultBacked(String template, String connectionName, String what, URI destination, SecretAccess access) {
-        return resolveRequired(vaultBackedExpansion(template, connectionName, what), connectionName, what, destination, access);
+        if (template == null || template.isBlank()) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "The " + what + " for connection '" + connectionName + "' is empty. Re-save the connection with a ${vault:…} reference.");
+        }
+        return resolveVaultBackedExpanded(template, globalVariableResolver.resolveValue(template), connectionName, what, destination, access);
+    }
+
+    /**
+     * {@link #resolveVaultBacked(String, String, String, URI, SecretAccess)} for a
+     * {@code template} already expanded into {@code expanded}; see
+     * {@link #resolveRequiredExpanded}. A vault reference holds no
+     * {@code ${vars:…}}, so nothing is expanded a second time.
+     */
+    public String resolveVaultBackedExpanded(String template, String expanded, String connectionName, String what, URI destination,
+                                             SecretAccess access) {
+        if (template == null || template.isBlank()) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "The " + what + " for connection '" + connectionName + "' is empty. Re-save the connection with a ${vault:…} reference.");
+        }
+        if (!ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded));
+        }
+        return resolveRequiredExpanded(expanded, expanded, connectionName, what, destination, access);
     }
 
     /**
@@ -555,6 +612,18 @@ public class CredentialReferenceResolver {
                     "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded));
         }
         return expanded;
+    }
+
+    /**
+     * Refuses a client credential that, expanded, is not exactly one vault
+     * reference, without naming the expansion: what a mint or a stored token's
+     * binding refuses anyway, refused before a connection is pinned to it.
+     */
+    public void requireVaultBackedExpansion(String template, String expanded, String connectionName, String what) {
+        if (expanded == null || !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "The " + what + " for connection '"
+                    + connectionName + "' " + (expanded == null || expanded.isBlank() ? "is empty." : notVaultBacked(template, expanded)));
+        }
     }
 
     /**

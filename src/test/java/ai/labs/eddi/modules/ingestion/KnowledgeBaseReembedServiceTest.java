@@ -40,13 +40,16 @@ import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -99,7 +102,7 @@ class KnowledgeBaseReembedServiceTest {
         knowledgeBase.setName("docs");
         knowledgeBase.setStoreNamespace("id");
         knowledgeBase.setSources(List.of(web, upload));
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenReturn(model);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[NEW_SIZE])));
         when(storageGuard.sharersOf(anyString(), any(), any())).thenReturn(List.of());
         when(pipeline.claimForMaintenance(eq(ID), any())).thenReturn(Optional.of("claim"));
@@ -109,7 +112,7 @@ class KnowledgeBaseReembedServiceTest {
         when(sources.runAsync(eq(ID), any(), any(), any(), any())).thenReturn(Optional.of("run-1"));
         when(storeFactory.removeKnowledgeBaseVectors(anyString(), any())).thenReturn(RemovalOutcome.CHUNKS_DELETED);
         probedStore = mock(EmbeddingStore.class);
-        when(storeFactory.getOrCreate(anyString(), any())).thenReturn(probedStore);
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenReturn(probedStore);
     }
 
     /** What a collection store answers the probe search with. */
@@ -167,11 +170,29 @@ class KnowledgeBaseReembedServiceTest {
     }
 
     @Test
+    @DisplayName("a refused, changing or missing secret behind the embedding model keeps its kind, not EMBEDDING_FAILED (#1179)")
+    void refusedModelGrantIsNotAFailedProbe() {
+        for (var refusal : List.of(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:model-key} is not resolved"),
+                new SecretResolver.SecretChangingException("Vault secret ${vault:model-key} is changing"),
+                new SecretResolver.SecretMissingException("embedding uses ${vault:model-key}, which does not exist"))) {
+            // doThrow: replacing a throwing stub with when(...) would invoke the old one.
+            doThrow(refusal).when(modelFactory).getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any());
+
+            var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+            assertSame(refusal, thrown, "the REST layer answers 403, 503 or 400 for these, not 409");
+        }
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+    }
+
+    @Test
     @DisplayName("a provider error quoting the knowledge base's secret is logged without it, and never as the exception object")
     void aFailingProbeLogsNoSecret() {
         String secret = "plain-secret-value-123";
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveValue(anyString()))
+        when(secretResolver.resolveValue(anyString(), any()))
                 .thenAnswer(inv -> "${vault:kb-key}".equals(inv.getArgument(0)) ? secret : inv.getArgument(0));
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -331,7 +352,7 @@ class KnowledgeBaseReembedServiceTest {
         var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
 
         assertEquals(KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, refused.code());
-        verify(guard, never()).markRebuilding(anyString(), any());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
         verify(stateStore, never()).invalidateContent(anyString());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
         // The source claims taken meanwhile are given back.
@@ -424,7 +445,7 @@ class KnowledgeBaseReembedServiceTest {
     @DisplayName("pgvector: a table that has to change size but stays busy is refused with TABLE_BUSY; nothing is removed, the mark is taken back")
     void busyTableIsRefused() {
         pgvector(NEW_SIZE, new PgVectorTableInfo(true, true, 1536, false));
-        when(guard.markRebuilding(ID, knowledgeBase)).thenReturn("v1|openai|old|||");
+        when(guard.markRebuildingUnderClaim(ID, knowledgeBase, "kb-claim")).thenReturn("v1|openai|old|||");
         when(storeFactory.dropKnowledgeBaseTable(eq(ID), eq(knowledgeBase), any())).thenReturn(RemovalOutcome.TABLE_BUSY);
 
         var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
@@ -455,7 +476,7 @@ class KnowledgeBaseReembedServiceTest {
         service.reembed(ID, knowledgeBase);
 
         InOrder order = inOrder(guard, stateStore, storeFactory);
-        order.verify(guard).markRebuilding(ID, knowledgeBase);
+        order.verify(guard).markRebuildingUnderClaim(ID, knowledgeBase, "kb-claim");
         order.verify(stateStore).invalidateContent(key(web));
         order.verify(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
         order.verify(guard).reset(eq(ID), eq(knowledgeBase), anyBoolean());
@@ -472,10 +493,97 @@ class KnowledgeBaseReembedServiceTest {
         verify(guard, never()).unmarkRebuilding(anyString(), any(), any());
     }
 
+    private static SecretResolver.SecretNotGrantedException storeRefused() {
+        return new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
+    }
+
+    @Test
+    @DisplayName("a store grant that refuses knowledge-base work refuses the re-embed before the knowledge base is marked (#1179)")
+    void refusedStoreGrantRefusesBeforeTheMark() {
+        var refusal = storeRefused();
+        doThrow(refusal).when(storeFactory).requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+
+        var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertSame(refusal, thrown, "the grant's own reason, for the REST layer to map to its status");
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(stateStore, never()).invalidateContent(anyString());
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        // Refused first: no store read (sharer scan, size probe) and no claim was
+        // taken.
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("the maintenance grant is asked again before anything is marked: a refusal there releases the source claims")
+    void grantRefusedAfterTheClaimsReleasesThem() {
+        var refusal = storeRefused();
+        doNothing().doThrow(refusal).when(storeFactory).requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+
+        assertSame(refusal, assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase)));
+
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(pipeline).releaseClaim(ID, web, "claim");
+        verify(pipeline).releaseClaim(ID, upload, "claim");
+    }
+
+    @Test
+    @DisplayName("a grant refused by the removal step before it deleted anything takes the mark back (#1179)")
+    void refusalBeforeTheDeleteTakesTheMarkBack() {
+        when(guard.markRebuildingUnderClaim(ID, knowledgeBase, "kb-claim")).thenReturn("before");
+        doThrow(storeRefused()).when(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        verify(guard).unmarkRebuilding(ID, knowledgeBase, "before");
+    }
+
+    @Test
+    @DisplayName("a grant refused after the vectors were removed keeps the mark and reports the re-embed incomplete (#1179)")
+    void refusalAfterTheDeleteKeepsTheMark() {
+        when(guard.markRebuildingUnderClaim(ID, knowledgeBase, "kb-claim")).thenReturn("before");
+        doThrow(storeRefused()).when(guard).reset(eq(ID), eq(knowledgeBase), anyBoolean());
+
+        var incomplete = assertThrows(KnowledgeBaseReembedService.ReembedIncompleteException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertInstanceOf(SecretResolver.SecretNotGrantedException.class, incomplete.getCause());
+        verify(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
+        verify(guard, never()).unmarkRebuilding(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("another store: a refused grant is not read as a collection that keeps its size (#1179)")
+    void refusedGrantIsNotACollectionThatCannotResize() {
+        knowledgeBase.setStoreType("qdrant");
+        when(guard.recordedSize(eq(ID), any())).thenReturn(1536);
+        var refusal = storeRefused();
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenThrow(refusal);
+
+        var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertSame(refusal, thrown, "not STORE_CANNOT_CHANGE_SIZE, which tells the operator to recreate the collection");
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("another store: a refused grant is not read as a failed probe search, and keeps its kind (#1179)")
+    void refusedGrantIsNotAFailedProbe() {
+        knowledgeBase.setStoreType("qdrant");
+        when(guard.recordedSize(eq(ID), any())).thenReturn(null);
+        var changing = new SecretResolver.SecretChangingException("Vault secret ${vault:store-key} is changing");
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenThrow(changing);
+
+        var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertSame(changing, thrown, "not STORE_PROBE_FAILED: the REST layer answers 503 for a secret that is changing");
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+    }
+
     @Test
     @DisplayName("a store that cannot delete by metadata removed nothing: the mark is taken back")
     void unsupportedDeleteTakesTheMarkBack() {
-        when(guard.markRebuilding(ID, knowledgeBase)).thenReturn("before");
+        when(guard.markRebuildingUnderClaim(ID, knowledgeBase, "kb-claim")).thenReturn("before");
         doThrow(new UnsupportedOperationException("cannot delete by metadata")).when(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
 
         assertThrows(UnsupportedOperationException.class, () -> service.reembed(ID, knowledgeBase));
@@ -496,7 +604,7 @@ class KnowledgeBaseReembedServiceTest {
         assertEquals(KnowledgeBaseReembedService.CODE_STORE_PROBE_FAILED, refused.code());
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
         verify(stateStore, never()).invalidateContent(anyString());
-        verify(guard, never()).markRebuilding(anyString(), any());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
     }
 
     @Test

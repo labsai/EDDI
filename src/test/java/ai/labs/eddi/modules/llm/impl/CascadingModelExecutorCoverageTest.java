@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -125,7 +126,7 @@ class CascadingModelExecutorCoverageTest {
         task.setEnableBuiltInTools(true); // → isAgentMode() == true
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
 
         AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
         when(orchestrator.executeIfToolsEnabled(any(), anyString(), anyList(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
@@ -154,7 +155,7 @@ class CascadingModelExecutorCoverageTest {
 
         ChatModel model = modelReturning("legacy answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
         when(orchestrator.executeIfToolsEnabled(any(), anyString(), anyList(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
@@ -185,7 +186,7 @@ class CascadingModelExecutorCoverageTest {
         task.setEnableBuiltInTools(true);
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
 
         AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
         // Hedging → heuristic ~0.4 < 0.9 → escalate to step 2 (last, accepted).
@@ -213,7 +214,7 @@ class CascadingModelExecutorCoverageTest {
 
         ChatModel model = modelReturning("legacy answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
         when(orchestrator.executeIfToolsEnabled(any(), anyString(), anyList(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
@@ -246,7 +247,7 @@ class CascadingModelExecutorCoverageTest {
         task.setEnableBuiltInTools(true); // → isAgentMode() == true
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
 
         var pause = new ToolApprovalRequiredException("needs human approval", null);
         AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
@@ -285,8 +286,8 @@ class CascadingModelExecutorCoverageTest {
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(mock(ChatModel.class));
-        when(registry.getOrCreateStreaming(anyString(), anyMap())).thenReturn(streaming);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreateStreaming(anyString(), anyMap(), any())).thenReturn(streaming);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, /* allowLiveStreaming */ true);
@@ -324,9 +325,9 @@ class CascadingModelExecutorCoverageTest {
         }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
-        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(mock(ChatModel.class));
-        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStream);
+        when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(cheap);
+        when(registry.getOrCreate(eq("expensive"), anyMap(), any())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap(), any())).thenReturn(expensiveStream);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, /* allowLiveStreaming */ true);
@@ -358,8 +359,8 @@ class CascadingModelExecutorCoverageTest {
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(mock(ChatModel.class));
-        when(registry.getOrCreateStreaming(anyString(), anyMap())).thenReturn(streaming);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreateStreaming(anyString(), anyMap(), any())).thenReturn(streaming);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, /* allowLiveStreaming */ true);
@@ -381,8 +382,8 @@ class CascadingModelExecutorCoverageTest {
         var sink = mock(ConversationEventSink.class);
         ChatModel model = modelReturning("buffered answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
-        when(registry.getOrCreateStreaming(anyString(), anyMap())).thenReturn(null); // no streaming support
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
+        when(registry.getOrCreateStreaming(anyString(), anyMap(), any())).thenReturn(null); // no streaming support
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, true);
@@ -417,8 +418,8 @@ class CascadingModelExecutorCoverageTest {
         ChatModel model0 = modelWithTokens("A confident and complete first answer to the question.", 1_000_000, 1_000_000);
         ChatModel model1 = modelReturning("second");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("openai"), anyMap())).thenReturn(model0);
-        when(registry.getOrCreate(eq("anthropic"), anyMap())).thenReturn(model1);
+        when(registry.getOrCreate(eq("openai"), anyMap(), any())).thenReturn(model0);
+        when(registry.getOrCreate(eq("anthropic"), anyMap(), any())).thenReturn(model1);
 
         var result = executor(registry, meter).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
@@ -455,8 +456,8 @@ class CascadingModelExecutorCoverageTest {
         });
         ChatModel fast = modelReturning("on time");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("slow"), anyMap())).thenReturn(slow);
-        when(registry.getOrCreate(eq("fast"), anyMap())).thenReturn(fast);
+        when(registry.getOrCreate(eq("slow"), anyMap(), any())).thenReturn(slow);
+        when(registry.getOrCreate(eq("fast"), anyMap(), any())).thenReturn(fast);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),
                 memory(mock(ConversationEventSink.class)),
@@ -509,8 +510,8 @@ class CascadingModelExecutorCoverageTest {
         ChatModel a = modelAdvancing(clock, 15_000L, "A decent first answer with enough length to score well.");
         ChatModel b = modelReturning("never used");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("a"), anyMap())).thenReturn(a);
-        when(registry.getOrCreate(eq("b"), anyMap())).thenReturn(b);
+        when(registry.getOrCreate(eq("a"), anyMap(), any())).thenReturn(a);
+        when(registry.getOrCreate(eq("b"), anyMap(), any())).thenReturn(b);
 
         var executor = executor(registry, null);
         executor.setClock(clock::get);
@@ -563,9 +564,9 @@ class CascadingModelExecutorCoverageTest {
         });
         ChatModel c = modelReturning("never used");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("a"), anyMap())).thenReturn(a);
-        when(registry.getOrCreate(eq("b"), anyMap())).thenReturn(b);
-        when(registry.getOrCreate(eq("c"), anyMap())).thenReturn(c);
+        when(registry.getOrCreate(eq("a"), anyMap(), any())).thenReturn(a);
+        when(registry.getOrCreate(eq("b"), anyMap(), any())).thenReturn(b);
+        when(registry.getOrCreate(eq("c"), anyMap(), any())).thenReturn(c);
 
         var executor = executor(registry, meter);
         executor.setClock(clock::get);
@@ -601,7 +602,7 @@ class CascadingModelExecutorCoverageTest {
         when(model.chat(any(ChatRequest.class))).thenReturn(resp);
         when(model.chat(anyList())).thenReturn(resp);
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), /* jsonMode */ true, /* convertToObject */ true, false);
@@ -627,7 +628,7 @@ class CascadingModelExecutorCoverageTest {
 
         ChatModel model = modelReturning("ok");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
@@ -655,8 +656,8 @@ class CascadingModelExecutorCoverageTest {
         when(bad.chat(anyList())).thenThrow(new RuntimeException("boom")); // non-retryable → 'error'
         ChatModel good = modelReturning("recovered");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("bad"), anyMap())).thenReturn(bad);
-        when(registry.getOrCreate(eq("good"), anyMap())).thenReturn(good);
+        when(registry.getOrCreate(eq("bad"), anyMap(), any())).thenReturn(bad);
+        when(registry.getOrCreate(eq("good"), anyMap(), any())).thenReturn(good);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
@@ -686,8 +687,8 @@ class CascadingModelExecutorCoverageTest {
         when(limited.chat(anyList())).thenThrow(new RuntimeException("429 rate limit exceeded"));
         ChatModel ok = modelReturning("recovered");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("limited"), anyMap())).thenReturn(limited);
-        when(registry.getOrCreate(eq("ok"), anyMap())).thenReturn(ok);
+        when(registry.getOrCreate(eq("limited"), anyMap(), any())).thenReturn(limited);
+        when(registry.getOrCreate(eq("ok"), anyMap(), any())).thenReturn(ok);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
@@ -717,8 +718,8 @@ class CascadingModelExecutorCoverageTest {
         when(down.chat(anyList())).thenThrow(new RuntimeException("network fault", new ConnectException("refused")));
         ChatModel up = modelReturning("recovered");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("down"), anyMap())).thenReturn(down);
-        when(registry.getOrCreate(eq("up"), anyMap())).thenReturn(up);
+        when(registry.getOrCreate(eq("down"), anyMap(), any())).thenReturn(down);
+        when(registry.getOrCreate(eq("up"), anyMap(), any())).thenReturn(up);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
@@ -747,7 +748,7 @@ class CascadingModelExecutorCoverageTest {
 
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         var templateData = Map.<String, Object>of("properties", Map.of("tier", "gpt-4o"));
         var result = executorWithTemplating(registry, templatingEngine).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),
@@ -775,7 +776,7 @@ class CascadingModelExecutorCoverageTest {
 
         ChatModel answering = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(answering);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(answering);
 
         var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
@@ -804,7 +805,7 @@ class CascadingModelExecutorCoverageTest {
 
         assertTrue(failure.getMessage().contains("Cascade step 0 parameter 'modelName' contains the reference ${vault:other-agent-key}"),
                 failure.getMessage());
-        verify(registry, never()).getOrCreate(anyString(), anyMap());
+        verify(registry, never()).getOrCreate(anyString(), anyMap(), any());
     }
 
     @Test
@@ -828,7 +829,7 @@ class CascadingModelExecutorCoverageTest {
         assertThrows(IllegalArgumentException.class, () -> executorWithTemplating(registry, templatingEngine).execute(cascade, messages(),
                 "sys", Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of("context", Map.of()), false, false,
                 false));
-        verify(registry, never()).getOrCreate(eq("judgeProvider"), anyMap());
+        verify(registry, never()).getOrCreate(eq("judgeProvider"), anyMap(), any());
     }
 
     private ModelCascadeConfig cascadeJudgedThroughVariable(Boolean fallbackWhenJudgeUnavailable) {
@@ -862,7 +863,7 @@ class CascadingModelExecutorCoverageTest {
     void judgeTypeRefusedThroughVariable_failsTheCascade() throws Exception {
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         var failure = assertThrows(LifecycleException.class,
                 () -> executorWithJudgeVariable(registry, "bedrock").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
@@ -878,10 +879,10 @@ class CascadingModelExecutorCoverageTest {
     void judgeTypeRefusedThroughVariable_heuristicFallbackRuns() throws Exception {
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
         // The refused judge's type reaches the registry unresolved, which rejects it as
         // an unsupported type — so no judge is built and the heuristic scores.
-        when(registry.getOrCreate(eq("${vars:judgeProvider}"), anyMap()))
+        when(registry.getOrCreate(eq("${vars:judgeProvider}"), anyMap(), any()))
                 .thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type \"${vars:judgeProvider}\" is not supported"));
         ModelCascadeConfig cascade = cascadeJudgedThroughVariable(true);
 
@@ -893,7 +894,27 @@ class CascadingModelExecutorCoverageTest {
                 "scored by the heuristic");
         // The step's one call; no judge call.
         verify(model, times(1)).chat(anyList());
-        verify(registry, never()).getOrCreate(eq("bedrock"), anyMap());
+        verify(registry, never()).getOrCreate(eq("bedrock"), anyMap(), any());
+    }
+
+    @Test
+    @DisplayName("a judge whose key the agent is not granted is refused loudly, and the heuristic scores only when the author opted in")
+    void judgeGrantRefused_heuristicOnlyWithTheOptIn() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
+        when(registry.getOrCreate(eq("ollama"), anyMap(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("not granted"));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class,
+                () -> executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+        verify(model, never()).chat(anyList());
+
+        ModelCascadeConfig optedIn = cascadeJudgedThroughVariable(true);
+        var result = executorWithJudgeVariable(registry, "ollama").execute(optedIn, messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+        assertEquals("answer", result.response());
+        assertEquals(ConfidenceEvaluator.evaluateHeuristic("answer", optedIn.getHeuristic()).confidence(), result.confidence(), 1e-9);
     }
 
     private CascadingModelExecutor executorWithJudgeVariableReading(ChatModelRegistry registry, GlobalVariableResolver resolver) {
@@ -913,15 +934,15 @@ class CascadingModelExecutorCoverageTest {
     void judgeType_readOnce_buildUsesTheCheckedValue() throws Exception {
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
         GlobalVariableResolver resolver = resolverReadingJudgeProvider("ollama", "bedrock");
 
         executorWithJudgeVariableReading(registry, resolver).execute(cascadeJudgedThroughVariable(null), messages(), "sys",
                 Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
 
         verify(resolver, times(1)).resolveValue("${vars:judgeProvider}");
-        verify(registry).getOrCreate(eq("ollama"), anyMap());
-        verify(registry, never()).getOrCreate(eq("${vars:judgeProvider}"), anyMap());
+        verify(registry).getOrCreate(eq("ollama"), anyMap(), any());
+        verify(registry, never()).getOrCreate(eq("${vars:judgeProvider}"), anyMap(), any());
     }
 
     @Test
@@ -929,7 +950,7 @@ class CascadingModelExecutorCoverageTest {
     void judgeType_readOnce_refusalStands() throws Exception {
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
         GlobalVariableResolver resolver = resolverReadingJudgeProvider("bedrock", "ollama");
 
         assertThrows(LifecycleException.class,
@@ -937,7 +958,7 @@ class CascadingModelExecutorCoverageTest {
                         Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
 
         verify(resolver, times(1)).resolveValue("${vars:judgeProvider}");
-        verify(registry, never()).getOrCreate(eq("ollama"), anyMap());
+        verify(registry, never()).getOrCreate(eq("ollama"), anyMap(), any());
         verify(model, never()).chat(anyList());
     }
 
@@ -946,12 +967,12 @@ class CascadingModelExecutorCoverageTest {
     void judgeTypeThroughVariableToOrdinaryProvider_isBuilt() throws Exception {
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys", Map.of("apiKey", "k"), task(),
                 memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
 
-        verify(registry).getOrCreate(eq("ollama"), anyMap());
+        verify(registry).getOrCreate(eq("ollama"), anyMap(), any());
     }
 
     @Test
@@ -971,7 +992,7 @@ class CascadingModelExecutorCoverageTest {
 
         ChatModel model = modelReturning("answer");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
 
         var templateData = Map.<String, Object>of("properties", Map.of("tier", "gpt-4o"));
         var result = executorWithTemplating(registry, templatingEngine).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),

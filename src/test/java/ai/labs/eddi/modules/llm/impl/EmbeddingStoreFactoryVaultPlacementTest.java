@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
+
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -60,11 +62,12 @@ class EmbeddingStoreFactoryVaultPlacementTest {
     @DisplayName("the exploit: a reference in pgvector's database is refused, naming only the key, before it is resolved")
     void referenceInDatabaseIsRefused() {
         var refusal = assertThrows(MisplacedVaultReferenceException.class,
-                () -> factory.getOrCreate("kb-1", store("pgvector", Map.of("password", "p", "database", "${vault:any-secret}"))));
+                () -> factory.getOrCreate("kb-1", store("pgvector", Map.of("password", "p", "database", "${vault:any-secret}")),
+                        SecretAccess.outsideAgentGrants("test")));
 
         assertTrue(refusal.getMessage().contains("'storeParameters.database'"), refusal.getMessage());
         assertFalse(refusal.getMessage().contains("any-secret"));
-        verify(secretResolver, never()).resolveSecrets(any());
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test
@@ -77,8 +80,9 @@ class EmbeddingStoreFactoryVaultPlacementTest {
         });
 
         assertThrows(MisplacedVaultReferenceException.class,
-                () -> factory.getOrCreate("kb-2", store("elasticsearch", Map.of("apiKey", "k", "indexName", "${vars:index}"))));
-        verify(secretResolver, never()).resolveSecrets(any());
+                () -> factory.getOrCreate("kb-2", store("elasticsearch", Map.of("apiKey", "k", "indexName", "${vars:index}")),
+                        SecretAccess.outsideAgentGrants("test")));
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test

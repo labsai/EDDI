@@ -222,7 +222,7 @@ class LlmTaskToolContextTest {
     /** The messages the plain (no tools) path sends. */
     private List<ChatMessage> runPlain(LlmConfiguration.Task task) throws Exception {
         var model = FaultInjectingChatModel.script(Step.text("an answer"));
-        when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
         llmTask.execute(memory, new LlmConfiguration(List.of(task)));
         return model.requests().getFirst().messages();
     }
@@ -354,7 +354,7 @@ class LlmTaskToolContextTest {
             cascade.setEvaluationStrategy("heuristic");
             cascade.setSteps(List.of(cheap));
             task.setModelCascade(cascade);
-            lenient().when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(mock(ChatModel.class));
+            lenient().when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(mock(ChatModel.class));
             lenient().when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
                     .thenReturn(new AgentOrchestrator.ExecutionResult("answer", new ArrayList<>()));
             lenient().when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any()))
@@ -378,7 +378,7 @@ class LlmTaskToolContextTest {
         void shrinkDropsTheBlock() throws Exception {
             var model = FaultInjectingChatModel.script(Step.fail(new InvalidRequestException("This model's maximum context length is 8192 tokens")),
                     Step.text("an answer"));
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
             var task = withToolContext(task(false));
             var retry = new RetryConfiguration();
             retry.setMaxAttempts(1);
@@ -401,7 +401,7 @@ class LlmTaskToolContextTest {
         void shrinkDropsTheBlockWithAWindowOfOne() throws Exception {
             var model = FaultInjectingChatModel.script(Step.fail(new InvalidRequestException("This model's maximum context length is 8192 tokens")),
                     Step.text("an answer"));
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
             var task = withToolContext(task(false));
             task.setConversationHistoryLimit(1);
             var retry = new RetryConfiguration();
@@ -424,7 +424,7 @@ class LlmTaskToolContextTest {
         void shrinkDropsTheBlockWithoutHistory() throws Exception {
             var model = FaultInjectingChatModel.script(Step.fail(new InvalidRequestException("This model's maximum context length is 8192 tokens")),
                     Step.text("an answer"));
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
             var task = withToolContext(task(false));
             task.setConversationHistoryLimit(0);
             var retry = new RetryConfiguration();
@@ -447,8 +447,8 @@ class LlmTaskToolContextTest {
         @DisplayName("streaming path: the streamed request carries the block once")
         void streamingPath() throws Exception {
             List<ChatRequest> streamed = new ArrayList<>();
-            lenient().when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
-            lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+            lenient().when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(new StreamingChatModel() {
                 @Override
                 public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
                     streamed.add(request);

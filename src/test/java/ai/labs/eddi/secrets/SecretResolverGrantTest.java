@@ -602,11 +602,13 @@ class SecretResolverGrantTest {
     class Failures {
 
         @Test
-        @DisplayName("an unreadable grant refuses: fail closed")
+        @DisplayName("an unreadable grant refuses (fail closed) as a temporary condition, not as a denial")
         void unreadableGrantRefuses() throws Exception {
             when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("db down"));
-            var e = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
+            double before = refusals();
+            var e = assertThrows(SecretResolver.SecretChangingException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
             assertTrue(e.getMessage().contains("could not be read"), e.getMessage());
+            assertEquals(before, refusals(), "an outage is not a refusal, so a background job retries instead of dead-lettering");
             verify(provider, never()).resolve(KEY);
         }
 

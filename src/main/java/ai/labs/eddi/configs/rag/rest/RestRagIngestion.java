@@ -18,6 +18,7 @@ import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseReembedService;
 import ai.labs.eddi.modules.ingestion.PreviewBusyException;
+import ai.labs.eddi.modules.ingestion.SourceCleanupPendingException;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
@@ -28,6 +29,8 @@ import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.modules.rag.evaluation.RetrievalMetrics;
+import ai.labs.eddi.engine.exception.SecretNotGrantedExceptionMapper;
+import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -44,6 +47,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -251,6 +255,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             outcome = ragIngestionService.delete(ragConfigId, documentName, knowledgeBase);
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", RagFailures.clientMessage(e))).build();
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
         } catch (RuntimeException e) {
             // pgvector wraps its SQLException in a RuntimeException; a store that is
             // down is the client's cue to retry, not a client error.
@@ -333,11 +339,20 @@ public class RestRagIngestion implements IRestRagIngestion {
             return vectorSpaceRefusal;
         }
 
-        return sourceIngestionService.runAsync(ragConfigId, resolved.knowledgeBase(), resolved.source())
-                // The run id lets a caller follow this run in the history rather than
-                // guessing which RUNNING row is theirs.
-                .map(runId -> Response.accepted(Map.of("status", "started", "sourceId", sourceId, "runId", runId))
-                        .build())
+        Optional<String> started;
+        try {
+            started = sourceIngestionService.runAsync(ragConfigId, resolved.knowledgeBase(), resolved.source());
+        } catch (SourceCleanupPendingException e) {
+            // An earlier source of this id, of the other kind, is still owed a removal:
+            // a state of the knowledge base, not of this request, as for a run in flight.
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage(), "sourceId", sourceId))
+                    .build();
+        }
+        // The run id lets a caller follow this run in the history rather than
+        // guessing which RUNNING row is theirs.
+        return started.map(runId -> Response.accepted(Map.of("status", "started", "sourceId", sourceId, "runId", runId))
+                .build())
                 .orElseGet(() -> Response.status(Response.Status.CONFLICT)
                         .entity(Map.of("error", "A run is already in flight for this source", "sourceId", sourceId))
                         .build());
@@ -520,6 +535,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             return Response.ok(body).build();
         } catch (UnsupportedOperationException e) {
             return notImplemented(ragConfigId, resolved.knowledgeBase(), e);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
         } catch (RuntimeException e) {
             return inspectionFailed(ragConfigId, resolved.knowledgeBase(), e);
         }
@@ -561,6 +578,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             return Response.ok(body).build();
         } catch (UnsupportedOperationException e) {
             return notImplemented(ragConfigId, knowledgeBase, e);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
         } catch (RuntimeException e) {
             return inspectionFailed(ragConfigId, knowledgeBase, e);
         }
@@ -634,6 +653,8 @@ public class RestRagIngestion implements IRestRagIngestion {
                 hits = inspector.search(ragConfigId, knowledgeBase, resolved.source(), golden.query(), k, minScore);
             } catch (UnsupportedOperationException e) {
                 return notImplemented(ragConfigId, knowledgeBase, e);
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                return secretRefused(e);
             } catch (RuntimeException e) {
                 logFailure("Evaluating knowledge base " + sanitize(ragConfigId) + " failed at query " + i, knowledgeBase, e);
                 if (e instanceof VectorSpaceMismatchException mismatch) {
@@ -812,6 +833,16 @@ public class RestRagIngestion implements IRestRagIngestion {
 
     private static Response badRequest(String message) {
         return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", message)).build();
+    }
+
+    /**
+     * A knowledge base's embedding or store key that the vault grant withholds from
+     * knowledge-base work (which runs for no agent, so only a key granted to every
+     * agent may be used), or that does not exist. Not the provider's failure: a 502
+     * would send the operator to the provider, while the fix is the grant.
+     */
+    private static Response secretRefused(SecretResolver.SecretNotGrantedException e) {
+        return Response.status(SecretNotGrantedExceptionMapper.statusOf(e)).entity(Map.of("error", e.getMessage())).build();
     }
 
     /**
@@ -1006,6 +1037,11 @@ public class RestRagIngestion implements IRestRagIngestion {
                             + "gone already: search and ingest stay refused until a re-embed completes. Re-embed again once the "
                             + "vector store is reachable. " + RagFailures.clientMessage(e.getCause()), "code", "REEMBED_INCOMPLETE"))
                     .build();
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // A vault grant that withholds the store's credential from knowledge-base work
+            // (#1179), found before anything was removed: its own reason and status (403,
+            // or 503 while the secret is changing), not "try again".
+            return secretRefused(e);
         } catch (RuntimeException e) {
             LOGGER.errorf("Re-embedding knowledge base %s failed before anything was removed: %s", sanitize(ragConfigId),
                     failureLog(resolved.knowledgeBase(), e));
@@ -1184,7 +1220,12 @@ public class RestRagIngestion implements IRestRagIngestion {
                     .build();
         }
 
-        var outcome = ingestedFileService.delete(ragConfigId, resolved.knowledgeBase(), resolved.source(), fileId);
+        IngestedFileService.DeleteOutcome outcome;
+        try {
+            outcome = ingestedFileService.delete(ragConfigId, resolved.knowledgeBase(), resolved.source(), fileId);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
+        }
         return switch (outcome) {
             case NOT_FOUND -> Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "No file '" + fileId + "' on this source")).build();

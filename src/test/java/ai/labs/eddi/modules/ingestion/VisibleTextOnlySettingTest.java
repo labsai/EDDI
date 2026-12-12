@@ -14,6 +14,7 @@ import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -63,9 +66,9 @@ class VisibleTextOnlySettingTest {
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
             return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
@@ -294,13 +297,44 @@ class VisibleTextOnlySettingTest {
         assertTrue(storedText().contains("Visible words about returns."), storedText());
     }
 
+    /** The store factory of the pipeline {@link #pipelineServing} built last. */
+    private EmbeddingStoreFactory servingStoreFactory;
+
+    @Test
+    @DisplayName("a withdrawal whose removal the vault grant refuses fails the run and is tried again on the next (#1179)")
+    void aRefusedRemovalFailsTheRun() {
+        var source = visibleOnlyWebSource();
+        pipelineServing(VISIBLE).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        IngestionPipeline blank = pipelineServing(ALL_HIDDEN);
+        // The store was acquired at the start of the run; the removal is its first use
+        // after that, and the re-check there refuses.
+        doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                .when(servingStoreFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+        var refused = blank.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertEquals(IngestionPipeline.IngestionReport.Outcome.FAILED, refused.outcome(),
+                "the old text is still retrievable, so the run is not complete");
+        assertTrue(String.valueOf(refused.message()).contains("is not resolved for"), refused.message());
+        assertEquals(1, refused.documentsFailed());
+        assertEquals(0, refused.documentsTombstoned());
+        assertTrue(storedText().contains("Visible words about returns."), "not removed without the grant");
+        assertFalse(pageState(source).tombstoned());
+
+        var retried = pipelineServing(ALL_HIDDEN).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertFalse(storedText().contains("Visible words about returns."), storedText());
+        assertEquals(1, retried.documentsTombstoned());
+    }
+
     private IngestionPipeline pipelineServing(String html) {
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        servingStoreFactory = storeFactory;
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
             return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());

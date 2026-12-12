@@ -81,10 +81,10 @@ class RagContextProviderVectorSpaceTest {
 
         EmbeddingModel model = mock(EmbeddingModel.class);
         lenient().when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{1f, 0f})));
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(model);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(model);
         var store = new InMemoryEmbeddingStore<TextSegment>();
         store.add(Embedding.from(new float[]{1f, 0f}), TextSegment.from("a fact about apples"));
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
 
         var step = new WorkflowConfiguration.WorkflowStep();
         step.setType(URI.create("eddi://ai.labs.rag"));
@@ -133,7 +133,7 @@ class RagContextProviderVectorSpaceTest {
 
         assertNull(retrieve());
 
-        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any());
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
         ArgumentCaptor<Object> trace = ArgumentCaptor.forClass(Object.class);
         verify(dataFactory).createData(eq("rag:trace:default"), trace.capture());
         Map<String, Object> entry = ((List<Map<String, Object>>) trace.getValue()).get(0);

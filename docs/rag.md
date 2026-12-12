@@ -519,6 +519,7 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | `409` `STORE_PROBE_FAILED` | The collection rejected a search with a vector of the new size, does not exist, or could not be reached | Unchanged |
 | `409` `TABLE_BUSY` | pgvector, size change: the table stayed in use past the lock timeout | Vectors and record unchanged; content hashes forgotten |
 | `409` (no `code`, `sourceId`) | A run is in flight for that source | Unchanged |
+| `403` (no `code`) | The vault grant of a secret the vector store uses is not open to knowledge-base work. Checked before the knowledge base is marked; the error names the secret. `503` instead while that secret is being changed, `400` when it does not exist | Unchanged (content hashes forgotten when the grant changed while the re-embed ran) |
 | `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
 | `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
 | `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |
@@ -1011,7 +1012,86 @@ are left where they are.
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
-run, so its chunks stayed retrievable with nothing left to list or delete them.
+run, so its chunks stayed retrievable with nothing left to list or delete them. An update whose
+removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
+is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
+upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
+update or ingestion run, and at startup, until it succeeds. If the state store rejects the record
+itself, nothing owes the removal any more: no later update, run or startup retries it, the server log
+says the removal "could not be recorded for a retry", and the chunks stay retrievable until an
+operator removes them from the vector store by hand.
+
+- **What the record keeps:** only the vector store's type, parameters, name and layout, and the
+  source's id, name and type: no embedding settings and no other sources. Literal credentials inside
+  `storeParameters` are kept, because the removal needs them; put them in the vault.
+- **Where it is owed:** the record is pinned to a digest of the physical store the vectors were in,
+  with `${vars:…}` expanded. If the parameters later resolve to another store, the removal is held
+  rather than performed there, and the store is opened from the very expansion that was checked, so
+  a variable repointed during the retry cannot move the delete. A vault secret whose value changes
+  behind the same reference is not detected by this pin. A pgvector table named with a schema in one
+  place and without one in the other (`public.docs` and `docs`), or named without a schema under two
+  logins (`user`), may or may not be the same table, so the removal stays held until both name it the
+  same way, with its schema, or its chunks are removed by hand. A bare table name records the login
+  it was written for, so changing a pgvector store's `user` also makes every source embed again on its
+  next run; the default table name (`eddi_kbid_<id>`) carries no schema, so this applies to it too.
+  Collection names of MongoDB Atlas and Qdrant are compared with their case (`Facts` and `facts` are
+  two collections). A MongoDB Atlas connection string is compared by its hosts only: its user name,
+  password and options do not make another destination, and the digest holds none of them. Hosts
+  written differently (another order, an SRV name instead of a seed list) still compare as two
+  destinations.
+- **Retries run under the source's run claim** and re-read the stored configuration. A source added
+  back under the same id and type at the same store takes its documents over, and the record is
+  dropped. Added back at another store, only the old store's vectors are removed. Added back with
+  the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
+  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed, when the
+  owed removal is at the same store or cannot be told apart from it; one owed at a store that is
+  certainly another does not block the run. The
+  run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
+  repointed between the request and the run cannot let it write where the removal is owed. Uploaded
+  files are deleted only in the version the retry listed, and the version check is part of the
+  delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
+  MongoDB): a file of the same name uploaded to a source re-added meanwhile — identical bytes
+  included — is a version of its own and is kept, however close to the delete it lands. Each of those
+  deletes is also made under the retry's claim, which the store checks (PostgreSQL: a row lock on the
+  claim held until the commit; MongoDB: the claim is read right before each copy is deleted), so a
+  retry whose claim was reaped and taken over deletes no further file. Uploads are
+  therefore not refused while a cleanup is owed. (PostgreSQL adds a `version` column to
+  `rag_ingested_files` automatically; a file stored before it has none and is matched by having
+  none.)
+- **The claim is held for as long as the retry runs.** A delete at the vector store can take longer
+  than the claim's lease (the source's time budget plus 15 minutes), and a claim that expired
+  meanwhile would admit a run whose chunks the delete then takes. So a heartbeat renews the claim
+  every minute, a full lease ahead, while the retry works; a run is admitted only once a claim has
+  been reaped, and the store orders a renewal and a reap of the same claim. If a renewal finds the
+  claim reaped, or the claim cannot be confirmed before its last confirmed deadline (less two
+  minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
+  state for that destination embeds again. What no lease can do is recall a delete already sent: a
+  node frozen, or cut off from the state store, for a whole lease while its delete still runs can
+  still race a run admitted after the claim was reaped. The same limit applies to the files: the
+  claim is checked before the uploaded files are deleted, not between them, so a claim that expires
+  during the first deletion does not stop the later files of that listing from going, nor the record
+  from being cleared. Only the files listed, each in the version listed, are ever deleted; a
+  same-name replacement is kept.
+- **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
+  record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves
+  the store at all: a store variable repointed or removed since does not keep the files.
+- **Only the state the removed vectors belonged to is forgotten.** The record remembers the generation
+  of the source's ingestion state (only one written at the destination it owes); a source re-added
+  under the same id and run since keeps its own document state and run history. That generation's
+  content hashes are forgotten *before* the vectors are deleted, so a purge that fails afterwards
+  leaves state that embeds again rather than state that vouches for deleted chunks. A removal that
+  loses its claim (see above) also makes any state for the same destination embed again, since its
+  delete may have taken chunks a run wrote meanwhile. Ingestion state also records the destination it was written for:
+  a run at another destination (a repointed `${vars:…}` included) embeds every document again instead
+  of trusting hashes and validators written for the old store.
+- **The startup sweep** handles up to 500 records per boot, least recently attempted first, so
+  records that stay refused do not block the rest.
+- **The recurring sweep** repeats that pass every `eddi.rag.ingestion.cleanup-sweep-interval`
+  (default 15 minutes), so a record beyond the first 500, or one whose grant was restored after boot,
+  is reached without a restart. Each retry takes the source's claim, so every node may run it.
+- **A run that meets an owed removal is refused, not made to wait.** A crawl replacing an upload of
+  the same id (or the reverse) at the same store is answered `409` at once while the removal is owed;
+  the removal is retried in the background, and the run can be started again once it has settled.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on

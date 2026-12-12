@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.guardrails.Reprompter;
 import ai.labs.eddi.modules.llm.impl.ChatModelRegistry;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.data.message.AiMessage;
@@ -108,7 +109,7 @@ class JudgeGuardrailTest {
     }
 
     private StubModel install(String provider, StubModel model) throws Exception {
-        when(registry.getOrCreate(eq(provider), any())).thenReturn(model);
+        when(registry.getOrCreate(eq(provider), any(), any())).thenReturn(model);
         return model;
     }
 
@@ -355,7 +356,7 @@ class JudgeGuardrailTest {
 
             @SuppressWarnings("unchecked")
             var captor = ArgumentCaptor.forClass(Map.class);
-            verify(registry).getOrCreate(eq("gemini"), captor.capture());
+            verify(registry).getOrCreate(eq("gemini"), captor.capture(), eq(SecretAccess.agent(AGENT)));
             Map<String, String> sent = captor.getValue();
             assertEquals("gemini-3.7-flash", sent.get("modelName"));
             assertEquals("${vault:gemini-key}", sent.get("apiKey"));
@@ -424,7 +425,7 @@ class JudgeGuardrailTest {
         @Test
         @DisplayName("an unsupported provider, a missing provider, a broken template or unusable issues are unavailable")
         void misconfigured() throws Exception {
-            when(registry.getOrCreate(eq("nope"), any())).thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type nope"));
+            when(registry.getOrCreate(eq("nope"), any(), any())).thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type nope"));
             assertEquals(JudgeGuardrail.REASON_UNAVAILABLE,
                     assertThrows(GuardrailUndecidedException.class, () -> judge.evaluate("x", output(params("provider", "nope")))).reason());
             Map<String, String> noProvider = params();

@@ -209,6 +209,84 @@ class KnowledgeBaseStorageTest {
     }
 
     @Test
+    @DisplayName("DB.example.test and db.example.test are one pgvector server: one address, while the stored-record location keeps the host as spelled; another database is not")
+    void hostNameCaseIsNotPartOfTheAddress() {
+        var upper = kb("a", "pgvector", "id");
+        upper.setStoreParameters(Map.of("table", "shared", "host", "DB.example.test"));
+        var lower = kb("b", "pgvector", "id");
+        lower.setStoreParameters(Map.of("table", "shared", "host", "db.example.test"));
+        var otherDatabase = kb("c", "pgvector", "id");
+        otherDatabase.setStoreParameters(Map.of("table", "shared", "host", "db.example.test", "database", "other"));
+
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, upper), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, lower),
+                "stored size records keep the host as it was written");
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, upper), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, lower));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, lower), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherDatabase));
+    }
+
+    @Test
+    @DisplayName("spellings of one server URL, and a trailing dot on a host, are one address; another port or host is not")
+    void serverUrlSpellingsAreOneAddress() {
+        var es = kb("a", "elasticsearch", "id");
+        es.setStoreParameters(Map.of("serverUrl", "http://ES:9200", "indexName", "docs"));
+        var respelled = kb("b", "elasticsearch", "id");
+        respelled.setStoreParameters(Map.of("serverUrl", "http://es:9200/", "indexName", "docs"));
+        var withLogin = kb("c", "elasticsearch", "id");
+        withLogin.setStoreParameters(Map.of("serverUrl", "http://svc:pw@es.:9200", "indexName", "docs"));
+        var otherPort = kb("d", "elasticsearch", "id");
+        otherPort.setStoreParameters(Map.of("serverUrl", "http://es:9201", "indexName", "docs"));
+        var implicitPort = kb("e", "elasticsearch", "id");
+        implicitPort.setStoreParameters(Map.of("serverUrl", "http://es", "indexName", "docs"));
+
+        var address = KnowledgeBaseStorage.vectorSpaceAddress(ID_A, es);
+        assertEquals(address, KnowledgeBaseStorage.vectorSpaceAddress(ID_A, respelled));
+        assertEquals(address, KnowledgeBaseStorage.vectorSpaceAddress(ID_A, withLogin));
+        assertNotEquals(address, KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherPort));
+        assertNotEquals(address, KnowledgeBaseStorage.vectorSpaceAddress(ID_A, implicitPort), "http://es is port 80, not 9200");
+        assertFalse(address.server().contains("svc") || KnowledgeBaseStorage.vectorSpaceAddress(ID_A, withLogin).server().contains("pw"),
+                "the login is not part of the address");
+
+        var dotted = kb("f", "pgvector", "id");
+        dotted.setStoreParameters(Map.of("table", "shared", "host", "db.example.test."));
+        var plain = kb("g", "pgvector", "id");
+        plain.setStoreParameters(Map.of("table", "shared", "host", "db.example.test"));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, dotted), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, plain));
+    }
+
+    @Test
+    @DisplayName("an Atlas connection string that lists the same hosts in another order is one address")
+    void atlasHostOrderIsNotPartOfTheAddress() {
+        var first = kb("a", "mongodb-atlas", "id");
+        first.setStoreParameters(Map.of("connectionString", "mongodb://u:p@h1:27017,h2:27017,h3:27017/?replicaSet=rs", "collectionName", "facts"));
+        var reordered = kb("b", "mongodb-atlas", "id");
+        reordered.setStoreParameters(Map.of("connectionString", "mongodb://H3:27017,h1:27017,h2:27017", "collectionName", "facts"));
+        var otherCluster = kb("c", "mongodb-atlas", "id");
+        otherCluster.setStoreParameters(Map.of("connectionString", "mongodb://h1:27017,h2:27017", "collectionName", "facts"));
+
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, first), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, reordered));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, first), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherCluster));
+    }
+
+    @Test
+    @DisplayName("a mongodb:// host with and without the default port, and an IPv6 host with and without brackets, are one address")
+    void defaultPortAndIpv6BracketsAreOneAddress() {
+        var bare = kb("a", "mongodb-atlas", "id");
+        bare.setStoreParameters(Map.of("connectionString", "mongodb://db.example.test", "collectionName", "facts"));
+        var explicit = kb("b", "mongodb-atlas", "id");
+        explicit.setStoreParameters(Map.of("connectionString", "mongodb://db.example.test:27017", "collectionName", "facts"));
+        var otherPort = kb("c", "mongodb-atlas", "id");
+        otherPort.setStoreParameters(Map.of("connectionString", "mongodb://db.example.test:27018", "collectionName", "facts"));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, bare), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, explicit));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, bare), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherPort));
+
+        var bracketed = kb("d", "pgvector", "id");
+        bracketed.setStoreParameters(Map.of("table", "shared", "host", "[2001:db8::1]"));
+        var unbracketed = kb("e", "pgvector", "id");
+        unbracketed.setStoreParameters(Map.of("table", "shared", "host", "2001:db8::1"));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, bracketed), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, unbracketed));
+    }
+
+    @Test
     @DisplayName("Atlas collections are case-sensitive, so Facts and facts are two vector-space locations; pgvector tables fold")
     void atlasCollectionCaseIsKept() {
         var upper = kb("a", "mongodb-atlas", "id");

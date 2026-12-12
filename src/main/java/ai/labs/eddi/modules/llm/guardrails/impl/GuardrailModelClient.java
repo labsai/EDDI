@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailContext;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailPhase;
@@ -18,6 +19,8 @@ import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.TextContent;
@@ -35,6 +38,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -190,7 +194,13 @@ final class GuardrailModelClient {
         try {
             List<ChatMessage> messages = call.messages().get();
             Map<String, String> modelParameters = modelParameters(context, call.ownParameters(), call.defaultTimeoutMs());
-            ChatModel model = chatModelRegistry.getOrCreate(provider.trim(), modelParameters);
+            // The guardrail runs for the turn's agent: its model's key must be granted
+            // to it, like the task's own.
+            // One deadline for the lookup and the call: acquiring the model can read the
+            // vault's grant metadata, and that wait counts against the guardrail's own
+            // timeout and the turn's deadline instead of coming on top of them.
+            long endNanos = started + TimeUnit.MILLISECONDS.toNanos(Math.max(0, budgetMs(context, call.defaultTimeoutMs())));
+            ChatModel model = acquireModel(provider.trim(), modelParameters, context, call.defaultTimeoutMs(), endNanos);
             providerTag = provider.trim();
             // strict pricing mode: an unpriced guardrail call is "could not decide", so
             // failMode applies
@@ -215,7 +225,7 @@ final class GuardrailModelClient {
                     LOGGER.infof("%s of task '%s' skipped: %s", name, context.taskId(), paid.refusalReason());
                     throw new GuardrailUndecidedException(PaidCallGate.REASON_SPEND_REFUSED, 0.0);
                 }
-                ChatResponse response = send(model, request.build(), context, call.defaultTimeoutMs());
+                ChatResponse response = send(model, request.build(), context, call.defaultTimeoutMs(), endNanos);
                 double cost = cost(response, context);
                 // Recorded whether or not the answer turns out to be readable.
                 paid.spent(cost);
@@ -236,6 +246,14 @@ final class GuardrailModelClient {
             throw new GuardrailUndecidedException(reasonUnavailable, 0.0);
         } catch (GuardrailUndecidedException e) {
             throw e;
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // The key of the guardrail's model is withheld from this agent by its vault
+            // grant (#1179). Undecided like any unreachable model, so failMode applies;
+            // but said in full (the message names the secret and the fix, never a
+            // value), because with failMode=open the guardrail is otherwise silently off.
+            providerTag = "secret_refused";
+            LOGGER.warnf("%s of task '%s' cannot use its model: %s", name, context.taskId(), e.getMessage());
+            throw new GuardrailUndecidedException(reasonUnavailable, 0.0);
         } catch (RuntimeException e) {
             // Never the provider's message: it can echo the request, i.e. the screened
             // text.
@@ -324,8 +342,53 @@ final class GuardrailModelClient {
         return budget;
     }
 
-    private ChatResponse send(ChatModel model, ChatRequest request, GuardrailContext context, int defaultTimeoutMs) {
-        long budget = budgetMs(context, defaultTimeoutMs);
+    /**
+     * The guardrail's model, looked up on the call executor and waited for no
+     * longer than the call's own budget. A lookup that outlasts it is cancelled and
+     * the guardrail is undecided: the provider request is only ever made by the
+     * caller, after this returns, so a lookup that completes late starts nothing.
+     */
+    private ChatModel acquireModel(String provider, Map<String, String> modelParameters, GuardrailContext context, int defaultTimeoutMs,
+                                   long endNanos)
+            throws ChatModelRegistry.UnsupportedLlmTaskException {
+        long remainingMs = remainingMs(context, defaultTimeoutMs, endNanos);
+        if (remainingMs <= 0) {
+            LOGGER.infof("%s of task '%s' skipped: the turn is out of time", name, context.taskId());
+            throw new CallTimeoutException();
+        }
+        SecretAccess access = SecretAccess.agent(context.agentId());
+        Callable<ChatModel> task = () -> chatModelRegistry.getOrCreate(provider, modelParameters, access);
+        Future<ChatModel> lookup = executor.submit(OrgPropagation.wrap(task));
+        try {
+            return lookup.get(remainingMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            lookup.cancel(true);
+            LOGGER.infof("%s of task '%s' timed out looking up its model after %dms", name, context.taskId(), remainingMs);
+            throw new CallTimeoutException();
+        } catch (InterruptedException e) {
+            lookup.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new CallTimeoutException();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof ChatModelRegistry.UnsupportedLlmTaskException unsupported) {
+                throw unsupported;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("guardrail model lookup failed", cause);
+        }
+    }
+
+    /** What is left of the call's budget: the turn's and the guardrail's own. */
+    private static long remainingMs(GuardrailContext context, int defaultTimeoutMs, long endNanos) {
+        long ownMs = TimeUnit.NANOSECONDS.toMillis(endNanos - System.nanoTime());
+        return Math.min(ownMs, budgetMs(context, defaultTimeoutMs));
+    }
+
+    private ChatResponse send(ChatModel model, ChatRequest request, GuardrailContext context, int defaultTimeoutMs, long endNanos) {
+        long budget = remainingMs(context, defaultTimeoutMs, endNanos);
         if (budget <= 0) {
             LOGGER.infof("%s of task '%s' skipped: the turn is out of time", name, context.taskId());
             throw new CallTimeoutException();
