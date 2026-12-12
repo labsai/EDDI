@@ -246,6 +246,30 @@ of the work above had landed there in other pull requests, and some of it met ne
   The decision below still holds: a reply an operator lets clients send is not server-generated,
   and the flag is lost on a HITL tool-call resume.
 
+**Brought up to date with `main` again (2026-12-12).** `main` at `1b143477c4` was merged in
+(36 commits: organizations phase 1, Agent Health, the email approval gate, held mail, reply
+review and sender roles, the Teams channel, Quarkus 4.0.1). None of them fixes a defect this
+branch fixes, so nothing was dropped. Four files conflicted, and each keeps both sides:
+
+- **A mail turn that pauses while it runs** still asks `EmailReplySender.ensureFor` for its
+  pause notice from `EmailInboundProcessor.completed`, now inside #1531's structure: the row
+  that was read is kept for the `answered` check that follows. `ensureFor` notes a reply that
+  waits for review exactly as `onTurnCompleted` does and writes no notice for one, so reply
+  review is not changed by it. On `main` such a turn still gets its notice from the
+  pause-committed event alone, and the stranded sweep rebuilds a notice only for a row that is
+  still `TURN_SUBMITTED` (beyond that it settles held starts and reply reviews).
+- **Channel integrations:** every write goes through `saveChannel` (the targeted sender and
+  role edits included), `createChannel` or `duplicateChannel`. The borrowed-Slack-identity
+  check runs in all three; in `saveChannel` it sits ahead of the stored-version read, which
+  now uses #1499's resolved `baseVersion`.
+- **Email connection:** `requireUsableConnection` sits next to #1588's proof of a connection's
+  identity (`checkRequiredIdentity`).
+- **Attachments guide:** "`inputFiles` is not accepted" is followed by #1509's "Sending part
+  of a file".
+- **Reserved keys:** `emailApproval`, `emailToolCeiling` and `emailReplyReview` (#1519, #1542,
+  #1531) are dropped from client context like the others; no entry point was added that
+  filters reserved keys without the typed and size checks.
+
 ```decision-log
 | 2026-11-30 | Client `output*` object context is dropped at the client boundary (`ClientContextGuard`), not ignored in `OutputGenerationTask` by `Context.isServerGenerated()` | A client could store text as the agent's reply | Gating on the transient server-generated flag: it is lost on a HITL tool-call resume, so a postResponse reply built before the pause would vanish |
 | 2026-11-30 | Legacy `inputFiles` is refused with 400 and never sent to a model, even from stored turns | Its URLs reached model clients unvalidated; Ollama's fetches inside the JVM | Validating and passing the URL on: the provider client's own fetch follows redirects and re-resolves outside every SSRF check |
