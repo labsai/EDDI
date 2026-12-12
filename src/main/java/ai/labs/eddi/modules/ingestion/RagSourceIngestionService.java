@@ -253,7 +253,7 @@ public class RagSourceIngestionService {
                              String sourceKey, String runId, IngestionRun.Trigger trigger,
                              Consumer<IngestionReport> onFinished) {
 
-        Thread worker = Thread.ofVirtual().name("rag-ingestion-" + sourceKey).unstarted(() -> {
+        Thread worker = Thread.ofVirtual().name("rag-ingestion-" + sourceKey).unstarted(OrgPropagation.wrap(() -> {
             IngestionReport report = null;
             try {
                 report = pipeline.run(ragConfigId, knowledgeBase, source, Mode.INGEST, runId, trigger);
@@ -281,7 +281,7 @@ public class RagSourceIngestionService {
                     LOGGER.warnf(e, "Could not report the outcome of ingestion run %s", LogSanitizer.sanitize(runId));
                 }
             }
-        });
+        }));
         inFlight.put(runId, new InFlight(sourceKey, worker));
         try {
             worker.start();
@@ -834,13 +834,13 @@ public class RagSourceIngestionService {
         repairUnarmedSchedules();
         // Off the startup thread: a retry talks to the vector store, which must not
         // hold up the boot. Its failures are logged by the sweep itself.
-        Thread.ofVirtual().name("rag-pending-cleanups").start(() -> {
+        Thread.ofVirtual().name("rag-pending-cleanups").start(OrgPropagation.wrap(() -> {
             try {
                 retryAllPendingCleanups();
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not retry the owed cleanups of removed ingestion sources at startup");
             }
-        });
+        }));
     }
 
     /**

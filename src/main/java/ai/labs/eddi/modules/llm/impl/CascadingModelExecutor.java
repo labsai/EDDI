@@ -511,7 +511,8 @@ class CascadingModelExecutor {
                 // Unavailable like a judge that failed to build: the heuristic scores, and
                 // no step starts on a budget the lookup spent.
                 LOGGER.warnf("Cascade judge not acquired within the cascade's budget; scoring with the heuristic");
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | LifecycleException e) {
+                // The lookup's own refusal (a restricted judge type) keeps its message.
                 throw e;
             } catch (Exception e) {
                 throw new LifecycleException("Cascade judge lookup failed", e);

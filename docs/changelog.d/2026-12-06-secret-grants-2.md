@@ -129,3 +129,5 @@ Merged `main` again (one conflict, the `EDDI_TABLES` list: `rag_ingestion_pendin
 - Also: the `KnowledgeBaseReembedServiceTest` stub is replaced with `doThrow` (the second iteration invoked the first stub).
 - **Host-name case is folded only in the cleanup address** (`KnowledgeBaseStorage`): the vector-space location that keys a store's stored model and size records keeps the host as written, so a Qdrant or pgvector knowledge base with an upper-case host keeps its records after the upgrade; `DB.example.test` and `db.example.test` are still one destination for an owed removal.
 - **A claim whose start fails after its row was inserted is closed** (`MongoIngestionStateStore.startRun`), so an immediate retry is not blocked until the reaper runs.
+
+- CI follow-up: the cascade judge lookup keeps the restricted-provider refusal message when it runs under the cascade budget; the RAG ingestion worker and startup cleanup thread carry the org (`OrgPropagation`); `eddi.rag.ingestion.cleanup-sweep-interval` is documented.

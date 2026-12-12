@@ -287,6 +287,7 @@ Full narrative and metrics: [scheduling.md → Deployment Configuration](schedul
 | `eddi.continuation.recovery.batch-size` | `100` | Most decisions one pass handles, lowest `sweepAt` first (the decision time, or the retry time of a record a pass could not settle), from an index over the outbox records only |
 | `eddi.schedule.fire-log-prune-interval` | `1h` | How often that sweep runs. The `DELETE` is by timestamp and therefore idempotent, so it needs no cluster claim |
 | `eddi.rag.ingestion.schedule-repair.enabled` | `true` | At startup, gives a next fire time to any RAG ingestion schedule stored without one. Such a row reads back enabled and can never be selected by the poller, so it looks scheduled and never runs. The sweep only touches rows that have no fire time at all, so an already armed row is skipped and a boot with nothing left to repair does no writes. It is not guaranteed to finish in one pass: it stops at its own 20,000-row bound, and at a store failure, logging a warning that says which — a later boot picks up the rows it never examined — see [rag.md](rag.md#ingestion-sources) |
+| `eddi.rag.ingestion.cleanup-sweep-interval` | `15m` | How often every node retries the vector-store cleanups owed by removed RAG ingestion sources (first run 10 minutes after boot; a pass is skipped while the previous one still runs). Each retry takes the source's maintenance claim, so a node that finds it taken skips the record — see [rag.md](rag.md#ingestion-sources) |
 
 ---
 
