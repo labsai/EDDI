@@ -66,13 +66,9 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   New `eddi.conversation.client-context.max-entries` (100). The per-entry limit now
   counts the value only, so a value of exactly 200,000 characters passes; keys count
   towards the total.
-- Still open, not in this change: a conversation can outgrow the document limit over
-  many turns that are each within these limits (seven turns of 499,976 CJK characters);
-  that is the conversation-level size limit of PR #1478. And `POST /agents/{id}/rerun`
-  on a step stored *before* this change with a client-forged `output` shows it again:
-  stored `context:output` data cannot tell a client's from a `postResponse`'s, and rerun
-  restarts at the output task without re-running httpcalls, so dropping it would drop
-  legitimate replies. A client cannot create such a step any more.
+- Scope: these limits apply to one request. The size of a whole conversation is governed
+  by the conversation-level limit of PR #1478. Steps stored before this change are not
+  rewritten; the checks apply to context sent from now on.
 
 **More untrusted-input findings of the 2026-11-30 review (2026-12-01).**
 
@@ -155,11 +151,11 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   text, so a turn whose input or context held one was answered `200 READY` and never stored,
   and its audit entries were dropped (found in the PostgreSQL replay). This branch refused such
   a turn with `400 INVALID_INPUT` / `INVALID_CONTEXT` on the REST turn, start, stream and
-  managed endpoints. PR #1477 has since made every PostgreSQL store keep the turn, with U+FFFD
-  in place of the character, for every source, so the refusal was taken out again (see below).
-  A conversation growing past what PostgreSQL rows and the heap can hold over many turns
-  (`OutOfMemoryError` at about 200 MB) is not addressed here: that is the conversation-level
-  size limit of PR #1478, and the entry cap above stops the one-request variant.
+  managed endpoints. PR #1477 has since made most PostgreSQL stores, the conversation-memory,
+  audit and resource stores among them, keep the turn, with U+FFFD in place of the character,
+  for every source, so the refusal was taken out again (see below); the refusal of a NUL in a
+  context *key* came back on 2026-12-12. The size of a whole conversation is governed by the
+  conversation-level limit of PR #1478; the entry cap above bounds one request.
 
 - **o24~2-4: quote stripping keeps a sender's own From / To / Date lines.** The plain-text Outlook
   detector took any unquoted `From:` line as the start of history when a Sent/Date label and a To
@@ -191,13 +187,13 @@ the fixes above partly open in four places and four smaller gaps:
   before the async observer runs, can still lose the mail; the pause stays on the approvals page.
 - **B-d1 (growth):** a list element or map entry now counts 16 characters (`ELEMENT_WEIGHT`, about
   what storing one costs) instead of one, so a value of empty containers can no longer weigh
-  far more stored than it counts. Not closed here: a conversation can still grow over many
-  turns, each within the limits, until MongoDB refuses the document or PostgreSQL runs out of
-  heap. That is the conversation-level limit of PR #1478, which should be merged with or before
-  this branch and tested together on both databases.
-- **B-d3 (NUL):** not changed here. PR #1477 replaces U+0000 at the PostgreSQL store for every
-  source (conversation, audit, logs); the 400 on the REST turn, start, stream and managed
-  endpoints was only an early refusal, and was removed once #1477 had landed (see below).
+  far more stored than it counts. These limits bound one request; the size of a whole
+  conversation is governed by the conversation-level limit of PR #1478, which should be merged
+  with or before this branch and tested together on both databases.
+- **B-d3 (NUL):** PR #1477 replaces U+0000 at the PostgreSQL conversation-memory, audit, log
+  and resource stores (and most others) for every source; the 400 for a NUL in input or in a
+  context value was only an early refusal, and was removed once #1477 had landed (see below).
+  A NUL in a context key is refused again since 2026-12-12 (see the last section).
 - **B-d5 (Atlas):** `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` lets an administrator
   allow `MONGODB-AWS`, `MONGODB-X509` and the others again. **Upgrade note:** an existing
   `mongodb-atlas` knowledge base whose connection string uses any mechanism but SCRAM or PLAIN
@@ -217,12 +213,13 @@ OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL res
 **Brought up to date with `main` (2026-12-08).** `main` at `415bc2abd0` was merged in; part
 of the work above had landed there in other pull requests, and some of it met new code.
 
-- **The NUL refusal is gone.** PR #1477 wraps every PostgreSQL store with
+- **The NUL refusal is gone (for input and values).** PR #1477 wraps most PostgreSQL stores,
+  the conversation-memory, audit and resource stores among them, with
   `PostgresSanitizingDataSource`, which stores U+0000 as U+FFFD, and PR #1478 no longer reports a
   turn done that was not stored. A `400` for the same input would contradict that choice (and
   only ever covered the REST entry points), so `RestAgentEngine.requireStorableInput`, the NUL
   branch of `requireTypedContext` and `ClientContextGuard.containsNul` were reverted. MongoDB
-  never refused the character.
+  stores the character in a value; for a key see the next section.
 - **The image-URL check arrived twice.** PR #1393 added `validateUrl` to the attachment
   image-URL fast path as well. The merged line is this branch's, `validateUrl(url, hostResolver)`,
   so the tests still need no DNS.
@@ -269,6 +266,31 @@ branch fixes, so nothing was dropped. Four files conflicted, and each keeps both
 - **Reserved keys:** `emailApproval`, `emailToolCeiling` and `emailReplyReview` (#1519, #1542,
   #1531) are dropped from client context like the others; no entry point was added that
   filters reserved keys without the typed and size checks.
+
+**Follow-ups from a review of the branch (2026-12-12).**
+
+- **Slack identity check: a token reference is the secret it names.** The save-time check
+  compared the written `botToken` strings. It now compares the secrets they name, as the
+  vault looks them up: every vault reference anywhere in the value, as tenant and key. So
+  `${vault:x}`, `${vault:default/x}`, `${eddivault:x}` and `${eddivault:default/x}` count as
+  one secret, a reference inside a longer value counts too, and two integrations conflict when
+  they share any one (`RestChannelIntegrationStore.vaultReferences`). The same key in another
+  tenant is another secret. The tests now also cover the check on update and on duplicate.
+- **`userInfo` / `conversationInfo` ids are the engine's only.** A client's object is copied
+  without `userId`, `conversationId`, `agentId` and `agentVersion`; before, the engine wrote its
+  id over the client's only when it had one, so with no engine user id `{userInfo.userId}`
+  rendered the client's value (`MemoryItemConverter.ENGINE_IDS`).
+- **A NUL character in a context key is refused again** (`400 INVALID_CONTEXT`, in
+  `RestAgentEngine.requireTypedContext` via `ClientContextGuard.containsNulKey`). On MongoDB a
+  key inside an object value is a BSON field name, which cannot hold U+0000, so the turn ran
+  and its write then failed. Values keep passing; the REST start, turn, stream and managed
+  endpoints are covered, as before.
+
+Tests: `RestChannelIntegrationStoreSlackWorkspaceTest`, `MemoryItemConverterTest`,
+`RestAgentEngineTurnContextTest`; each new test was run against the code without its fix and
+failed. Docs: [security.md → Client turn context](../security.md#client-turn-context),
+[passing-context-information.md](../passing-context-information.md),
+[architecture.md](../architecture.md#differences-the-postgresql-boundary-hides).
 
 ```decision-log
 | 2026-11-30 | Client `output*` object context is dropped at the client boundary (`ClientContextGuard`), not ignored in `OutputGenerationTask` by `Context.isServerGenerated()` | A client could store text as the agent's reply | Gating on the transient server-generated flag: it is lost on a HITL tool-call resume, so a postResponse reply built before the pause would vanish |

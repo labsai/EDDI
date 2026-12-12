@@ -212,7 +212,8 @@ form is not available for names the engine fills itself: `vars`, `snippets`, `pr
 so a value an agent designer takes from it cannot be replaced by a caller. For `userInfo` and
 `conversationInfo`, an object you send is kept and the engine adds the real `userId`,
 `conversationId`, `agentId` and `agentVersion` to it (`{userInfo.name}` from your context,
-`{userInfo.userId}` always the conversation's user).
+`{userInfo.userId}` always the conversation's user). Those four fields are never taken from your
+object, even on a turn where the engine has no value for one: it then renders empty.
 
 ### How Context is Used
 
