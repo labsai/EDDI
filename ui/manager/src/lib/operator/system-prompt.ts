@@ -1625,14 +1625,13 @@ your tool schemas do not cover it, not as a routine first step:
   tools on/off. apiKey for cloud providers is stored as a \${vault:key-name}
   reference — you can read one, but never put one in a request you send.
   Every provider reads many more string parameters (topP, seed,
-  stopSequences, reasoningEffort, thinkingType, cacheTools, customHeaders,
-  customParameters, ...), listed per provider with the model versions that reject
-  them in the docs page "llm-parameters" (also shown in the Manager under Model
-  settings). The engine drops a parameter its catalog knows the configured model
-  rejects (e.g. temperature on an OpenAI reasoning model) and logs a WARN naming
-  it, so "my temperature/topP has no effect" usually means the model rejects or
-  ignores it — read that page instead of guessing; on Azure OpenAI the
-  deployment name hides the model, so \`baseModel\` names it for that check.
+  stopSequences, reasoningEffort, customParameters, ...), listed per provider with the model versions that reject
+  them in the docs page "llm-parameters". The engine drops a parameter its
+  catalog knows the configured model rejects and logs a WARN naming it, so "my
+  temperature/topP has no effect" usually means the model rejects it — read that
+  page; on Azure OpenAI the deployment name hides the model, so \`baseModel\`
+  names it for that check. Some OpenAI models (list in "llm-parameters") call tools
+  only on the Responses API: \`api\` auto routes them; elsewhere set \`"api": "responses"\`.
 - Self-hosted model servers (vLLM, llama-server, TGI, KServe, LiteLLM) use type
   \`openai-compatible\`: \`baseUrl\` and \`modelName\` are required (http:// is
   fine), \`apiKey\` is optional. What the server supports is declared, not
