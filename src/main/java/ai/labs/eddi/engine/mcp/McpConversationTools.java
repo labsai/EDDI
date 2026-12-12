@@ -610,7 +610,7 @@ public class McpConversationTools {
             requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
         }
         try {
-            int limitInt = limit != null ? limit : 50;
+            int limitInt = clampLimit(limit, 50, MAX_PAGE_SIZE);
             String agentFilter = (agentId != null && !agentId.isBlank()) ? agentId : null;
             String levelFilter = (level != null && !level.isBlank()) ? level.toUpperCase() : null;
 
@@ -658,7 +658,7 @@ public class McpConversationTools {
             // costs — at least as sensitive as the transcript itself.
             conversationAccessGuard.requireConversationOwner(conversationId);
 
-            int limitInt = limit != null ? limit : 20;
+            int limitInt = clampLimit(limit, 20, MAX_PAGE_SIZE);
             List<AuditEntry> entries = auditStore.getAuditTrail(conversationId, 0, limitInt);
 
             var result = new LinkedHashMap<String, Object>();
@@ -1004,7 +1004,8 @@ public class McpConversationTools {
                     // The trigger still exists but now routes to an agent this caller may
                     // not use. Refuse, but keep the mapping: it is not stale, and deleting
                     // it would destroy the user's standing conversation over a sharing change.
-                    throw new RuntimeException("Agent trigger for intent '" + intent + "' is not available to you");
+                    // Caller-facing: a sharing refusal, not an internal error to log as one.
+                    throw new CallerFacingException("Agent trigger for intent '" + intent + "' is not available to you");
                 }
                 if (triggerEx instanceof IResourceStore.ResourceNotFoundException) {
                     userConversationStore.deleteUserConversation(intent, userId);

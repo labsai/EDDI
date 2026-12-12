@@ -826,7 +826,9 @@ so a member with `security.requirePeerVerification` (or whose setting cannot be
 read) is not given the artifact tools: they would hand it any member's text as
 stored ([Signed contributions](#signed-contributions)). Artifacts are deleted
 with their discussion (close/delete cascade) and by GDPR erasure; the durable
-trace of the work is the transcript.
+trace of the work is the transcript. The exception is a nested child's automatic
+close, which moves its artifacts to the parent instead
+([Nested groups](#nested-groups-group-of-groups)).
 
 People read artifacts in Workforce's side panel on the team board, with each
 version the `history` still holds (current first, then up to
@@ -926,15 +928,27 @@ member answering, is a `FAILED` turn of its GROUP member — not an answer.
 Each GROUP-member turn runs a fresh child discussion, which is **closed** as soon
 as its answer has been read: its member conversations end and the agents its
 members created are cleaned up under its `lifecyclePolicy`, as for any closed
-discussion. Its shared artifacts are deleted with it, as on any close: what the
-parent keeps is the child's answer text, and the child's transcript stays as the
-trace. A child stays readable, but it cannot be driven on its own — `continue`
-and `followup` on a discussion with `depth > 0` are refused with `409 Conflict`
-by the plain REST endpoints, and refused by the MCP tools too. The streaming
-`continue/stream` endpoint has already opened its SSE stream when it checks, so
-it answers `200` and ends the stream with a single `group_error` event carrying
-the same refusal text. If the discussion cannot be read to check its depth, the
-request fails rather than running. A child is held to its parent's budget only while the parent runs
+discussion. Its shared artifacts are **not** deleted, as they would be by a close
+over REST or MCP: they move to the parent, so a sub-group whose deliverable is an
+artifact hands it over along with its answer. Each keeps its id, content, version
+and history, and records where it came from in `carriedFromGroupConversationId`;
+the parent's listeners get an `artifact_updated` event for it. An artifact whose
+name the parent already uses (names are unique per discussion, case-insensitive)
+takes the GROUP member's display name as a suffix — `Plan (Research Team)`, then
+`Plan (Research Team 2)`. Carried artifacts do not count against the parent's
+`maxArtifactsPerDiscussion`, which bounds what its own members create, and they
+are listed, edited and deleted with the parent like its own; with artifact tools
+enabled in the parent, its members can read and update them. Carrying stops once
+the parent holds 1000 artifacts in all; an artifact that cannot be moved (that
+cap, or a store error) stays on the closed child, as all of them do if the child
+cannot be closed. A child's transcript and answer
+stay readable, but it cannot be driven on its own —
+`continue` and `followup` on a discussion with `depth > 0` are refused with
+`409 Conflict` by the plain REST endpoints, and refused by the MCP tools too.
+The streaming `continue/stream` endpoint has already opened its SSE stream when
+it checks, so it answers `200` and ends the stream with a single `group_error`
+event carrying the same refusal text. If the discussion cannot be read to check
+its depth, the request fails rather than running. A child is held to its parent's budget only while the parent runs
 it (the team budget admits and charges the root discussion), so a continuation of
 the child would have spent outside it. Continue the parent instead.
 
@@ -1538,7 +1552,19 @@ conversation creates no further sub-agents, and neither does a conversation's op
 origin could name: the tool refuses there and works from the next turn. A user may
 have at most `eddi.dynamic-agents.standalone.max-live-per-user` (default 20)
 such agents deployed at once, across all their conversations; at the cap the
-tool refuses with a message naming `teardown_agent`.
+tool refuses with a message naming `teardown_agent`. A non-retained agent whose
+conversation is stored as ended is not counted: the end tears such agents down,
+so one still deployed is a leftover (created before this cleanup existed, or one
+whose teardown failed), not one the user keeps. Retained agents count, and so does
+an agent whose conversation is gone (permanently deleted) or cannot be read: the
+cap fails closed.
+
+The origin search reads every deployed agent, so a single end runs it only when it
+can find something: when the conversation has recorded a sub-agent it created or
+tore down, or when its agent can create one — an LLM task with
+`enableBuiltInTools` whose `builtInToolsWhitelist` names `create_sub_agent` or is
+omitted, or a configuration that cannot be read. A bulk end and the deployment
+sweeps read the deployed agents once for all their conversations.
 
 Retaining and tearing down are coordinated **cluster-wide**: the teardown holds
 the agent's lease (`subagent.<agentId>`, in the same lease store that serialises
@@ -1573,9 +1599,14 @@ lock does the same job. The per-user cap, by contrast, stays
 best-effort across nodes (see `eddi.dynamic-agents.standalone.max-live-per-user`
 in the [configuration reference](configuration-reference.md)).
 
-A teardown skipped at purge time (the lease could not be taken) is not retried: the purge deletes the memory snapshot
-the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
-until an administrator undeploys and deletes it.
+A teardown skipped at purge time (the lease could not be taken) leaves the agent deployed after its conversation is
+gone, and the purge also deletes the memory snapshot the retention check reads. Such an agent keeps counting against its
+owner's cap. When that owner's next `create_sub_agent` finds them at the cap, every such agent whose own retain flag
+says it was not retained is torn down through the ordinary teardown (under its lease, re-reading the flag), and the cap
+is counted again. An agent created before the retain flag existed has no flag, and its retention was recorded only in
+the deleted conversation, so it is never torn down automatically: it counts until an administrator undeploys it and
+deletes it permanently (from the Manager, or through the deployment and agent-store endpoints), or until the owner's
+cap is raised.
 
 A permanent delete can also succeed only in part, or not at all, or stop
 half-way. On MongoDB it removes the agent's current version and then its

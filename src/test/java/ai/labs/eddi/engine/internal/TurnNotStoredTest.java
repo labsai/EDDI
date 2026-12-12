@@ -4,10 +4,18 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
+import ai.labs.eddi.engine.internal.groups.GroupLifecycleOps;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot.ConversationStepData;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot.SimpleConversationStep;
 import ai.labs.eddi.engine.model.TurnError;
 import com.mongodb.MongoException;
 import org.bson.BsonMaximumSizeExceededException;
@@ -15,6 +23,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 
 import static ai.labs.eddi.engine.internal.TurnNotStored.Reason.CONFLICT;
 import static ai.labs.eddi.engine.internal.TurnNotStored.Reason.CONVERSATION_TOO_LARGE;
@@ -67,5 +78,41 @@ class TurnNotStoredTest {
         assertEquals(DATA_REJECTED, TurnNotStored.reasonOf(error));
         assertFalse(TurnNotStored.isNotStored(new TurnError(TurnError.TURN_FAILED, false, null, "x")));
         assertEquals(STORE_FAILURE, TurnNotStored.reasonOf(new TurnError(TurnNotStored.ERROR_CODE, true, null, "x", null, null, "future")));
+    }
+
+    @Test
+    @DisplayName("a not-stored snapshot loses its answer but keeps the agents the turn deployed, so a group can still tear them down")
+    void withoutAnswerKeepsSideEffectTracking() {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        var step = new SimpleConversationStep();
+        step.setConversationStep(new ArrayList<>(List.of(new ConversationStepData("output:text", "the answer", new Date(), "wf"),
+                new ConversationStepData(MemoryKeys.DYNAMIC_CREATED_AGENT_IDS, List.of("sub-agent-1"), new Date(), "wf"))));
+        snapshot.getConversationSteps().add(step);
+        snapshot.getConversationOutputs().add(new ConversationOutput());
+
+        TurnNotStored.withoutAnswer(snapshot, STORE_FAILURE.error());
+
+        assertEquals(ConversationState.ERROR, snapshot.getConversationState());
+        assertTrue(snapshot.getConversationOutputs().isEmpty());
+        assertEquals(1, snapshot.getConversationSteps().size());
+        assertEquals(List.of(MemoryKeys.DYNAMIC_CREATED_AGENT_IDS),
+                snapshot.getConversationSteps().getFirst().getConversationStep().stream().map(ConversationStepData::getKey).toList(),
+                "only the side-effect bookkeeping survives, never the answer");
+        var group = new GroupConversation();
+        GroupLifecycleOps.propagateDynamicAgentTracking(snapshot, group);
+        assertEquals(List.of("sub-agent-1"), group.getCreatedAgentIds());
+    }
+
+    @Test
+    @DisplayName("a not-stored snapshot without side effects has no steps at all")
+    void withoutAnswerWithoutTrackingHasNoSteps() {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        var step = new SimpleConversationStep();
+        step.setConversationStep(new ArrayList<>(List.of(new ConversationStepData("output:text", "the answer", new Date(), "wf"))));
+        snapshot.getConversationSteps().add(step);
+
+        TurnNotStored.withoutAnswer(snapshot, STORE_FAILURE.error());
+
+        assertTrue(snapshot.getConversationSteps().isEmpty());
     }
 }

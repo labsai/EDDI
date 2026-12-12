@@ -1190,7 +1190,11 @@ class CascadingModelExecutor {
         EvaluationStrategy strategy = EvaluationStrategy.fromConfigOrDefault(configured);
         boolean wrapperUnusable = convertToObject || useAgentMode;
         if (strategy == EvaluationStrategy.STRUCTURED_OUTPUT && wrapperUnusable) {
-            EvaluationStrategy downgraded = cascade.getJudgeModel() != null ? EvaluationStrategy.JUDGE_MODEL : EvaluationStrategy.HEURISTIC;
+            // To the judge only when one can be built: a judge without a type yields no
+            // judge, which now scores 0.0 and would escalate every turn.
+            EvaluationStrategy downgraded = cascade.getJudgeModel() != null && !isBlank(cascade.getJudgeModel().getType())
+                    ? EvaluationStrategy.JUDGE_MODEL
+                    : EvaluationStrategy.HEURISTIC;
             LOGGER.debugf("structured_output confidence not usable with %s; using '%s'", convertToObject ? "convertToObject" : "agent mode",
                     downgraded.configValue());
             return downgraded.configValue();
@@ -1223,7 +1227,7 @@ class CascadingModelExecutor {
         String modelType = ProviderTypes.resolve(globalVariableResolver, rawType);
         // #8: template step param values (parity with task params), then merge.
         // Credentials and endpoints are inherited only from a task of the same
-        // provider.
+        // provider whose endpoint the step does not replace.
         Map<String, String> mergedParams = mergeParams(baseParams, templateParams(step.getParameters(), templateDataObjects, memory, what),
                 task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType);
         return new StepModel(modelType, mergedParams);
@@ -1361,7 +1365,7 @@ class CascadingModelExecutor {
                                       IConversationMemory memory)
             throws LifecycleException {
         if (isBlank(judgeConfig.getType())) {
-            LOGGER.warn("judge_model configured without a type; falling back to heuristic");
+            LOGGER.warn("judge_model configured without a type; no judge, so the answer scores 0.0 unless fallbackWhenJudgeUnavailable");
             return null;
         }
         // Resolved once: the refusal decision and the build below use the same value,
@@ -1380,7 +1384,7 @@ class CascadingModelExecutor {
         try {
             return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>());
         } catch (Exception e) {
-            LOGGER.warnf("Failed to build judge model: %s; falling back to heuristic", e.getMessage());
+            LOGGER.warnf("Failed to build judge model: %s; no judge, so the answer scores 0.0 unless fallbackWhenJudgeUnavailable", e.getMessage());
             return null;
         }
     }
@@ -1776,7 +1780,12 @@ class CascadingModelExecutor {
      * credentials, endpoints, headers and every account-bound or vendor-specific
      * key stay behind: a secret restricted to one vendor's host must not be
      * released to another vendor's. The step then has to bring its own
-     * ({@link CascadeConfigValidator} refuses it otherwise).
+     * ({@link CascadeConfigValidator} refuses it otherwise). A step of the task's
+     * type that sets its own endpoint ({@code baseUrl}, {@code endpoint}, …) to a
+     * value other than the task's is treated the same way
+     * ({@link CascadeCredentialPolicy#inheritsEverything}): the type does not say
+     * where an {@code openai-compatible} or {@code azure-openai} request goes, the
+     * endpoint does. That applies to the two-argument form too.
      *
      * @param taskType
      *            the task's provider type; null together with a null
@@ -1787,7 +1796,7 @@ class CascadingModelExecutor {
     static Map<String, String> mergeParams(Map<String, String> baseParams, Map<String, String> stepParams, String taskType, String stepType) {
         Map<String, String> merged = new HashMap<>();
         if (baseParams != null) {
-            boolean inherit = CascadeCredentialPolicy.sameProvider(taskType, stepType);
+            boolean inherit = CascadeCredentialPolicy.inheritsEverything(taskType, baseParams, stepType, stepParams);
             baseParams.forEach((key, value) -> {
                 if (inherit || CascadeCredentialPolicy.mayCrossProviders(key)) {
                     merged.put(key, value);

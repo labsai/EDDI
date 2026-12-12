@@ -16,6 +16,8 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
@@ -32,9 +34,12 @@ import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.SetupResult;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
@@ -45,9 +50,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -105,6 +112,9 @@ class StandaloneDynamicAgentsTest {
         when(deploymentStore.setUndeployedIfDeployed(anyString(), anyString(), any(), anyString())).thenReturn(true);
         when(deploymentStore.setDeployedIfUnchanged(anyString(), anyString(), any(), anyString())).thenReturn(true);
         memoryStore = mock(IConversationMemoryStore.class);
+        // Every conversation is open unless a test says otherwise: the cap does not
+        // count a non-retained agent of an ended one.
+        when(memoryStore.getConversationState(anyString())).thenReturn(ConversationState.READY);
     }
 
     private StandaloneDynamicAgents service(int cap) {
@@ -243,6 +253,129 @@ class StandaloneDynamicAgentsTest {
         assertNotNull(refusal);
         assertTrue(refusal.contains("teardown_agent"), refusal);
         assertNull(service(0).capRefusal("user-1"), "0 switches the cap off");
+    }
+
+    @Test
+    @DisplayName("the cap leaves out a non-retained agent whose conversation is stored as ended; retained, gone, open and unreadable ones count")
+    void capLeavesOutLeftoversOfEndedConversations() throws Exception {
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("ended-1"),
+                deployed("ended-2"), deployed("gone"), deployed("kept"), deployed("open"), deployed("unreadable"), deployed("no-conv")));
+        agent("ended-1", new DynamicOrigin("parent", "c-ended", null, "user-1"));
+        agent("ended-2", new DynamicOrigin("parent", "c-ended", null, "user-1"));
+        agent("gone", new DynamicOrigin("parent", "c-gone", null, "user-1"));
+        var retained = new DynamicOrigin("parent", "c-ended", null, "user-1");
+        retained.setRetained(true);
+        agent("kept", retained);
+        agent("open", new DynamicOrigin("parent", "c-open", null, "user-1"));
+        agent("unreadable", new DynamicOrigin("parent", "c-unreadable", null, "user-1"));
+        agent("no-conv", new DynamicOrigin("parent", null, null, "user-1"));
+        when(memoryStore.getConversationState("c-ended")).thenReturn(ConversationState.ENDED);
+        when(memoryStore.getConversationState("c-gone")).thenReturn(null);
+        when(memoryStore.loadConversationMemorySnapshot("c-gone")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(memoryStore.getConversationState("c-unreadable")).thenThrow(new IllegalStateException("down"));
+
+        assertEquals(5, service(20).liveStandaloneAgents("user-1"), "kept, gone, open, unreadable and no-conv");
+        verify(memoryStore, times(1)).getConversationState("c-ended");
+        assertNotNull(service(5).capRefusal("user-1"));
+        assertNull(service(6).capRefusal("user-1"));
+    }
+
+    @Test
+    @DisplayName("at the cap, a creation retires a non-retained agent whose conversation is gone; one without a retain flag stays and counts")
+    void reserveRetiresNonRetainedAgentsOfGoneConversations() throws Exception {
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(List.of(deployed("sub-gone"), deployed("sub-legacy")));
+        var notRetained = new DynamicOrigin("parent", "c-gone", null, "user-1");
+        notRetained.setRetained(false);
+        agent("sub-gone", notRetained);
+        recordDeployed(Environment.production, "sub-gone");
+        // Created before the retain flag existed: its retention was in the deleted
+        // conversation's memory only.
+        agent("sub-legacy", new DynamicOrigin("parent", "c-gone", null, "user-1"));
+        when(memoryStore.getConversationState("c-gone")).thenReturn(null);
+        when(memoryStore.loadConversationMemorySnapshot("c-gone")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        doAnswer(invocation -> {
+            when(agentStore.getCurrentResourceId("sub-gone")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.hasCurrentVersionOnPrimary("sub-gone")).thenReturn(false);
+            return null;
+        }).when(agentStore).deleteAllPermanently("sub-gone");
+        var standalone = service(2);
+
+        assertNotNull(standalone.capRefusal("user-1"), "both count: a conversation that is gone was not read as ended");
+        assertNull(standalone.reserveCreation("user-1"), "retiring the non-retained one frees a slot");
+        verify(agentStore).deleteAllPermanently("sub-gone");
+        verify(agentStore, never()).deleteAllPermanently("sub-legacy");
+        assertNotNull(standalone.reserveCreation("user-1"), "the agent without a flag and the new reservation fill the cap");
+        verify(agentStore, never()).deleteAllPermanently("sub-legacy");
+    }
+
+    private static final URI WORKFLOW = URI.create("eddi://ai.labs.workflow/workflowstore/workflows/wf-cap?version=1");
+    private static final URI LLM = URI.create("eddi://ai.labs.llm/llmstore/llmconfigs/llm-cap?version=1");
+
+    /**
+     * A service that can read the agent {@code agentId} v1 of the stored
+     * conversation: one workflow with one LLM task, {@code task}.
+     */
+    private StandaloneDynamicAgents serviceReading(String agentId, LlmConfiguration.Task task) throws Exception {
+        WorkflowTraversal.clearCache();
+        var agentConfig = new AgentConfiguration();
+        agentConfig.setWorkflows(List.of(WORKFLOW));
+        when(agentStore.read(agentId, 1)).thenReturn(agentConfig);
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.llm"));
+        step.setConfig(Map.of("uri", LLM.toString()));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(new ArrayList<>(List.of(step)));
+        var service = service(20);
+        service.workflowStore = mock(IWorkflowStore.class);
+        when(service.workflowStore.read("wf-cap", 1)).thenReturn(workflow);
+        service.resourceClientLibrary = mock(IResourceClientLibrary.class);
+        if (task != null) {
+            when(service.resourceClientLibrary.getResource(LLM, LlmConfiguration.class)).thenReturn(new LlmConfiguration(List.of(task)));
+        } else {
+            when(service.resourceClientLibrary.getResource(LLM, LlmConfiguration.class)).thenThrow(new ServiceException("down"));
+        }
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, agentId, 1, "user-1")));
+        return service;
+    }
+
+    private static LlmConfiguration.Task task(Boolean builtIns, List<String> whitelist) {
+        var task = new LlmConfiguration.Task();
+        task.setEnableBuiltInTools(builtIns);
+        task.setBuiltInToolsWhitelist(whitelist);
+        return task;
+    }
+
+    @Test
+    @DisplayName("the end of a conversation whose agent cannot create sub-agents reads no deployed agent")
+    void endWithoutSubAgentCapabilitySkipsTheOriginScan() throws Exception {
+        var service = serviceReading("agent-no-subagents", task(true, List.of("calculator")));
+
+        service.cleanup(CONVERSATION);
+
+        verify(deploymentStore, never()).readDeploymentInfos(any());
+    }
+
+    @Test
+    @DisplayName("the origin scan still runs when the agent may create sub-agents, created some, or cannot be read")
+    void originScanRunsWhenItCanFindSomething() throws Exception {
+        serviceReading("agent-whitelisted", task(true, List.of("create_sub_agent"))).cleanup(CONVERSATION);
+        verify(deploymentStore, times(1)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+
+        serviceReading("agent-omitted", task(true, null)).cleanup(CONVERSATION);
+        verify(deploymentStore, times(2)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+
+        serviceReading("agent-unreadable", null).cleanup(CONVERSATION);
+        verify(deploymentStore, times(3)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+
+        var created = serviceReading("agent-created", task(false, null));
+        // The agent cannot create sub-agents (any more), but the conversation did.
+        var stored = new ConversationMemory(CONVERSATION, "agent-created", 1, "user-1");
+        stored.getCurrentStep().storeData(new Data<>(MemoryKeys.DYNAMIC_TORN_DOWN_AGENT_IDS, new ArrayList<>(List.of("sub-gone"))));
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION)).thenReturn(ConversationMemoryUtilities.convertConversationMemory(stored));
+        created.cleanup(CONVERSATION);
+        verify(deploymentStore, times(4)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
     }
 
     @Test

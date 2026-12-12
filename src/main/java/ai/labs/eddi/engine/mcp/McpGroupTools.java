@@ -76,6 +76,12 @@ public class McpGroupTools {
     private static final String GROUP_RESULT_HINT = "The group conversation is too large for one result, so only the newest transcript entries are returned (totalTranscript says how many "
             + "there are). The full transcript stays stored: "
             + "read it through the REST API (GET /groups/{groupId}/conversations/{groupConversationId}) or inspect single members' conversations with read_conversation_log.";
+    /**
+     * What an over-long list_group_conversations page tells the caller: a list
+     * cannot be shortened entry by entry, so only the envelope is returned.
+     */
+    private static final String GROUP_LIST_HINT = "These group conversations are too large for one result. Ask for a smaller limit, or read a "
+            + "single one with read_group_conversation.";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final IRestAgentGroupStore groupStore;
@@ -207,10 +213,17 @@ public class McpGroupTools {
             LOGGER.debugf("%s: not found: %s", tool, LogSanitizer.sanitize(e.getMessage()));
             return errorJson(message + ": not found", "NOT_FOUND", null);
         }
-        // JsonProcessingException: a JSON argument the caller sent (roleAssignments,
-        // tasks) did not parse — the caller's mistake, and the parser's message
-        // quotes only the caller's own input.
-        if (e instanceof JsonProcessingException || isCallerFacing(e)) {
+        // A JSON argument with broken syntax reaches here as the
+        // IllegalArgumentException
+        // of readCallerJson (caller-facing, naming the argument and the position). Any
+        // other JsonProcessingException is valid JSON of the wrong shape: the caller's
+        // mistake too, said with a fixed text (databind's message can name model
+        // classes).
+        if (e instanceof JsonProcessingException) {
+            LOGGER.debugf("%s rejected: %s", tool, LogSanitizer.sanitize(describe(e)));
+            return errorJson(message + ": a JSON argument does not have the expected shape");
+        }
+        if (isCallerFacing(e)) {
             LOGGER.debugf("%s rejected: %s", tool, LogSanitizer.sanitize(describe(e)));
             return errorJson(message + ": " + safeMessage(e, "the request was refused"));
         }
@@ -590,7 +603,7 @@ public class McpGroupTools {
             } else {
                 conversations = groupConversationService.listGroupConversations(groupId, idx, lim);
             }
-            return jsonSerialization.serialize(conversations);
+            return bounded(jsonSerialization.serialize(conversations), MAX_RESULT_CHARS, GROUP_LIST_HINT);
         } catch (Exception e) {
             return failure("list_group_conversations", "Failed to list group conversations", e);
         }
@@ -678,7 +691,7 @@ public class McpGroupTools {
             }
             GroupConversation gc = groupConversationService.followUpWithMember(
                     groupConversationId, targetAgentId, question);
-            return jsonSerialization.serialize(gc);
+            return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("followup_with_member", groupConversationId);
         } catch (Exception e) {
@@ -721,7 +734,7 @@ public class McpGroupTools {
             }
             GroupConversation gc = groupConversationService.continueDiscussion(
                     groupConversationId, question, null);
-            return jsonSerialization.serialize(gc);
+            return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("continue_group_discussion", groupConversationId);
         } catch (Exception e) {
@@ -741,7 +754,7 @@ public class McpGroupTools {
         try {
             requireConversationOwner(groupConversationId);
             GroupConversation gc = groupConversationService.closeGroupConversation(groupConversationId);
-            return jsonSerialization.serialize(gc);
+            return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("close_group_conversation", groupConversationId);
         } catch (Exception e) {
@@ -873,8 +886,8 @@ public class McpGroupTools {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_group_from_template"));
         try {
             Map<String, String> assignments = roleAssignments != null && !roleAssignments.isBlank()
-                    ? MAPPER.readValue(roleAssignments, new TypeReference<Map<String, String>>() {
-                    })
+                    ? readCallerJson("roleAssignments", () -> MAPPER.readValue(roleAssignments, new TypeReference<Map<String, String>>() {
+                    }))
                     : Map.of();
             AgentGroupConfiguration config = templateService.instantiate(templateId, name, assignments);
             Response response = groupStore.createGroup(config);

@@ -35,6 +35,7 @@ import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
@@ -47,6 +48,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
+import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -79,6 +81,7 @@ import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Executes the tool-calling agent loop against a ChatModel.
@@ -390,6 +393,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile StandaloneDynamicAgents standaloneDynamicAgents;
+
+    /**
+     * Lets {@code create_sub_agent} refuse up front what the LLM store would refuse
+     * from the turn's caller. Field-injected for the same reason as the fields
+     * above; null under direct construction, where nothing is refused.
+     */
+    @Inject
+    volatile LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     /**
      * Re-applies a task's input guardrails to the earlier turns the recall tool
@@ -765,8 +776,11 @@ class AgentOrchestrator implements IAgentOrchestrator {
             requestBuilder.maxOutputTokens(maxOutputTokens);
         }
         ChatRequest request = requestBuilder.build();
+        // The turn's cancel flag: a cancelled turn starts no further re-ask attempt and
+        // waits out no backoff.
+        BooleanSupplier cancelled = memory != null ? memory::isCancelled : null;
         ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> toolChoiceGuard.chat(chatModel, request), task,
-                "Agent final-answer re-ask");
+                "Agent final-answer re-ask", new long[1], null, cancelled);
         // A tool request is never executed here (that is the point): an answer that
         // asks for one is simply an unusable reply.
         AiMessage answer = response.aiMessage();
@@ -1446,9 +1460,54 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         : null,
                 new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
                 .withDescriptorStore(documentDescriptorStore)
-                .withChangeContext(configChangeContext);
+                .withChangeContext(configChangeContext)
+                .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext));
         provider.standaloneAgents = standaloneDynamicAgents;
         return provider;
+    }
+
+    /**
+     * The author check {@code create_sub_agent} applies before setup, or
+     * {@code null} without a policy. Asked when the tool runs, as the identity
+     * whose token {@code LoopbackCallerAuthFilter} would forward to the LLM store
+     * then — on a replayed approved call, the approver.
+     */
+    static CreateSubAgentTool.AuthoringCheck subAgentAuthoringCheck(LlmProviderAuthorPolicy policy, CallerIdentityContext identityContext) {
+        if (policy == null) {
+            return null;
+        }
+        return new CreateSubAgentTool.AuthoringCheck() {
+            @Override
+            public boolean refusesProvider(String provider) {
+                return policy.refusesNewProvider(provider, forwardedCallerIsAdmin(identityContext));
+            }
+
+            @Override
+            public boolean refusesContentLogging() {
+                return policy.refusesNewContentLogging(forwardedCallerIsAdmin(identityContext));
+            }
+        };
+    }
+
+    /**
+     * Whether the credential a loopback write would carry now is an
+     * administrator's: the bound caller's when it has a token, else the current
+     * request's, as {@code LoopbackCallerAuthFilter} picks it.
+     */
+    static boolean forwardedCallerIsAdmin(CallerIdentityContext identityContext) {
+        if (identityContext == null) {
+            return false;
+        }
+        try {
+            CallerIdentity bound = identityContext.current();
+            if (bound != null && bound.hasToken()) {
+                return bound.admin();
+            }
+            CallerIdentity captured = identityContext.capture();
+            return captured != null && captured.hasToken() && captured.admin();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by

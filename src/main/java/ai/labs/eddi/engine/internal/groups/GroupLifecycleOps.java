@@ -23,6 +23,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -54,9 +55,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -108,6 +111,12 @@ public class GroupLifecycleOps {
             GroupConversationState.FAILED,
             GroupConversationState.REJECTED,
             GroupConversationState.CANCELLED);
+
+    /** How much of the GROUP member's name a renamed carried artifact takes. */
+    private static final int MAX_CARRIED_LABEL_LENGTH = 60;
+
+    /** Bound on the suffixes tried for a carried artifact's free name. */
+    private static final int MAX_CARRIED_NAME_ATTEMPTS = 100;
 
     private final IGroupConversationStore conversationStore;
     private final IAgentGroupStore groupStore;
@@ -672,6 +681,31 @@ public class GroupLifecycleOps {
 
     public GroupConversation closeGroupConversation(String groupConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return close(groupConversationId, null, null);
+    }
+
+    /**
+     * The automatic close of a nested child discussion once its GROUP member's turn
+     * has read its answer. Closes it exactly as {@link #closeGroupConversation}
+     * does, except for its shared artifacts: they are carried up to
+     * {@code liveParent} instead of deleted, so a sub-group whose deliverable is an
+     * artifact hands it to the discussion that asked. Internal only — a close
+     * requested over REST or MCP still deletes them.
+     *
+     * @param liveParent
+     *            the parent's live instance: the monitor its artifact tools create
+     *            under, and where the carried artifacts are announced
+     * @param sourceLabel
+     *            the GROUP member's display name, used to rename a carried artifact
+     *            whose name the parent already uses
+     */
+    public GroupConversation closeNestedGroupConversation(String childGroupConversationId, GroupConversation liveParent, String sourceLabel)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return close(childGroupConversationId, liveParent, sourceLabel);
+    }
+
+    private GroupConversation close(String groupConversationId, GroupConversation carryArtifactsTo, String sourceLabel)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (!operationsInProgress.add(groupConversationId)) {
             throw new GroupDiscussionException(
@@ -712,10 +746,18 @@ public class GroupLifecycleOps {
             // Ephemeral agent cleanup (deferred from executeDiscussion)
             cleanupEphemeralAgentsForGroup(gc);
 
-            // I17: close is a lifecycle end — the working artifacts go with it.
-            // Their durable trace is the transcript (accepted updates are announced
-            // there and a synthesis quotes what mattered), not the working copies.
-            deleteArtifactsForGroupConversation(groupConversationId);
+            if (carryArtifactsTo != null) {
+                // A nested child's artifacts are its answer as much as its synthesis
+                // is: they move up to the parent rather than going with the child.
+                // Only after the CLOSED transition, so a child that could not be
+                // closed keeps them; one that fails to move stays on the child.
+                carryArtifactsToParent(groupConversationId, carryArtifactsTo, sourceLabel);
+            } else {
+                // I17: close is a lifecycle end — the working artifacts go with it.
+                // Their durable trace is the transcript (accepted updates are announced
+                // there and a synthesis quotes what mattered), not the working copies.
+                deleteArtifactsForGroupConversation(groupConversationId);
+            }
 
             LOGGER.infof("Group conversation %s closed — member conversations ended, ephemeral agents cleaned up",
                     LogSanitizer.sanitize(groupConversationId));
@@ -768,6 +810,109 @@ public class GroupLifecycleOps {
             LOGGER.warnf("Failed to remove shared artifacts of group conversation %s: %s",
                     LogSanitizer.sanitize(groupConversationId), e.getMessage());
         }
+    }
+
+    /**
+     * Moves a closed nested child's shared artifacts to its parent: each keeps its
+     * id, content, version and history, and is re-pointed at the parent with
+     * {@code carriedFromGroupConversationId} naming the child. A name the parent
+     * already uses (artifact names are unique per discussion, case-insensitive) is
+     * suffixed with {@code sourceLabel}. Nothing is carried into a parent that
+     * already holds {@code ArtifactConfig.MAX_ARTIFACTS_LIMIT} artifacts, so its
+     * listing stays far within what the store returns in one page.
+     * <p>
+     * Best-effort, like the delete cascade: an artifact that cannot be moved stays
+     * on the closed child (readable there, removed with it) and is logged; nothing
+     * here fails the parent's turn. Runs under the parent's live instance, the
+     * monitor its artifact tools create under, so a parallel sibling's carry or a
+     * member's create cannot claim the same name.
+     */
+    private void carryArtifactsToParent(String childId, GroupConversation parent, String sourceLabel) {
+        if (sharedArtifactStore == null || parent.getId() == null) {
+            return;
+        }
+        try {
+            List<SharedArtifact> childArtifacts = sharedArtifactStore.listByGroupConversationId(childId);
+            if (childArtifacts.isEmpty()) {
+                return;
+            }
+            int moved = 0;
+            synchronized (parent) {
+                List<SharedArtifact> parentArtifacts = sharedArtifactStore.listByGroupConversationId(parent.getId());
+                Set<String> takenNames = new HashSet<>();
+                for (SharedArtifact existing : parentArtifacts) {
+                    if (existing.getName() != null) {
+                        takenNames.add(existing.getName().toLowerCase(Locale.ROOT));
+                    }
+                }
+                int room = AgentGroupConfiguration.ArtifactConfig.MAX_ARTIFACTS_LIMIT - parentArtifacts.size();
+                for (SharedArtifact artifact : childArtifacts) {
+                    if (room <= 0) {
+                        LOGGER.warnf("Group conversation %s holds the most artifacts it may; %d artifact(s) of nested child %s stay with the child",
+                                LogSanitizer.sanitize(parent.getId()), childArtifacts.size() - moved, LogSanitizer.sanitize(childId));
+                        break;
+                    }
+                    String name = carriedArtifactName(artifact.getName(), sourceLabel, takenNames);
+                    if (name == null) {
+                        LOGGER.warnf("No free name for artifact %s of nested child %s; it stays with the child",
+                                LogSanitizer.sanitize(artifact.getId()), LogSanitizer.sanitize(childId));
+                        continue;
+                    }
+                    artifact.setGroupConversationId(parent.getId());
+                    artifact.setCarriedFromGroupConversationId(childId);
+                    artifact.setName(name);
+                    try {
+                        // Same version presented and kept: a move is not an edit. The
+                        // child is CLOSED, so no member of it can still be writing.
+                        sharedArtifactStore.updateIfVersion(artifact, artifact.getVersion());
+                    } catch (Exception e) {
+                        LOGGER.warnf("Could not carry artifact %s of nested child %s to %s: %s", LogSanitizer.sanitize(artifact.getId()),
+                                LogSanitizer.sanitize(childId), LogSanitizer.sanitize(parent.getId()), e.getMessage());
+                        continue;
+                    }
+                    takenNames.add(name.toLowerCase(Locale.ROOT));
+                    room--;
+                    moved++;
+                    parent.queueArtifactChange(new GroupConversation.ArtifactChange(artifact.getId(), name,
+                            artifact.getType() != null ? artifact.getType().name() : null, artifact.getVersion(),
+                            artifact.getLastEditorAgentId(), artifact.getStatus() != null ? artifact.getStatus().name() : null, true));
+                }
+            }
+            if (moved > 0) {
+                LOGGER.infof("Carried %d shared artifact(s) of nested child %s to group conversation %s", moved,
+                        LogSanitizer.sanitize(childId), LogSanitizer.sanitize(parent.getId()));
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Could not carry the shared artifacts of nested child %s to %s: %s", LogSanitizer.sanitize(childId),
+                    LogSanitizer.sanitize(parent.getId()), e.getMessage());
+        }
+    }
+
+    /**
+     * The name a carried artifact takes in the parent: its own, unless the parent
+     * already uses it (case-insensitive), then {@code "<name> (<sourceLabel>)"},
+     * then {@code "<name> (<sourceLabel> 2)"} and so on, cut to
+     * {@link SharedArtifact#MAX_NAME_LENGTH}. {@code null} when no free name turns
+     * up within a bounded number of tries.
+     */
+    static String carriedArtifactName(String name, String sourceLabel, Set<String> takenNames) {
+        String base = name == null || name.isBlank() ? "artifact" : name.trim();
+        if (base.length() <= SharedArtifact.MAX_NAME_LENGTH && !takenNames.contains(base.toLowerCase(Locale.ROOT))) {
+            return base;
+        }
+        String label = sourceLabel == null || sourceLabel.isBlank() ? "sub-group" : sourceLabel.trim();
+        if (label.length() > MAX_CARRIED_LABEL_LENGTH) {
+            label = label.substring(0, MAX_CARRIED_LABEL_LENGTH);
+        }
+        for (int attempt = 1; attempt <= MAX_CARRIED_NAME_ATTEMPTS; attempt++) {
+            String suffix = attempt == 1 ? " (" + label + ")" : " (" + label + " " + attempt + ")";
+            int keep = Math.min(base.length(), SharedArtifact.MAX_NAME_LENGTH - suffix.length());
+            String candidate = base.substring(0, keep) + suffix;
+            if (!takenNames.contains(candidate.toLowerCase(Locale.ROOT))) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     public List<PendingApprovalSummary> listGroupPendingApprovals(String groupId, int limit)

@@ -38,15 +38,16 @@ import java.util.concurrent.locks.ReentrantLock;
  * its stage completes; past {@link SseStreams.Limits#maxPendingEvents()} events
  * or {@link SseStreams.Limits#maxPendingBytes()} bytes in flight the stream is
  * closed as {@link CloseReason#BACKPRESSURE} and treated as a vanished client
- * (the endpoint's disconnect policy applies), instead of buffering more. A
- * write is counted at what it puts on the wire ({@link #frameBytes}): its UTF-8
- * size plus the SSE framing, an upper bound, never its {@code String} length,
- * which under-counts anything outside ASCII up to threefold. Data events and
- * keep-alive comments take the same reservation ({@link #reserve}): one
- * compare-and-set against the per-stream limit, before the node budget. The
- * stream's count also records which of its bytes have reached the node budget,
- * so a close returns exactly those and never bytes a write has counted here but
- * not yet reserved there.
+ * (the endpoint's disconnect policy applies), instead of buffering more. The
+ * byte limit bounds the backlog, not one event: a stream with nothing unsent
+ * admits a single event of any size. A write is counted at what it puts on the
+ * wire ({@link #frameBytes}): its UTF-8 size plus the SSE framing, an upper
+ * bound, never its {@code String} length, which under-counts anything outside
+ * ASCII up to threefold. Data events and keep-alive comments take the same
+ * reservation ({@link #reserve}): one compare-and-set against the per-stream
+ * limit, before the node budget. The stream's count also records which of its
+ * bytes have reached the node budget, so a close returns exactly those and
+ * never bytes a write has counted here but not yet reserved there.
  * <p>
  * <strong>One terminal frame, written by whoever claims it.</strong>
  * {@link #tryMarkTerminal()} decides which path (completion, error, the
@@ -261,12 +262,22 @@ final class SseChannel {
      */
     private Reservation reserve(long bytes) {
         long limit = Math.min(streams.limits().maxPendingBytes(), FIELD_MASK);
+        // Nothing upstream bounds one event, so the exemption below stops at the node
+        // budget: a larger event could never be held, and the packed counts would
+        // overflow past FIELD_MASK.
+        if (bytes > Math.min(streams.maxPendingBytesTotal(), FIELD_MASK)) {
+            return Reservation.OVER_LIMIT;
+        }
         while (true) {
             long current = pendingBytes.get();
             if (current < 0) {
                 return Reservation.CLOSED;
             }
-            if (bytes > limit - counted(current)) {
+            // The limit bounds the backlog, not one event: a stream with nothing unsent
+            // admits any single event up to the node budget (checked above), or an event
+            // larger than the limit (a task_complete with a long tool trace, a full done
+            // snapshot) could never be sent to a client that reads everything.
+            if (counted(current) > 0 && bytes > limit - counted(current)) {
                 return Reservation.OVER_LIMIT;
             }
             if (pendingBytes.compareAndSet(current, current + bytes + (bytes << FIELD_BITS))) {
@@ -436,7 +447,8 @@ final class SseChannel {
         // sheds another stream from the node budget. The byte limit is taken atomically
         // (reserve) BEFORE the node budget: two writes racing for this stream's last
         // room cannot both pass, so the loser never reaches makeRoomFor and sheds
-        // another stream for a write it is then refused.
+        // another stream for a write it is then refused. It bounds the backlog: with
+        // nothing unsent, any single event is admitted (see reserve).
         if (events > limits.maxPendingEvents()) {
             pendingEvents.decrementAndGet();
             fellBehind(events - 1);
@@ -453,10 +465,19 @@ final class SseChannel {
         if (!streams.reservePendingBytes(bytes)) {
             // A stream closed meanwhile sheds no one for a write it will not make.
             boolean closed = accountingClosed();
-            if (closed || !streams.makeRoomFor(this, bytes)) {
+            // An event over the per-stream limit got this far only because its stream
+            // had nothing unsent (see reserve). It takes the node budget as it stands:
+            // shedding another stream returns at most that stream's share, which can be
+            // far less than this write, so it never sheds one.
+            boolean oversized = bytes > limits.maxPendingBytes();
+            if (closed || oversized || !streams.makeRoomFor(this, bytes)) {
                 pendingEvents.decrementAndGet();
                 unreserve(bytes);
-                if (!closed) {
+                if (!closed && oversized) {
+                    LOGGER.infof("SSE %s: a %d-byte event does not fit what is left of the node-wide buffer budget — closing the stream; "
+                            + "its turn continues and is stored", name, bytes);
+                    close(CloseReason.BACKPRESSURE);
+                } else if (!closed) {
                     // This stream is itself the largest holder of the spent node budget: it
                     // is shed, without cancelling its turn (see shedForNodeBudget).
                     shedForNodeBudget();

@@ -250,6 +250,13 @@ class ObservableStreamingChatModel implements StreamingChatModel {
                 handler.onCompleteToolCall(completeToolCall);
             }
 
+            // A provider event langchain4j does not map (Bedrock's tool-call input
+            // deltas, for one) still shows the stream is alive.
+            @Override
+            public void onUnmappedRawEvent(Object rawEvent) {
+                handler.onUnmappedRawEvent(rawEvent);
+            }
+
             private void accumulate(String partialResponse) {
                 if (partialResponse != null) {
                     synchronized (accumulated) {

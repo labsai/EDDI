@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LifecyclePolicy
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
+import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -46,9 +47,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -794,6 +797,185 @@ class GroupLifecycleOpsTest {
         ops.closeGroupConversation("gc-1");
 
         verify(sharedArtifactStore).deleteByGroupConversationId("gc-1");
+    }
+
+    // =================================================================
+    // closeNestedGroupConversation — the automatic close of a nested child
+    // =================================================================
+
+    private static SharedArtifact artifact(String id, String groupConversationId, String name, long version) {
+        var artifact = new SharedArtifact();
+        artifact.setId(id);
+        artifact.setGroupConversationId(groupConversationId);
+        artifact.setOwnerUserId("user-1");
+        artifact.setName(name);
+        artifact.setType(SharedArtifact.ArtifactType.MARKDOWN);
+        artifact.setContent("content of " + name);
+        artifact.setVersion(version);
+        artifact.setLastEditorAgentId("agent-b");
+        return artifact;
+    }
+
+    private GroupConversation liveParent() {
+        var parent = new GroupConversation();
+        parent.setId("parent-1");
+        parent.setUserId("user-1");
+        return parent;
+    }
+
+    /** Stubs gc-1 as a COMPLETED child whose close CAS succeeds. */
+    private void stubClosableChild() throws Exception {
+        var child = gc();
+        child.setState(GroupConversationState.COMPLETED);
+        child.setDepth(1);
+        var closed = gc();
+        closed.setState(GroupConversationState.CLOSED);
+        when(conversationStore.read("gc-1")).thenReturn(child, closed);
+        when(conversationStore.compareAndSetState("gc-1", GroupConversationState.COMPLETED, GroupConversationState.CLOSED))
+                .thenReturn(true);
+    }
+
+    /**
+     * A child's artifacts are its answer as much as its synthesis is. The automatic
+     * close used to delete them the moment the parent had read the answer; now each
+     * is re-pointed at the parent, keeps its id, version and content, records where
+     * it came from, and is announced to the parent.
+     */
+    @Test
+    void closeNestedGroupConversation_carriesArtifactsToTheParent() throws Exception {
+        var ops = ops();
+        stubClosableChild();
+        var parent = liveParent();
+        when(sharedArtifactStore.listByGroupConversationId("gc-1"))
+                .thenReturn(List.of(artifact("a1", "gc-1", "Plan", 3), artifact("a2", "gc-1", "Notes", 1)));
+        when(sharedArtifactStore.listByGroupConversationId("parent-1")).thenReturn(List.of(artifact("p1", "parent-1", "Summary", 1)));
+
+        ops.closeNestedGroupConversation("gc-1", parent, "Research Team");
+
+        var moved = ArgumentCaptor.forClass(SharedArtifact.class);
+        var expectedVersions = ArgumentCaptor.forClass(Long.class);
+        verify(sharedArtifactStore, times(2)).updateIfVersion(moved.capture(), expectedVersions.capture());
+        assertEquals(List.of("a1", "a2"), moved.getAllValues().stream().map(SharedArtifact::getId).toList());
+        for (SharedArtifact artifact : moved.getAllValues()) {
+            assertEquals("parent-1", artifact.getGroupConversationId(), "re-pointed at the parent");
+            assertEquals("gc-1", artifact.getCarriedFromGroupConversationId(), "records the child it came from");
+            assertTrue(artifact.carried());
+        }
+        assertEquals(List.of("Plan", "Notes"), moved.getAllValues().stream().map(SharedArtifact::getName).toList(),
+                "a name the parent does not use is kept");
+        assertEquals(3, moved.getAllValues().get(0).getVersion(), "a move is not an edit: the version stays");
+        assertEquals(List.of(3L, 1L), expectedVersions.getAllValues(), "the CAS presents the version the child left");
+
+        verify(sharedArtifactStore, never()).deleteByGroupConversationId("gc-1");
+        verify(sharedArtifactStore, never()).delete("a1");
+        verify(sharedArtifactStore, never()).delete("a2");
+        // The rest of the close still happens.
+        verify(conversationStore).compareAndSetState("gc-1", GroupConversationState.COMPLETED, GroupConversationState.CLOSED);
+
+        var announced = parent.drainArtifactChanges();
+        assertEquals(List.of("a1", "a2"), announced.stream().map(GroupConversation.ArtifactChange::artifactId).toList());
+        assertTrue(announced.stream().allMatch(GroupConversation.ArtifactChange::created),
+                "to the parent's listeners a carried artifact is a new one");
+    }
+
+    /**
+     * Artifact names are unique per discussion, case-insensitive, and the tools
+     * resolve by name — a carried artifact whose name the parent already uses would
+     * shadow, or be shadowed by, the parent's own. It takes the GROUP member's name
+     * as a suffix, and a second one a counter.
+     */
+    @Test
+    void closeNestedGroupConversation_renamesACarriedArtifactWhoseNameTheParentUses() throws Exception {
+        var ops = ops();
+        stubClosableChild();
+        when(sharedArtifactStore.listByGroupConversationId("gc-1"))
+                .thenReturn(List.of(artifact("a1", "gc-1", "Plan", 1), artifact("a2", "gc-1", "Draft", 1)));
+        when(sharedArtifactStore.listByGroupConversationId("parent-1")).thenReturn(List.of(
+                artifact("p1", "parent-1", "plan", 1), artifact("p2", "parent-1", "Draft", 1),
+                artifact("p3", "parent-1", "Draft (Research Team)", 1)));
+
+        ops.closeNestedGroupConversation("gc-1", liveParent(), "Research Team");
+
+        var moved = ArgumentCaptor.forClass(SharedArtifact.class);
+        verify(sharedArtifactStore, times(2)).updateIfVersion(moved.capture(), anyLong());
+        assertEquals(List.of("Plan (Research Team)", "Draft (Research Team 2)"),
+                moved.getAllValues().stream().map(SharedArtifact::getName).toList());
+    }
+
+    @Test
+    void carriedArtifactName_staysWithinTheNameLimit() {
+        String longName = "n".repeat(SharedArtifact.MAX_NAME_LENGTH);
+
+        String renamed = GroupLifecycleOps.carriedArtifactName(longName, "Research Team", Set.of(longName));
+
+        assertEquals(SharedArtifact.MAX_NAME_LENGTH, renamed.length(), renamed);
+        assertTrue(renamed.endsWith(" (Research Team)"), renamed);
+        assertEquals("Plan", GroupLifecycleOps.carriedArtifactName(" Plan ", "Research Team", Set.of()));
+    }
+
+    /**
+     * A move that fails leaves that artifact on the closed child, where it stays
+     * readable; the others still move, nothing is deleted, and the parent's turn is
+     * not failed.
+     */
+    @Test
+    void closeNestedGroupConversation_anArtifactThatFailsToMoveStaysOnTheChild() throws Exception {
+        var ops = ops();
+        stubClosableChild();
+        var parent = liveParent();
+        when(sharedArtifactStore.listByGroupConversationId("gc-1"))
+                .thenReturn(List.of(artifact("a1", "gc-1", "Plan", 2), artifact("a2", "gc-1", "Notes", 1)));
+        when(sharedArtifactStore.listByGroupConversationId("parent-1")).thenReturn(List.of());
+        doThrow(new IResourceStore.ResourceStoreException("store hiccup"))
+                .when(sharedArtifactStore).updateIfVersion(argThat(a -> a != null && "a1".equals(a.getId())), anyLong());
+
+        assertDoesNotThrow(() -> ops.closeNestedGroupConversation("gc-1", parent, "Research Team"));
+
+        verify(sharedArtifactStore).updateIfVersion(argThat(a -> a != null && "a2".equals(a.getId())), eq(1L));
+        verify(sharedArtifactStore, never()).deleteByGroupConversationId("gc-1");
+        verify(sharedArtifactStore, never()).delete("a1");
+        assertEquals(List.of("a2"), parent.drainArtifactChanges().stream().map(GroupConversation.ArtifactChange::artifactId).toList(),
+                "only what moved is announced");
+    }
+
+    /**
+     * A child that cannot be closed keeps its artifacts: nothing is listed or
+     * moved.
+     */
+    @Test
+    void closeNestedGroupConversation_refusedCloseMovesNothing() throws Exception {
+        var ops = ops();
+        var child = gc();
+        child.setState(GroupConversationState.IN_PROGRESS);
+        when(conversationStore.read("gc-1")).thenReturn(child);
+
+        assertThrows(IGroupConversationService.GroupDiscussionException.class,
+                () -> ops.closeNestedGroupConversation("gc-1", liveParent(), "Research Team"));
+
+        verify(sharedArtifactStore, never()).listByGroupConversationId("gc-1");
+        verify(sharedArtifactStore, never()).updateIfVersion(any(), anyLong());
+        verify(sharedArtifactStore, never()).deleteByGroupConversationId("gc-1");
+    }
+
+    /**
+     * The parent's listing is read and counted whole, so carrying stops once it
+     * holds {@code MAX_ARTIFACTS_LIMIT}; what does not fit stays on the child.
+     */
+    @Test
+    void closeNestedGroupConversation_carriesNothingIntoAFullParent() throws Exception {
+        var ops = ops();
+        stubClosableChild();
+        List<SharedArtifact> full = new ArrayList<>();
+        for (int i = 0; i < AgentGroupConfiguration.ArtifactConfig.MAX_ARTIFACTS_LIMIT; i++) {
+            full.add(artifact("p" + i, "parent-1", "existing " + i, 1));
+        }
+        when(sharedArtifactStore.listByGroupConversationId("gc-1")).thenReturn(List.of(artifact("a1", "gc-1", "Plan", 1)));
+        when(sharedArtifactStore.listByGroupConversationId("parent-1")).thenReturn(full);
+
+        assertDoesNotThrow(() -> ops.closeNestedGroupConversation("gc-1", liveParent(), "Research Team"));
+
+        verify(sharedArtifactStore, never()).updateIfVersion(any(), anyLong());
+        verify(sharedArtifactStore, never()).deleteByGroupConversationId("gc-1");
     }
 
     /**

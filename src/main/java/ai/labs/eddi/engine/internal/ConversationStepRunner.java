@@ -681,6 +681,24 @@ class ConversationStepRunner {
                 conversationMemory.setFenceToken(Math.max(Math.max(stored != null ? stored : 0L, raised != null ? raised : 0L),
                         current != null ? current : 0L));
             }
+            // The caller's give-up time once more, now that the turn is registered. The
+            // check at dequeue is followed by store round trips (the fence, the state
+            // read, a reload and a rebuild); a caller that gave up in between — a
+            // schedule fire looks its turn up in the in-flight registry to cancel it —
+            // found nothing to signal, and the turn then ran after its fire was recorded
+            // FAILED. Dropped here like at dequeue: nothing has run, the input is not
+            // consumed, and the finally below unregisters it.
+            if (processingTurn != null && processingTurn.callerHasGivenUp(System.currentTimeMillis())) {
+                abandoned = false;
+                conversationService.contextLogger.setLoggingContext(loggingContext);
+                LOGGER.debugf("Skipping turn for conversation %s: its caller stopped waiting while it was being prepared",
+                        sanitize(conversationId));
+                conversationService.countTurnSkippedForCaller();
+                if (skipNotifier != null) {
+                    skipNotifier.accept(conversationMemory);
+                }
+                return null;
+            }
             // Carry the agent-level tool-approval config onto memory BEFORE the
             // pipeline (LlmTask) runs, so the tool-approval gate can resolve its
             // effective config. Transient — never persisted; re-resolved each turn.
@@ -1343,6 +1361,20 @@ class ConversationStepRunner {
                             // caller only as a log line, after the caller had been answered.
                             failedWrite(loggingContext, conversationMemory, e, dispatcherGaveUp);
                             notStored = reportTurnNotStored(loggingContext, conversationMemory, e);
+                        } catch (Error e) {
+                            // committed covers a pause whose write landed (its onStored hook)
+                            // before its deferred long-term writes threw.
+                            if (!written && !committed.get()) {
+                                // An Error out of the write itself — OutOfMemoryError or
+                                // StackOverflowError while encoding a very large or deeply
+                                // nested document. Whether anything landed is unknown, so the
+                                // caller is told that instead of being answered with the state
+                                // the store happens to hold (READY for a say turn). Rethrown
+                                // below: the runtime still fails the turn as before.
+                                notStored = reportTurnNotStored(loggingContext, conversationMemory, TurnNotStored.Reason.OUTCOME_UNKNOWN,
+                                        e.getClass().getSimpleName());
+                            }
+                            throw e;
                         } finally {
                             // Ordering contract: a turn that ended AWAITING_HUMAN tells its
                             // client only NOW, after the pause commit above has succeeded

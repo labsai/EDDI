@@ -27,8 +27,17 @@ import java.util.Set;
  * region, project, deployment, organisation, end-user id and vendor-specific
  * option, including the ones a future builder adds — stays with the task's
  * provider. A deny-list had to name every such key of every builder, and a key
- * it missed was a credential sent to another vendor. Same-type steps inherit
- * everything.
+ * it missed was a credential sent to another vendor.
+ * <p>
+ * The provider type alone does not say where a request goes: for
+ * {@code openai-compatible}, {@code azure-openai}, {@code ollama} or any type
+ * with a {@code baseUrl} override, the endpoint parameter does. So a step that
+ * sets an endpoint parameter of its own
+ * ({@link EndpointParameters#isEndpointKey}: {@code baseUrl}, {@code endpoint},
+ * …) to a value other than the task's is treated exactly like a step of another
+ * provider type, even when its type is the task's: it inherits only the
+ * allow-list and must bring its own key. Only a step of the same type that
+ * sends its requests where the task does inherits everything.
  */
 public final class CascadeCredentialPolicy {
 
@@ -85,10 +94,50 @@ public final class CascadeCredentialPolicy {
     }
 
     /**
-     * The steps that would have inherited a secret from a task of another provider
-     * and bring none of their own, one message per step. Types that are still
-     * templates are skipped (they are only known at run time, where the merge
-     * itself refuses to inherit).
+     * Whether a step inherits every task parameter: it runs on the task's provider
+     * type AND sends its requests where the task does ({@link #redirectingKey}
+     * finds no endpoint of its own). Any other step inherits only
+     * {@link #MAY_CROSS}.
+     */
+    public static boolean inheritsEverything(String taskType, Map<String, String> taskParameters, String stepType,
+                                             Map<String, String> stepParameters) {
+        return sameProvider(taskType, stepType) && redirectingKey(taskParameters, stepParameters) == null;
+    }
+
+    /**
+     * The first endpoint parameter ({@link EndpointParameters#isEndpointKey}) the
+     * step sets to a value other than the task's for that key, or null when it sets
+     * none. The task's key is matched case-insensitively ({@code baseURL} is
+     * {@code baseUrl}); a key the task does not set counts as the provider's
+     * default endpoint, so any non-blank value differs from it, and a blank step
+     * value differs from a task value because the step's value replaces the task's
+     * in the merge. Values are compared as written, trimmed, ignoring case and a
+     * trailing {@code /}; at save time that is before templates and
+     * {@code ${vars:…}} are resolved, so a step that reaches the task's host
+     * through another expression counts as pointing elsewhere.
+     */
+    public static String redirectingKey(Map<String, String> taskParameters, Map<String, String> stepParameters) {
+        if (stepParameters == null) {
+            return null;
+        }
+        for (Map.Entry<String, String> parameter : stepParameters.entrySet()) {
+            String key = parameter.getKey();
+            if (!EndpointParameters.isEndpointKey(key)) {
+                continue;
+            }
+            if (!normalizedEndpoint(parameter.getValue()).equalsIgnoreCase(normalizedEndpoint(valueIgnoringCase(taskParameters, key)))) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The steps that would have inherited a secret from the task and do not, and
+     * bring none of their own, one message per step: a step of another provider
+     * type, or a step of the task's type that points at another endpoint
+     * ({@link #redirectingKey}). Types that are still templates are skipped (they
+     * are only known at run time, where the merge itself refuses to inherit).
      */
     public static List<String> problems(LlmConfiguration config) {
         List<String> problems = new ArrayList<>();
@@ -103,17 +152,58 @@ public final class CascadeCredentialPolicy {
             String taskType = task.getType();
             for (int i = 0; i < cascade.getSteps().size(); i++) {
                 CascadeStep step = cascade.getSteps().get(i);
-                String stepType = step != null ? step.getType() : null;
-                if (stepType == null || stepType.isBlank() || isTemplate(stepType) || isTemplate(taskType) || sameProvider(taskType, stepType)
-                        || NO_STEP_SECRET_TYPES.contains(stepType.trim().toLowerCase(Locale.ROOT)) || hasSecret(step.getParameters())) {
+                if (step == null) {
                     continue;
                 }
-                problems.add("task '" + (task.getId() != null ? task.getId() : "<unnamed>") + "' modelCascade step " + i + " runs on provider '"
-                        + stepType + "' but the task's provider is '" + taskType + "' and the step defines no apiKey of its own — credentials are "
-                        + "never inherited across provider types; give the step its own apiKey (a vault reference), endpoint and headers");
+                String stepType = step.getType();
+                String effectiveType = stepType == null || stepType.isBlank() ? taskType : stepType;
+                if (isTemplate(effectiveType) || isTemplate(taskType)
+                        || inheritsEverything(taskType, task.getParameters(), stepType, step.getParameters())
+                        || (effectiveType != null && NO_STEP_SECRET_TYPES.contains(effectiveType.trim().toLowerCase(Locale.ROOT)))
+                        || hasSecret(step.getParameters())) {
+                    continue;
+                }
+                String where = "task '" + (task.getId() != null ? task.getId() : "<unnamed>") + "' modelCascade step " + i;
+                if (sameProvider(taskType, stepType)) {
+                    problems.add(where + " sets its own endpoint ('" + redirectingKey(task.getParameters(), step.getParameters())
+                            + "') but no apiKey — a step that sends its requests to another endpoint than the task's does not inherit the "
+                            + "task's credentials, headers or vendor options, even on the same provider type ('" + effectiveType
+                            + "'); give the step its own apiKey (a vault reference) and headers, or remove its endpoint to use the task's");
+                } else {
+                    problems.add(where + " runs on provider '" + stepType + "' but the task's provider is '" + taskType
+                            + "' and the step defines no apiKey of its own — credentials are never inherited across provider types; "
+                            + "give the step its own apiKey (a vault reference), endpoint and headers");
+                }
             }
         }
         return problems;
+    }
+
+    private static String valueIgnoringCase(Map<String, String> parameters, String key) {
+        if (parameters == null) {
+            return null;
+        }
+        String exact = parameters.get(key);
+        if (exact != null) {
+            return exact;
+        }
+        for (Map.Entry<String, String> parameter : parameters.entrySet()) {
+            if (key.equalsIgnoreCase(parameter.getKey())) {
+                return parameter.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static String normalizedEndpoint(String value) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private static boolean hasSecret(Map<String, String> parameters) {

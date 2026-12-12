@@ -13,8 +13,10 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -24,8 +26,10 @@ import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -64,7 +68,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code teardown_agent} applies).</li>
  * <li>{@link #capRefusal} — a cap on the standalone agents one user may have
  * deployed at once ({@code eddi.dynamic-agents.standalone.max-live-per-user},
- * default 20), the backstop for conversations that never end.</li>
+ * default 20), the backstop for conversations that never end. An agent whose
+ * creating conversation is stored as ended and that was not retained does not
+ * count: it is a leftover the end did not remove (one created before this
+ * cleanup existed, or one whose teardown failed), not one the user keeps. An
+ * agent whose conversation is gone counts (nothing proves it ended rather than
+ * was deleted around a teardown that was skipped); a creation that finds the
+ * user at the cap retires such an agent when its own flag says it was not
+ * retained ({@link #reserveCreation}).</li>
  * </ul>
  * Never throws: a cleanup that fails is logged and leaves the agent deployed,
  * as it was before. Before it changes anything, a teardown records a
@@ -156,6 +167,22 @@ public class StandaloneDynamicAgents {
     PendingSubAgentDeletes pendingDeletes;
 
     /**
+     * With {@link #resourceClientLibrary}, reads the LLM tasks of a conversation's
+     * agent, so the end of a conversation whose agent cannot create sub-agents
+     * skips the scan of every deployed agent. Field-injected like
+     * {@link #meterRegistry}; {@code null} where this bean is constructed directly,
+     * and then every end scans, as before.
+     */
+    @Inject
+    IWorkflowStore workflowStore;
+
+    /** See {@link #workflowStore}. */
+    @Inject
+    IResourceClientLibrary resourceClientLibrary;
+
+    private static final String LLM_STEP_TYPE = "eddi://ai.labs.llm";
+
+    /**
      * The pending-delete recorder {@code teardown_agent} shares, or {@code null}.
      */
     public PendingSubAgentDeletes pendingDeletes() {
@@ -226,13 +253,59 @@ public class StandaloneDynamicAgents {
             return null;
         }
         AtomicInteger pending = admissionLock(userId);
+        List<GoneLeftover> goneLeftovers = new ArrayList<>();
+        String refusal;
         synchronized (pending) {
-            String refusal = capRefusal(userId, pending.get() + tearingDown(userId));
+            refusal = capRefusal(userId, pending.get() + tearingDown(userId), goneLeftovers);
+            if (refusal == null) {
+                pending.incrementAndGet();
+                return null;
+            }
+        }
+        // At the cap, and some of the agents counted belong to conversations that are
+        // gone: retire those, then count again. Outside the monitor — a teardown takes
+        // the agent's lease and writes to the stores, and takes this monitor itself.
+        if (goneLeftovers.isEmpty() || retireGoneLeftovers(goneLeftovers) == 0) {
+            return refusal;
+        }
+        synchronized (pending) {
+            refusal = capRefusal(userId, pending.get() + tearingDown(userId), null);
             if (refusal == null) {
                 pending.incrementAndGet();
             }
             return refusal;
         }
+    }
+
+    /**
+     * A counted agent whose creating conversation is gone and whose own retain flag
+     * says {@code false}: nothing keeps it, so a creation at the cap may retire it.
+     */
+    private record GoneLeftover(String agentId, String conversationId) {
+    }
+
+    /**
+     * Tears down each of {@code leftovers} through the ordinary teardown, which
+     * re-reads the agent's origin and retain flag under its lease and keeps it when
+     * either changed.
+     *
+     * @return how many were deleted
+     */
+    private int retireGoneLeftovers(List<GoneLeftover> leftovers) {
+        int retired = 0;
+        for (GoneLeftover leftover : leftovers) {
+            try {
+                if (teardown(leftover.agentId(), leftover.conversationId())) {
+                    retired++;
+                    LOGGER.infof("[DYNAMIC] Retired sub-agent '%s': its conversation %s no longer exists and it was not retained",
+                            sanitize(leftover.agentId()), sanitize(leftover.conversationId()));
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("[DYNAMIC] Could not retire sub-agent '%s' of deleted conversation %s: %s", sanitize(leftover.agentId()),
+                        sanitize(leftover.conversationId()), sanitize(e.getMessage()));
+            }
+        }
+        return retired;
     }
 
     /**
@@ -264,12 +337,16 @@ public class StandaloneDynamicAgents {
     }
 
     private String capRefusal(String userId, int pendingCreations) {
+        return capRefusal(userId, pendingCreations, null);
+    }
+
+    private String capRefusal(String userId, int pendingCreations, List<GoneLeftover> goneLeftovers) {
         if (maxLivePerUser <= 0) {
             return null;
         }
         long live;
         try {
-            live = liveStandaloneAgents(userId) + pendingCreations;
+            live = liveStandaloneAgents(userId, goneLeftovers) + pendingCreations;
         } catch (Exception e) {
             LOGGER.warnf("[DYNAMIC] Could not count a user's standalone sub-agents — refusing creation: %s", sanitize(e.getMessage()));
             return "⚠️ Your deployed sub-agents could not be counted right now, so no new one was created. Try again later.";
@@ -286,6 +363,15 @@ public class StandaloneDynamicAgents {
      * How many standalone sub-agents created for {@code userId} are deployed now.
      */
     long liveStandaloneAgents(String userId) throws IResourceStore.ResourceStoreException {
+        return liveStandaloneAgents(userId, null);
+    }
+
+    /**
+     * As {@link #liveStandaloneAgents(String)}, adding to {@code goneLeftovers}
+     * (when not {@code null}) each counted agent whose conversation is gone and
+     * whose own retain flag is {@code false}.
+     */
+    private long liveStandaloneAgents(String userId, List<GoneLeftover> goneLeftovers) throws IResourceStore.ResourceStoreException {
         if (userId == null) {
             return 0;
         }
@@ -302,15 +388,50 @@ public class StandaloneDynamicAgents {
         // agent still loading keeps its slot until its record takes it over.
         agentIds.addAll(deployingAgentIds());
         long live = 0;
+        Map<String, StoredEnd> ends = new HashMap<>();
         for (String agentId : agentIds) {
             // Not originOf: its fail-safe null would leave an unreadable agent out of
             // the count and admit a creation over the cap.
             DynamicOrigin origin = originForCount(agentId);
-            if (origin != null && origin.getCreatedInGroupConversationId() == null && userId.equals(origin.getCreatedForUserId())) {
+            if (origin != null && origin.getCreatedInGroupConversationId() == null && userId.equals(origin.getCreatedForUserId())
+                    && countsAgainstCap(agentId, origin, ends, goneLeftovers)) {
                 live++;
             }
         }
         return live;
+    }
+
+    /**
+     * Whether a standalone agent of the user takes a slot. Not when it outlived a
+     * conversation stored as {@code ENDED} without being retained: the end tears
+     * such an agent down, so one still deployed is a leftover — created before that
+     * cleanup existed, or one whose teardown failed — and not something the user
+     * keeps; counted, users with leftovers from before the upgrade would start at
+     * the cap. Everything else counts. A retained agent outlives its conversation
+     * by design: the cap is the only bound on how many a user keeps. So does an
+     * agent whose origin names no conversation, one whose conversation's state
+     * cannot be read, and one whose conversation is gone: a purge deletes the
+     * conversation after its cleanup, so a teardown skipped there would otherwise
+     * leave an agent that is neither counted nor ever cleaned up (the cap fails
+     * closed). Such an agent is added to {@code goneLeftovers} when its own retain
+     * flag is {@code false}, for {@link #reserveCreation} to retire; one without a
+     * flag (created before the flag existed) is never retired automatically, since
+     * its retention was recorded only in the deleted conversation. Each
+     * conversation is read once per count.
+     */
+    private boolean countsAgainstCap(String agentId, DynamicOrigin origin, Map<String, StoredEnd> ends, List<GoneLeftover> goneLeftovers) {
+        String conversationId = origin.getCreatedInConversationId();
+        if (origin.isRetained() || conversationId == null) {
+            return true;
+        }
+        StoredEnd end = ends.computeIfAbsent(conversationId, this::storedEnd);
+        if (end == StoredEnd.ENDED) {
+            return false;
+        }
+        if (end == StoredEnd.GONE && goneLeftovers != null && Boolean.FALSE.equals(origin.getRetained())) {
+            goneLeftovers.add(new GoneLeftover(agentId, conversationId));
+        }
+        return true;
     }
 
     /**
@@ -420,6 +541,7 @@ public class StandaloneDynamicAgents {
         Set<String> handled = new HashSet<>();
         Set<String> retained = Set.of();
         boolean retentionKnown = false;
+        boolean originScanNeeded = true;
         try {
             ConversationMemorySnapshot snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
             if (snapshot != null) {
@@ -430,6 +552,11 @@ public class StandaloneDynamicAgents {
                 cleanup(conversationId, memory);
                 handled.addAll(created);
                 retentionKnown = true;
+                // The scan below reads every deployed agent. A sweep's index has read them
+                // already; a single end pays it only when the conversation has created a
+                // sub-agent or its agent could have.
+                originScanNeeded = index != null || DynamicAgentToolsProvider.hasSubAgentHistory(memory)
+                        || mayCreateSubAgents(snapshot.getAgentId(), snapshot.getAgentVersion());
             }
         } catch (IResourceStore.ResourceNotFoundException e) {
             // gone already: which agents were retained is gone with it
@@ -451,11 +578,57 @@ public class StandaloneDynamicAgents {
                     sanitize(conversationId));
             return;
         }
+        if (!originScanNeeded) {
+            return;
+        }
         for (String agentId : index != null ? index.tagged(conversationId, owner) : originTagged(conversationId, owner)) {
             if (!handled.contains(agentId) && !retained.contains(agentId)) {
                 teardown(agentId, conversationId);
             }
         }
+    }
+
+    /**
+     * Whether {@code agentVersion} of {@code agentId} can have created a standalone
+     * sub-agent: one of its LLM tasks enables built-in tools with a whitelist that
+     * names {@code create_sub_agent} or is omitted (omitted counts, since a member
+     * conversation turned directly by its owner may still see a group policy).
+     * {@code true} whenever that cannot be shown to be false — no stores, no agent
+     * id, an agent, workflow or LLM configuration that could not be read — so a
+     * failed read only costs the scan it would have saved. Agent versions are
+     * immutable, and {@link WorkflowTraversal} caches the complete traversals it
+     * returns, so most ends answer from memory.
+     */
+    boolean mayCreateSubAgents(String agentId, Integer agentVersion) {
+        if (workflowStore == null || resourceClientLibrary == null || agentId == null || agentVersion == null) {
+            return true;
+        }
+        List<WorkflowTraversal.StepConfig<LlmConfiguration>> steps;
+        try {
+            steps = WorkflowTraversal.discoverCompleteConfigs(new ConversationMemory(agentId, agentVersion, null), LLM_STEP_TYPE,
+                    LlmConfiguration.class, agentStore, workflowStore, resourceClientLibrary);
+        } catch (RuntimeException e) {
+            return true;
+        }
+        if (steps == null) {
+            return true;
+        }
+        for (var step : steps) {
+            LlmConfiguration config = step.config();
+            if (config == null || config.tasks() == null) {
+                return true;
+            }
+            for (LlmConfiguration.Task task : config.tasks()) {
+                if (task == null || !Boolean.TRUE.equals(task.getEnableBuiltInTools())) {
+                    continue;
+                }
+                List<String> whitelist = task.getBuiltInToolsWhitelist();
+                if (whitelist == null || whitelist.isEmpty() || whitelist.contains("create_sub_agent")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -721,24 +894,41 @@ public class StandaloneDynamicAgents {
         if (conversationId == null) {
             return EndState.OPEN;
         }
+        return switch (storedEnd(conversationId)) {
+            case OPEN -> EndState.OPEN;
+            // Gone is over too: a purge deletes the conversation after its own cleanup.
+            case ENDED, GONE -> EndState.ENDED;
+            case UNKNOWN -> EndState.UNKNOWN;
+        };
+    }
+
+    /**
+     * What the store says of a conversation, telling one stored as ended from one
+     * that is gone: the teardown paths treat both as over ({@link #endState}), the
+     * cap exempts only the first ({@link #countsAgainstCap}).
+     */
+    private enum StoredEnd {
+        OPEN, ENDED, GONE, UNKNOWN
+    }
+
+    private StoredEnd storedEnd(String conversationId) {
         try {
             ConversationState state = conversationMemoryStore.getConversationState(conversationId);
             if (state != null) {
-                return state == ConversationState.ENDED ? EndState.ENDED : EndState.OPEN;
+                return state == ConversationState.ENDED ? StoredEnd.ENDED : StoredEnd.OPEN;
             }
-            // No state of its own (a legacy document): the snapshot decides — gone, or
-            // ended since the read above, is over.
+            // No state of its own (a legacy document): the snapshot decides.
             var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
             if (snapshot == null) {
-                return EndState.ENDED;
+                return StoredEnd.GONE;
             }
-            return snapshot.getConversationState() == ConversationState.ENDED ? EndState.ENDED : EndState.OPEN;
+            return snapshot.getConversationState() == ConversationState.ENDED ? StoredEnd.ENDED : StoredEnd.OPEN;
         } catch (IResourceStore.ResourceNotFoundException gone) {
-            return EndState.ENDED;
+            return StoredEnd.GONE;
         } catch (Exception e) {
             LOGGER.warnf("[DYNAMIC] Could not read the state of conversation %s; not treating it as ended: %s", sanitize(conversationId),
                     sanitize(e.getMessage()));
-            return EndState.UNKNOWN;
+            return StoredEnd.UNKNOWN;
         }
     }
 

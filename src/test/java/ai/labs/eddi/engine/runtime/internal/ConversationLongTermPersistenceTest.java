@@ -166,6 +166,28 @@ class ConversationLongTermPersistenceTest {
         verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
     }
 
+    /**
+     * The key was loaded into this conversation and never changed by it. The
+     * conversation paused (or errored), so the resumed turn's baseline is empty and
+     * the key becomes owed. Meanwhile another conversation stored a newer value:
+     * the carried-over copy must not overwrite it.
+     */
+    @Test
+    @DisplayName("F4 — a key carried over unchanged into a resumed turn does not overwrite a value stored meanwhile")
+    void carriedOverUnchangedKeyYieldsToAStoredValue() throws Exception {
+        memory.setConversationState(ConversationState.ERROR);
+        memory.getConversationProperties().put("K", new Property("K", "A", Scope.longTerm));
+        var meanwhile = new UserMemoryEntry("e", "user-1", "K", "B", "fact", Visibility.global, "agent-2", List.of(), "conv-y", false, 0,
+                Instant.now().minusSeconds(5), Instant.now().minusSeconds(5));
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of(meanwhile));
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        commit();
+
+        verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+        assertTrue(memory.getPendingLongTermWrites().isEmpty(), "the marker is settled, not retried forever");
+    }
+
     @Test
     @DisplayName("F4 — lists that print alike but differ are not 'already the same'")
     void listsThatPrintAlikeAreDifferent() {

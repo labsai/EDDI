@@ -27,6 +27,7 @@ import ai.labs.eddi.secrets.VaultHostAllowlist;
 import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
+import com.github.benmanes.caffeine.cache.Scheduler;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.mcp.McpToolExecutor;
 import dev.langchain4j.mcp.McpToolProvider;
@@ -61,16 +62,19 @@ import org.jboss.logging.Logger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.nio.channels.ClosedByInterruptException;
 import java.security.NoSuchAlgorithmException;
 import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -203,7 +207,7 @@ public class McpToolProviderManager {
      * by then. Read and bumped inside {@code toolCache.compute} for the key, so the
      * check and the write are atomic with respect to the eviction.
      */
-    private final Map<String, Long> clientEvictions = new ConcurrentHashMap<>();
+    private final Map<String, Long> clientEvictions;
 
     /** Cached discovery result for one server, with the time it was captured. */
     record CachedTools(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors, long timestamp) {
@@ -345,13 +349,22 @@ public class McpToolProviderManager {
         Duration idle = Duration.ofMillis(clientCacheExpireAfterAccessMillis > 0
                 ? clientCacheExpireAfterAccessMillis
                 : DEFAULT_CLIENT_CACHE_EXPIRE_AFTER_ACCESS_MILLIS);
+        // A scheduler, so an entry is dropped when it expires and not only at the next
+        // cache activity: without one an idle client (its HTTP client, selector thread
+        // and server session) stayed open until some later MCP call ran maintenance —
+        // in a deployment with sporadic MCP use, indefinitely.
+        Scheduler scheduler = Scheduler.systemScheduler();
         this.toolCache = Caffeine.newBuilder().maximumSize(maxSize).expireAfterWrite(Duration.ofMillis(this.toolCacheTtlMillis))
-                .<String, CachedTools>build().asMap();
+                .scheduler(scheduler).<String, CachedTools>build().asMap();
         this.failureTimestamps = Caffeine.newBuilder().maximumSize(maxSize).expireAfterWrite(Duration.ofSeconds(CIRCUIT_WINDOW_SECONDS))
-                .<String, List<Instant>>build().asMap();
-        this.clientCache = Caffeine.newBuilder().maximumSize(maxSize).expireAfterAccess(idle)
+                .scheduler(scheduler).<String, List<Instant>>build().asMap();
+        this.clientCache = Caffeine.newBuilder().maximumSize(maxSize).expireAfterAccess(idle).scheduler(scheduler)
                 .removalListener((String key, McpClient client, RemovalCause cause) -> onClientRemoved(key, client, cause))
                 .buildAsync();
+        // Per-key bookkeeping, bounded like the caches it shadows. The eviction counter
+        // gets more room than the client cache, so a key's count outlives its client.
+        this.clientEvictions = Caffeine.newBuilder().maximumSize(maxSize * 4).<String, Long>build().asMap();
+        this.deprecatedTransportWarned = Caffeine.newBuilder().maximumSize(maxSize).<String, Boolean>build().asMap();
     }
 
     /**
@@ -1370,17 +1383,21 @@ public class McpToolProviderManager {
 
         String serverName = serverConfig.getName() != null ? serverConfig.getName() : url;
         String prefix = toolNamePrefix(serverName, url);
+        // What the model and the log see — in the tool descriptions, the error result
+        // and the log line: the configured name, or the URL with its credentials
+        // redacted.
+        String displayName = serverConfig.getName() != null ? serverConfig.getName() : UriRedactor.redactUri(url);
 
         String listName = prefix + "_list_resources";
         String readName = prefix + "_read_resource";
 
         ToolSpecification listSpec = ToolSpecification.builder().name(listName)
-                .description("List the resources (and resource templates) exposed by the MCP server '" + serverName
+                .description("List the resources (and resource templates) exposed by the MCP server '" + displayName
                         + "'. Returns one resource per line: uri, name, mimeType, description. "
                         + "Read one with " + readName + ".")
                 .build();
         ToolSpecification readSpec = ToolSpecification.builder().name(readName)
-                .description("Read one resource from the MCP server '" + serverName
+                .description("Read one resource from the MCP server '" + displayName
                         + "' by its exact uri, as returned by " + listName + ". Text content is returned verbatim "
                         + "(truncated past " + RESOURCE_CONTENT_MAX_CHARS + " characters); binary content is described, not returned.")
                 .parameters(JsonObjectSchema.builder()
@@ -1396,13 +1413,13 @@ public class McpToolProviderManager {
             try {
                 McpClient client = leaseClient(serverConfig, key);
                 try {
-                    return renderResourceList(client, serverName);
+                    return renderResourceList(client, displayName);
                 } finally {
                     releaseClient(key, client);
                 }
             } catch (Exception e) {
-                LOGGER.warnf("MCP list_resources failed for '%s': %s", sanitize(serverName), e.getMessage());
-                return "Error listing resources from MCP server '" + serverName + "': " + e.getMessage();
+                LOGGER.warnf("MCP list_resources failed for '%s': %s", sanitize(displayName), sanitize(redactedMessage(e)));
+                return "Error listing resources from MCP server '" + displayName + "': " + redactedMessage(e);
             }
         };
         ToolExecutor readExecutor = (request, memoryId) -> {
@@ -1413,13 +1430,13 @@ public class McpToolProviderManager {
             try {
                 McpClient client = leaseClient(serverConfig, key);
                 try {
-                    return renderResourceContents(client.readResource(uri, RESOURCE_BRIDGE_INVOCATION), uri, serverName);
+                    return renderResourceContents(client.readResource(uri, RESOURCE_BRIDGE_INVOCATION), uri, displayName);
                 } finally {
                     releaseClient(key, client);
                 }
             } catch (Exception e) {
-                LOGGER.warnf("MCP read_resource failed for '%s' uri '%s': %s", sanitize(serverName), sanitize(uri), e.getMessage());
-                return "Error reading resource '" + uri + "' from MCP server '" + serverName + "': " + e.getMessage();
+                LOGGER.warnf("MCP read_resource failed for '%s' uri '%s': %s", sanitize(displayName), sanitize(uri), sanitize(redactedMessage(e)));
+                return "Error reading resource '" + uri + "' from MCP server '" + displayName + "': " + redactedMessage(e);
             }
         };
 
@@ -1451,6 +1468,28 @@ public class McpToolProviderManager {
      */
     private static String governRemoteText(String text, int maxChars) {
         return RemoteTextGovernor.govern(text, maxChars);
+    }
+
+    /** An absolute http(s) or ws(s) URL inside free text. */
+    private static final Pattern URL_IN_TEXT = Pattern.compile("(?i)\\b(?:https?|wss?)://[^\\s'\"<>]{1,2048}");
+
+    /**
+     * A failure's message for the model and the log, with every URL in it reduced
+     * by {@link UriRedactor#redactUri}: a transport error quotes the server URL,
+     * and a token in its query reached the model as an ordinary tool result.
+     */
+    static String redactedMessage(Throwable failure) {
+        String message = failure.getMessage();
+        if (message == null || message.isBlank()) {
+            return failure.getClass().getSimpleName();
+        }
+        Matcher url = URL_IN_TEXT.matcher(message);
+        StringBuilder out = new StringBuilder();
+        while (url.find()) {
+            url.appendReplacement(out, Matcher.quoteReplacement(UriRedactor.redactUri(url.group())));
+        }
+        url.appendTail(out);
+        return out.toString();
     }
 
     /**
@@ -1655,6 +1694,56 @@ public class McpToolProviderManager {
      * closed.
      */
     McpClient getOrCreateClient(McpServerConfig config) {
+        try {
+            return getOrCreateClientOnce(config);
+        } catch (BuilderInterruptedException interrupted) {
+            // The build this caller waited on failed because ITS builder's turn was
+            // cancelled or timed out, which says nothing about the server: build once
+            // more, on this caller's own thread, instead of inheriting that failure.
+            try {
+                return getOrCreateClientOnce(config);
+            } catch (BuilderInterruptedException again) {
+                throw again.original();
+            }
+        }
+    }
+
+    /**
+     * Completes a shared build's claim when the building thread was interrupted or
+     * cancelled: a waiter retries the build instead of rethrowing a failure that
+     * belongs to someone else's turn. The builder itself still gets its own
+     * exception.
+     */
+    static final class BuilderInterruptedException extends RuntimeException {
+        BuilderInterruptedException(RuntimeException original) {
+            super(original.getMessage(), original, false, false);
+        }
+
+        RuntimeException original() {
+            return (RuntimeException) getCause();
+        }
+    }
+
+    /**
+     * Whether a build failed because the building thread was interrupted or its
+     * work cancelled — a fact about the caller's turn (a tool timeout's
+     * {@code cancel(true)}, a cancelled conversation), not about the server.
+     */
+    static boolean causedByInterrupt(Throwable failure) {
+        if (Thread.currentThread().isInterrupted()) {
+            return true;
+        }
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof InterruptedException || cause instanceof CancellationException
+                    || cause instanceof InterruptedIOException && !(cause instanceof SocketTimeoutException)
+                    || cause instanceof ClosedByInterruptException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private McpClient getOrCreateClientOnce(McpServerConfig config) {
         String key = cacheKey(config);
         CompletableFuture<McpClient> existing = clientCache.getIfPresent(key);
         if (existing == null) {
@@ -1686,11 +1775,15 @@ public class McpToolProviderManager {
             // caller let one blip with three callers waiting open the circuit — which
             // also takes the server out of discovery for every agent for a window.
             buildFailures.add(e);
-            if (countsTowardsCircuit(e)) {
+            // An interrupted or cancelled build is this thread's turn ending, not the
+            // server failing: it is not counted towards the breaker, and the callers
+            // waiting on the claim build again rather than inherit it.
+            boolean interrupted = causedByInterrupt(e);
+            if (!interrupted && countsTowardsCircuit(e)) {
                 recordFailure(key);
             }
             clientCache.asMap().remove(key, claim);
-            claim.completeExceptionally(e);
+            claim.completeExceptionally(interrupted ? new BuilderInterruptedException(e) : e);
             throw e;
         } catch (Error e) {
             clientCache.asMap().remove(key, claim);
@@ -1765,9 +1858,11 @@ public class McpToolProviderManager {
     /**
      * Server URLs already warned about a deprecated transport. Discovery runs per
      * turn, so without this the warning would repeat on every turn of every
-     * conversation.
+     * conversation. Bounded: a probe from the discover-tools endpoint passes a
+     * caller-chosen URL, and an unbounded set grew by one entry per distinct URL
+     * for the life of the process.
      */
-    private final Set<String> deprecatedTransportWarned = ConcurrentHashMap.newKeySet();
+    private final Map<String, Boolean> deprecatedTransportWarned;
 
     /**
      * Refuse a credential the deployment cannot resolve.
@@ -1914,7 +2009,7 @@ public class McpToolProviderManager {
      * would repeat forever.
      */
     private void warnOnceAboutDeprecatedTransport(String url, String transport, String serverName) {
-        if (isDeprecatedTransport(transport) && deprecatedTransportWarned.add(url)) {
+        if (isDeprecatedTransport(transport) && url != null && deprecatedTransportWarned.putIfAbsent(url, Boolean.TRUE) == null) {
             LOGGER.warnf("MCP server '%s' declares transport '%s', which EDDI does not implement — the connection is served over "
                     + "StreamableHTTP, as it always has been. Update the config to \"http\"; the alias will be removed.",
                     sanitize(serverName), sanitize(transport));

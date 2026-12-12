@@ -354,6 +354,15 @@ class McpGroupToolsTest {
 
         assertTrue(result.startsWith("{\"error\":\"Failed to create group from template: "), result);
         assertFalse(result.contains("INTERNAL"), result);
+        assertTrue(result.contains("roleAssignments is not valid JSON (line 1, column"), "it names the argument and where: " + result);
+    }
+
+    @Test
+    void createGroupFromTemplate_roleAssignmentsOfTheWrongShape_saySo() throws Exception {
+        String result = tools.create_group_from_template("research-pod", null, "[\"a1\"]");
+
+        assertTrue(result.contains("a JSON argument does not have the expected shape"), result);
+        assertFalse(result.contains("INTERNAL"), result);
     }
 
     /**

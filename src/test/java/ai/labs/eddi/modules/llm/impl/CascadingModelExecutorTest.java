@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -591,6 +592,48 @@ class CascadingModelExecutorTest {
             assertEquals("sk-openai", CascadingModelExecutor.mergeParams(base, Map.of(), "openai", "OpenAI").get("apiKey"));
             assertEquals("sk-openai", CascadingModelExecutor.mergeParams(base, Map.of(), "openai", null).get("apiKey"));
             assertEquals("https://api.openai.com", CascadingModelExecutor.mergeParams(base, Map.of(), "openai", " openai ").get("baseUrl"));
+        }
+
+        @Test
+        @DisplayName("a same-type step with an endpoint of its own inherits only the allow-list: the task's key and headers stay behind")
+        void sameTypeStepOnAnotherEndpointInheritsOnlyTheAllowList() {
+            // An internal vLLM task and a step at a hosted vendor without an apiKey of
+            // its own: same type, but another endpoint, so the step is treated like
+            // another provider and the task's token and headers stay behind.
+            var base = Map.of("apiKey", "internal-token", "baseUrl", "http://vllm.internal:8000/v1", "customHeaders", "X-Tenant=acme",
+                    "vision", "true", "temperature", "0.2", "timeout", "30000", "modelName", "small-model");
+            var step = Map.of("baseUrl", "https://api.some-hosted-vendor.example/v1", "modelName", "big-model");
+
+            for (String stepType : Arrays.asList("openai-compatible", null)) {
+                var result = CascadingModelExecutor.mergeParams(base, step, "openai-compatible", stepType);
+                assertNull(result.get("apiKey"), "step type " + stepType);
+                assertNull(result.get("customHeaders"), "step type " + stepType);
+                assertNull(result.get("vision"), "a vendor option is the task endpoint's, step type " + stepType);
+                assertEquals("https://api.some-hosted-vendor.example/v1", result.get("baseUrl"));
+                assertEquals("big-model", result.get("modelName"));
+                assertEquals("0.2", result.get("temperature"));
+                assertEquals("30000", result.get("timeout"));
+            }
+            // The two-argument form (type unknown or the same) follows the same rule.
+            assertNull(CascadingModelExecutor.mergeParams(base, step).get("apiKey"));
+            // So does a step on another endpoint key than the task's, and one that blanks
+            // the task's endpoint (its blank value replaces the task's in the merge).
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("endpoint", "https://elsewhere.example"), "openai-compatible", null)
+                    .get("apiKey"));
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", " "), "openai-compatible", null).get("apiKey"));
+            // A task on the provider's default endpoint (no baseUrl) and a step with one.
+            assertNull(CascadingModelExecutor.mergeParams(Map.of("apiKey", "sk-openai"), Map.of("baseUrl", "https://proxy.example/v1"), "openai",
+                    "openai").get("apiKey"));
+        }
+
+        @Test
+        @DisplayName("a same-type step that names the task's own endpoint (any key case, case, trailing slash) still inherits everything")
+        void sameTypeStepOnTheTasksEndpointInheritsEverything() {
+            var base = Map.of("apiKey", "internal-token", "baseUrl", "http://vllm.internal:8000/v1", "customHeaders", "X-Tenant=acme");
+            var result = CascadingModelExecutor.mergeParams(base, Map.of("baseURL", " http://VLLM.internal:8000/v1/ ", "modelName", "big"),
+                    "openai-compatible", "openai-compatible");
+            assertEquals("internal-token", result.get("apiKey"));
+            assertEquals("X-Tenant=acme", result.get("customHeaders"));
         }
     }
 

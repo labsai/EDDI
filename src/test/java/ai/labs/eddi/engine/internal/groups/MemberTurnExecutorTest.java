@@ -889,7 +889,7 @@ class MemberTurnExecutorTest {
         when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
                 .thenReturn(subConversation);
         // A child that cannot be closed must not fail the parent's turn.
-        when(groupConversationService.closeGroupConversation("sub-gc-1")).thenThrow(new RuntimeException("store down"));
+        when(groupConversationService.closeNestedGroupConversation(eq("sub-gc-1"), any(), any())).thenThrow(new RuntimeException("store down"));
 
         var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
                 new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
@@ -905,7 +905,10 @@ class MemberTurnExecutorTest {
         assertEquals("Nested answer", entry.content());
         // Nothing else ever closed a nested child: its dynamic agents stayed deployed,
         // and it stayed open to a continuation outside the team budget.
-        verify(groupConversationService).closeGroupConversation("sub-gc-1");
+        // The automatic close carries the child's artifacts to this, the live
+        // parent, named after the GROUP member; the REST and MCP close deletes them.
+        verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", gc, "Sub Group");
+        verify(groupConversationService, never()).closeGroupConversation("sub-gc-1");
     }
 
     /**

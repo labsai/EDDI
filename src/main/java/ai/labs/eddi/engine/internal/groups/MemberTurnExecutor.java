@@ -1196,7 +1196,7 @@ public class MemberTurnExecutor {
         } catch (Exception e) {
             return handleAgentFailure(member, phaseIdx, phase, protocol, e, REASON_SUB_GROUP_FAILED, targetAgentId);
         } finally {
-            closeNestedDiscussion(subConversation);
+            closeNestedDiscussion(subConversation, gc, member.displayName());
         }
     }
 
@@ -1206,16 +1206,18 @@ public class MemberTurnExecutor {
      * else would ever close it: a COMPLETED child defers its ephemeral-agent
      * cleanup to a close, so the agents its members created stayed deployed, and
      * the child stayed open to a continuation that spends outside the team budget
-     * (team admission and charging apply at depth 0 only). Best-effort: a child
-     * that cannot be closed (still pausing, already closed) is logged, never fails
-     * the parent's turn.
+     * (team admission and charging apply at depth 0 only). Unlike a close asked for
+     * over REST or MCP, this one carries the child's shared artifacts up to
+     * {@code parent} rather than deleting them; they are announced to the parent's
+     * listener when this turn ends. Best-effort: a child that cannot be closed
+     * (still pausing, already closed) is logged, never fails the parent's turn.
      */
-    private void closeNestedDiscussion(GroupConversation subConversation) {
+    private void closeNestedDiscussion(GroupConversation subConversation, GroupConversation parent, String memberDisplayName) {
         if (subConversation == null || subConversation.getId() == null) {
             return;
         }
         try {
-            groupConversationService.closeGroupConversation(subConversation.getId());
+            groupConversationService.closeNestedGroupConversation(subConversation.getId(), parent, memberDisplayName);
         } catch (Exception e) {
             LOGGER.warnf("Could not close nested group conversation %s: %s", LogSanitizer.sanitize(subConversation.getId()),
                     e.getMessage());

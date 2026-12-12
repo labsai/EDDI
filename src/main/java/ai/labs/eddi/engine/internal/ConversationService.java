@@ -684,9 +684,10 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         /**
-         * Whether the caller had stopped waiting by {@code nowEpochMs}. Asked once,
-         * when the queued turn is about to run; a {@code true} answer marks the turn as
-         * {@linkplain #wasDroppedForCaller() dropped for its caller}.
+         * Whether the caller had stopped waiting by {@code nowEpochMs}. Asked when the
+         * queued turn is about to run, and once more when it has been registered as in
+         * flight (the store reads between the two take time); a {@code true} answer
+         * marks the turn as {@linkplain #wasDroppedForCaller() dropped for its caller}.
          */
         boolean callerHasGivenUp(long nowEpochMs) {
             long givesUpAt = callerGivesUpAtEpochMs;
@@ -3883,9 +3884,16 @@ public class ConversationService implements IConversationService, UserErasurePar
      * really was ended (an end raises the same cancel flag). The caller was told
      * the conversation had ended while the next turn was accepted. Report what the
      * store will hold instead.
+     * <p>
+     * A cancel that lands while a task runs (the streamed model call is stopped at
+     * once) makes the task throw, and the turn ends {@code ERROR} instead. That is
+     * the cancel's own consequence, not a failure: the step runner discards the
+     * turn and records {@code EXECUTION_INTERRUPTED} all the same, so it is
+     * reported as such too, without the error the stop produced.
      */
     void reportCancelledTurnAsInterrupted(String conversationId, IConversationMemory memory, SimpleConversationMemorySnapshot snapshot) {
-        if (!memory.isCancelled() || snapshot.getConversationState() != ConversationState.ENDED) {
+        ConversationState state = snapshot.getConversationState();
+        if (!memory.isCancelled() || state != ConversationState.ENDED && state != ConversationState.ERROR) {
             return;
         }
         ConversationState stored;
@@ -3894,9 +3902,10 @@ public class ConversationService implements IConversationService, UserErasurePar
         } catch (RuntimeException e) {
             stored = null;
         }
-        if (stored != ConversationState.ENDED) {
-            snapshot.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
+        if (state == ConversationState.ERROR) {
+            snapshot.setError(null);
         }
+        snapshot.setConversationState(stored == ConversationState.ENDED ? ConversationState.ENDED : ConversationState.EXECUTION_INTERRUPTED);
     }
 
     IAgent getAgent(Environment environment, String agentId, Integer agentVersion) throws ServiceException, IllegalAccessException {

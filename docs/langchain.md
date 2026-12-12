@@ -247,7 +247,7 @@ Per-task settings (`streaming`, a sibling of `parameters`; every field optional)
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `requireFinishReason` | `eddi.llm.streaming.require-finish-reason`; unset: per provider | `true` fails a stream that ends without a finish reason; `false` accepts it — a connection that closes mid-answer is then stored as a complete answer. Unset, it is `true` for `openai`, `azure-openai`, `anthropic`, `bedrock`, `gemini`, `gemini-vertex`, `mistral` and `jlama` without a `baseUrl`, and `false` for every other type and for any task with its own `baseUrl` (a gateway or self-hosted server); a lenient endpoint is warned about once in the log and counted in `eddi.llm.stream.no_finish_reason_accepted` |
-| `idleTimeoutSeconds` | `eddi.llm.streaming.idle-timeout-seconds` (`30`) | Longest silence after the first stream event; `0` turns it off |
+| `idleTimeoutSeconds` | `eddi.llm.streaming.idle-timeout-seconds` (`30`; unset, `300` for `gemini`, `gemini-vertex`, `mistral`, `ollama` and `jlama`, which send nothing while a tool call's arguments are written) | Longest silence after the first stream event; `0` turns it off |
 | `onFailureAfterText` | `fail` | `keepPartial` keeps the text sent before a failure as the answer (no-tools path only; the tool loop always fails such a round) |
 
 ```json
@@ -1529,6 +1529,8 @@ The LLM task supports advanced pre-request and post-response processing for fine
   ]
 }
 ```
+
+A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are removed from it and a value of `*` is dropped (logged once per template at WARN). `{reply.action}` works when the model returns a single name such as `confirm_order`; to build an expression with arguments, write it in the template (`confirm({reply.id})`) and substitute only names.
 
 ### Configuration Parameters Explained
 

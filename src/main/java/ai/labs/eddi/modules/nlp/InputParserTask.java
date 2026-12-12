@@ -26,6 +26,7 @@ import ai.labs.eddi.modules.nlp.bootstrap.ParserDictionaryExtensions;
 import ai.labs.eddi.modules.nlp.bootstrap.ParserNormalizerExtensions;
 import ai.labs.eddi.modules.nlp.expressions.Expression;
 import ai.labs.eddi.modules.nlp.expressions.Expressions;
+import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionProvider;
 import ai.labs.eddi.modules.nlp.expressions.utilities.IExpressionProvider;
 import ai.labs.eddi.modules.nlp.extensions.corrections.ICorrection;
 import ai.labs.eddi.modules.nlp.extensions.corrections.providers.ICorrectionProvider;
@@ -402,7 +403,12 @@ public class InputParserTask implements ILifecycleTask {
             // expression notation itself uses, rather than generating nothing
             sanitized = EXPRESSION_SYNTAX.matcher(value.trim()).replaceAll(" ").trim();
         }
-        return WHITESPACE.matcher(sanitized).replaceAll("_").toLowerCase(Locale.ROOT);
+        String generated = WHITESPACE.matcher(sanitized).replaceAll("_").toLowerCase(Locale.ROOT);
+        // A value of "*" would generate the wildcard expression, which equals every
+        // expression: answering it would match every inputmatcher rule. The value is
+        // data (often an API's or the model's), so it generates no expression at all,
+        // as a substituted "*" in a quick reply's expressions template does.
+        return ExpressionProvider.readsAsWildcard(generated) ? "" : generated;
     }
 
     private static void storeNormalizedResultInMemory(IWritableConversationStep currentStep, String rawInput, String normalizedInput,
