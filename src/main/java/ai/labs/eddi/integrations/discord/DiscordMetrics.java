@@ -5,7 +5,9 @@
 package ai.labs.eddi.integrations.discord;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
@@ -75,9 +77,20 @@ public class DiscordMetrics {
     public DiscordMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
         if (meterRegistry != null) {
-            // Registered up front so the first opening is a 0 -> 1 step a rate() sees.
+            // Registered up front so the first opening (or the first key disagreement) is a
+            // 0 -> 1 step a rate() sees.
             meterRegistry.counter("eddi_discord_circuit_opened_total");
+            meterRegistry.counter("eddi_discord_key_disagreement_total");
         }
+    }
+
+    /**
+     * Creates the bean at startup: this is a lazy normal-scoped bean, so without it
+     * the counters registered in the constructor would first appear with the first
+     * Discord request, already at 1.
+     */
+    void onStart(@Observes StartupEvent event) {
+        // observing the event is what instantiates the bean
     }
 
     /** Counters that count nothing, for code built outside CDI. */

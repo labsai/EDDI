@@ -618,14 +618,15 @@ public class DiscordInteractionHandler {
      * claimed atomically: when two first commands race, the one whose lock landed
      * decides, and this command goes to that target too (with its whole text: the
      * trigger it named is not the winner's). A lock whose target is no longer bound
-     * is replaced.
+     * is replaced the same way (only while it is still the one read).
      */
     private ResolvedTarget lock(String routingChannel, String threadKey, ResolvedTarget locked, ResolvedTarget resolved) {
-        if (locked != null) {
-            router.lockThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, resolved.target());
-            return resolved;
-        }
-        ChannelTarget winner = router.claimThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, resolved.target());
+        // An obsolete lock is replaced only while it is still the one read; the loser
+        // of
+        // a race goes to the winner, as the claim of a thread without a lock does.
+        ChannelTarget winner = locked != null
+                ? router.replaceThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, locked.target(), resolved.target())
+                : router.claimThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, resolved.target());
         if (winner == null || sameTarget(winner, resolved.target()) || !stillBound(resolved.integration(), winner)) {
             return resolved;
         }
@@ -847,31 +848,40 @@ public class DiscordInteractionHandler {
         if (chunks.isEmpty()) {
             return;
         }
-        boolean viaInteraction = (reply.threadId() == null || reply.inThread())
-                && Duration.between(reply.accepted().receivedAt(), clock.instant()).compareTo(FOLLOWUP_WINDOW) < 0;
+        boolean interactionRoute = reply.threadId() == null || reply.inThread();
         ChannelIntegrationConfiguration integration = reply.accepted().integration();
-        if (viaInteraction) {
-            for (String chunk : chunks) {
-                boolean first = !reply.originalUsed();
-                DiscordResponse response = first
-                        ? api.editOriginal(integration, reply.ref(), chunk)
-                        : api.followup(integration, reply.ref(), chunk, false);
-                if (!response.ok()) {
-                    throw new DiscordDeliveryException("Discord refused the interaction reply (HTTP " + response.status() + ")");
-                }
-                if (first) {
-                    // Recorded at once: a follow-up that fails next must not let the error
-                    // notice overwrite the part of the answer already shown.
-                    reply.markOriginalUsed();
-                }
+        int sent = 0;
+        // The window is rechecked before every chunk: a delivery that started just
+        // inside it, with rate-limited follow-ups, can outlast the token, and what is
+        // left then goes out with the bot token instead of being lost.
+        while (interactionRoute && sent < chunks.size() && withinFollowupWindow(reply)) {
+            String chunk = chunks.get(sent);
+            boolean first = !reply.originalUsed();
+            DiscordResponse response = first
+                    ? api.editOriginal(integration, reply.ref(), chunk)
+                    : api.followup(integration, reply.ref(), chunk, false);
+            if (!response.ok()) {
+                throw new DiscordDeliveryException("Discord refused the interaction reply (HTTP " + response.status() + ")");
             }
+            if (first) {
+                // Recorded at once: a follow-up that fails next must not let the error
+                // notice overwrite the part of the answer already shown.
+                reply.markOriginalUsed();
+            }
+            sent++;
+        }
+        if (sent >= chunks.size()) {
             return;
         }
         Interaction interaction = reply.accepted().interaction();
         String target = reply.threadId() != null ? reply.threadId() : interaction.channelId();
-        for (String chunk : chunks) {
+        for (String chunk : chunks.subList(sent, chunks.size())) {
             postToChannel(integration, target, interaction.routingChannelId(), chunk);
         }
+    }
+
+    private boolean withinFollowupWindow(Reply reply) {
+        return Duration.between(reply.accepted().receivedAt(), clock.instant()).compareTo(FOLLOWUP_WINDOW) < 0;
     }
 
     /**

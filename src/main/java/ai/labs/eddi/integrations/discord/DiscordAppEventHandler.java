@@ -115,8 +115,12 @@ public class DiscordAppEventHandler {
             // An event acts for the whole application, so it is taken only when every
             // integration of it carries the key that verified it. Otherwise one imported
             // with its own key (past the save-time proof) could sign events for it.
-            LOGGER.warnf("[DISCORD] Webhook event for application %s ignored: its integrations do not all carry the key that "
-                    + "verified it", sanitize(applicationId));
+            // A deauthorization is not resent: the user id is what DELETE
+            // /admin/gdpr/discord:<id>
+            // needs to erase that user by hand.
+            String userId = DEAUTHORIZED.equals(type) ? data.path("user").path("id").asText("") : "";
+            LOGGER.warnf("[DISCORD] Webhook event %s for application %s ignored: its integrations do not all carry the key that "
+                    + "verified it%s", sanitize(type), sanitize(applicationId), userId.isEmpty() ? "" : " (user " + sanitize(userId) + ")");
             metrics.appEvent("other", "key_disagreement");
             return;
         }
@@ -160,6 +164,8 @@ public class DiscordAppEventHandler {
             return;
         }
         if (gdpr == null || !gdpr.isResolvable()) {
+            LOGGER.warnf("[DISCORD] Erasure after a deauthorization of application %s was skipped: the GDPR service is unavailable "
+                    + "(user %s)", sanitize(applicationId), sanitize(userId));
             metrics.appEvent("application_deauthorized", "erasure_failed");
             return;
         }

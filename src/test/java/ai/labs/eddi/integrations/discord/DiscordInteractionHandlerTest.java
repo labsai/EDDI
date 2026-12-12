@@ -51,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
@@ -343,7 +344,10 @@ class DiscordInteractionHandlerTest {
             var bookmark = new ConversationMemorySnapshot();
             when(hitl.loadBookmark(anyString())).thenReturn(bookmark);
             handler.handle(accepted(command("send the invoice")));
-            verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), anyString(), eq("agent-1"), eq(bookmark));
+            // the waiting notice (it follows the answer in the thread) first, then the card
+            var order = inOrder(api, hitl);
+            order.verify(api).createMessage(eq(integration), eq(ORIGINAL), endsWith(DiscordInteractionHandler.AWAITING_NOTICE));
+            order.verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), anyString(), eq("agent-1"), eq(bookmark));
         }
 
         @Test
@@ -740,6 +744,28 @@ class DiscordInteractionHandlerTest {
     }
 
     @Test
+    @DisplayName("two commands that found the same obsolete lock: the replacement that landed first decides, and this command goes to that target")
+    void anObsoleteLockIsReplacedAtomically() throws Exception {
+        ChannelTarget removed = new ChannelTarget();
+        removed.setName("removed");
+        removed.setType(ChannelTarget.TargetType.AGENT);
+        removed.setTargetId("agent-removed");
+        ChannelTarget sales = new ChannelTarget();
+        sales.setName("sales");
+        sales.setType(ChannelTarget.TargetType.AGENT);
+        sales.setTargetId("agent-sales");
+        integration.setTargets(List.of(agentTarget, sales));
+        when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD))
+                .thenReturn(new ResolvedTarget(removed, null, integration, null, null));
+        when(router.replaceThreadTarget("discord", CHANNEL, APP + "|" + THREAD, removed, agentTarget)).thenReturn(sales);
+        handler.handle(triage(inThread("more")).accepted());
+        verify(router).replaceThreadTarget("discord", CHANNEL, APP + "|" + THREAD, removed, agentTarget);
+        verify(router, never()).lockThreadTarget(anyString(), anyString(), anyString(), any());
+        verify(threads).open(eq("agent-sales"), anyString(), anyString());
+        verify(threads, never()).open(eq("agent-1"), anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("a follow-up after the target lock expired continues the thread's linked group, not the default target")
     void anExpiredLockKeepsTheLinkedGroup() throws Exception {
         ChannelTarget group = new ChannelTarget();
@@ -880,6 +906,29 @@ class DiscordInteractionHandlerTest {
         handler.send(reply, "two");
         verify(api).editOriginal(eq(integration), any(), eq("one (note)"));
         verify(api).followup(eq(integration), any(), eq("two"), eq(false));
+    }
+
+    @Test
+    @DisplayName("a reply that outlasts the interaction token goes on with the bot token: only the unsent chunks, none twice")
+    void windowClosesMidDelivery() throws Exception {
+        Accepted accepted = triage(command("hello")).accepted();
+        var reply = new DiscordInteractionHandler.Reply(accepted,
+                new DiscordApiClient.InteractionRef(APP, INTERACTION, "interaction-token"), null, false, "");
+        when(api.createMessage(any(), anyString(), anyString())).thenReturn(new DiscordResponse(200, mapper.createObjectNode(), 0));
+        // the first follow-up lands after the 14 minute window has closed
+        when(api.followup(any(), any(), anyString(), anyBoolean())).thenAnswer(inv -> {
+            now.set(now.get().plus(DiscordInteractionHandler.FOLLOWUP_WINDOW).plusSeconds(1));
+            return new DiscordResponse(200, mapper.createObjectNode(), 0);
+        });
+        String a = "a".repeat(1500);
+        String b = "b".repeat(1500);
+        String c = "c".repeat(1500);
+        handler.send(reply, a + "\n" + b + "\n" + c);
+        verify(api).editOriginal(eq(integration), any(), eq(a));
+        verify(api).followup(eq(integration), any(), eq(b), eq(false));
+        verify(api, times(1)).followup(any(), any(), anyString(), anyBoolean());
+        verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq(c));
+        verify(api, times(1)).createMessage(any(), anyString(), anyString());
     }
 
     @Test

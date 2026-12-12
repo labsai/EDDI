@@ -93,4 +93,27 @@ class DiscordMessageChunkerTest {
         assertEquals("py", DiscordMessageChunker.openFenceAtEnd("x\n```py\na"));
         assertEquals("", DiscordMessageChunker.openFenceAtEnd("```" + "x".repeat(40) + "\na"));
     }
+
+    @Test
+    void backticksContinuingACutLineDoNotOpenAFence() {
+        // the hard cut lands right before the backticks, which then start the next
+        // piece
+        String text = "a".repeat(1996) + "```java\n" + "b".repeat(2100);
+        var chunks = DiscordMessageChunker.chunk(text);
+        assertTrue(chunks.size() >= 3);
+        for (String chunk : chunks) {
+            assertTrue(chunk.length() <= 2000);
+            assertTrue(!chunk.endsWith("\n```") && !chunk.startsWith("```java\n"), "a fence was invented around prose");
+        }
+        assertEquals("a".repeat(1996), chunks.get(0));
+        assertTrue(chunks.get(1).startsWith("```java"), chunks.get(1));
+    }
+
+    @Test
+    void aRealFenceIsStillReopenedAfterAMidLineCut() {
+        String text = "```java\n" + "x ".repeat(1500) + "\n```";
+        var chunks = DiscordMessageChunker.chunk(text);
+        assertTrue(chunks.size() >= 2);
+        assertTrue(chunks.get(1).startsWith("```java\n"));
+    }
 }

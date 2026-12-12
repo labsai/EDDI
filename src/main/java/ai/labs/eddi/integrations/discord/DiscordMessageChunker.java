@@ -48,6 +48,10 @@ public final class DiscordMessageChunker {
         List<String> chunks = new ArrayList<>();
         String rest = text;
         String reopen = null;
+        // False when the rest begins in the middle of a source line (a cut at a space
+        // or a
+        // hard cut): backticks there continue that line, they do not open a fence.
+        boolean atLineStart = true;
         while (!rest.isEmpty()) {
             String prefix = reopen == null ? "" : FENCE + reopen + "\n";
             int budget = maxLength - prefix.length();
@@ -58,7 +62,7 @@ public final class DiscordMessageChunker {
             int cut = cutPoint(rest, budget - CLOSE_RESERVE);
             String body = rest.substring(0, cut);
             String piece = prefix + body;
-            String openInfo = openFenceAtEnd(piece);
+            String openInfo = openFenceAtEnd(piece, atLineStart ? -1 : prefix.isEmpty() ? 0 : 1);
             if (openInfo != null) {
                 piece = stripTrailingNewline(piece) + "\n" + FENCE;
                 reopen = openInfo;
@@ -67,7 +71,8 @@ public final class DiscordMessageChunker {
             }
             chunks.add(piece);
             rest = rest.substring(cut);
-            if (rest.startsWith("\n")) {
+            atLineStart = rest.startsWith("\n");
+            if (atLineStart) {
                 rest = rest.substring(1);
             }
         }
@@ -98,9 +103,22 @@ public final class DiscordMessageChunker {
      * ({@code ""} for a bare fence), or {@code null} when every fence is closed.
      */
     static String openFenceAtEnd(String text) {
+        return openFenceAtEnd(text, -1);
+    }
+
+    /**
+     * {@link #openFenceAtEnd(String)}, ignoring the line at index {@code skipLine}
+     * ({@code -1}: none): the continuation of a source line that an earlier chunk
+     * cut is not a fence line, whatever it starts with.
+     */
+    static String openFenceAtEnd(String text, int skipLine) {
         String open = null;
-        for (String line : text.split("\n", -1)) {
-            String trimmed = line.trim();
+        String[] lines = text.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            if (i == skipLine) {
+                continue;
+            }
+            String trimmed = lines[i].trim();
             if (!trimmed.startsWith(FENCE)) {
                 continue;
             }

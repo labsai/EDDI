@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -103,7 +104,7 @@ public class DiscordRestTransport {
             return size() > MAX_BUCKETS;
         }
     };
-    private volatile Instant globalPauseUntil = Instant.EPOCH;
+    private final AtomicReference<Instant> globalPauseUntil = new AtomicReference<>(Instant.EPOCH);
 
     /** Waits; replaced in tests. */
     interface Sleeper {
@@ -171,7 +172,8 @@ public class DiscordRestTransport {
             if (status == 429) {
                 Duration retryAfter = retryAfter(response);
                 if (response.firstHeader("X-RateLimit-Global").map("true"::equalsIgnoreCase).orElse(false)) {
-                    globalPauseUntil = clock.instant().plus(retryAfter);
+                    // the later deadline wins, whichever of two in-flight 429s is recorded last
+                    globalPauseUntil.accumulateAndGet(clock.instant().plus(retryAfter), (current, next) -> next.isAfter(current) ? next : current);
                 }
                 metrics.apiRequest(call.route(), "rate_limited");
                 if (attempt == 0 && retryAfter.compareTo(MAX_WAIT) <= 0) {
@@ -273,7 +275,7 @@ public class DiscordRestTransport {
     }
 
     private Instant blockedUntil(Call call) {
-        Instant until = globalPauseUntil;
+        Instant until = globalPauseUntil.get();
         Bucket bucket;
         synchronized (buckets) {
             bucket = call.bucketKey() == null ? null : buckets.get(call.bucketKey());

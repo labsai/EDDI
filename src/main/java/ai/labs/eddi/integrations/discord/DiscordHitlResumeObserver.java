@@ -85,7 +85,15 @@ public class DiscordHitlResumeObserver {
 
     public void onResumeCompleted(@ObservesAsync HitlResumeCompletedEvent event) {
         try {
-            deliver(event);
+            if (event.org() == null) {
+                deliver(event);
+            } else {
+                // the engine does not bind this thread: run under the org that fired the event
+                event.org().call(() -> {
+                    deliver(event);
+                    return null;
+                });
+            }
         } catch (Exception e) {
             LOGGER.warnf("[DISCORD] Could not deliver the HITL outcome of %s: %s", sanitize(event.conversationId()), e.getMessage());
         }
@@ -101,7 +109,14 @@ public class DiscordHitlResumeObserver {
      */
     public void onPauseCommitted(@ObservesAsync HitlPauseCommittedEvent event) {
         try {
-            deliverPause(event);
+            if (event.org() == null) {
+                deliverPause(event);
+            } else {
+                event.org().call(() -> {
+                    deliverPause(event);
+                    return null;
+                });
+            }
         } catch (Exception e) {
             LOGGER.warnf("[DISCORD] Could not post the approval card of %s: %s", sanitize(event.conversationId()), e.getMessage());
         }

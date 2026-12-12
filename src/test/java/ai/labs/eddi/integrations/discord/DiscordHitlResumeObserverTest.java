@@ -13,6 +13,8 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -29,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -138,6 +141,33 @@ class DiscordHitlResumeObserverTest {
         observer.onPauseCommitted(new HitlPauseCommittedEvent("conv-1", HitlDecision.pauseIdOf(PAUSED_AT)));
         verify(hitl).notifyApprovers(integration, THREAD, "conv-1", "agent-1", bookmark);
         verify(api, never()).createMessage(any(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("both observers run under the org of the thread that fired their event, though they run on another thread")
+    void observersRunUnderTheFiringOrg() throws Exception {
+        var seen = new AtomicReference<Optional<OrgId>>(Optional.empty());
+        when(mappings.readUserConversationByConversationId("conv-1")).thenAnswer(inv -> {
+            seen.set(OrgContext.current());
+            return null;
+        });
+        OrgId acme = OrgId.DEFAULT;
+        var resumed = new AtomicReference<HitlResumeCompletedEvent>();
+        var paused = new AtomicReference<HitlPauseCommittedEvent>();
+        OrgContext.runAs(acme, () -> {
+            resumed.set(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
+                    snapshot(ConversationState.READY, "ok")));
+            paused.set(new HitlPauseCommittedEvent("conv-1", "p1"));
+        });
+
+        var worker = Thread.ofPlatform().start(() -> observer.onResumeCompleted(resumed.get()));
+        worker.join();
+        assertEquals(Optional.of(acme), seen.get(), "the resume outcome read the mapping unbound");
+
+        seen.set(Optional.empty());
+        worker = Thread.ofPlatform().start(() -> observer.onPauseCommitted(paused.get()));
+        worker.join();
+        assertEquals(Optional.of(acme), seen.get(), "the replacement approval card read the mapping unbound");
     }
 
     @Test

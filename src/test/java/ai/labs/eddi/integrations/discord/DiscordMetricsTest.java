@@ -12,6 +12,8 @@ class DiscordMetricsTest {
     void circuitOpenedCounterExistsAtZeroBeforeTheFirstOpening() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         DiscordMetrics metrics = new DiscordMetrics(registry);
+        assertNotNull(registry.find("eddi_discord_key_disagreement_total").counter(), "registered at 0 before the first disagreement");
+        assertEquals(0.0, registry.get("eddi_discord_key_disagreement_total").counter().count());
         assertNotNull(registry.find("eddi_discord_circuit_opened_total").counter());
         assertEquals(0.0, registry.get("eddi_discord_circuit_opened_total").counter().count());
         metrics.circuitOpened();

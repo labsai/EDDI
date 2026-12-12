@@ -304,7 +304,9 @@ incomplete (`outcome="erasure_failed"`, with the failed steps logged). Neither i
 does not resend the event — so a non-zero count of either means the user's data may remain: run the
 erasure yourself with `DELETE /admin/gdpr/discord:<userId>`; the user id is in the warning EDDI
 logs for each of these two outcomes (see the
-[GDPR guide](gdpr-compliance.md)) and check its `failedSteps`. It is
+[GDPR guide](gdpr-compliance.md)) and check its `failedSteps`. The same holds for a deauthorization
+dropped by a key disagreement (`eddi_discord_key_disagreement_total`, above): the warning for that
+ignored event names the user too, and the event is not resent. It is
 **off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
 so one application's deauthorization would erase what the user keeps with another.
 

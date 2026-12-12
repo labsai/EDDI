@@ -24,6 +24,7 @@ import org.mockito.Mock;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -351,6 +352,36 @@ class ChannelTargetRouterTest {
             verify(discord).putIfAbsent("discord:C123:app|thread", target);
             verify(threadTargetLock).put("slack:C123:ts123", target);
             verify(threadTargetLock, never()).putIfAbsent(anyString(), any());
+        }
+
+        private ChannelTarget route(String name, String id) {
+            var target = new ChannelTarget();
+            target.setName(name);
+            target.setType(ChannelTarget.TargetType.AGENT);
+            target.setTargetId(id);
+            return target;
+        }
+
+        @Test
+        @DisplayName("an obsolete lock is replaced only while it is still the one read: the second of two racing replacements gets the first's target")
+        void replaceIsAtomic() {
+            var obsolete = route("old", "agent-old");
+            var first = route("a", "agent-a");
+            var second = route("b", "agent-b");
+            var store = new ConcurrentHashMap<String, ChannelTarget>();
+            store.put("slack:C1:t1", obsolete);
+            // the cache hands out copies, as a shared one does
+            when(threadTargetLock.get("slack:C1:t1")).thenAnswer(inv -> {
+                var held = store.get("slack:C1:t1");
+                return held == null ? null : route(held.getName(), held.getTargetId());
+            });
+            when(threadTargetLock.replace(eq("slack:C1:t1"), any(ChannelTarget.class), any(ChannelTarget.class)))
+                    .thenAnswer(inv -> store.replace("slack:C1:t1", inv.getArgument(1), inv.getArgument(2)));
+
+            assertSame(first, router.replaceThreadTarget("slack", "C1", "t1", route("old", "agent-old"), first));
+            assertEquals(first, router.replaceThreadTarget("slack", "C1", "t1", route("old", "agent-old"), second),
+                    "the loser is routed to the winner");
+            assertSame(first, store.get("slack:C1:t1"), "the loser's replacement did not overwrite the winner's lock");
         }
 
         @Test

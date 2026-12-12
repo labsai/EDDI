@@ -117,8 +117,9 @@ def serialise_dense(data: dict) -> bytes:
 def compact_size(data: dict) -> int:
     """JSON-escaped size of the copy as written: what the last-applied annotation stores.
 
-    Used to place the split, so the parts are balanced on the quantity the
-    245,000-byte test limit is on, not on the raw file size.
+    Used to place the split: each candidate part is measured as written, so the
+    parts are balanced on the quantity the 245,000-byte test limit is on, not on
+    the raw file size.
     """
     return len(json.dumps(serialise_dense(data).decode("utf-8"), ensure_ascii=False).encode("utf-8"))
 
@@ -143,16 +144,12 @@ def split_dashboard(data: dict) -> list:
     """
     panels = data["panels"]
     candidates = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
-    sizes = [compact_size({"p": p}) for p in panels]
-    best = min(itertools.combinations(candidates, PARTS - 1),
-               key=lambda cuts: max(sum(sizes[a:b]) for a, b in zip((0,) + cuts, cuts + (len(panels),))))
-    bounds = (0,) + best + (len(panels),)
     uid, title = data["uid"], data["title"]
     uids = [uid] + [f"{uid}-{n}" for n in range(2, PARTS + 1)]
-    parts = []
-    for index in range(1, PARTS + 1):
+
+    def make_part(index: int, start: int, end: int) -> dict:
         part = dict(data)
-        part["panels"] = panels[bounds[index - 1]:bounds[index]]
+        part["panels"] = panels[start:end]
         part["uid"] = uids[index - 1]
         part["title"] = f"{title} ({index}/{PARTS})"
         part["links"] = list(data.get("links") or []) + [{
@@ -163,8 +160,26 @@ def split_dashboard(data: dict) -> list:
             "keepTime": True,
             "includeVars": True,
         } for other in range(1, PARTS + 1) if other != index]
-        parts.append(part)
-    return parts
+        return part
+
+    # Scored on the part as written (shared fields, links and separators included),
+    # not on a sum of per-panel sizes, which counts each panel's wrapper and ignores
+    # what a part carries once.
+    measured: dict = {}
+
+    def size(index: int, start: int, end: int) -> int:
+        key = (index, start, end)
+        if key not in measured:
+            measured[key] = compact_size(make_part(index, start, end))
+        return measured[key]
+
+    def largest(cuts: tuple) -> int:
+        bounds = (0,) + cuts + (len(panels),)
+        return max(size(n, bounds[n - 1], bounds[n]) for n in range(1, PARTS + 1))
+
+    best = min(itertools.combinations(candidates, PARTS - 1), key=largest)
+    bounds = (0,) + best + (len(panels),)
+    return [make_part(index, bounds[index - 1], bounds[index]) for index in range(1, PARTS + 1)]
 
 
 def targets() -> dict:

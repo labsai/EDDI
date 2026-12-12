@@ -880,6 +880,36 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * Replaces a thread's lock, atomically, but only while it still holds
+     * {@code expected} (compared by type and id): of two commands that both found
+     * the same obsolete lock, one replacement lands and both route to it.
+     *
+     * @return the target the thread is locked to now: {@code target}, or the one
+     *         another command locked first
+     */
+    public ChannelTarget replaceThreadTarget(String channelType, String platformChannelId, String threadTs, ChannelTarget expected,
+                                             ChannelTarget target) {
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        String lockKey = normalizedType + ":" + platformChannelId + ":" + threadTs;
+        ICache<String, ChannelTarget> cache = lockCache(normalizedType);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            ChannelTarget current = cache.get(lockKey);
+            if (current == null) {
+                ChannelTarget existing = cache.putIfAbsent(lockKey, target);
+                return existing != null ? existing : target;
+            }
+            if (!current.equals(expected)) {
+                return current;
+            }
+            if (cache.replace(lockKey, current, target)) {
+                return target;
+            }
+        }
+        ChannelTarget current = cache.get(lockKey);
+        return current != null ? current : target;
+    }
+
+    /**
      * Get all signing secrets for a given platform type. Used by webhook signature
      * verifiers.
      */

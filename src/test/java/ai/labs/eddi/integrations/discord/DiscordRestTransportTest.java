@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -252,6 +253,31 @@ class DiscordRestTransportTest {
             assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "a"), BOT));
             assertThrows(DiscordDeliveryException.class, () -> transport.send(call("j", "other"), BOT));
             verify(http, times(1)).send(any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("overlapping global limits")
+    class OverlappingGlobalLimits {
+
+        @Test
+        @DisplayName("of two in-flight global 429s the longer deadline holds, whichever answer is recorded last")
+        void theLongerGlobalDeadlineWins() throws Exception {
+            AtomicInteger calls = new AtomicInteger();
+            when(http.<String>send(any(), any())).thenAnswer(inv -> {
+                if (calls.getAndIncrement() == 0) {
+                    // while the first call is in flight, a second one meets the longer global limit
+                    assertThrows(DiscordDeliveryException.class, () -> transport.send(call("j", "b"), BOT));
+                    return response(429, "{}", Map.of("Retry-After", "40", "X-RateLimit-Global", "true"));
+                }
+                return response(429, "{}", Map.of("Retry-After", "120", "X-RateLimit-Global", "true"));
+            });
+            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "a"), BOT));
+            // 60 seconds on: past the shorter deadline, inside the longer one
+            now.set(now.get().plusSeconds(60));
+            var refused = assertThrows(DiscordDeliveryException.class, () -> transport.send(call("k", "c"), BOT));
+            assertTrue(refused.getMessage().contains("rate-limited") || refused.getMessage().contains("exhausted"), refused.getMessage());
+            verify(http, times(2)).send(any(), any());
         }
     }
 
