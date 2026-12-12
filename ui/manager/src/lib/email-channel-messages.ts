@@ -235,10 +235,20 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.approvalPolicyNone",
         "Saved, but a target whose agent can act has no approval policy: mail runs its tools under the agent's own tool approvals only. Consider \"Approve every action\".",
       );
+    case "email.reply-review-no-internal-domains":
+      return t(
+        "emailChannel.warning.replyReviewNoInternalDomains",
+        "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
+      );
     case "email.rule-calls-refused":
       return t(
         "emailChannel.warning.ruleCallsRefused",
         "Saved. A target with an approval policy has rule-driven HTTP or MCP calls: a mail turn refuses them unless Read-only tools names them.",
+      );
+    case "email.anonymous-tools":
+      return t(
+        "emailChannel.warning.anonymousTools",
+        "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
       );
     case "email.read-only-everything":
       return t(

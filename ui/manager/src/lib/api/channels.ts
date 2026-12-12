@@ -128,8 +128,20 @@ export function withoutEmailApproval(target: ChannelTarget): ChannelTarget {
   return copy;
 }
 
+/** `drop` (the default) or `review`: what happens to a mail refused for a reviewable reason. */
+export type EmailRefusalAction = "drop" | "review";
+
 /** `emailControl.smime.sign`: on (the default), required, or off. */
 export type EmailSmimeSign = true | false | "required";
+
+/**
+ * Which replies of a conversation-mode email integration wait for review before
+ * they are sent: `never` (the default), `always`, `firstContact` (the reply to
+ * a sender's first mail to the target), `external` (a reply whose recipient is
+ * outside `internalDomains`; with none, every reply).
+ */
+export const REPLY_REVIEW_MODES = ["never", "always", "firstContact", "external"] as const;
+export type ReplyReviewMode = (typeof REPLY_REVIEW_MODES)[number];
 
 /**
  * The typed settings of an email integration that the flat `platformConfig`
@@ -142,7 +154,25 @@ export interface EmailControl {
     /** Name of an `SMIME_SIGNING` connection. */
     connection?: string;
   };
+  /** Which replies wait for review before they are sent (conversation mode only). */
+  replyReview?: ReplyReviewMode;
+  /** Domains whose addresses count as internal for `replyReview: external`. */
+  internalDomains?: string[];
+  /** What happens to a mail refused for a reviewable reason (email channel v3 section 7). */
+  onRefused?: { notAllowlisted?: EmailRefusalAction; unauthenticated?: EmailRefusalAction; notAddressed?: EmailRefusalAction };
+  review?: { expiry?: string; maxHeldPerDay?: number; maxHeldPerSenderDomainPerDay?: number; reviewers?: string[] };
   [section: string]: unknown;
+}
+
+/** `contoso.com` or `*.contoso.com`, as `emailControl.internalDomains` takes them. */
+const INTERNAL_DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isInternalDomainPattern(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  // A numeric top-level label (192.0.2.1) is an IP address, which no mail recipient matches.
+  // The backend's AddressNormalizer allows 253 characters, without the optional "*." prefix.
+  const host = v.startsWith("*.") ? v.slice(2) : v;
+  return INTERNAL_DOMAIN.test(v) && !/\.\d+$/.test(v) && host.length <= 253;
 }
 
 export interface ChannelIntegrationConfiguration {
@@ -363,6 +393,79 @@ export function startEmailSelfTest(id: string): Promise<EmailSelfTestResult> {
 /** Where a self-test stands, once its mail was (or was not) read back. */
 export function getEmailSelfTest(id: string, token: string): Promise<EmailSelfTestResult> {
   return api.get<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test/${seg(token)}`);
+}
+
+// ─── Held mail (email channel v3 §7) ────────────────────────────
+
+/** A mail held for review instead of dropped. No content: open a preview for that. */
+export interface HeldEmailItem {
+  rowId: string;
+  integrationId: string;
+  sender: string | null;
+  authVerdict: string | null;
+  /** `not_allowlisted`, `unauthenticated`. */
+  heldFor: string[];
+  heldAt: string;
+  expiresAt: string | null;
+  /** Only for an aligned DKIM pass: a forged From may not be allowed. */
+  runAndAllowOffered: boolean;
+  /** A release runs anonymously, with read-only tools only, and sends no mail. */
+  runsAnonymously: boolean;
+}
+
+export interface HeldEmailQueue {
+  integrationId: string;
+  integrationName: string | null;
+  items: HeldEmailItem[];
+  truncated: boolean;
+}
+
+/** A live preview, re-read from the mailbox; never stored. */
+export interface HeldEmailPreview {
+  item: HeldEmailItem;
+  fromName: string | null;
+  subject: string | null;
+  text: string;
+  textTruncated: boolean;
+  attachments: string[];
+}
+
+export type HeldEmailDecision = "discard" | "runOnce" | "runAndAllow";
+
+export interface HeldEmailDecisionResult {
+  rowId: string;
+  decision: HeldEmailDecision;
+  state: string;
+  allowlistVersion: number | null;
+  warnings: string[];
+}
+
+/**
+ * The held mail of every email integration the caller may review — the queues
+ * that hold any. An `eddi-approver`, the default reviewer, cannot list the
+ * integrations themselves, so the approvals page reads this.
+ */
+export function getAllHeldEmail(limit = 50): Promise<HeldEmailQueue[]> {
+  return api.get<HeldEmailQueue[]>(`/channelstore/channels/email-held?limit=${limit}`);
+}
+export function getHeldEmail(id: string, limit = 50): Promise<HeldEmailQueue> {
+  return api.get<HeldEmailQueue>(`/channelstore/channels/${seg(id)}/email-held?limit=${limit}`);
+}
+
+export function getHeldEmailPreview(id: string, rowId: string): Promise<HeldEmailPreview> {
+  return api.get<HeldEmailPreview>(`/channelstore/channels/${seg(id)}/email-held/${seg(rowId)}`);
+}
+
+export function decideHeldEmail(
+  id: string,
+  rowId: string,
+  decision: HeldEmailDecision,
+  note?: string,
+): Promise<HeldEmailDecisionResult> {
+  return api.post<HeldEmailDecisionResult>(`/channelstore/channels/${seg(id)}/email-held/${seg(rowId)}/decision`, {
+    decision,
+    note: note?.trim() || undefined,
+  });
 }
 
 // ─── Helpers ────────────────────────────────────────────────────

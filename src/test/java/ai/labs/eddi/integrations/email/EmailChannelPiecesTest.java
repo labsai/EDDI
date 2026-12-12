@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
 import ai.labs.eddi.engine.mail.MailAddress;
+import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
 import ai.labs.eddi.engine.mail.SystemMailer;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
@@ -26,7 +27,9 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -168,6 +171,84 @@ class EmailChannelPiecesTest {
             verify(mailer, times(2)).send(any(), anyList());
             assertEquals(2, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
             assertTrue(ledger.all().stream().allMatch(r -> "ops@contoso.com".equals(r.recipient())), "outside the sender's domain: not mailed");
+        }
+
+        @Test
+        @DisplayName("the held-mail notice reports the stored deadline of the waiting rows, not the expiry setting now in force")
+        void notifyHeldReportsStoredDeadline() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            // Held under a 1-day setting; the setting in force now is the 7-day default.
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T14:10:00Z");
+            Instant deadline = Instant.parse("2026-11-23T14:00:00Z");
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 1, now.minusSeconds(5), deadline, now));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer).send(sent.capture(), anyList());
+            String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("2026-11-23T14:00"), text);
+            assertFalse(text.contains("7 day(s)"), text);
+        }
+
+        @Test
+        @DisplayName("held mail (v3 §7.2): one notice per batch and hour, counts only - never a sender or a subject")
+        void notifyHeld() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var ledger = new InMemoryEmailMessageLedger();
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), ledger, new SimpleMeterRegistry(), Optional.empty(),
+                    Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T14:10:00Z");
+            // 14:10 notice; a mail held at 14:20 waits for a poll in the 15:00 hour.
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 3, now.minusSeconds(5), now));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 3, now.minusSeconds(5), now.plusSeconds(60)), "nothing new: nothing");
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 4, now.plusSeconds(600), now.plusSeconds(600)),
+                    "held after this hour's notice: not in the same hour");
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 4, now.plusSeconds(600), now.plusSeconds(3000)),
+                    "but on the next hour's poll, although that poll held nothing");
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 4, now.plusSeconds(600), now.plusSeconds(7000)), "announced once");
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now), "daily notices are unaffected");
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(3)).send(sent.capture(), anyList());
+            String text = new String(sent.getAllValues().get(0).mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("3 are waiting"), text);
+            assertTrue(text.contains("7 day(s)"), text);
+            assertEquals(3, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE).count());
+            assertEquals("12 hour(s)", EmailOwnerNotifier.describe(Duration.ofHours(12)));
+        }
+        @Test
+        @DisplayName("held mail: skipped hours keep the last notice's time, and one owner written in two cases is mailed once")
+        void notifyHeldWatermarkAndOwnerDedup() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "Ops@contoso.com,ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T10:10:00Z");
+            Instant held = now.minusSeconds(5);
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now.plus(Duration.ofHours(1))));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now.plus(Duration.ofHours(2))),
+                    "unchanged held mail is not announced again");
+
+            verify(mailer, times(1)).send(any(), anyList());
         }
 
         @Test

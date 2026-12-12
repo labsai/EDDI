@@ -802,34 +802,34 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
 
 /**
- * Agent Health — gated on {@link grantsHealthReads}: it names all ten health
+ * Agent Health — gated on {@link grantsHealthReads}: it names all eleven health
  * reads, so the section is absent rather than wrong when they are not granted.
- * Kept short for the cost budget; the diagnosis routine, the status rules and
- * the profile fields are in the docs page.
+ * Kept short for the cost budget; the rest is in the docs page.
  * Self-contained on purpose (many changes touch this file).
  */
-const BODY_HEALTH = `Agent Health (docs page "agent-health"):
-- \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
-  \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\` (7-day \`status\`).
-- GREY = informational or too little data.
-- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.
-- Outcomes: \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\`
-  = assumptions; say so. Null rates: suggest a \`healthConfig.outcomes\` mapping
-  from \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
-  \`GET /agents/{agentId}/health/sessions\` needs EDIT and review (403
-  \`reason\`: explain, no retry).
-- \`GET /agents/{agentId}/health/profile\`, \`GET /health/presets\`;
-  \`GET .../health/reports\` lists owner report links, never tokens.`;
+const BODY_HEALTH = `Agent Health (docs page "agent-health": "Diagnosing a worse agent", "Business outcomes"):
+- \`GET /agents/{agentId}/health\`, \`/series\`, \`/compare\`, \`/usage\`; portfolio
+  \`GET /health/agents\` (7-day \`status\`). GREY = informational or too little data.
+- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform.
+- \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\` = assumptions; say
+  so. Null rates: suggest a \`healthConfig.outcomes\` mapping from
+  \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
+  \`GET .../health/sessions\` needs EDIT and review (403 \`reason\`: explain).
+- Business events (\`"kind": "health-outcomes"\` webhook target) are the strongest
+  evidence; \`event:<type>\` measures have no series. The admin sets them up
+  (POST /channelstore/channels), you cannot.
+- \`GET .../health/export\` (daily needs VIEW; no user ids, no content),
+  \`GET .../health/profile\`, \`GET /health/presets\`, \`GET .../health/reports\`
+  (owner links, never tokens).`;
 
 /**
  * Agent Health write — gated on {@link grantsHealthWrites}.
  */
 const BODY_HEALTH_WRITES = `Agent Health change (asks approval):
 - \`PUT /agents/{agentId}/health/profile\` (EDIT) replaces the stored profile:
-  read it, drop its \`defaulted\` fields, then apply the change (even to a
-  dropped field), send that. A \`stored: false\` profile is undone only by the
-  admin's \`DELETE\`: say so first. Never loosen thresholds to look
-  healthy.`;
+  read it, drop its \`defaulted\` fields, apply the change, send that. A
+  \`stored: false\` profile is undone only by the admin's \`DELETE\`: say so
+  first. Never loosen thresholds to look healthy.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert
@@ -838,55 +838,43 @@ const BODY_HEALTH_WRITES = `Agent Health change (asks approval):
 const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
 - An alert rule watches agents (one, several, or every agent) for a source:
   RATING (a rating given or changed: at or below a normalized score, any
-  comment, or one of some reason tags — the criteria are OR-ed) or
-  CONVERSATION_ERROR (a turn ended in one of the listed kinds: TURN_ERROR,
-  TURN_INTERRUPTED, TURN_DEADLINE, COST_CEILING, TENANT_BUDGET) or
-  OUTPUT_MATCH (a finished turn's value compared with the author's constant:
-  \`path\` is properties.<name>, output.json.<a.b.c> — only when the output is
-  JSON — or actions; \`op\` is exists, eq, neq, in, gt, gte, lt, lte or
-  contains; no expressions). An OUTPUT_MATCH alert names the path, op and
-  constant; it carries the runtime value only when the rule sets
-  \`includeValue\` AND the agent version has conversation review on. Or
-  HEALTH (\`healthTriggers\`, docs "HEALTH alerts"). Every alert
-  lands in the Manager's Alerts inbox; a rule can also deliver to a Slack
-  channel (through a Slack channel integration) and to an HMAC-signed webhook,
-  which must be an https URL (a plain http URL is refused when the rule is
-  saved; a \`\${vault:…}\` URL that resolves to http is not delivered to).
+  comment, or some reason tags, OR-ed), CONVERSATION_ERROR (a turn ended in
+  one of the listed kinds: TURN_ERROR, TURN_INTERRUPTED, TURN_DEADLINE,
+  COST_CEILING, TENANT_BUDGET), OUTPUT_MATCH (a finished turn's value compared
+  with a constant: \`path\` is properties.<name>, output.json.<a.b.c> or
+  actions; \`op\` is exists, eq, neq, in, gt, gte, lt, lte or contains; no
+  expressions; it carries the runtime value only with \`includeValue\` AND
+  conversation review on) or HEALTH (\`healthTriggers\`, docs "HEALTH alerts").
+  Every alert lands in the Manager's Alerts inbox; a rule can also deliver to
+  a Slack channel (through a Slack channel integration) and to an HMAC-signed
+  https webhook (plain http is refused on save; a \`\${vault:…}\` URL resolving
+  to http is not delivered to).
 - Spam control per rule: one alert per rule, agent and conversation per
   throttle window (\`throttle.windowMinutes\`, default 60), at most
-  \`throttle.maxPerWindow\` (default 10) delivered per window; the rest are
-  held for an HOURLY or DAILY digest (\`digest\`, default HOURLY), or kept in
-  the inbox only when the digest is NONE.
+  \`throttle.maxPerWindow\` (default 10) delivered; the rest are held for an
+  HOURLY or DAILY digest (\`digest\`, default HOURLY), or kept in the inbox only
+  when the digest is NONE.
 - An event's \`state\`: PENDING (delivering or waiting for a retry), DELIVERED,
-  FAILED (a target gave up after its retries — each delivery shows its
-  \`lastError\`), INBOX_ONLY, DIGEST_PENDING, DIGESTED. Retries back off from
-  30 seconds and run on the \`alerts-maintenance\` system schedule, so they
-  stop when scheduling is disabled. A Slack failure that names no integration
-  means no Slack channel integration serves that channel id.
+  FAILED (a target gave up; each delivery shows its \`lastError\`), INBOX_ONLY,
+  DIGEST_PENDING, DIGESTED. Retries run on the \`alerts-maintenance\` system
+  schedule, so they stop when scheduling is disabled. A Slack failure naming no
+  integration means none serves that channel id.
 - Scoping is the /ratings rule: an administrator sees everything; anyone else
   names an agent (AGENT_ID_REQUIRED otherwise). Events carry no user id.
-  Conversation content appears only as a rating alert's quote of the rater's
-  comment, or an OUTPUT_MATCH alert's matched value (only with includeValue and
-  conversation review on) — each at most 280 characters; quote either only
-  when asked.
+  Conversation content appears only as a rating alert's quote of the comment, or
+  an OUTPUT_MATCH matched value (needs includeValue and conversation review),
+  each at most 280 characters; quote either only when asked.
 - A rule read never shows a webhook's URL: it answers scheme and host plus
-  "/***" and \`urlConfigured: true\` (the URL is often a credential), or the
-  \`\${vault:…}\` reference the URL is stored as. Name the host; there is no
-  full URL to quote. Every delivery target carries a server-assigned
-  \`targetId\`: a save that sends a masked URL back keeps the stored URL of
-  the target with the same \`targetId\` only, and a masked URL without a
-  known \`targetId\` is refused with INVALID_RULE (re-open the rule in the
-  editor, or enter the URL again).
-- At most \`eddi.alerts.max-rules-per-agent\` (default 50) rules, enabled or
-  not, may list one agent, and at most the same number may watch every agent.
-  A save that adds a scope to a full pool is refused with 409
-  RULE_LIMIT_REACHED; a per-agent error names the agent, an every-agent error
-  reports the every-agent count. Only scopes the save adds count, so rules
-  already over a lowered limit stay editable. To make room, delete rules from
-  the full pool, or raise the property.
-- You cannot acknowledge alerts, retry a delivery, send a test alert or change
-  a rule: the admin does that on the Alerts page in the manager
-  (/manage/alerts); a HEALTH rule only over REST.`;
+  "/***" and \`urlConfigured: true\`, or the \`\${vault:…}\` reference. Name the
+  host; there is no full URL to quote. Every delivery target has a
+  server-assigned \`targetId\`: a save sending a masked URL back keeps the stored
+  URL of the target with that \`targetId\` only; otherwise it is refused with
+  INVALID_RULE (re-enter the URL).
+- At most \`eddi.alerts.max-rules-per-agent\` (default 50) rules may list one
+  agent, and as many may watch every agent; a save past that is refused with
+  409 RULE_LIMIT_REACHED. Delete rules or raise the property.
+- You cannot acknowledge alerts, retry, test or change a rule: the admin does on
+  the Alerts page (/manage/alerts); a HEALTH rule only over REST.`;
 
 /**
  * Cost and model prices — gated on {@link grantsModelPriceReads}: the section
@@ -1989,11 +1977,7 @@ your tool schemas do not cover it, not as a routine first step:
   (blocked:target_not_allowed), never reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
   sender, so tightening one target does not restrict it. A target's
-  consultable list lets its agent consult another target's agent that a mail
-  names (@legal; the consulted agent runs memory-less; the email channel sends no reply from that conversation, though its configured tools can still send mail); it
-  needs converse_with_agent in the agent's built-in tools, and the save
-  warnings email.consult-not-enabled / email.consult-owner-cannot-use say why a
-  consultation is refused. Usual symptoms:
+  consultable list: docs/email-integration.md. Usual symptoms:
   replies land in spam = the mail server does not DKIM-sign for the address's
   domain (the platform does not DKIM-sign; S/MIME signing is separate, below);
   replies stop in a thread =
@@ -2016,6 +2000,7 @@ your tool schemas do not cover it, not as a routine first step:
   Per email AGENT target approvalPolicy none|actions|firstContact|everyTurn
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
+  Reply review (emailControl.replyReview): docs "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):
