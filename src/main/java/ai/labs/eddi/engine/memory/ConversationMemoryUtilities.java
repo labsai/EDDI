@@ -109,6 +109,7 @@ public class ConversationMemoryUtilities {
         snapshot.setResolutionProvenance(conversationMemory.getResolutionProvenance());
         snapshot.setOrigin(conversationMemory.getOrigin());
         snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
+        snapshot.setToolCeiling(conversationMemory.getToolCeiling());
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -192,6 +193,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setResolutionProvenance(snapshot.getResolutionProvenance());
         conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
+        conversationMemory.setToolCeiling(snapshot.getToolCeiling());
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
