@@ -74,6 +74,10 @@ public class DiscordMetrics {
 
     public DiscordMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
+        if (meterRegistry != null) {
+            // Registered up front so the first opening is a 0 -> 1 step a rate() sees.
+            meterRegistry.counter("eddi_discord_circuit_opened_total");
+        }
     }
 
     /** Counters that count nothing, for code built outside CDI. */

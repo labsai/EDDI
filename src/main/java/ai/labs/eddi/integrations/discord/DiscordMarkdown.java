@@ -44,8 +44,9 @@ public final class DiscordMarkdown {
         }
         String flat = text.replaceAll("[\\r\\n\\t]+", " ").trim();
         if (flat.length() > max) {
-            int cut = max;
-            if (Character.isHighSurrogate(flat.charAt(cut - 1))) {
+            // the ellipsis counts within max
+            int cut = Math.max(0, max - 1);
+            if (cut > 0 && Character.isHighSurrogate(flat.charAt(cut - 1))) {
                 cut--;
             }
             flat = flat.substring(0, cut) + "…";

@@ -119,7 +119,7 @@ public class DiscordHitlSupport {
      * check decides, and the losing card is corrected afterwards. Package-private
      * for tests.
      */
-    final Map<String, String> deciding = new ConcurrentHashMap<>();
+    Map<String, String> deciding = new ConcurrentHashMap<>();
 
     /**
      * When a refused resume's correction is written again. The card's verdict is

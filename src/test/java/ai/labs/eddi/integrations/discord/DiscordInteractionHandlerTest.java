@@ -495,6 +495,17 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
+        @DisplayName("Discord failing on every thread request, with the permissions present, is not blamed on permissions")
+        void aTransientFailureIsNotAPermissionProblem() throws Exception {
+            DiscordResponse down = new DiscordResponse(500, mapper.createObjectNode(), 0);
+            when(api.startThreadFromMessage(any(), anyString(), anyString(), anyString())).thenReturn(down);
+            when(api.createMessage(any(), anyString(), anyString())).thenReturn(down);
+            handler.handle(accepted(command("hello")));
+            verify(api).editOriginal(eq(integration), any(), eq("agent says hi" + DiscordInteractionHandler.THREAD_UNAVAILABLE));
+            assertEquals(1, threadsCreated("failed"));
+        }
+
+        @Test
         @DisplayName("a long answer is chunked into several thread messages")
         void longAnswersAreChunked() throws Exception {
             answerWith(("line\n").repeat(800));
@@ -785,6 +796,23 @@ class DiscordInteractionHandlerTest {
         handler.handle(triage(inThread("more")).accepted());
         verify(threads, never()).open(eq("agent-removed"), anyString(), anyString());
         verify(threads).open(eq("agent-1"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a refresh that removed the server from the binding's allowedGuildIds stops the command before dispatch")
+    void aRefreshedBindingThatNoLongerAdmitsTheGuildRefuses() throws Exception {
+        var refreshed = new ChannelIntegrationConfiguration();
+        refreshed.setName(integration.getName());
+        refreshed.setChannelType("discord");
+        Map<String, String> pc = new HashMap<>(integration.getPlatformConfig());
+        pc.put("allowedGuildIds", "777777777777777777");
+        refreshed.setPlatformConfig(pc);
+        refreshed.setTargets(List.of(agentTarget));
+        when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(agentTarget, "hello", refreshed, null, null));
+        handler.handle(triage(command("hello")).accepted());
+        verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(threads, never()).open(anyString(), anyString(), anyString());
     }
 
     @Test

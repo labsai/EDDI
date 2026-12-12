@@ -42,7 +42,9 @@ cherry-picked from the Teams session's commit as its own commit on this branch.
 ### Design decisions
 
 - **The card lives in the conversation's thread**, next to the pause notice, rather than in a
-  separate approvals channel: the people who see the request are the ones the approver list names.
+  separate approvals channel, next to the pause notice. The approver list controls who can
+  **decide**, not who can read the card: anyone who can read the thread sees its reason and tool
+  names, so do not rely on the list for confidentiality.
 - **Nothing in a `custom_id` is trusted for routing.** It names a conversation and a card; which
   integration may decide is derived from the verified channel and key, and the card must be one
   that integration recorded.

@@ -227,6 +227,9 @@ The channel page shows both URLs:
 - **Interactions Endpoint URL** (General Information):
   `https://<eddi-host>/integrations/discord/interactions/<applicationId>`. Discord saves it only
   after a signed PING is answered, and keeps probing it with invalid signatures, which must get 401.
+- If EDDI serves under a path prefix (`quarkus.http.root-path=/eddi`) and nothing in front of it
+  rewrites that prefix, both URLs carry it (`https://<eddi-host>/eddi/integrations/discord/...`):
+  the Manager builds them from the page's origin, so add the prefix by hand when you paste them.
 - **Webhook Events URL** (Webhooks), optional unless you enable
   `eddi.discord.erase-on-deauthorize`: `https://<eddi-host>/integrations/discord/events/<applicationId>`.
   Subscribe to **Application Authorized** to be warned when the bot is added to a server outside the
@@ -299,7 +302,8 @@ key, the event is refused (`eddi_discord_app_events_total{outcome="erasure_unpro
 warning in the log), and if a deletion step fails or the GDPR service is unavailable, erasure is
 incomplete (`outcome="erasure_failed"`, with the failed steps logged). Neither is retried — Discord
 does not resend the event — so a non-zero count of either means the user's data may remain: run the
-erasure yourself with `DELETE /admin/gdpr/discord:<userId>` (see the
+erasure yourself with `DELETE /admin/gdpr/discord:<userId>`; the user id is in the warning EDDI
+logs for each of these two outcomes (see the
 [GDPR guide](gdpr-compliance.md)) and check its `failedSteps`. It is
 **off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
 so one application's deauthorization would erase what the user keeps with another.
@@ -309,7 +313,9 @@ so one application's deauthorization would erase what the user keeps with anothe
 `discord:` is a reserved principal namespace, like `slack:` and `teams:`: a login whose principal
 starts with it is refused with 401, because it could otherwise sign in as a Discord user and read
 that user's conversations. Before enabling the first Discord integration on an upgraded deployment,
-check your identity provider for usernames that start with `discord:` (case-insensitive). EDDI
+check your identity provider for usernames that start with `discord:` (case-insensitive) **before
+upgrading**: the refusal applies to every authenticated request from the upgrade on, whether or not
+a Discord integration is ever enabled. EDDI
 does not rename them or move their data: a conversation or memory entry belongs to the exact
 principal string, so renaming the account makes it a new owner and what the old name owned stays
 under the old name (the GDPR export of the old id lists it). Such an account is rare, since `:` is

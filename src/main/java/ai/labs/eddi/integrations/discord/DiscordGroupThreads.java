@@ -326,7 +326,14 @@ public class DiscordGroupThreads {
             if (discussion == null) {
                 return Optional.empty();
             }
-            GroupConversation gc = groups.readGroupConversation(discussion);
+            GroupConversation gc;
+            try {
+                gc = groups.readGroupConversation(discussion);
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                // A secondary can lag the discussion's creation: not found there is
+                // confirmed on the primary before the thread is routed as unlinked.
+                gc = groups.readGroupConversationFromPrimary(discussion);
+            }
             return gc == null || gc.getGroupId() == null ? Optional.empty() : Optional.of(gc.getGroupId());
         } catch (IResourceStore.ResourceNotFoundException e) {
             return Optional.empty();
@@ -467,6 +474,7 @@ public class DiscordGroupThreads {
             return;
         }
         AtomicBoolean fencedOut = new AtomicBoolean();
+        AtomicBoolean fenceUnreadable = new AtomicBoolean();
         Future<GroupConversation> round = executor.submit(OrgPropagation.wrap(() -> {
             try {
                 // Fence: a claim that went stale while this round waited for its turn may
@@ -476,7 +484,9 @@ public class DiscordGroupThreads {
                 try {
                     held = threadDiscussions.get(threadKey);
                 } catch (ClusterUnavailableException e) {
+                    // Not a takeover: the shared state could not be read, so nothing continues.
                     held = null;
+                    fenceUnreadable.set(true);
                 }
                 if (!claim.equals(held)) {
                     fencedOut.set(true);
@@ -491,7 +501,12 @@ public class DiscordGroupThreads {
         }));
         try {
             round.get(completionTimeoutSeconds, TimeUnit.SECONDS);
-            if (fencedOut.get()) {
+            if (fencedOut.get() && fenceUnreadable.get()) {
+                LOGGER.warnf("[DISCORD] The thread's claim could not be read before discussion %s was continued; not continuing it",
+                        sanitize(groupConversationId));
+                metrics.groupRun("failed");
+                thread.post(CLUSTER_UNAVAILABLE);
+            } else if (fencedOut.get()) {
                 LOGGER.warnf("[DISCORD] The claim on the thread was taken over before discussion %s was continued; not continuing it",
                         sanitize(groupConversationId));
                 metrics.groupRun("superseded");

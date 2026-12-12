@@ -1,0 +1,20 @@
+package ai.labs.eddi.integrations.discord;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class DiscordMetricsTest {
+
+    @Test
+    void circuitOpenedCounterExistsAtZeroBeforeTheFirstOpening() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        DiscordMetrics metrics = new DiscordMetrics(registry);
+        assertNotNull(registry.find("eddi_discord_circuit_opened_total").counter());
+        assertEquals(0.0, registry.get("eddi_discord_circuit_opened_total").counter().count());
+        metrics.circuitOpened();
+        assertEquals(1.0, registry.get("eddi_discord_circuit_opened_total").counter().count());
+    }
+}

@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -478,6 +479,20 @@ class DiscordHitlSupportTest {
             var second = new CountDownLatch(1);
             var secondHoldsItsClaim = new CountDownLatch(1);
             var edits = new AtomicInteger();
+            var firstWorkerEnded = new CountDownLatch(1);
+            var releases = new AtomicInteger();
+            var claims = new ConcurrentHashMap<String, String>() {
+                @Override
+                public boolean remove(Object key, Object value) {
+                    boolean removed = super.remove(key, value);
+                    // The first worker releases twice (before its repeat, then at its end).
+                    if (releases.incrementAndGet() == 2) {
+                        firstWorkerEnded.countDown();
+                    }
+                    return removed;
+                }
+            };
+            hitl.deciding = claims;
             when(api.editOriginal(any(), any(), anyString())).thenAnswer(inv -> {
                 if (edits.incrementAndGet() == 2) {
                     secondHoldsItsClaim.await(5, TimeUnit.SECONDS);
@@ -502,7 +517,8 @@ class DiscordHitlSupportTest {
                 assertFalse(hitl.deciding.isEmpty(), "the second decision holds its claim");
                 // Only now may the first worker finish its repeat and end.
                 secondHoldsItsClaim.countDown();
-                Thread.sleep(100);
+                // The first worker's end is its final claim release: wait for exactly that.
+                assertTrue(firstWorkerEnded.await(5, TimeUnit.SECONDS), "the first worker ended");
                 assertFalse(hitl.deciding.isEmpty(), "the first worker's end did not remove the second decision's claim");
                 assertEquals(DiscordHitlSupport.BEING_DECIDED,
                         handle(click(DiscordHitlCards.APPROVE, APPROVER)).path("data").path("content").asText());

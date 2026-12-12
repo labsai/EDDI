@@ -708,7 +708,7 @@ export function ChannelDetailPage() {
         observeMode: false,
         observeConfig: null,
         // Mail is untrusted input: a new email target's tool calls wait for approval.
-        ...(prev.channelType === "email" ? { approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : {}),
+        ...(prev.channelType?.toLowerCase() === "email" ? { approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : {}),
       };
       return { ...prev, targets: [...prev.targets, newTarget] };
     });
@@ -834,9 +834,9 @@ export function ChannelDetailPage() {
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-type`} className="text-xs font-medium">{t("channelDetail.type", "Channel Type")}</label>
-            <select id={`${uid}-type`} data-testid="channel-type-select" className="flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm" value={draft.channelType} onChange={(e) => {
+            <select id={`${uid}-type`} data-testid="channel-type-select" className="flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm" value={draftType} onChange={(e) => {
               const channelType = e.target.value;
-              if (channelType === draft.channelType) return;
+              if (channelType === draftType) return;
               // Keys of the old type must not reach the new type's save: the
               // email backend refuses unknown keys outright.
               // Approval fields and emailControl belong to email only; the backend refuses them elsewhere.
@@ -863,7 +863,7 @@ export function ChannelDetailPage() {
             platformConfig={draft.platformConfig}
             onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)}
             senderLists={
-              id && config?.channelType === "email" ? (
+              id && config?.channelType?.toLowerCase() === "email" ? (
                 // A sender-list change is a new version: moving the URL to it
                 // reseeds the draft, so a later save cannot write the old lists back.
                 <EmailSenderListsEditor
@@ -1040,7 +1040,7 @@ export function ChannelDetailPage() {
               size="sm"
               variant="outline"
               data-testid="teams-app-package-download"
-              disabled={!id || config?.channelType !== "teams" || !packageVersionValid}
+              disabled={!id || config?.channelType?.toLowerCase() !== "teams" || !packageVersionValid}
               onClick={() => {
                 if (!id) return;
                 downloadTeamsAppPackage(id, version, packageVersion.trim()).catch((err) =>
@@ -1054,7 +1054,7 @@ export function ChannelDetailPage() {
             >
               {t("teamsChannel.downloadAppPackage", "Download app package")}
             </Button>
-            {config?.channelType !== "teams" && (
+            {config?.channelType?.toLowerCase() !== "teams" && (
               <p data-testid="teams-app-package-save-first">
                 {t("teamsChannel.saveBeforeDownload", "Save the channel as a Teams integration to download its app package.")}
               </p>

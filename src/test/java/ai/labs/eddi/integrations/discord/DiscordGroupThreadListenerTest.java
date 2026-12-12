@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.discord;
 
+import ai.labs.eddi.configs.groups.model.GroupConversation.DiscussionOutcome;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.CancelledEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupCompleteEvent;
@@ -127,6 +128,27 @@ class DiscordGroupThreadListenerTest {
         failing.onSpeakerComplete(speaker("Ada", "x", null, null));
         failing.onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, "y"));
         assertEquals("completed", failing.awaitStop(Duration.ZERO));
+    }
+
+    @Test
+    void aRoundWithoutAnswerSaysHowItEnded() throws Exception {
+        listener.onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, null, DiscussionOutcome.NO_ANSWER, "timeout"));
+        assertEquals(List.of(DiscordGroupThreadListener.NO_ANSWER_NOTICE), posted);
+        assertEquals("no_answer", listener.awaitStop(Duration.ZERO));
+    }
+
+    @Test
+    void aFailedRoundOfACompletedDiscussionIsReportedOnce() throws Exception {
+        listener.onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, null, DiscussionOutcome.FAILED, "x"));
+        assertEquals(List.of(DiscordGroupThreadListener.FAILED_NOTICE), posted);
+        assertEquals("failed", listener.awaitStop(Duration.ZERO));
+    }
+
+    @Test
+    void aFailureAlreadyReportedByOnGroupErrorIsNotRepeated() throws Exception {
+        listener.onGroupError(new GroupErrorEvent("boom"));
+        listener.onGroupComplete(new GroupCompleteEvent(GroupConversationState.FAILED, null, DiscussionOutcome.FAILED, "x"));
+        assertEquals(List.of(DiscordGroupThreadListener.FAILED_NOTICE), posted);
     }
 
     @Test

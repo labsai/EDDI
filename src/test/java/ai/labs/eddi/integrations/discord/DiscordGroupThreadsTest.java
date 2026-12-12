@@ -619,6 +619,34 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    @DisplayName("a shared-state outage after the claim is reported as such, not as another command owning the discussion")
+    void anOutageAfterTheClaimIsNotATakeover() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        when(cache.get(any())).thenAnswer(inv -> {
+            String value = mapping.get(inv.<String>getArgument(0));
+            if (value != null && value.startsWith(DiscordGroupThreads.CLAIM_PREFIX)) {
+                throw new ClusterUnavailableException("NATS is down (test)");
+            }
+            return value;
+        });
+        threads.run(THREAD, "g", USER, "and now?", posted::add);
+        verify(groups, never()).continueDiscussion(anyString(), anyString(), any());
+        assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);
+        assertEquals(0, runs("superseded"));
+    }
+
+    @Test
+    @DisplayName("a link not found on a secondary is confirmed on the primary before the thread counts as unlinked")
+    void linkedGroupIdConfirmsOnThePrimary() throws Exception {
+        mapping.put(THREAD, "gc-1");
+        doThrow(new IResourceStore.ResourceNotFoundException("lagging secondary")).when(groups).readGroupConversation("gc-1");
+        doReturn(conversation("gc-1", "g-linked", USER, GroupConversationState.COMPLETED)).when(groups).readGroupConversationFromPrimary("gc-1");
+        assertEquals(Optional.of("g-linked"), threads.linkedGroupId(THREAD));
+        doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(groups).readGroupConversationFromPrimary("gc-1");
+        assertEquals(Optional.empty(), threads.linkedGroupId(THREAD), "absence confirmed on the primary");
+    }
+
+    @Test
     @DisplayName("the group a thread's link names, for routing a follow-up after the target lock expired")
     void linkedGroupId() throws Exception {
         assertEquals(Optional.empty(), threads.linkedGroupId(THREAD));

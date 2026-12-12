@@ -164,8 +164,10 @@ public class DiscordAppEventHandler {
             return;
         }
         if (!keyIsDiscords(applicationId, verifyingKey, integrations)) {
+            // The user id is what DELETE /admin/gdpr/discord:<id> needs: Discord does not
+            // resend.
             LOGGER.warnf("[DISCORD] Erasure after a deauthorization of application %s refused: Discord did not confirm the key "
-                    + "that signed the event", sanitize(applicationId));
+                    + "that signed the event (user %s)", sanitize(applicationId), sanitize(userId));
             metrics.appEvent("application_deauthorized", "erasure_unproven");
             return;
         }
@@ -173,15 +175,16 @@ public class DiscordAppEventHandler {
             GdprDeletionResult result = gdpr.get().deleteUserData(DiscordUserIdentity.eddiUserId(userId));
             if (result == null || !result.complete()) {
                 // The cascade records a failed step and carries on; data may remain.
-                LOGGER.errorf("[DISCORD] Erasure after a deauthorization of application %s is incomplete; failed steps: %s",
-                        sanitize(applicationId), result == null ? "unknown" : result.failedSteps());
+                LOGGER.errorf("[DISCORD] Erasure after a deauthorization of application %s is incomplete (user %s); failed steps: %s",
+                        sanitize(applicationId), sanitize(userId), result == null ? "unknown" : result.failedSteps());
                 metrics.appEvent("application_deauthorized", "erasure_failed");
                 return;
             }
             LOGGER.infof("[DISCORD] Erased the data of a user who deauthorized application %s", sanitize(applicationId));
             metrics.appEvent("application_deauthorized", "erased");
         } catch (RuntimeException e) {
-            LOGGER.errorf(e, "[DISCORD] Erasure after a deauthorization of application %s failed", sanitize(applicationId));
+            LOGGER.errorf(e, "[DISCORD] Erasure after a deauthorization of application %s failed (user %s)", sanitize(applicationId),
+                    sanitize(userId));
             metrics.appEvent("application_deauthorized", "erasure_failed");
         }
     }

@@ -110,6 +110,9 @@ public class DiscordInteractionHandler {
     static final String POINTER_TEXT = "Answering in the thread <#%s>.";
     static final String MISSING_THREAD_PERMISSIONS = "\n\n-# I could not open a thread: the bot needs the Create Public Threads and "
             + "Send Messages in Threads permissions in this channel.";
+    static final String THREAD_UNAVAILABLE = "\n\n-# I could not open a thread: Discord did not answer the request. Please try again.";
+    static final String GROUP_THREAD_UNAVAILABLE = "A group discussion runs in a thread of its own, and I could not open one just now: "
+            + "Discord did not answer the request. Please try again.";
     static final String GROUP_NEEDS_THREAD = "A group discussion runs in a thread of its own, and I could not open one here: the bot "
             + "needs the Create Public Threads and Send Messages in Threads permissions in this channel.";
     /**
@@ -421,11 +424,16 @@ public class DiscordInteractionHandler {
             return new Reply(accepted, ref, null, false, MISSING_THREAD_PERMISSIONS);
         }
         String threadId = null;
+        // Whether any request failed on Discord's side (5xx, rate limit, network)
+        // rather than being refused: the permissions are in the payload, so a failure
+        // with them present must not tell the user to change them.
+        boolean[] transientFailure = {false};
         String name = DiscordApiClient.threadName(interaction.text());
         try {
             Optional<String> original = originalMessageId(integration, ref);
             if (original.isPresent()) {
                 DiscordResponse started = api.startThreadFromMessage(integration, interaction.channelId(), original.get(), name);
+                transientFailure[0] |= transientFailure(started);
                 if (started.ok() || started.errorCode() == 160004) {
                     // 160004: a thread already exists for this message — its id is the
                     // message id.
@@ -436,15 +444,18 @@ public class DiscordInteractionHandler {
         } catch (DiscordDeliveryException e) {
             // A 5xx or a network failure on the deferred-message path says nothing about
             // the bot-message path (the 4xx answers fall through the same way): try it.
+            transientFailure[0] = true;
             LOGGER.warnf("[DISCORD] Could not start a thread from the deferred response for integration '%s': %s",
                     sanitize(integration.getName()), e.getMessage());
         }
         try {
             if (threadId == null) {
                 DiscordResponse own = api.createMessage(integration, interaction.channelId(), "🧵 " + name);
+                transientFailure[0] |= transientFailure(own);
                 String ownId = own.ok() ? own.body().path("id").asText(null) : null;
                 if (DiscordChannelType.isSnowflake(ownId)) {
                     DiscordResponse started = api.startThreadFromMessage(integration, interaction.channelId(), ownId, name);
+                    transientFailure[0] |= transientFailure(started);
                     if (started.ok() || started.errorCode() == 160004) {
                         threadId = ownId;
                         metrics.threadCreated("own_message");
@@ -452,14 +463,22 @@ public class DiscordInteractionHandler {
                 }
             }
         } catch (DiscordDeliveryException e) {
+            transientFailure[0] = true;
             LOGGER.warnf("[DISCORD] Could not open a thread for integration '%s': %s", sanitize(integration.getName()), e.getMessage());
         }
         if (threadId == null) {
             metrics.threadCreated("failed");
-            return new Reply(accepted, ref, null, false, MISSING_THREAD_PERMISSIONS);
+            return new Reply(accepted, ref, null, false, transientFailure[0] ? THREAD_UNAVAILABLE : MISSING_THREAD_PERMISSIONS);
         }
         pointTo(integration, ref, threadId);
         return new Reply(accepted, ref, threadId, false, "");
+    }
+
+    /**
+     * A response that says Discord failed (server error, rate limit), not refused.
+     */
+    private static boolean transientFailure(DiscordResponse response) {
+        return response != null && (response.status() >= 500 || response.status() == 429);
     }
 
     /**
@@ -545,6 +564,13 @@ public class DiscordInteractionHandler {
         }
         if (resolved == null || !sameIntegration(resolved.integration(), integration)) {
             trySend(reply, HELP_TEXT.formatted(DiscordChannelType.commandName(integration.getPlatformConfig())));
+            return;
+        }
+        // The binding that supplies the target decides admission too: a refresh since
+        // triage may have removed this server from its allowedGuildIds.
+        if (!DiscordChannelType.allowedGuilds(resolved.integration().getPlatformConfig()).contains(interaction.guildId())) {
+            metrics.interaction(DiscordMetrics.GUILD_REFUSED);
+            trySend(reply, GUILD_REFUSED_TEXT);
             return;
         }
         if (inThread && resolved != locked) {
@@ -654,8 +680,8 @@ public class DiscordInteractionHandler {
             // No thread could be opened: keyed by the channel, every group command there
             // would share one discussion, and the next person's would be refused as theirs.
             // The notice names the missing permissions itself: the suffix is spent first.
-            reply.takeSuffix();
-            trySend(reply, GROUP_NEEDS_THREAD);
+            String suffix = reply.takeSuffix();
+            trySend(reply, THREAD_UNAVAILABLE.equals(suffix) ? GROUP_THREAD_UNAVAILABLE : GROUP_NEEDS_THREAD);
             return;
         }
         try {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.discord;
 
+import ai.labs.eddi.configs.groups.model.GroupConversation.DiscussionOutcome;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.CancelledEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupCompleteEvent;
@@ -44,6 +45,7 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
 
     static final String FAILED_NOTICE = "⚠️ The group discussion failed. Please try again.";
     static final String CANCELLED_NOTICE = "⏹️ The group discussion was cancelled.";
+    static final String NO_ANSWER_NOTICE = "_The group discussion ended without an answer._";
     static final String NO_ANSWER = "_%s did not answer (%s)._";
 
     private final Poster thread;
@@ -65,8 +67,9 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
     /**
      * Waits until the run completed, failed, was cancelled or paused.
      *
-     * @return why it stopped ({@code completed}, {@code failed}, {@code cancelled},
-     *         {@code paused}, {@code human_input}), or {@code null} on timeout
+     * @return why it stopped ({@code completed}, {@code failed}, {@code no_answer},
+     *         {@code cancelled}, {@code paused}, {@code human_input}), or
+     *         {@code null} on timeout
      */
     public String awaitStop(Duration timeout) throws InterruptedException {
         return stopped.await(timeout.toMillis(), TimeUnit.MILLISECONDS) ? stopReason : null;
@@ -129,8 +132,26 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
     public void onGroupComplete(GroupCompleteEvent event) {
         if (event != null && event.synthesizedAnswer() != null && !event.synthesizedAnswer().isBlank()) {
             post("**Synthesis**\n" + event.synthesizedAnswer());
+            stop("completed");
+            return;
         }
-        stop("completed");
+        // No answer was posted: say how the round ended (the state can still be
+        // COMPLETED, e.g. a failed continuation of an answered discussion).
+        DiscussionOutcome outcome = event == null ? null : event.outcome();
+        if (outcome == DiscussionOutcome.FAILED) {
+            if (stopReason == null) {
+                // not repeated when onGroupError has already told the channel
+                post(FAILED_NOTICE);
+            }
+            stop("failed");
+        } else if (outcome == DiscussionOutcome.NO_ANSWER) {
+            if (stopReason == null) {
+                post(NO_ANSWER_NOTICE);
+            }
+            stop("no_answer");
+        } else {
+            stop("completed");
+        }
     }
 
     @Override
