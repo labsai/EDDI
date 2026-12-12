@@ -264,7 +264,7 @@ public class EmailChannelSupport {
 
     private static boolean sameLogin(EmailChannelSettings settings, EmailChannelSettings other) {
         // The folder too: two integrations polling different folders of one account
-        // never see the same mail (branch review B-d6).
+        // never see the same mail.
         return settings.connection() != null && settings.connection().equals(other.connection()) && settings.host() != null
                 && settings.host().equalsIgnoreCase(other.host()) && Objects.equals(settings.folder(), other.folder());
     }

@@ -258,7 +258,7 @@ public class OpenAiMessageMapper {
 
     private Map<String, Object> fromImageUrl(String url, int index, String[] firstUnusable) {
         if (url.regionMatches(true, 0, DATA_URI_PREFIX, 0, DATA_URI_PREFIX.length())) {
-            return fromDataUri(url, DEFAULT_IMAGE_MIME, "openai-attachment-" + index, index, firstUnusable);
+            return fromDataUri(url, DEFAULT_IMAGE_MIME, "openai-attachment-" + index, firstUnusable);
         }
         Map<String, Object> attachment = newAttachment("openai-attachment-" + index);
         attachment.put("mimeType", mimeFromUrl(url));
@@ -313,14 +313,14 @@ public class OpenAiMessageMapper {
         // "application/octet-stream" data URI plus "report.pdf" should still
         // reach the PDF path.
         String fallbackMime = mimeFromFileName(fileName, DEFAULT_FILE_MIME);
-        return fromDataUri(file.fileData(), fallbackMime, fileName, index, firstUnusable);
+        return fromDataUri(file.fileData(), fallbackMime, fileName, firstUnusable);
     }
 
     /**
      * Parse {@code data:<mime>[;base64],<payload>} into an attachment map. Returns
      * {@code null} when the URI has no payload separator.
      */
-    private Map<String, Object> fromDataUri(String uri, String fallbackMime, String fileName, int index, String[] firstUnusable) {
+    private Map<String, Object> fromDataUri(String uri, String fallbackMime, String fileName, String[] firstUnusable) {
         int comma = uri.indexOf(',');
         if (comma < 0) {
             // "data:application/pdf;base64" with no payload separator. Deriving the
