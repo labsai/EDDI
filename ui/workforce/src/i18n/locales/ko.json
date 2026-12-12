@@ -17,7 +17,8 @@
       "unparsedJudgment": "해석되지 않은 판정",
       "minorityReport": "소수 의견",
       "finalAnswer": "최종 답변",
-      "phase": "단계"
+      "phase": "단계",
+      "roundResult": "라운드 결과"
     }
   },
   "Workforce": {

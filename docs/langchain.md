@@ -314,6 +314,54 @@ Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.st
 }
 ```
 
+##### Chat Completions or the Responses API
+
+OpenAI serves two chat APIs, and some models call tools only through the newer one. OpenAI's
+[function-calling guide](https://developers.openai.com/api/docs/guides/function-calling) and model pages say so for
+`gpt-6-astra`, `gpt-6.1-sol` and `gpt-6.1-terra`. `gpt-6-luna` calls tools on Chat Completions only with
+`reasoningEffort` `none`, and `o1-pro` and `o3-pro` are not served on Chat Completions at all. The `api` parameter
+chooses the API:
+
+| `api` | Endpoint |
+| --- | --- |
+| `auto` (default) | `/v1/responses` for the six models above (dated snapshots such as `gpt-6-astra-2026-05-01` included), `/v1/chat/completions` for every other model |
+| `chat-completions` | always `/v1/chat/completions` |
+| `responses` | always `/v1/responses` |
+
+- **`auto` routes only on OpenAI's own endpoint**, with no `baseUrl` set or one on `api.openai.com`. An
+  OpenAI-compatible provider (xAI, OpenRouter, Groq, a self-hosted server and so on) stays on Chat Completions
+  unless you set `"api": "responses"`, because not every compatible server has `/responses`.
+- **`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions.** Their model pages list both APIs and function
+  calling, and nothing on them limits function tools to Responses. The `gpt-6.2-sol` page does point to the
+  Responses API for its built-in tools such as web search. Whether their function tools work on Chat Completions
+  is not confirmed either way, so if a tool call is rejected there, set `"api": "responses"`.
+- **Reasoning survives tool rounds.** Responses are not stored at OpenAI unless `store` is `true` (EDDI sends `store: false` explicitly when it is unset, because the Responses API would otherwise store). The tool loop never continues a stored response (it resends the history), so for the
+  reasoning families (`o*`, `gpt-5*`, `gpt-6*`), stored or not, EDDI asks for `include: ["reasoning.encrypted_content"]`, and the
+  encrypted reasoning item goes back with the next request of the tool loop.
+- **The streaming and the non-streaming path pick the same API.** Both go through the same bounded, SSRF-checked
+  HTTP client as Chat Completions, and EDDI's retry loop is the only one, since the Responses client has none of
+  its own.
+- **Settings are mapped to their Responses fields.** `maxCompletionTokens` becomes `max_output_tokens` (or
+  `maxTokens` does, when `maxCompletionTokens` is not set), `verbosity` becomes `text.verbosity` and
+  `responseFormat: json` becomes `text.format: json_object`. `reasoningEffort`, `serviceTier`, `store`,
+  `parallelToolCalls`, `strictTools`, `strictJsonSchema`, `safetyIdentifier`, `promptCacheKey` and
+  `promptCacheRetention` keep their names. `projectId` is sent as the `OpenAI-Project` header, `timeout` applies to
+  connect and read as before, and `returnThinking: true` asks for a reasoning summary (`reasoning.summary: auto`).
+- **Some settings have no Responses field and are not sent:** `frequencyPenalty`, `presencePenalty`,
+  `stopSequences`, `seed`, `logitBias`, `metadata`, `user`, `sendThinking`, `customQueryParams` and
+  `customParameters`, including a provider preset's own body fields. EDDI logs a warning naming the settings it
+  left out. Set `"api": "chat-completions"` if you need them, and accept that tool calls then fail on the models
+  above.
+
+```json
+"parameters": {
+  "apiKey": "${vault:openai-key}",
+  "modelName": "gpt-6.1-sol",
+  "reasoningEffort": "high",
+  "api": "auto"
+}
+```
+
 #### Anthropic Claude
 
 ```json
@@ -1600,7 +1648,9 @@ The rules the tool follows:
 
 - **A continued conversation must still run the named agent.** If `agentId` is not the agent of the `conversationId` given, no file is shared.
 
-A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent. A continued conversation that cannot take the turn now — busy, paused for an approval, ended — gets no file, and the result says so; name the files again once it can. If it turns busy in the moment between that check and the message, the delegate keeps the grant without the turn: it can read the file with `readAttachment`, and its own shares count hops from its memory, which did not see this one. Parts of a file (a chapter, a page range) cannot be handed on yet.
+A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent. A continued conversation that cannot take the turn now — busy, paused for an approval, ended — gets no file, and the result says so; name the files again once it can. If it turns busy in the moment between that check and the message, the delegate keeps the grant without the turn: it can read the file with `readAttachment`, and its own shares count hops from its memory, which did not see this one.
+
+A PDF can also be handed on in part: `book.pdf#u3` (a chapter) or `book.pdf#p4-9` (pages). The part is resolved to pages once, in the calling conversation, and the delegate receives those pages with the file (`pages`, `unit` and `split` on its `attachment_<n>`); it never re-derives them from the chapter id. The grant is still on the whole file. A part that does not resolve is refused, never sent whole — see [Sending part of a file](attachments-guide.md#sending-part-of-a-file). Until rendering by pages arrives, the delegate's model still receives the whole PDF.
 
 ## Conversation Window Management
 
@@ -2704,6 +2754,33 @@ back without changing the total, and when the next `say` discards the redo cache
 inherits the discarded spend as `audit:discarded_cost`, which counts like `audit:cost` and is
 persisted with the step. A rerun adds to the step's own `audit:cost`. So say → undo → say cannot
 reset what a conversation has spent.
+
+#### Daily document spend ceilings
+
+Document work that runs **outside a conversation turn** — the background summary of a large
+document, and later the modality bridge — is not covered by the per-conversation ceiling above,
+because no turn pays for it. It is charged to the document's owner instead, and two operator
+properties bound it per UTC day:
+
+| Property | Bounds |
+|---|---|
+| `eddi.documents.spend.max-per-user-per-day-usd` | What one user's document work may spend per UTC day |
+| `eddi.documents.spend.max-per-team-per-day-usd` | What one team library's document work may spend per UTC day |
+
+Both are unset by default (no cumulative ceiling). Before such work starts it is admitted in this
+order: the tenant's monthly budget, the user's daily ceiling, the team's daily ceiling, then the
+work's own per-document ceiling. Work whose estimate would take the day's spend past a ceiling is
+not started, and the refusal names the ceiling, the spend so far and the estimate. `0` refuses all
+such work; a negative value means no ceiling; an unpriced model's estimate is $0, so it runs until
+a ceiling is reached and its calls are counted. A counter that cannot be read refuses (fail
+closed). Admission is a pre-flight check, not a reservation: work admitted at the same moment can
+together pass a ceiling by what it then spends. Every charge also reaches the tenant's monthly
+budget and the spend sinks as a `DOCUMENT` event ([model-pricing.md](model-pricing.md)).
+
+The day buckets are kept for `eddi.documents.spend.retention-days` (35) and erased with the user
+([GDPR](gdpr-compliance.md)); team buckets hold no user id. **Nothing charges these counters
+yet**: the summary job that does lands with large-document summaries, so in this version the
+properties can be set but have no effect.
 
 #### Tool cache scoping
 

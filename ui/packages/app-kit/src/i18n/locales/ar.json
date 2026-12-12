@@ -815,7 +815,10 @@
     "reloadPage": "إعادة تحميل الصفحة",
     "deleteMembersKeptOpenConversations": "تم الإبقاء على هؤلاء الوكلاء الأعضاء لأن لديهم محادثات نشطة: {{names}}.",
     "deleteGroupDeletedState": "تم حذف المجموعة.",
-    "deleteGroupKeptState": "تم الإبقاء على المجموعة."
+    "deleteGroupKeptState": "تم الإبقاء على المجموعة.",
+    "inputDisabledNoAnswer": "انتهى النقاش دون إجابة",
+    "stateNoAnswer": "لا توجد إجابة",
+    "stateRoundFailed": "فشلت الجولة"
   },
   "taskBoard": {
     "failed": "فشل",
@@ -921,7 +924,9 @@
     "slackNotifyIntegration": "اسم تكامل Slack",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "عند الإيقاف يُطبَّق تكامل النشر الافتراضي (eddi.slack.hitl.notify.default-integration)؛ وبدونه لا يحصل على بطاقة إلا التوقف الذي بدأته رسالة Slack، عبر التكامل الذي جاء منه.",
-    "slackNotifyHint": "ينشر تكامل قناة Slack المحدد بطاقة الموافقة نفسها التي يحصل عليها توقف بدأ من Slack — وكذلك للتشغيلات المجدولة وإيقاعات الفرق وخطافات الويب وREST وMCP. تحدد إعداداته الخاصة القناة (hitlApprovalChannel) ومن يمكنه الضغط على الأزرار (hitlApproverUserIds) وما إذا كان سياق الموافقة يظهر. تُحدَّث البطاقة عندما يُبتّ في الطلب في مكان آخر. عند الإيقاف يُطبَّق تكامل النشر الافتراضي (eddi.slack.hitl.notify.default-integration)؛ وبدونه لا يحصل على بطاقة إلا التوقف الذي بدأته رسالة Slack، عبر التكامل الذي جاء منه."
+    "slackNotifyHint": "ينشر تكامل قناة Slack المحدد بطاقة الموافقة نفسها التي يحصل عليها توقف بدأ من Slack — وكذلك للتشغيلات المجدولة وإيقاعات الفرق وخطافات الويب وREST وMCP. تحدد إعداداته الخاصة القناة (hitlApprovalChannel) ومن يمكنه الضغط على الأزرار (hitlApproverUserIds) وما إذا كان سياق الموافقة يظهر. تُحدَّث البطاقة عندما يُبتّ في الطلب في مكان آخر. عند الإيقاف يُطبَّق تكامل النشر الافتراضي (eddi.slack.hitl.notify.default-integration)؛ وبدونه لا يحصل على بطاقة إلا التوقف الذي بدأته رسالة Slack، عبر التكامل الذي جاء منه.",
+    "discussionStopping": "جارٍ إيقاف النقاش — سينتهي بعد انتهاء الدور الحالي",
+    "discussionAlreadyEnded": "كان النقاش قد انتهى بالفعل"
   },
   "chatDrawer": {
     "timeout": "انتهت مهلة النشر"
@@ -1022,14 +1027,16 @@
       "basic": "اسم مستخدم وكلمة مرور",
       "clientCredentials": "حساب خدمة OAuth",
       "authorizationCode": "تسجيل دخول مستخدم عبر OAuth",
-      "jwtBearer": "حساب خدمة بمفتاح توقيع"
+      "jwtBearer": "حساب خدمة بمفتاح توقيع",
+      "smimeSigning": "شهادة توقيع البريد الإلكتروني"
     },
     "choice": {
       "staticBody": "ترويسة ثابتة واحدة للجميع — ‎X-Api-Key‎ أو ‎Authorization: Bearer …‎",
       "basicBody": "‏HTTP Basic. يتولى {{productName}} الترميز، فتبقى كلمة المرور مدخلًا مستقلًا في الخزنة يمكنك تدويره وحده.",
       "clientCredentialsBody": "يسجّل الوكيل دخوله باسمه هو. رمز وصول واحد يتشاركه الجميع ويُجدَّد تلقائيًا.",
       "authorizationCodeBody": "يربط كل شخص حسابه الخاص ويتصرف الوكيل نيابةً عنه. يتطلب تفعيل تسجيل الدخول ووجود خزنة.",
-      "jwtBearerBody": "يسجّل الوكيل الدخول باسمه باستخدام مفتاح خاص بدلًا من سرّ — حساب خدمة Google مثلًا. رمز وصول واحد يشترك فيه الجميع."
+      "jwtBearerBody": "يسجّل الوكيل الدخول باسمه باستخدام مفتاح خاص بدلًا من سرّ — حساب خدمة Google مثلًا. رمز وصول واحد يشترك فيه الجميع.",
+      "smimeSigningBody": "شهادة S/MIME يوقّع بها تكامل البريد الإلكتروني رسائله الصادرة. لا تُرسل إلى أي مكان: الشهادة العامة وحدها تنتقل مع التوقيع."
     },
     "binding": {
       "perUser": "لكل شخص",

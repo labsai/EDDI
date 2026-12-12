@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { platformConfigForType, adoptStoredVersion } from "@/lib/channel-platform-config";
+import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
+
+describe("emptiesSenderAllowlist", () => {
+  it("is true only when a non-empty stored allowlist would be saved empty", () => {
+    expect(emptiesSenderAllowlist({ senderAllowlist: "a@x.com" }, {})).toBe(true);
+    expect(emptiesSenderAllowlist({ senderAllowlist: "a@x.com" }, { senderAllowlist: " , " })).toBe(true);
+    expect(emptiesSenderAllowlist({ senderAllowlist: "a@x.com" }, { senderAllowlist: "b@x.com" })).toBe(false);
+    expect(emptiesSenderAllowlist({}, {})).toBe(false);
+    expect(emptiesSenderAllowlist(undefined, {})).toBe(false);
+  });
+});
 
 const WEBHOOK = {
   signingSecret: "${vault:hook-secret}",
@@ -91,6 +101,43 @@ describe("adoptStoredVersion", () => {
     const draft = { name: "n", platformConfig: { host: "old", senderAllowlist: "a@x.com" } as Record<string, string> };
     const stored = { name: "n", platformConfig: { host: "old", folder: "INBOX", senderAllowlist: "b@x.com" } as Record<string, string> };
     expect(adoptStoredVersion(draft, base, stored).platformConfig).toEqual({ host: "old", senderAllowlist: "b@x.com" });
+  });
+});
+
+describe("adoptStoredVersion emailControl", () => {
+  type Mail = { emailControl?: Record<string, unknown>; platformConfig: Record<string, string> };
+  it("keeps the stored sender roles while preserving an independent S/MIME edit", () => {
+    const base: Mail = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: ["kb_search"] } } }, platformConfig: {} };
+    const draft: Mail = { emailControl: { ...base.emailControl, smime: { connection: "b" } }, platformConfig: {} };
+    const stored: Mail = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } }, platformConfig: {} };
+    const merged = adoptStoredVersion(draft, base, stored);
+    expect(merged.emailControl).toEqual({ smime: { connection: "b" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
+  });
+  it("restores the stored sender roles when the S/MIME reset left the draft control null", () => {
+    type Nullable = { emailControl?: Record<string, unknown> | null; platformConfig: Record<string, string> };
+    const base: Nullable = { emailControl: { smime: { connection: "a" } }, platformConfig: {} };
+    const draft: Nullable = { emailControl: null, platformConfig: {} };
+    const stored: Nullable = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } }, platformConfig: {} };
+    const merged = adoptStoredVersion(draft, base, stored);
+    expect(merged.emailControl).toEqual({ senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
+  });
+});
+
+describe("adoptStoredVersion routing", () => {
+  type Routed = { targets: { name: string }[]; defaultTargetName: string; platformConfig: Record<string, string> };
+  const routed = (names: string[], def: string): Routed => ({ targets: names.map((name) => ({ name })), defaultTargetName: def, platformConfig: {} });
+
+  it("keeps the user's targets and default together, so the default is always among the targets", () => {
+    // The user made B the default; the stored version removed B.
+    const merged = adoptStoredVersion(routed(["A", "B"], "B"), routed(["A", "B"], "A"), routed(["A"], "A"));
+    expect(merged.defaultTargetName).toBe("B");
+    expect(merged.targets.map((t) => t.name)).toContain("B");
+  });
+
+  it("takes the stored targets and default together when the user did not touch the routing", () => {
+    const merged = adoptStoredVersion(routed(["A", "B"], "A"), routed(["A", "B"], "A"), routed(["A"], "A"));
+    expect(merged.targets.map((t) => t.name)).toEqual(["A"]);
+    expect(merged.defaultTargetName).toBe("A");
   });
 });
 

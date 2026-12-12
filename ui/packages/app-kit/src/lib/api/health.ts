@@ -40,6 +40,8 @@ export interface Measure {
   baseline?: number | null;
   delta?: number | null;
   significant?: boolean;
+  /** Whether the change is tested for significance at all (H4); `false` means never tested. Absent on older backends. */
+  tested?: boolean;
   band: Band;
   thresholds?: Thresholds | null;
   breakdown?: BreakdownEntry[] | null;
@@ -119,13 +121,27 @@ export interface PortfolioItem {
   status: HealthStatus | null;
   preset: string;
   topReason: Reason | null;
-  sessions: number;
+  /** `null` when sessions cannot be counted (the period reaches past the turn-row retention); `hint` then says why. */
+  sessions: number | null;
+  /** Relative change of `sessions`; `null` when either side is not counted or outcomes are still being evaluated. */
   sessionsDelta: number | null;
+  /** Why `sessions` is null (a field the contract's section 4 lacks; see section 12). */
+  hint?: string | null;
   keyMeasures: Measure[];
   platformIncident: boolean;
 }
+/** `from` and `to` are DAYS (`YYYY-MM-DD`), not instants: incidents are detected per day. */
 export interface PlatformIncident { from: string; to: string; failureClass: string; agents: number }
-export interface Portfolio { items: PortfolioItem[]; platformIncidents: PlatformIncident[]; nextCursor: string | null }
+export interface Portfolio {
+  items: PortfolioItem[];
+  platformIncidents: PlatformIncident[];
+  nextCursor: string | null;
+  /**
+   * The caller may view more agents than one portfolio looks at (the backend's `HealthAccess.MAX_AGENTS`):
+   * the agents past that cap are in no page and in no incident count. The backend always sends it.
+   */
+  agentsTruncated: boolean;
+}
 export type PortfolioSort = "attention" | "name" | "traffic";
 
 export interface ProfileOverride { measure: string; state: string; reason: string; until: string }
@@ -174,14 +190,18 @@ export const EVIDENCE_SOURCES: readonly EvidenceSource[] = [
 ];
 export interface HealthSessionRow {
   conversationId: string;
+  /** The step index the session starts at (0 for a conversation's first session), NOT an ordinal. */
   sessionNo: number;
   startedAt: string;
   endedAt: string | null;
   agentVersion: number | null;
   origin: string;
   engaged: boolean;
-  outcome: SessionOutcome | string;
-  evidence: EvidenceSource | string;
+  /** `null` for origins that are not judged (schedule, webhook, a2a, group-member, delegated, agent-test). */
+  outcome: SessionOutcome | string | null;
+  /** `null` together with `outcome`. */
+  evidence: EvidenceSource | string | null;
+  /** True while the session is inside its inactivity window: the outcome is the one known so far and may still change. */
   provisional: boolean;
   turns: number;
   costUsd: number | null;
@@ -191,7 +211,8 @@ export interface HealthSessionsPage { items: HealthSessionRow[]; nextCursor: str
 
 export interface OutcomeSuggestion {
   action: string;
-  suggested: SessionOutcome | string;
+  /** `null` when the action name matches no heuristic. */
+  suggested: SessionOutcome | string | null;
   sessionsEndingWith: number;
   reason: string;
 }
@@ -268,6 +289,18 @@ export const healthPaths = {
 
 // ── Calls ─────────────────────────────────────────────────────────
 
+/**
+ * Whether the endpoints of later phases can be called: the profile and presets (H4), the owner
+ * report links (H4b) and the export (H5). The backend does not serve them yet — only the mock API
+ * (MSW) answers them — so the panel offers their controls only while the mocks are active
+ * (`__EDDI_MOCK_ACTIVE__`, set by `main.tsx` when it starts the mock worker). Against a real
+ * backend they would only ever answer 404. Return `true` here when those phases land.
+ */
+export function laterHealthPhasesAvailable(): boolean {
+  return typeof window !== "undefined" && (window as unknown as Record<string, unknown>).__EDDI_MOCK_ACTIVE__ === true;
+}
+
+
 /** GET the agent's health summary (contract section 1) for the period, version and origin filter in `q`. */
 export const getAgentHealth = (agentId: string, q: HealthQuery = {}) => api.get<AgentHealth>(healthPaths.health(agentId, q));
 /**
@@ -339,7 +372,11 @@ export async function downloadHealthExport(
 
 export type DrillDownDenial = "REVIEW_DISABLED" | "FORBIDDEN";
 
-/** Why the drill-down refused: the contract's `{ reason }` body on a 403. */
+/**
+ * Why the drill-down refused: the `reason` of the 403 body
+ * (`{ error: "forbidden", reason, message }`). `FORBIDDEN` means the caller lacks EDIT on the
+ * agent (the conversation-review reader rule); `REVIEW_DISABLED` that review is off on the version.
+ */
 export function drillDownDenial(error: unknown): DrillDownDenial | null {
   if (!(error instanceof ApiClientError) || error.status !== 403) return null;
   const reason = (error.body as { reason?: unknown } | undefined)?.reason;

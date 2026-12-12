@@ -858,8 +858,8 @@ rules loaded (`docs/monitoring/eddi-alerts.yml`, runbooks in the
 the Prometheus datasource (uid `prometheus`) and all three EDDI dashboards
 provisioned into an "EDDI" folder. The rules and dashboards come from generated
 ConfigMaps, each inside the 256 KiB limit of client-side `kubectl apply`. To stay
-under it, the Full Metrics Reference ships as two linked dashboards, "(1/2)" and
-"(2/2)"; part 1 keeps its uid `eddi-metrics-all`:
+under it, the Full Metrics Reference ships as three linked dashboards, "(1/3)" to
+"(3/3)"; part 1 keeps its uid `eddi-metrics-all`:
 
 ```bash
 # Kustomize (with MongoDB + Auth + Monitoring)

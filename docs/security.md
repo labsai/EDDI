@@ -275,7 +275,62 @@ When OIDC is enabled, the following permission rules apply (see `application.pro
 | `/.well-known/agent-card.json`, `/.well-known/agent.json`, `/a2a/agents/*/agent.json`, `/a2a/agents/*/.well-known/agent-card.json` | **Permit** (GET) — A2A Agent Card discovery: a peer agent fetches these before it has any credential |
 | `/.well-known/capabilities`, `/.well-known/capabilities/skills` | **Permit** (GET) — A2A capability discovery, and additionally gated by `eddi.a2a.capabilities.public` (default `false`, which answers 404) |
 | `/mcp`, `/mcp/*`, `/secretstore`, `/secretstore/*` | **Authenticated** — named explicitly rather than inheriting the catch-all, so a future permit rule cannot open them by accident; `HighValueSurfaceGuard` refuses a production boot if either is reachable unauthenticated |
+| `/health/reports/*` | **Permit** (GET/HEAD) — Agent Health [owner report links](agent-health.md#owner-report-links): the link's token is the credential. See [below](#agent-health-owner-reports) |
 | `/*` (catch-all) | **Authenticated** — All other API endpoints require a valid Bearer token |
+
+#### Agent Health owner reports
+
+`GET /health/reports/{token}` is unauthenticated on purpose: a business owner
+without a Manager account reads an agent's health through a link an editor
+created. The rule `health-report` permits exactly `GET` and `HEAD` of
+`/health/reports/*` — the portfolio (`/health/agents`), the presets and every
+`/agents/{agentId}/health/*` endpoint, link creation and revocation included,
+stay behind the catch-all. What protects it:
+
+- **The token** is 256 random bits (`SecureRandom`, base64url), shown once in the
+  creation response. Only its SHA-256 is stored and a request is answered by a
+  hash lookup in a unique index: no stored value is a usable link, and no token
+  is compared character by character.
+- **No enumeration**: a malformed (never looked up), unknown, expired or revoked
+  token gets the same `404`. Links expire after 1–90 days and can be revoked.
+- **Rate limits** per node, ordered so that junk never costs a real link: a
+  malformed token is a 404 before any limit; a token not recently found is
+  charged, before its database lookup, to 10 lookups a minute per client
+  address and 60 in all (refunded when it turns out to be live); only a found
+  link is charged to its 30 reads a minute and the 300 a minute for all found
+  reports. `429` with `Retry-After` beyond. The client address is the remote
+  address as Quarkus resolves it — a forwarded one only from a proxy in
+  `quarkus.http.proxy.trusted-proxies`, never a raw `X-Forwarded-For`.
+- **The creator's authority is re-checked on every read**: where workspaces
+  are enforced (`eddi.workspaces.enabled=true` with authentication on), the
+  link shows only while its creator still holds `EDIT` on the agent (ownership,
+  grants, shares and the agent's space as they are now; the creator's teams as
+  they were at creation). Losing `EDIT` makes the link a 404. Without workspace
+  enforcement (the default) there is no per-agent access to re-check. Either
+  way, with authentication on, a link whose creator was erased (GDPR) is a 404. **What revoking a person does
+  not do**: their roles and team memberships live in their identity provider
+  and cannot be re-checked without their sign-in, so removing someone's
+  `eddi-editor` role, or removing them from a team, does not end their links.
+  Revoke them (`DELETE /agents/{agentId}/health/reports`, per agent) when a
+  person leaves. Erasing the person (GDPR) does end them.
+- **What it shows**: the link's sections of the §1 report shape and the brand,
+  with the status judged over those sections only — no drill-down,
+  conversation ids, user ids, series, hints or marker ids; `quality` only when
+  the creator could read the agent's ratings.
+- **Headers**: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the
+  token is in the page URL; it replaces the deployment-wide value instead of
+  adding a second header), `X-Robots-Tag: noindex`; no cookie, no CORS of its
+  own.
+- **The token is in the URL path** — of the report, `/health/reports/<token>`,
+  and of the Manager page the link's URL names,
+  `/manage/health-report/<token>`. EDDI scrubs it from its trace spans on both
+  paths (`HealthReportSpanScrubber`); a reverse proxy's access log is the
+  proxy's to mask — exclude both `/manage/health-report/` and
+  `/health/reports/`, or redact the token segment.
+- Creation and revocation need `EDIT` on the agent and are logged and recorded
+  in the audit ledger without the token. The Platform Operator cannot create
+  or revoke links (its tool results are kept in conversation memory and the
+  audit ledger).
 
 > **`@PermitAll` does not make a path public.** Quarkus evaluates these path policies *before* declarative RBAC, so an endpoint annotated `@PermitAll` but not named in a `permit` rule still answers `401`. That ordering is also why the discovery document above needs its own rule: quarkus-oidc serves it from a Vert.x filter at priority 50, and authorization runs at 100 — higher first.
 
@@ -1177,6 +1232,38 @@ PDFBox stores every cross-reference entry a file declares, with no bound of its 
 Object streams fall under the same cap, before their header is read. PDFBox reads an object stream's header into a map before any entry reaches the resolver: during a lenient rebuild for every object stream it finds, and in an intact file the first time it reads an object from one. The map holds one entry per pair read, until `/N` pairs have been read or `/First` is reached. Five million short header entries decode to under 50 MB, inside the stream decode budgets, but the map takes hundreds of MB of heap. `/N` is the bound the cap can use, so `BoundedPdfLoader` adds each object stream's `/N` (direct or indirect) to a per-document total when PDFBox opens the stream to read it, once per stream (keyed by where its data starts), and refuses the file with the same message once the total passes 500,000. PDFBox catches every exception in a few places, such as while it works out a font's space width, so a refusal raised there would be logged and ignored. Every later object stream is still refused, and the extractors check after reading whether a refusal happened, so the file is refused rather than returned as partial text.
 
 One path is bounded by the file's size rather than by this cap: when a damaged file is repaired leniently, PDFBox first collects the `N 0 obj` markers it finds by scanning the file in maps of its own, and only then hands them to the resolver. A file packed with tiny objects can therefore cost a multiple of its own size before it is refused, which the upload size limit bounds.
+
+---
+
+## PDF Image Bounds
+
+A PDF's images are the part of the file whose declared size has least to do with its real size: a hundred bytes of dictionary can declare a 100,000 × 100,000 raster, a few hundred kilobytes of Flate data can decompress to gigabytes, and a page can draw a form that draws itself. Every PDF read already runs under two bounds: a raw-byte pre-scan of its compressed streams, and a decode budget that counts what PDFBox's filters decode (64 MB per stream, 128 MB per document by default). Neither covers image rasters. The pre-scan skips image streams, and the budget counts what a filter writes, not the raster or buffer PDFBox then sizes from the image's dictionary.
+
+The image reader (`PdfImageCollector`, `ImageDecodeGuard` and `ImageNormalizer` in `modules/ingestion/extract`) closes that gap. **Nothing calls it yet in this version.** Embedded images reach models in a later release, behind the agent's `documents.images` settings.
+
+Every size is checked as PDFBox reads it, because a check on one number and an allocation from another is no check:
+- An inline image's abbreviated keys are read first (`/W` before `/Width`, `/F` before `/Filter`), and an XObject's full keys only. Decode parameters are found as PDFBox's filters find them, for both: `/DP` before `/DecodeParms`, a dictionary for one filter name, an array for an array of filters, and none otherwise.
+- A colour space given by name is followed through the resources the way PDFBox follows it, up to 8 names deep, through `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` where those replace a device space. A name that resolves to nothing, or a chain deeper than 8 (a loop, say), is refused.
+- A JPEG is checked against its own frame header as well as its dictionary.
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| Huge declared image | Before PDFBox builds a raster or a decode buffer, `eddi.documents.images.max-pixels` (40 MP) caps each of these: the image's width × height, every mask it carries (`/SMask`, a stream `/Mask`), the image PDFBox builds when it applies a mask (at the larger width and the larger height of the two), and a CCITT image's buffer (sized from its decode parameters' `/Columns`). The decoded samples plus those buffers and rasters must also fit what the document's decode budget has left. The arithmetic is exact `long` arithmetic | That image is refused; the rest of the document is read |
+| Colour spaces | The component count is read from the colour space. More than 32 (a DeviceN with more colourants, an ICC profile claiming more) is refused, not costed as 32. Four is assumed where the colour space does not say | That image is refused |
+| A JPEG's frame header disagreeing with its dictionary | The JPEG decoder sizes its raster from the frame header. The header must be found within the first 4 MiB, after one line feed at most, and must match the declared width and height and pass the same checks. The header is read without running the JPEG decoder, also behind another filter. An inline JPEG is checked at full size, because PDFBox decodes it without subsampling | That image is refused |
+| Flate bomb inside an image | The decode budget counts the image's decoded bytes like any other stream's | The document is refused, as for any PDF over its budget |
+| Page and form content | A page's content is charged to the decode budget before it is parsed, including the unfiltered and single-Flate streams PDFBox reads past its counted filters. An unfiltered form is charged again on every draw | The document is refused, as for any PDF over its budget |
+| Form XObjects drawing each other | Followed 8 deep at most. A form that is already being drawn is not drawn again. Every operator counts against one cap per read (5,000,000), forms included however often they are drawn. The deadline is checked every 1,024 operators and on every form drawn. A form PDFBox cannot read is skipped | Past the depth or on a cycle the form is skipped. Past the cap the read stops and says it was cut. Past the deadline the document is refused |
+| Many images | At most 10,000 draws are recorded per read. An inline image keeps at most 1 MiB of its bytes, and a read keeps 16 MiB of inline images in all | Past the draw cap the read stops and says it was cut. Over the inline caps the draw is listed without its pixels |
+| Deep `q` nesting | `q` nests at most 64 deep within one page or form. Each form keeps its own count | A deeper `q` and the `Q` that closes it are ignored. That keeps the read bounded; positions inside such a file may be off |
+| Codecs without a decoder | JBIG2 and JPEG 2000 are refused before PDFBox is asked anything | That image is refused |
+| Re-encoding | Images are decoded subsampled to near 1,568 px on the longer edge, scaled to fit it and encoded to at most 10 MiB. A JPEG is passed through byte for byte, without being decoded, only when it would look the same anywhere. That means: an 8-bit baseline or progressive JPEG of one or three components, in plain gray or RGB, with no masks, no `/Decode` array, no decode parameters, not a stencil, and with a frame header that agrees with its dictionary | That image is refused |
+
+Images are collected without decoding them. A collection keeps one small record and a stream handle per draw, plus at most 16 MiB of inline image bytes, never decoded pixels. A test reads 10,000 images of 128 × 128 in a JVM limited to 256 MB to prove it; holding their pixels would need about 650 MB. Text, fonts and Type 3 glyphs are never interpreted while images are collected.
+
+**Residual:**
+- A page or form made of millions of operands and no operator is held by PDFBox's parser as one list. Its size is bounded only by the decode budget charged for that content, as on the text path.
+- A progressive JPEG is decoded by the JDK's native decoder, which allocates its coefficient buffer at the full frame size, outside the Java heap and the budget. The pixel cap bounds that size to 40 MP.
 
 ---
 

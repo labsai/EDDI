@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.lifecycle.ToolTraceRedaction;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.memory.SpendReservations;
@@ -390,10 +391,19 @@ class ToolLoopRunner {
     String runToolCallLoop(ChatModel chatModel, List<ChatMessage> initialMessages, List<ToolSpecification> activeSpecs,
                            List<Map<String, Object>> trace, int startIteration, double toolCostBefore, AgentOrchestrator.ToolSetup setup,
                            boolean isLazy,
-                           LlmConfiguration.Task task, IConversationMemory memory, ToolApprovalsConfig effectiveToolApprovals,
+                           LlmConfiguration.Task task, IConversationMemory memory, ToolApprovalsConfig requestedToolApprovals,
                            int llmTaskIndex, ClearedToolCalls clearedCalls, int transcriptMaxBytes, TokenUsage[] tokenHolder,
                            JsonResponseFormatPolicy jsonPolicy, List<ChatMessage> transcriptOut, ToolExchangeRecorder exchangeRecorder)
             throws LifecycleException {
+
+        // The email approval gate (email plan v3 §8.1) of a mail turn: its own gate,
+        // applied after the agent's (see the classify below), never merged into it.
+        // While it is armed the loop pauses with a config even when the agent has
+        // none, so call ids, the pause budget and the batch are in force. Live path
+        // and resume both come through here, so the journal and the repeat check
+        // (clearedCalls) cover its pauses exactly as the agent gate's.
+        EmailApprovalGate.Policy emailGate = memory != null ? EmailApprovalGate.of(memory) : null;
+        ToolApprovalsConfig effectiveToolApprovals = EmailApprovalGate.ensureConfig(emailGate, requestedToolApprovals);
 
         Map<String, ToolExecutor> toolExecutors = setup.toolExecutors();
         Map<String, String> toolSources = setup.toolSources();
@@ -606,8 +616,11 @@ class ToolLoopRunner {
                 // transcript (a pause freezes it, a cascade hands it on) never holds a
                 // call without a result.
                 AnswerTool.Extraction answerCall = AnswerTool.extract(
+                        // Also while only the email gate is armed or a mandatory rule is attached:
+                        // an agent without requireApproval left the ids as the provider sent
+                        // them (none, blank or repeated), and both record per id.
                         ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
-                                !setup.mandatoryApprovalRules().isEmpty()),
+                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()),
                         answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
@@ -682,13 +695,22 @@ class ToolLoopRunner {
                             refuseExhaustedGatedCalls(
                                     admitted.isEmpty()
                                             ? new ToolApprovalGate.GateResult(List.of(), List.of(), Map.of())
-                                            : classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
+                                            // The email gate moves every call the agent's gate let
+                                            // through and readOnlyTools does not name to the gated
+                                            // side — whatever the agent's or task's exempt say.
+                                            : EmailApprovalGate.overlay(emailGate,
+                                                    classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
+                                                    toolSources, setup.toolEndpoints(), admitted),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
-                    // A mandatory call this conversation cannot pause for is refused here,
-                    // never executed: a mandatory approval does not degrade to "allowed".
-                    var gateResult = refuseUnpausableMandatoryCalls(screened.gateResult(), effectiveToolApprovals, memory, currentMessages,
-                            aiMessage, trace, exchangeRecorder);
+                    // A released, unauthenticated mail may use only readOnlyTools: what
+                    // either gate gated is refused here, never paused (v3 plan §7.3).
+                    // Then a mandatory call this conversation cannot pause for is
+                    // refused, never executed: a mandatory approval does not degrade to
+                    // "allowed".
+                    var gateResult = refuseUnpausableMandatoryCalls(
+                            refuseReadOnlyOnly(emailGate, screened.gateResult(), currentMessages, aiMessage, trace, exchangeRecorder),
+                            effectiveToolApprovals, memory, currentMessages, aiMessage, trace, exchangeRecorder);
                     // The pin step below reuses what the screening already resolved.
                     var pinResolvers = screened.resolvers();
 
@@ -1315,6 +1337,32 @@ class ToolLoopRunner {
             trace.add(step);
         }
         return stillGated.size() == gateResult.gated().size() ? gateResult : gateResult.withGated(stillGated);
+    }
+
+    /**
+     * Under an email gate that allows only {@code readOnlyTools}
+     * ({@link EmailApprovalGate.Policy#readOnlyOnly()}), refuses every gated call
+     * with a DENIED result instead of pausing for an approver: no approval may
+     * widen what a released, unauthenticated mail can do.
+     */
+    private static ToolApprovalGate.GateResult refuseReadOnlyOnly(EmailApprovalGate.Policy emailGate, ToolApprovalGate.GateResult gateResult,
+                                                                  List<ChatMessage> currentMessages, AiMessage aiMessage,
+                                                                  List<Map<String, Object>> trace, ToolExchangeRecorder exchangeRecorder) {
+        List<ToolExecutionRequest> refused = EmailApprovalGate.refusedAsReadOnlyOnly(emailGate, gateResult);
+        if (refused.isEmpty()) {
+            return gateResult;
+        }
+        for (ToolExecutionRequest req : refused) {
+            addResult(currentMessages, aiMessage, req,
+                    "{\"status\":\"DENIED\",\"reason\":\"this conversation may use only read-only tools; do not retry\"}", exchangeRecorder);
+            Map<String, Object> step = new HashMap<>();
+            step.put("type", "tool_error");
+            step.put("tool", req.name());
+            withCallId(step, req);
+            step.put("error", EmailApprovalGate.READ_ONLY_ONLY_REASON);
+            trace.add(step);
+        }
+        return gateResult.withGated(List.of());
     }
 
     /**

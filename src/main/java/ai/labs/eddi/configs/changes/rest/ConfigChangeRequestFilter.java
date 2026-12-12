@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.changes.rest;
 
 import java.util.stream.Collectors;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import jakarta.ws.rs.core.PathSegment;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.changes.ChangeContextCodec;
@@ -47,6 +48,7 @@ import java.util.regex.Pattern;
  */
 @Provider
 @Priority(Priorities.USER)
+@OrgNeutral("reads change headers into the request-scoped change context; reads no org data")
 public class ConfigChangeRequestFilter implements ContainerRequestFilter {
 
     public static final String CLIENT_HEADER = "X-EDDI-Client";

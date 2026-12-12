@@ -109,6 +109,13 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
     }
 
     @Override
+    public ConversationDescriptor readDescriptorFromPrimary(String resourceId, Integer version)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+
+        return descriptorStore.readDescriptorFromPrimary(resourceId, version);
+    }
+
+    @Override
     public ConversationDescriptor readDescriptorWithHistory(String resourceId, Integer version)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 

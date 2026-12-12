@@ -165,7 +165,7 @@ contract and the operator runbook are in [Clustering](clustering.md).
 | `eddi.cluster.presence.interval` | `10s` | How often a node writes its presence record (members expire after three intervals) |
 | `eddi.cluster.degraded.grace` | `5s` | A NATS outage shorter than this is ridden out; longer, each area applies its degraded policy |
 | `eddi.cluster.degraded.turns` | `local` | `local`: turns run with node-local ordering, unfenced (no loss — appends merge — but concurrent turns on different nodes may miss each other's context). `reject`: `409` with `Retry-After` — **recommended for production** (Helm: `cluster.degradedTurns` in the chart's `eddi:` block; the Kustomize `nats` component sets it) |
-| `eddi.cluster.degraded.nonces` | `reject` | Replay protection when NATS is down — the webhook delivery de-duplication (the only replay protection of the `github` and `generic-hmac` schemes); group-transcript signing does not use NATS: `reject` refuses with `503` (fail closed; a webhook sender retries); `local` checks node-locally only |
+| `eddi.cluster.degraded.nonces` | `reject` | Replay protection when NATS is down — the webhook delivery de-duplication (the only replay protection of the `github` and `generic-hmac` schemes) and the Teams activity de-duplication; group-transcript signing does not use NATS: `reject` refuses with `503` (fail closed; a webhook sender retries); `local` checks node-locally only |
 | `eddi.cluster.degraded.rate-limits` | `local-share` | `local-share`: each node enforces its share of a global tool limit (limit ÷ known members, never looser than configured); `reject`: rate-limited tools are refused |
 | `eddi.cluster.readiness.require-nats` | `false` | `true` reports the node not-ready while degraded. Off by default: a NATS blip must never empty the load balancer |
 | `eddi.cluster.readiness.require-first-connect` | `true` | Not ready until the node has connected to NATS once since boot: one that never connected cannot take a lease, so every turn it served ran unfenced. A later outage keeps it ready. `false` serves degraded from boot |
@@ -275,12 +275,16 @@ Full narrative and metrics: [scheduling.md → Deployment Configuration](schedul
 | `eddi.schedule.min-interval-seconds` | `60` | Smallest cron interval a schedule may request |
 | `eddi.schedule.instance-id` | *(hostname)* | Cluster claim identity. Set explicitly where hostnames are recycled |
 | `eddi.schedule.default-timezone` | `UTC` | IANA zone for schedules that name none |
-| `eddi.schedule.fire-timeout` | `5m` | How long one fire (conversation turn, Dream run, team cadence) may run before it is interrupted and recorded FAILED ("exceeded eddi.schedule.fire-timeout"). Raise it for long Dream runs; the lease follows |
+| `eddi.schedule.fire-timeout` | `5m` | How long one fire (conversation turn, Dream run, team cadence) may run before it is interrupted and recorded FAILED ("exceeded eddi.schedule.fire-timeout"). Raise it for long Dream runs; the lease follows. The Agent Health rollup pass has a deadline 30 s (at most a quarter of it) before it, and its daily-row drain keeps 45 s before that deadline (half of the pass under a timeout below `2m`); the self-heal runs after the drain and takes none of it (what it marks is drained right after it while that deadline leaves time). The deadline is checked between store calls, not a guaranteed end: a blocked daily-row store call can run past it. Nor is this timeout an end bound: its interrupt is a best-effort cancellation, and a store call that ignores interruption keeps running past the timeout and the lease. The outcome evaluation's own thread bounds only the wait for that evaluation |
 | `eddi.schedule.hitl-timeout-retry-interval` | `2m` | When a HITL approval timeout's decision cannot be applied yet (store blip, node draining, a decision in flight), when it is tried again. HITL timeouts are re-armed, never dead-lettered |
 | `eddi.schedule.persistent-conversation-max-steps` | `0` | Off by default. Steps after which a `conversationStrategy: persistent` schedule ends its (idle) conversation and starts a new one, carrying over its `conversation`-scoped properties but not the LLM history. Keeps the document clear of MongoDB's 16 MB limit; see [Scheduling](scheduling.md#long-running-persistent-schedules) |
 | `eddi.schedule.max-per-owner` | `200` | Most enabled schedules one creator may have; create and enable are refused with `429` beyond it. `0` = no limit. See [Scheduling](scheduling.md#limits) |
 | `eddi.schedule.max-total` | `10000` | Most enabled API-created schedules in the whole deployment; `0` = no limit |
 | `eddi.schedule.fire-log-retention` | `90d` | Fire logs older than this are deleted by a periodic sweep. `0` keeps everything — a 60-second heartbeat alone writes ~525,600 rows a year |
+| `eddi.continuation.recovery.enabled` | `true` | The self-continuation recovery sweep: arms a continuation a turn decided and committed but never armed because its node stopped in between. Off, the outbox records are still written and a sweep switched back on arms what is left — see [Long jobs](long-jobs.md#crash-recovery) |
+| `eddi.continuation.recovery.interval` | `60s` | How often the sweep runs on each node (one node does the work, under the `leader.continuation-recovery` lease) |
+| `eddi.continuation.recovery.grace-period` | `60s` | How old a decision must be before the sweep looks at it. The turn's own arm runs milliseconds after its commit; the grace period keeps the sweep off decisions still being armed |
+| `eddi.continuation.recovery.batch-size` | `100` | Most decisions one pass handles, lowest `sweepAt` first (the decision time, or the retry time of a record a pass could not settle), from an index over the outbox records only |
 | `eddi.schedule.fire-log-prune-interval` | `1h` | How often that sweep runs. The `DELETE` is by timestamp and therefore idempotent, so it needs no cluster claim |
 | `eddi.rag.ingestion.schedule-repair.enabled` | `true` | At startup, gives a next fire time to any RAG ingestion schedule stored without one. Such a row reads back enabled and can never be selected by the poller, so it looks scheduled and never runs. The sweep only touches rows that have no fire time at all, so an already armed row is skipped and a boot with nothing left to repair does no writes. It is not guaranteed to finish in one pass: it stops at its own 20,000-row bound, and at a store failure, logging a warning that says which — a later boot picks up the rows it never examined — see [rag.md](rag.md#ingestion-sources) |
 
@@ -308,15 +312,41 @@ Full narrative: [alerts.md](alerts.md#operating-alerts).
 
 ## Agent Health
 
-Full narrative: [agent-health.md](agent-health.md#configuration). Independent of `eddi.alerts.*`.
+Full narrative: [agent-health.md](agent-health.md#configuration). Independent of `eddi.alerts.*`. Not to be confused with
+`eddi.health.verbose` (further down this page): that one is the `/q/health` **readiness** output, unrelated to Agent Health.
 
 | Property | Default | Description |
 |---|---|---|
 | `eddi.health.enabled` | `true` | Off: no turn row is recorded; the retention sweep still runs |
 | `eddi.health.queue-capacity` | `10000` | Turn rows the health worker may have waiting; past it a row is dropped (`eddi_health_dropped_total`), never waited for |
-| `eddi.health.facts-retention` | `90d` | How long turn rows are kept, in whole UTC days; swept daily |
+| `eddi.health.facts-retention` | `90d` | How long turn rows are kept, in whole UTC days; swept daily. Also the oldest day the rollup can recompute, and the reach of people and session counts |
 | `eddi.health.orphan-sweep-window` | `48h` | How far back the daily orphan sweep looks, by the time each health row was captured (not written): the conversations of those rows are checked against the conversation store, and the rows of those that no longer exist deleted |
-| `eddi.health.orphan-sweep-max` | `50000` | The most conversations one orphan sweep checks; past it a WARN. No cursor is kept, so the excess is not guaranteed a later check and may stay until `eddi.health.facts-retention` |
+| `eddi.health.orphan-sweep-max` | `50000` | The most conversations one orphan sweep checks; past it a WARN. The windowed sweep keeps no cursor, so the excess is not guaranteed a later check and its turn rows may stay until `eddi.health.facts-retention`. Also the page size of the daily full scan of the session outcomes, which keeps its position in the database and walks the whole table |
+| `eddi.health.rollup-interval` | `5m` | How often the `health-rollup` system job turns dirty agent days into daily rows — the normal cadence at which today's numbers catch up, not a bound on their lag (failed or queued days wait for a later pass). At least 15 s; read when the schedule is created |
+| `eddi.health.daily-retention` | `730d` | How long daily rows and change markers are kept; swept daily |
+| `eddi.health.cache-ttl` | `60s` | How long the health views cache what they read from the stores (per query and agent, never per caller); `0` switches the cache off |
+| `eddi.health.apdex-t` | `4s` | The Apdex threshold T: a turn of at most T satisfies, one of at most 4T is tolerated. Applies to days rolled up after a change |
+| `eddi.health.session-window` | `24h` | The inactivity window after which a session closes, for every origin but e-mail — what splits a conversation into the sessions outcomes are judged on. An agent overrides it per origin with `healthConfig.inactivityWindowHours` |
+| `eddi.health.email-session-window` | `72h` | The same for e-mail conversations |
+| `eddi.health.outcome-feed-overlap` | `15m` | How far behind its watermark the outcome evaluation re-reads conversations every pass. Turn rows are ordered by their capture time, set before they wait on a node's health queue, so a row can land after the watermark passed it; the overlap catches one up to this late, at the cost of re-judging that many minutes of conversations each pass. A later row is judged with its conversation's next change or when its session is due. `0` turns off only this lookback: the feed still re-reads the conversations at its watermark's own timestamp, and failed conversations are still retried |
+| `eddi.health.min-outcome-coverage` | `0.5` | The outcome coverage (closed sessions with an outcome other than `ENDED_QUIETLY`) below which the effectiveness rates are withheld — `value: null` with a hint |
+| `eddi.health.event-match-window` | `72h` | How long a business event of a `health-outcomes` webhook target that matches no session yet is kept for a late match (its session may not be evaluated yet); then it is deleted and counted `eddi_health_events_total{outcome="expired"}` |
+| `eddi.health.events.max-per-request` | `100` | The most business events one `health-outcomes` webhook request may carry; more is a 413 |
+| `eddi.health.events.max-pending-per-agent` | `10000` | The most unmatched business events one agent may have waiting; past it further events are refused (`agent_backlog_full`, 429 when every event of a request was) |
+
+Thresholds, critical measures, budgets, the SLO (including a per-agent Apdex T, which overrides `eddi.health.apdex-t` for that
+agent) and overrides are **not** properties: they are each agent's [health profile](agent-health.md#health-profiles-and-presets),
+stored per agent over `PUT /agents/{agentId}/health/profile` and not part of agent export or sync. `HEALTH` alerts follow
+`eddi.alerts.enabled`. The unauthenticated owner report endpoint is opened by the permit rule
+`quarkus.http.auth.permission.health-report.*` (`GET`/`HEAD` of `/health/reports/*` only) in `application.properties` —
+see [security.md](security.md#agent-health-owner-reports).
+
+Thresholds, critical measures, budgets, the SLO (including a per-agent Apdex T, which overrides `eddi.health.apdex-t` for that
+agent) and overrides are **not** properties: they are each agent's [health profile](agent-health.md#health-profiles-and-presets),
+stored per agent over `PUT /agents/{agentId}/health/profile` and not part of agent export or sync. `HEALTH` alerts follow
+`eddi.alerts.enabled`. The unauthenticated owner report endpoint is opened by the permit rule
+`quarkus.http.auth.permission.health-report.*` (`GET`/`HEAD` of `/health/reports/*` only) in `application.properties` —
+see [security.md](security.md#agent-health-owner-reports).
 
 ---
 
@@ -358,7 +388,7 @@ Full narrative: [agent-testing.md](agent-testing.md).
 | `eddi.security.unauthenticated.allowed-hosts` | *(unset)* | Only while authentication is **off** (`authorization.enabled=false`): the host names, besides `localhost`, `*.localhost`, IP addresses and the container-host names `host.docker.internal`, `gateway.docker.internal` and `host.containers.internal`, that EDDI answers to — comma-separated `host` or `host:port`, case-insensitive, a bare host matching any port. A request addressed to any other `Host` gets **421**, which is what stops a DNS-rebinding page from reaching an unauthenticated EDDI through the browser; `*` turns the check off. The same filter refuses, with **403**, a `POST`/`PUT`/`PATCH`/`DELETE` that a browser marks cross-site (an `Origin` that is neither the request's own nor in `quarkus.http.cors.origins`, or `Sec-Fetch-Site: cross-site`/`same-site` without one). `/q/health` is exempt from both. The compose stacks default it to `eddi`, their service name. See [security.md → Running without authentication](security.md#running-without-authentication) |
 | `eddi.security.hsts.enabled` | `false` | Sends `Strict-Transport-Security: max-age=<eddi.security.hsts.max-age>` on every response, so a browser that has seen the origin once refuses a plain-http connection to it afterwards. Off because EDDI usually serves plain http behind a TLS-terminating proxy; turn it on when the public origin is https only (the Helm chart does when `ingress.tls` is set). Sent whatever the request's own scheme, since behind the proxy every request EDDI sees is http. `includeSubDomains`/`preload` are not offered — set them at the proxy if the whole domain is https-only |
 | `eddi.security.hsts.max-age` | `31536000` | The `max-age`, in seconds, of the header above. `0` tells browsers to forget the policy |
-| `eddi.health.verbose` | `false` | Whether the public `/q/health` readiness output carries the cluster check's details — mode, NATS connection state, `degradedSince`, node id, member count, drain state. Off, the check reports its status only: that is all a kubelet or load balancer reads, and node ids and cluster size are reconnaissance for anyone who can reach the port. `GET /administration/cluster/overview` (authenticated) reports them regardless |
+| `eddi.health.verbose` | `false` | (Readiness, not Agent Health.) Whether the public `/q/health` readiness output carries the cluster check's details — mode, NATS connection state, `degradedSince`, node id, member count, drain state. Off, the check reports its status only: that is all a kubelet or load balancer reads, and node ids and cluster size are reconnaissance for anyone who can reach the port. `GET /administration/cluster/overview` (authenticated) reports them regardless |
 | `eddi.mcp.allow-unauthenticated` | `false` | Exposes the MCP server without auth. Needs its own opt-in on top of `eddi.security.allow-unauthenticated` — inheriting one flag must not be enough to open agent CRUD |
 | `eddi.secretstore.allow-unauthenticated` | `false` | Same, for the secrets vault REST surface |
 | `eddi.caller-identity.enabled` | `true` | Enables `${caller:token}` / `${caller:userId}` in httpCall headers. See [httpcalls.md](httpcalls.md) |
@@ -522,7 +552,7 @@ Full guide: [hitl.md](hitl.md).
 | `eddi.tools.weather.openweathermap.api-key` | *(empty)* | Required by the weather tool |
 | `eddi.httpcalls.default-timeout-millis` | `30000` | Per-call timeout when the httpCall does not set one. Without it a call can occupy the conversation thread indefinitely |
 | `eddi.httpcalls.batch.default-max-size` | `100` | Most requests a fire-and-forget `batchRequests` may expand into when the call sets no `maxBatchSize`. A larger target array refuses the whole call. See [httpcalls.md](httpcalls.md) |
-| `eddi.httpcalls.batch.max-size-ceiling` | `1000` | Highest `maxBatchSize` an http call may set. Saving a config above it is refused (`400`); one stored before the ceiling was lowered runs at the ceiling, with a WARN |
+| `eddi.httpcalls.batch.max-size-ceiling` | `1000` | Highest `maxBatchSize` an http call may set. Saving a config above it is refused (`400`); one stored before the ceiling was lowered runs at the ceiling, with a WARN, and a failed merge import still restores it unchanged |
 | `eddi.httpcalls.default-max-response-size-bytes` | `2000000` | Response-body ceiling. Deliberately above the memory cap, so an over-long body is truncated into memory rather than failing the turn |
 | `eddi.mcpcalls.default-rate-limit` | `100` | Default per-minute limit for MCP tool calls |
 | `eddi.mcpcalls.result-screening.enabled` | `true` | Redacts directive-shaped text (instruction overrides, chat-format markers) in a rule-triggered MCP call's result before it is stored in memory, as the LLM path does for tool results. The stored shape is kept: a JSON result still parses |
@@ -605,6 +635,20 @@ Bounds on designer values: a value above its bound is refused when the configura
 | Property | Default | Description |
 | --- | --- | --- |
 | `eddi.documents.index.default-rag` | unset | The deployment's default **document index**: a RAG configuration flagged `"documentIndex": true`, given by id or as `eddi://ai.labs.rag/ragstore/rags/<id>` (`?version=<n>` optional; without it, the current version). Validated when EDDI starts: a missing configuration, an ordinary knowledge base or one that cannot be a document index ([rag.md](rag.md#document-index)) fails startup with the reason. Nothing is written to a document index in this version |
+
+**Daily document spend.** Cumulative ceilings on model spend for document work outside a conversation turn (the background summary of a large document, later the modality bridge), per UTC day. Admission checks the tenant's monthly budget, then the user's ceiling, then the team's; the refusal names the ceiling, the spend so far and the estimate. See [langchain.md → Daily document spend ceilings](langchain.md#daily-document-spend-ceilings). **Nothing charges them yet**: the summary job lands with large-document summaries.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.spend.max-per-user-per-day-usd` | (unset) | Dollars one user's document work may spend per UTC day. Unset or negative: no cumulative ceiling; `0` refuses all such work |
+| `eddi.documents.spend.max-per-team-per-day-usd` | (unset) | Dollars one team library's document work may spend per UTC day, on top of the user's ceiling. Unset or negative: no ceiling |
+| `eddi.documents.spend.retention-days` | `35` | UTC days of spend buckets kept, today included; older buckets are deleted by the store when it writes (MongoDB also has a TTL index). At least `1`. A user's buckets are erased with the user |
+
+Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)). Nothing extracts images yet in this version.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.images.max-pixels` | `40000000` (40 MP) | Most pixels one embedded image may declare, and also each of its masks, the masked image PDFBox builds from them, and a CCITT image's decode buffer. A larger one is refused before PDFBox builds a raster or decode buffer for it. So is one whose decoding would take more than the document's decode budget has left. Not a positive number means the default |
 
 ---
 
@@ -700,6 +744,9 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.slack.hitl.notify.sweep-interval` | `60s` | How often each instance replaces the buttons of tracked approval cards whose pause ended elsewhere (Manager, REST, MCP, timeout, cancel) |
 | `eddi.slack.max-body-bytes` | `1048576` | Largest body, in bytes, the Slack webhooks (`POST /integrations/slack/events`, `/interactive`) accept (413 above). A declared length over it is refused before the body is read; otherwise at most this much is read, before the signature is checked. Slack's own payloads are a few KB |
 | `eddi.webhook.max-body-bytes` | `262144` | Largest body, in bytes, the signed inbound webhook endpoint (`POST /integrations/webhook/{integrationId}`) reads before answering 413. The cap is applied to the raw bytes before the signature is checked, so it also bounds what an unauthenticated caller can make EDDI buffer |
+| `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
+| `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead (one budget per message, shared with the replacement of a conversation that turned out to have ended); the agent may still finish the turn, but that answer is not posted, and a turn still queued at that moment does not run |
+| `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the handler is done (the answer or the timeout notice is posted). An agent turn that runs on after the timeout no longer holds a slot, so this does not cap agent turns; `eddi.conversation.max-in-flight-turns` is the node's turn ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed, unless in cluster mode the shared cache could not be reached to release its de-duplication key (see [teams-integration.md](teams-integration.md#how-a-message-is-handled)) |
 
 ### Email
 
@@ -747,6 +794,7 @@ Details:
 | `eddi.email.smime.max-hold` | `72h` | How long a conversation-mode reply held under `emailControl.smime.sign: "required"` (it cannot be S/MIME-signed) waits before it is given up: the row becomes `FAILED` with reason `smime_unavailable:expired`, the reply is audited and the owners get the notice `smime_hold_expired`. The signature is tried first every hour, so a certificate fixed in time still sends it. Less than `1h` reads as `1h`; a value not at least two hours shorter than `eddi.email.ledger-retention` is lowered to that, with a WARN, and a `eddi.email.ledger-retention` below `3h` is raised to `3h`, so retention never removes a held row unannounced |
 | `eddi.email.smime.check-interval` | `24h` | How often each instance checks the S/MIME signing certificate of every email integration that names one (`emailControl.smime.connection`): sets `eddi_email_smime_certificate_days_left` and tells the owners once a day when it expires within 30 days or can no longer sign |
 | `eddi.email.reply.sweep-interval` | `30s` | Conversation mode: how often each instance claims due reply retries (`eddi.email.outbound.max-attempts`, `eddi.email.outbound.retry-backoff`). Claims are conditional updates, so two instances never work the same reply at once; a node that dies after the relay accepted a reply but before its row was completed leaves it to be sent again (same Message-ID) when the lease runs out |
+| `eddi.email.approval-gate.expiry` | `PT72H` | How long a pause caused by the email approval gate waits before it is rejected automatically (ISO-8601 duration). A value that is not a positive duration falls back to the default |
 | `eddi.email.dns.max-lookups-per-message` | `10` | Network lookups one message may cause (cache hits are free): one per DKIM signature, at most 5 of which are evaluated, plus up to two for DMARC. Past it, the remaining checks are temporary failures |
 
 ### OpenAI-compatible API
@@ -813,6 +861,7 @@ below. See [Enabling connections](connections.md#enabling-connections).
 | `eddi.dynamic-agents.pending-delete.max-attempts` | `10` | Failed retries after which a pending-delete marker is no longer retried: it stays, marked exhausted, the log names the agent at ERROR and `eddi_subagents_pending_delete_total{outcome="exhausted"}` counts it, for an administrator to remove what is left by hand (for an intent whose outcome was never confirmed, first check whether the agent's configuration survived; if it did, nothing is left to remove — redeploy the agent only if it should serve, since `teardown_agent` and a discussion's ephemeral cleanup undeploy it on purpose). Retries wait 1, 2, 4 … minutes, at most 6 hours. `0` or less retries without limit |
 | `eddi.org.mode` | `single` | Organizations. `single` is one org, `default`, and is today's behaviour. `multi` (several orgs on one cluster, designed in `planning/multi-tenancy-plan.md`) is not available in this release, and startup refuses it |
 | `eddi.org.resolver` | `single` | How a request's org is derived. Only `single` (always `default`) exists in this release; any other value refuses startup |
+| `eddi.org.layout-guard.wait` | `PT60S` | At startup EDDI reads the data-layout record before anything else and refuses to start on a layout it does not support. When the record cannot be read (the database is unreachable or refuses the read), it retries for this long, then **refuses to start**, where earlier releases started anyway. A record this release cannot interpret is refused at once. Raise it if your database routinely becomes reachable after EDDI does |
 | `eddi.tenant.default-id` | `default` | Tenant assigned when a request names none. In single mode it is also the org's quota key, so counters are not re-keyed |
 | `eddi.tenant.quota.enabled` | `false` | Per-tenant quota enforcement |
 | `eddi.tenant.quota.max-conversations-per-day` | `-1` | `-1` = unlimited |
@@ -878,7 +927,11 @@ The Helm chart sets each of these from its `eddi.branding.*` values, and mounts 
 | Property | Default | Description |
 |---|---|---|
 | `quarkus.otel.sdk.disabled` | `true` | Tracing is off until a collector exists. Set `false` (env `QUARKUS_OTEL_SDK_DISABLED=false`) together with the endpoint below; `docker-compose.monitoring.yml` and the Helm chart's `tracing.otlpEndpoint` value (under `eddi:`) do both |
-| `quarkus.otel.exporter.otlp.endpoint` | `http://localhost:4317` | OTLP gRPC endpoint spans are exported to |
+| `quarkus.otel.exporter.otlp.endpoint` | `http://localhost:4317` | OTLP endpoint spans are exported to |
+| `quarkus.otel.exporter.otlp.protocol` | `grpc` | Set explicitly: Quarkus 4's own default is `http/protobuf` on port 4318. For an HTTP-only collector set `http/protobuf` together with its 4318 endpoint |
+| `quarkus.otel.traces.sampler` | `parentbased_traceidratio` | Build-time. A ratio sampler, so that the ratio below can be changed without a rebuild; an incoming `traceparent`'s decision is honoured |
+| `quarkus.otel.traces.sampler.arg` | `1.0` | Share of traces kept (Quarkus 4's own default is `0.1`). Env `QUARKUS_OTEL_TRACES_SAMPLER_ARG`, e.g. `0.1` to keep 10% |
+| `quarkus.otel.metrics.enabled` / `quarkus.otel.logs.enabled` | `false` | Build-time. Quarkus 4 turns both on by default; EDDI's metrics go to Prometheus through Micrometer, and logs exported over OTLP would ship every log line to the trace collector |
 | `eddi.tracing.propagate-outbound` | `true` | Adds the W3C `traceparent`/`tracestate` of the current span (a tool call's `execute_tool` span) to EDDI's outbound calls — httpcalls, everything on the `OutboundHttp` facade (built-in tools, A2A, the RAG crawler, OAuth, Slack, …) and MCP (header and `params._meta`) — so downstream services join the trace. Never sends `baggage`, never overwrites an author-configured header, drops the headers on cross-origin redirects. Inert while `quarkus.otel.sdk.disabled=true`. Set `false` to keep EDDI's own spans without revealing trace ids. See [trace propagation](monitoring/monitoring-guide.md#trace-propagation-to-the-services-eddi-calls) |
 | `quarkus.micrometer.binder.http-server.max-uri-tags` | see `application.properties` | Distinct `uri` tag values `http_server_requests_seconds_*` may carry; requests past the cap are not measured. `http.server.requests` publishes no histogram buckets on purpose — buckets would multiply every one of these series — so the dashboards chart HTTP latency as mean and peak |
 | `quarkus.datasource.metrics.enabled` | `true` | Build-time. Publishes the Agroal pool meters (`agroal_*`) for the PostgreSQL datastore; on the MongoDB datastore the datasource is inactive and nothing is registered. MongoDB pool meters (`mongodb_driver_pool_*`) come from a listener on EDDI's own client and need no setting |

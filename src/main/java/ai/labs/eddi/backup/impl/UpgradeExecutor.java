@@ -75,6 +75,7 @@ import jakarta.inject.Inject;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
@@ -231,6 +232,166 @@ public class UpgradeExecutor {
     }
 
     /**
+     * Refuses, before the caller writes anything of its own, agent settings that
+     * {@link #executeUpgrade} would refuse: the same preview, the same selection,
+     * the same checks. A ZIP upgrade imports the archive's connections before it
+     * calls the upgrade, and a refusal there could only roll them back on a best
+     * effort basis; checked here first, nothing is written. Settings the upgrade
+     * would not adopt (no change, or an unselected conflict) are not checked.
+     * <p>
+     * The answer is what this check decided, to be handed to
+     * {@link #executeUpgrade(IResourceSource, String, Set, List, boolean, AdoptionCheck)}:
+     * the upgrade builds its own preview, and refuses to write when that preview no
+     * longer agrees with this one.
+     *
+     * @return the target agent version this check saw and whether it would adopt
+     *         the source's settings
+     * @throws jakarta.ws.rs.BadRequestException
+     *             naming the offending field
+     */
+    public AdoptionCheck checkAdoptedSettings(IResourceSource source, String targetAgentId, Set<String> selectedSourceIds)
+            throws IOException {
+        if (resourceAccessGuard != null) {
+            resourceAccessGuard.requireAccess(targetAgentId, AccessLevel.EDIT, "agent");
+        }
+        ImportPreview preview = structuralMatcher.buildPreview(source, targetAgentId, true);
+        String agentSettings = adoptedSettings(preview, selectedSourceIds, new Outcome());
+        if (agentSettings != null) {
+            validateAdoptedSettings(agentSettings);
+        }
+        return new AdoptionCheck(targetVersionSeen(preview, targetAgentId), agentSettings != null);
+    }
+
+    /**
+     * What {@link #checkAdoptedSettings} decided, held through to the write.
+     * <p>
+     * The check and the upgrade each build their own preview of the target, and a
+     * ZIP upgrade imports the archive's connections in between. Without this, a
+     * change to the target agent in that gap — another sync, an edit, a
+     * reconciliation — changed which settings the upgrade adopted, and the write
+     * went ahead on a decision nobody had checked. Before its first write the
+     * upgrade compares its own preview against this one, then re-reads the target's
+     * current version from the store, and refuses with 409 when either disagrees. A
+     * change landing after that re-read is caught only at the agent write, the last
+     * one, and only when the upgrade adopts the source agent's settings — see
+     * {@link #executeUpgrade(IResourceSource, String, Set, List, boolean, AdoptionCheck)}.
+     * <p>
+     * It deliberately carries no settings: the preview's content has the target's
+     * credentials restored into it.
+     *
+     * @param targetAgentVersion
+     *            the target agent version the check's preview compared against;
+     *            {@code null} when it could not be established
+     * @param adoptsSettings
+     *            whether the upgrade would write the source agent's settings
+     */
+    public record AdoptionCheck(Integer targetAgentVersion, boolean adoptsSettings) {
+    }
+
+    /**
+     * The target agent version a preview compared against: its agent row's, or the
+     * store's current one when the preview has no agent row. One derivation for the
+     * check and the upgrade, so the two agree whenever the target did not change.
+     */
+    private Integer targetVersionSeen(ImportPreview preview, String targetAgentId) {
+        ResourceDiff agentDiff = agentRow(preview);
+        if (agentDiff != null && agentDiff.targetVersion() != null) {
+            return agentDiff.targetVersion();
+        }
+        return resolveLatestVersion(targetAgentId);
+    }
+
+    /**
+     * Refuses (409) an upgrade whose own preview disagrees with the one
+     * {@code precondition} was decided on. Called before the first write; a
+     * {@code null} precondition (no check was made) passes. It compares the version
+     * the preview recorded, not the store's current one: that is
+     * {@link #requireTargetStillAtCheckedVersion}.
+     */
+    private void requireUnchangedSinceCheck(AdoptionCheck precondition, ImportPreview preview, String targetAgentId,
+                                            String agentSettings) {
+        if (precondition == null) {
+            return;
+        }
+        Integer now = targetVersionSeen(preview, targetAgentId);
+        boolean adoptsNow = agentSettings != null;
+        if (Objects.equals(precondition.targetAgentVersion(), now) && precondition.adoptsSettings() == adoptsNow) {
+            return;
+        }
+        throw targetChangedSinceCheck(targetAgentId, precondition.targetAgentVersion(), "now " + now,
+                precondition.adoptsSettings() != adoptsNow
+                        ? ", and the upgrade would " + (adoptsNow ? "now" : "no longer") + " adopt the source agent's settings"
+                        : "");
+    }
+
+    /**
+     * Refuses (409) an upgrade whose target agent the store no longer holds at the
+     * version {@code precondition} was checked against. Called immediately before
+     * the first resource write, after {@link #requireUnchangedSinceCheck}.
+     * <p>
+     * That comparison reads the version recorded in the upgrade's own preview, so a
+     * save that landed after the preview was built passed it, and was noticed only
+     * at the agent write: after snippets, extensions and workflows had been
+     * written, as a 207 that kept the ZIP import's connections. This re-reads the
+     * store, the authority. Nothing holds the agent for the length of the run, so a
+     * save landing between this read and the first write is still caught only at
+     * the agent write ({@link #updateAgentConfig}).
+     * <p>
+     * A {@code null} precondition, or one without a version, passes. A version the
+     * store cannot name now is refused too: the agent write would fail on it after
+     * the other writes had landed.
+     * <p>
+     * Reads the store only ({@link #readStoreVersion}), never the descriptor
+     * fallback of {@link #resolveLatestVersion}: when the store lookup fails, the
+     * descriptor may still name the version both previews saw while the store has
+     * moved on, and this check would pass on exactly the stale answer it exists to
+     * catch.
+     */
+    private void requireTargetStillAtCheckedVersion(AdoptionCheck precondition, String targetAgentId) {
+        if (precondition == null || precondition.targetAgentVersion() == null) {
+            return;
+        }
+        Integer current = readStoreVersion(targetAgentId);
+        if (precondition.targetAgentVersion().equals(current)) {
+            return;
+        }
+        throw targetChangedSinceCheck(targetAgentId, precondition.targetAgentVersion(),
+                current != null ? "now " + current : "its current version could not be established", "");
+    }
+
+    /**
+     * The 409 both pre-write checks refuse with; the body is {@code {"error":
+     * "…"}}, like every other refusal of the import API.
+     */
+    private static WebApplicationException targetChangedSinceCheck(String targetAgentId, Integer checkedVersion, String now,
+                                                                   String adoptionChange) {
+        String message = "The target agent " + targetAgentId + " changed after the import was checked (version "
+                + checkedVersion + ", " + now + ")" + adoptionChange
+                + ". The upgrade wrote nothing; review the target agent and retry.";
+        return new WebApplicationException(message, Response.status(Response.Status.CONFLICT)
+                .entity(Map.of("error", message)).type(MediaType.APPLICATION_JSON).build());
+    }
+
+    /** The preview's agent row; {@code null} when it has none. */
+    private static ResourceDiff agentRow(ImportPreview preview) {
+        return preview.resources().stream()
+                .filter(diff -> "agent".equals(diff.resourceType()))
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * The source agent's settings the upgrade will write: the preview's agent row
+     * when it is an UPDATE, a CONFLICT only when named; {@code null} otherwise.
+     */
+    private String adoptedSettings(ImportPreview preview, Set<String> selectedSourceIds, Outcome outcome) {
+        ResourceDiff agentDiff = agentRow(preview);
+        DiffAction agentAction = agentDiff != null && isSelected(selectedSourceIds, agentDiff.sourceId())
+                ? resolveConflict(agentDiff, selectedSourceIds, "agent", agentDiff.name(), outcome)
+                : null;
+        return agentAction == DiffAction.UPDATE ? agentDiff.sourceContent() : null;
+    }
+
+    /**
      * Execute an upgrade, declaring whether the agent version it writes is
      * compatible with the one it replaces.
      * <p>
@@ -252,11 +413,44 @@ public class UpgradeExecutor {
                                         Set<String> selectedSourceIds,
                                         List<String> workflowOrder,
                                         boolean compatible) {
+        return executeUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible, null);
+    }
+
+    /**
+     * Execute an upgrade that {@link #checkAdoptedSettings} checked first.
+     * <p>
+     * Before anything is written, the upgrade's own preview is compared with the
+     * check's, and then the target agent's current version is re-read from the
+     * store: when the target is at another version, or the upgrade would now decide
+     * otherwise about adopting the source agent's settings, it refuses with a 409
+     * {@code WebApplicationException} and writes nothing.
+     * <p>
+     * Nothing holds the target for the length of the run, so a change landing after
+     * that re-read is caught only at the agent write, which comes last, and only
+     * when the run adopts the source agent's settings ({@link #updateAgentConfig}
+     * compares versions only then). The run then records an agent failure instead
+     * of a 409 (a 207): snippets it created stay, and the workflow and extension
+     * versions it wrote stay in their stores but are not referenced by the agent. A
+     * retry starts from that partly changed target. When the agent row is SKIP, no
+     * settings are written: the newer agent version keeps its own settings, the
+     * written workflows are attached to it, and no agent failure is recorded (a 201
+     * unless another resource failed). An agent CONFLICT not named is a failure
+     * ({@code resolveConflict}) whether or not the agent changed.
+     *
+     * @param precondition
+     *            what the check decided; {@code null} skips the comparison
+     */
+    public UpgradeResult executeUpgrade(IResourceSource source,
+                                        String targetAgentId,
+                                        Set<String> selectedSourceIds,
+                                        List<String> workflowOrder,
+                                        boolean compatible,
+                                        AdoptionCheck precondition) {
         // Configs from another instance or an older release keep importing: every
         // write of this run, its compensations included, is the write of an existing
         // configuration, so the stores' save-time checks only log. What they find is
         // collected before each write (Outcome.addFindings) into the result's warnings.
-        return LenientConfigWrite.call(() -> runUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible));
+        return LenientConfigWrite.call(() -> runUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible, precondition));
     }
 
     /**
@@ -277,7 +471,8 @@ public class UpgradeExecutor {
                                      String targetAgentId,
                                      Set<String> selectedSourceIds,
                                      List<String> workflowOrder,
-                                     boolean compatible) {
+                                     boolean compatible,
+                                     AdoptionCheck precondition) {
         var outcome = new Outcome();
         metrics.upgradeAttempted();
         try {
@@ -307,6 +502,33 @@ public class UpgradeExecutor {
             // Build a lookup: sourceId → ResourceDiff
             Map<String, ResourceDiff> diffMap = preview.resources().stream()
                     .collect(Collectors.toMap(ResourceDiff::sourceId, d -> d, (a, b) -> a));
+
+            // The agent's own settings — HITL, capabilities, memory policy, channels.
+            // Only workflows were ever written, so a changed setting showed as an
+            // agent UPDATE in the preview and then never arrived. The preview's
+            // source content is already rewritten onto the target (its workflows, its
+            // identity, its secrets), so it is exactly what is written.
+            // A CONFLICT — settings changed here since the last sync — is taken only
+            // when named; the workflow changes below are written either way.
+            String agentSettings = adoptedSettings(preview, selectedSourceIds, outcome);
+
+            // The caller checked this upgrade on a preview of its own (a ZIP upgrade,
+            // before it imports the archive's connections). Written on a decision that
+            // check never saw, a change to the target in between would go unnoticed.
+            requireUnchangedSinceCheck(precondition, preview, targetAgentId, agentSettings);
+
+            // Refused before the first write. The agent store checks these settings
+            // only at the agent update, the LAST write: an invalid healthConfig or
+            // HITL gate then failed the run with a generic 500 after the snippets,
+            // extensions and workflows had landed, and none of them were rolled back.
+            if (agentSettings != null) {
+                validateAdoptedSettings(agentSettings);
+            }
+
+            // The comparison above reads the version the preview recorded, so a save
+            // after the preview was built slipped through it. Re-read from the store
+            // immediately before the first write; nothing may come in between.
+            requireTargetStillAtCheckedVersion(precondition, targetAgentId);
 
             // 2. Process snippets first (they must exist before other resources reference
             // them)
@@ -437,21 +659,6 @@ public class UpgradeExecutor {
                 }
             }
 
-            // The agent's own settings — HITL, capabilities, memory policy, channels.
-            // Only workflows were ever written, so a changed setting showed as an
-            // agent UPDATE in the preview and then never arrived. The preview's
-            // source content is already rewritten onto the target (its workflows, its
-            // identity, its secrets), so it is exactly what is written.
-            ResourceDiff agentDiff = preview.resources().stream()
-                    .filter(diff -> "agent".equals(diff.resourceType()))
-                    .findFirst().orElse(null);
-            // A CONFLICT — settings changed here since the last sync — is taken only
-            // when named; the workflow changes above are written either way.
-            DiffAction agentAction = agentDiff != null && isSelected(selectedSourceIds, agentDiff.sourceId())
-                    ? resolveConflict(agentDiff, selectedSourceIds, "agent", agentDiff.name(), outcome)
-                    : null;
-            String agentSettings = agentAction == DiffAction.UPDATE ? agentDiff.sourceContent() : null;
-
             boolean agentMayChange = !updatedWorkflowUris.isEmpty()
                     || !newWorkflowUris.isEmpty()
                     || !removedWorkflowIds.isEmpty()
@@ -461,7 +668,7 @@ public class UpgradeExecutor {
             int failuresBeforeAgent = outcome.failures.size();
             URI writtenAgentUri = agentMayChange
                     ? updateAgentConfig(targetAgentId, updatedWorkflowUris, newWorkflowUris, removedWorkflowIds,
-                            agentSettings, agentSettings != null ? agentDiff.targetVersion() : null, workflowOrder, compatible, outcome)
+                            agentSettings, agentSettings != null ? agentRow(preview).targetVersion() : null, workflowOrder, compatible, outcome)
                     : null;
             boolean agentUpdated = writtenAgentUri != null;
             URI agentUri = agentUpdated ? writtenAgentUri : currentAgentUri(targetAgentId);
@@ -1849,6 +2056,22 @@ public class UpgradeExecutor {
     // ==================== Agent Config Update ====================
 
     /**
+     * Refuses agent settings the agent update would refuse, with the same 400
+     * naming the field ({@link RestAgentStore#validateSettings}). They are the
+     * preview's source content; the workflow list is not checked here, since the
+     * update replaces it with the target's own, and neither is the signing flag,
+     * which {@link #signOnlyIfTargetCan} turns off rather than refuses. The refusal
+     * is a {@code BadRequestException}, which {@link #executeUpgrade} passes on as
+     * is.
+     */
+    private void validateAdoptedSettings(String adoptedSettings) throws IOException {
+        AgentConfiguration adopted = jsonSerialization.deserialize(adoptedSettings, AgentConfiguration.class);
+        if (adopted != null) {
+            RestAgentStore.validateSettings(adopted);
+        }
+    }
+
+    /**
      * Updates the agent configuration:
      * <ul>
      * <li>Takes the source's agent-level settings, when the preview said they
@@ -2161,17 +2384,12 @@ public class UpgradeExecutor {
      * the same defect.
      */
     private Integer resolveLatestVersion(String resourceId) {
-        try {
-            // The store is the authority; the descriptor is a projection of it, and
-            // the two disagree exactly when something has gone wrong — which is when
-            // writing against the right version matters most.
-            IResourceId current = agentStore.getCurrentResourceId(resourceId);
-            if (current != null && current.getVersion() != null) {
-                return current.getVersion();
-            }
-        } catch (Exception e) {
-            LOGGER.debugf("Store could not name the current version of %s: %s",
-                    LogSanitizer.sanitize(resourceId), LogSanitizer.sanitize(e.getMessage()));
+        // The store is the authority; the descriptor is a projection of it, and
+        // the two disagree exactly when something has gone wrong — which is when
+        // writing against the right version matters most.
+        Integer fromStore = readStoreVersion(resourceId);
+        if (fromStore != null) {
+            return fromStore;
         }
         try {
             DocumentDescriptor desc = documentDescriptorStore.readCurrentDescriptor(resourceId);
@@ -2182,6 +2400,25 @@ public class UpgradeExecutor {
             }
         } catch (Exception e) {
             LOGGER.debugf(e, "Could not find latest version for %s", LogSanitizer.sanitize(resourceId));
+        }
+        return null;
+    }
+
+    /**
+     * The current version of an agent as the agent store names it, or {@code null}
+     * when the store cannot name one (it threw, or returned no version). Unlike
+     * {@link #resolveLatestVersion} it never falls back to the descriptor: callers
+     * that must not act on a possibly stale answer use this one.
+     */
+    private Integer readStoreVersion(String resourceId) {
+        try {
+            IResourceId current = agentStore.getCurrentResourceId(resourceId);
+            if (current != null && current.getVersion() != null) {
+                return current.getVersion();
+            }
+        } catch (Exception e) {
+            LOGGER.debugf("Store could not name the current version of %s: %s",
+                    LogSanitizer.sanitize(resourceId), LogSanitizer.sanitize(e.getMessage()));
         }
         return null;
     }

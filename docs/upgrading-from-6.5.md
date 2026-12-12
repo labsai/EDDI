@@ -480,3 +480,24 @@ ruleset. Repair the two conditions differently:
   do.
 
 See [behavior-rules.md](behavior-rules.md#deployment-context).
+
+### OAuth connection grants are bound to the client credential that obtained them
+
+A stored OAuth token is now handed out only while the connection's client secret (or private key) is the one it
+was obtained with; a grant stored before the upgrade carries no such binding and is renewed once on its next use.
+Two steps may need doing **before** a replica of this release serves traffic:
+
+- **PostgreSQL with a database role that may not run DDL.** The grant store adds a column to `connection_grants`
+  on first use, which such a role cannot do, and the store then refuses a table without it: every grant read and
+  write of the new replicas fails, and every connection call with them. Have the schema owner run
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+  ```
+
+  first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+- **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
+  under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
+  access token is still valid. The queries that list them, and the rest of the cutover, are in
+  [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).

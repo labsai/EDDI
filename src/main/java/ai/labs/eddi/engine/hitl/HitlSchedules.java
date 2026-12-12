@@ -42,6 +42,13 @@ public final class HitlSchedules {
      */
     public static final String METADATA_PAUSE_ID_KEY = "pauseId";
 
+    /**
+     * Metadata key set (to {@code true}) only when an agent test applies a pause's
+     * timeout policy directly, without a schedule. Never on a stored schedule; it
+     * keeps such a timeout out of the production timeout metric.
+     */
+    public static final String METADATA_AGENT_TEST_KEY = "agentTest";
+
     public static final String SURFACE_REGULAR = "regular";
     public static final String SURFACE_GROUP = "group";
     /**

@@ -267,10 +267,20 @@ public class KvLeaseManager implements IConversationLeaseManager {
     /** Lease ids a {@link #tryAcquireKey} of this process is writing, per key. */
     private final Map<String, Set<String>> tryAcquiring = new ConcurrentHashMap<>();
     /**
-     * Per key, the hold-back of this node's own next acquire after releasing the
-     * lease to another node's waiter.
+     * Per key, the hold-back of this node's own acquires after releasing the lease
+     * to another node's waiter. It belongs to the key, not to any one acquire: an
+     * acquire that gives up during the grace leaves it in place for the next one,
+     * and it is removed once the grace has run out (by the heartbeat sweep or the
+     * next acquire that finds it over), when this node holds the key again, or by
+     * the release that installed it when that release did not free the key itself.
      */
     private final Map<String, Holdback> holdbacks = new ConcurrentHashMap<>();
+    /** {@link #deleteIfStillOurs}: another lease holds the key. */
+    private static final long NOT_OURS = -1;
+    /**
+     * {@link #deleteIfStillOurs}: the key was gone before this release deleted it.
+     */
+    private static final long ALREADY_GONE = -2;
     /**
      * The monotonic nanosecond clock the handoff grace is measured on —
      * {@link System#nanoTime()}; a test supplies its own to hold the grace open or
@@ -425,18 +435,41 @@ public class KvLeaseManager implements IConversationLeaseManager {
         }
         waiters.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet()).add(waiter);
         waiter.future.whenComplete((h, t) -> removeWaiter(waiter));
-        Holdback holdback = holdbacks.remove(key);
-        long holdBackNanos = holdback == null ? 0 : holdback.remainingNanos(graceClock.getAsLong());
+        long holdBackNanos = holdBackNanos(key);
         if (holdBackNanos > 0) {
             waiter.contended = true;
-            waiter.holdback = holdback;
             // Capped at the waiter's own deadline: a grace longer than the wait times
-            // the waiter out instead of parking it past its deadline.
+            // the waiter out instead of parking it past its deadline. The hold-back
+            // stays in place for the key, so an acquire after this one gave up still
+            // waits out what is left of the grace.
             reschedule(waiter, Math.max(1, TimeUnit.NANOSECONDS.toMillis(holdBackNanos)));
         } else {
             io.execute(() -> attempt(waiter));
         }
         return waiter.future;
+    }
+
+    /**
+     * What is left of the key's hold-back, {@code 0} when there is none; one that
+     * has run out is removed (only that one — a release may have installed a newer
+     * one since).
+     */
+    private long holdBackNanos(String key) {
+        Holdback holdback = holdbacks.get(key);
+        if (holdback == null) {
+            return 0;
+        }
+        long remaining = holdback.remainingNanos(graceClock.getAsLong());
+        if (remaining <= 0) {
+            holdbacks.remove(key, holdback);
+            return 0;
+        }
+        return remaining;
+    }
+
+    /** Test seam: whether a hold-back is recorded for {@code key}. */
+    boolean hasHoldback(String key) {
+        return holdbacks.containsKey(key);
     }
 
     private String newLeaseId() {
@@ -457,6 +490,59 @@ public class KvLeaseManager implements IConversationLeaseManager {
             next.cancel(false);
         }
         clearMarker(waiter);
+        abandonUnconfirmedWrite(waiter);
+    }
+
+    /**
+     * A waiter that gave up (timeout, cancel, drain, shutdown) deletes a write of
+     * its lease whose reply never came, if the key still holds it — left alone it
+     * would block the conversation for the TTL, the node it was handed to included.
+     * Does not clear {@link Waiter#unconfirmedWrite}: an attempt still in flight
+     * may land its write after this ran, and calls this again on its way out.
+     */
+    private void abandonUnconfirmedWrite(Waiter w) {
+        if (!w.unconfirmedWrite) {
+            return;
+        }
+        try {
+            io.execute(() -> {
+                try {
+                    withdrawUnconfirmedWrite(w);
+                } catch (ClusterUnavailableException ignored) {
+                    // expires with the TTL, or a later acquire here deletes it as an orphan
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // shutting down; expires with the TTL
+        }
+    }
+
+    /**
+     * Deletes the waiter's own lease from the key, by compare-and-set at the
+     * revision read, unless it is not there or this process holds it (a grant that
+     * completed after its waiter gave up hands it back itself).
+     *
+     * @return {@code true} once the key is known not to hold the waiter's lease
+     */
+    private boolean withdrawUnconfirmedWrite(Waiter w) {
+        ISharedKv.Latest latest = kv.latest(w.key);
+        if (!latest.isLive()) {
+            return true;
+        }
+        ISharedKv.Versioned current = latest.live();
+        if (!isThisBoot(decode(current)) || !w.lid.equals(leaseId(current))) {
+            return true;
+        }
+        Held h = held.get(w.key);
+        if (h != null && w.lid.equals(h.lid)) {
+            return false;
+        }
+        if (kv.delete(w.key, current.revision())) {
+            orphansDeleted.increment();
+            LOGGER.infof("Withdrew lease %s, written by an acquire whose reply was lost and that did not take it", sanitize(w.key));
+            return true;
+        }
+        return false; // the key changed under us: read again next time
     }
 
     /**
@@ -507,11 +593,16 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 w.future.completeExceptionally(drainingRefusal());
                 return;
             }
-            Holdback holdback = w.holdback;
-            long holdBack = holdback == null ? 0 : holdback.remainingNanos(graceClock.getAsLong());
+            long holdBack = holdBackNanos(w.key);
             if (holdBack > 0) {
                 // Yielding to another node's waiter (handoff grace): a release
-                // notification must not let this node jump the queue.
+                // notification must not let this node jump the queue. A write of this
+                // waiter that may have landed — it passed the hold-back check before the
+                // grace was installed, and its reply was lost — is withdrawn rather than
+                // adopted: the other node was told the key is free.
+                if (w.unconfirmedWrite && withdrawUnconfirmedWrite(w)) {
+                    w.unconfirmedWrite = false;
+                }
                 reschedule(w, Math.max(1, TimeUnit.NANOSECONDS.toMillis(holdBack)));
                 return;
             }
@@ -536,6 +627,11 @@ public class KvLeaseManager implements IConversationLeaseManager {
             reschedule(w, NOT_CONNECTED_RETRY_MILLIS);
         } finally {
             w.attempting.set(false);
+            if (w.future.isDone()) {
+                // Completed (timed out, cancelled, refused) while this attempt's write was
+                // in flight: removeWaiter's clean-up may have run before the write landed.
+                abandonUnconfirmedWrite(w);
+            }
             if (w.rerun && !w.future.isDone()) {
                 ScheduledFuture<?> next = w.next;
                 if (next != null) {
@@ -557,6 +653,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
         long hint = w.hint;
         w.hint = 0;
         if (hint > 0) {
+            w.unconfirmedWrite = true; // until the answer arrives, the write may land
             OptionalLong revision = kv.update(w.key, value, hint);
             if (revision.isPresent()) {
                 grant(w, revision.getAsLong(), sent);
@@ -565,11 +662,15 @@ public class KvLeaseManager implements IConversationLeaseManager {
         }
         ISharedKv.Latest latest = kv.latest(w.key);
         if (!latest.isLive()) {
+            w.unconfirmedWrite = true;
             OptionalLong revision = kv.createAt(w.key, value, latest);
             if (revision.isPresent()) {
                 grant(w, revision.getAsLong(), sent);
                 return;
             }
+            // Refused: the key was free when read, so no earlier write of this waiter is
+            // in it, and this one was not applied.
+            w.unconfirmedWrite = false;
             // Somebody wrote the key in between — look again at once.
             w.contended = true;
             observed.remove(w.key);
@@ -580,14 +681,17 @@ public class KvLeaseManager implements IConversationLeaseManager {
         ISharedKv.Versioned current = latest.live();
         LeaseInfo info = decode(current);
         w.lastHolder = info.node();
-        if (isThisBoot(info)) {
-            String lid = leaseId(current);
-            if (w.lid.equals(lid)) {
-                // An earlier attempt of this very waiter wrote the lease, but its reply was
-                // lost (a timeout, a NATS leader change): it is ours.
-                adopt(w, info);
-                return;
-            }
+        boolean thisBoot = isThisBoot(info);
+        String lid = thisBoot ? leaseId(current) : null;
+        if (thisBoot && w.lid.equals(lid)) {
+            // An earlier attempt of this very waiter wrote the lease, but its reply was
+            // lost (a timeout, a NATS leader change): it is ours.
+            adopt(w, info);
+            return;
+        }
+        // The key holds another lease: no write of this waiter is in it.
+        w.unconfirmedWrite = false;
+        if (thisBoot) {
             if (!heldHere(w.key, lid)) {
                 deleteOrphan(w.key, info);
                 reschedule(w, 0);
@@ -749,9 +853,11 @@ public class KvLeaseManager implements IConversationLeaseManager {
     }
 
     private void grant(Waiter w, long revision, long sentNanos) {
+        w.unconfirmedWrite = false;
         Held h = newHeld(w.key, revision, w.takenOver, w.lid, sentNanos);
         observed.remove(w.key);
         held.put(w.key, h);
+        holdbacks.remove(w.key); // this node holds the key again: nothing left to yield
         if (!w.future.complete(h)) {
             // The waiter timed out in the meantime: give it straight back.
             release(h);
@@ -913,8 +1019,24 @@ public class KvLeaseManager implements IConversationLeaseManager {
         }
         held.remove(h.key, h);
         Map<String, Long> waiting = held.containsKey(h.key) ? null : waitingNodes.remove(h.key);
+        List<String> otherNodes = waiting == null ? List.of() : fresh(waiting);
+        // Releasing to another node's waiter, this node holds back its own acquires of
+        // the key for the handoff grace. The hold-back is installed BEFORE the delete,
+        // while this lease's record still holds the key, and kept only if this
+        // release's own compare-and-set delete removes that record. Then the record
+        // was live from before the put until the delete, so no grant of the key fell
+        // in between: every acquire that starts later finds the grace, and every grant
+        // after the delete runs after the put and clears it. If anything else removed
+        // the record first (an acquire here deleting it as an orphan, a takeover, a
+        // force-release), the delete misses and the grace is withdrawn. After the
+        // delete this release only ever removes its own entry, so it never re-arms a
+        // grace over a newer grant; at worst a grace is missing, never stale.
+        Holdback holdback = otherNodes.isEmpty() ? null : new Holdback(graceClock.getAsLong(), saturatedNanos(config.leaseHandoffGrace()));
+        if (holdback != null) {
+            holdbacks.put(h.key, holdback);
+        }
+        long deleteRevision = NOT_OURS;
         try {
-            long deleteRevision;
             if (h.isLost()) {
                 // Lost here does not mean gone there: a lease lost because no renewal was
                 // acknowledged may still be ours on the server, and would block the
@@ -924,27 +1046,31 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 OptionalLong deleted = kv.deleteReturningRevision(h.key, h.revision);
                 deleteRevision = deleted.isPresent() ? deleted.getAsLong() : deleteIfStillOurs(h);
             }
-            if (deleteRevision >= 0) {
-                announceReleased(h.key, deleteRevision, waiting == null ? List.of() : fresh(waiting));
-            }
         } catch (ClusterUnavailableException e) {
             // The lease expires on the server within the TTL; waiters poll for that.
             LOGGER.debugf("Lease release of %s could not reach NATS: %s", sanitize(h.key), e.getMessage());
+        } finally {
+            if (deleteRevision < 0 && holdback != null) {
+                // This release did not free the key — it was gone already (deleted as an
+                // orphan, taken over, force-released), another lease holds it, or the
+                // outcome is unknown — so it hands nothing over: withdraw its own grace.
+                holdbacks.remove(h.key, holdback);
+            }
+        }
+        if (deleteRevision >= 0 || deleteRevision == ALREADY_GONE) {
+            announceReleased(h.key, Math.max(0, deleteRevision), otherNodes);
+        } else if (holdback != null) {
+            wakeWaiters(h.key, 0); // they may have parked on the grace just withdrawn
         }
     }
 
     /**
      * Wakes this node's waiters, and tells every other node known to wait that the
-     * lease is free — addressed to each, not broadcast to the cluster. Having
-     * released to another node's waiter, this node holds back its own next acquire
-     * of the key for the handoff grace.
+     * lease is free — addressed to each, not broadcast to the cluster. The handoff
+     * grace, if any, was installed by {@link #release} before the delete.
      */
     private void announceReleased(String key, long deleteRevision, List<String> otherNodes) {
         wakeWaiters(key, deleteRevision);
-        if (otherNodes.isEmpty()) {
-            return;
-        }
-        holdbacks.put(key, new Holdback(graceClock.getAsLong(), saturatedNanos(config.leaseHandoffGrace())));
         for (String other : otherNodes) {
             try {
                 notifier.publishReleasedTo(other, key, deleteRevision);
@@ -993,13 +1119,14 @@ public class KvLeaseManager implements IConversationLeaseManager {
      * then the key still holds this lease at a newer revision, and leaving it would
      * hold the conversation for the whole TTL after the turn had finished.
      *
-     * @return the delete marker's revision ({@code 0} when the key was already
-     *         gone), or {@code -1} when another lease holds the key now
+     * @return the delete marker's revision ({@code >= 0}) when this call deleted
+     *         the lease, {@link #ALREADY_GONE} when the key was gone already, or
+     *         {@link #NOT_OURS} when another lease holds the key now
      */
     private long deleteIfStillOurs(Held h) {
         Optional<ISharedKv.Versioned> current = kv.getConsistent(h.key);
         if (current.isEmpty()) {
-            return 0; // already gone
+            return ALREADY_GONE;
         }
         LeaseInfo info = decode(current.get());
         if (isThisBoot(info) && h.lid.equals(leaseId(current.get()))) {
@@ -1009,7 +1136,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
             }
         }
         releaseConflicts.increment();
-        return -1;
+        return NOT_OURS;
     }
 
     @Override
@@ -1561,8 +1688,20 @@ public class KvLeaseManager implements IConversationLeaseManager {
      * clock, lasting {@code graceNanos}. See
      * {@link #remainingNanos(long, long, long)} for why it keeps the start and the
      * length, not a deadline.
+     * <p>
+     * Compared by identity, not by value: a release withdraws only the hold-back it
+     * installed itself ({@code holdbacks.remove(key, mine)}), never an equal one
+     * another release of the key installed since.
      */
-    record Holdback(long sinceNanos, long graceNanos) {
+    static final class Holdback {
+        private final long sinceNanos;
+        private final long graceNanos;
+
+        Holdback(long sinceNanos, long graceNanos) {
+            this.sinceNanos = sinceNanos;
+            this.graceNanos = graceNanos;
+        }
+
         long remainingNanos(long nowNanos) {
             return KvLeaseManager.remainingNanos(sinceNanos, graceNanos, nowNanos);
         }
@@ -1582,11 +1721,16 @@ public class KvLeaseManager implements IConversationLeaseManager {
         volatile long markerRevision;
         volatile boolean takenOver;
         volatile boolean rerun;
-        /** Set while this node yields the key to another node's waiter. */
-        volatile Holdback holdback;
         volatile String lastHolder;
         /** The delete marker's revision from a release notification, or 0. */
         volatile long hint;
+        /**
+         * Set before every write of this waiter's lease; cleared only by a grant or by
+         * an attempt that read the key and found no lease of this waiter in it. While
+         * set, a write whose reply never came may have landed: the key may hold this
+         * waiter's lease although nobody here holds it.
+         */
+        volatile boolean unconfirmedWrite;
 
         Waiter(String key, long maxWaitNanos, String lid) {
             this.key = key;
