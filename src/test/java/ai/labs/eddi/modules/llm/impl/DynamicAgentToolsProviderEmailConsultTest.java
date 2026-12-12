@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
+import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiPredicate;
 
@@ -62,6 +65,7 @@ class DynamicAgentToolsProviderEmailConsultTest {
     IConversationService conversations;
     List<String[]> useChecks;
     String integrationOwner;
+    boolean emailHoldsUse;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -81,7 +85,7 @@ class DynamicAgentToolsProviderEmailConsultTest {
             useChecks.add(new String[]{agentId, principal});
             // The integration's owner and an ordinary user hold USE; an email identity
             // holds it nowhere, as under workspace enforcement.
-            return !principal.startsWith("email");
+            return emailHoldsUse || !principal.startsWith("email");
         };
         return new DynamicAgentToolsProvider(mock(AgentSetupService.class), mock(CapabilityRegistryService.class), conversations,
                 mock(IAgentFactory.class), mock(IAgentStore.class), mock(IDeploymentStore.class), new LiveDiscussionRegistry(),
@@ -217,6 +221,7 @@ class DynamicAgentToolsProviderEmailConsultTest {
     @Test
     @DisplayName("depth 1 holds on its own: a group member turn of an email discussion stops at the consulted agent")
     void depthCeilingWithoutTargetSet() throws Exception {
+        emailHoldsUse = true;
         var member = turn(SENDER);
         var groupPolicy = DynamicAgentToolsProvider.createDefaultDynamicConfig();
         member.getCurrentStep().storeData(new Data<>(DynamicAgentToolsProvider.CONTEXT_DYNAMIC_AGENT_CONFIG,
@@ -229,7 +234,10 @@ class DynamicAgentToolsProviderEmailConsultTest {
         Field inherited = ConverseWithAgentTool.class.getDeclaredField("inheritedMaxDepth");
         inherited.setAccessible(true);
         assertEquals(1, inherited.get(tool));
-        assertTrue(tool.converseWithAgent(LEGAL, "hi", null).startsWith("⚠️"));
+        // The USE check is passed on purpose: the refusal must come from the depth
+        // ceiling (effectiveMaxDepth), not from an earlier guard.
+        String refusal = tool.converseWithAgent(LEGAL, "hi", null);
+        assertTrue(refusal.contains("Maximum delegation depth"), refusal);
         verify(conversations, never()).startConversation(any(), anyString(), any(), any());
     }
 
@@ -281,6 +289,33 @@ class DynamicAgentToolsProviderEmailConsultTest {
         tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
 
         verify(conversations).endConversation("conv-legal", "system:consult", "consult_answered");
+    }
+
+    @Test
+    @DisplayName("a consultation whose start cost cannot be read is ended, never left open")
+    void consultWithUnreadableStartCostIsEnded() throws Exception {
+        when(conversations.getConversationMemorySnapshot("conv-legal")).thenThrow(new IllegalStateException("store down"));
+        DelegationBudget budget = new DelegationBudget() {
+            @Override
+            public OptionalDouble remainingUsd() {
+                return OptionalDouble.of(1.0);
+            }
+
+            @Override
+            public void charge(double usd) {
+            }
+        };
+        var config = new DynamicAgentConfig();
+        config.setEnabled(true);
+        config.setAllowDelegation(true);
+        var scope = new ConverseWithAgentTool.CallerScope("email-consult:int1:0123abcd", "owner-1", Set.of(LEGAL), true);
+        var tool = new ConverseWithAgentTool(conversations, SENDER, config, 0, null, null, null, budget, null, scope);
+
+        String result = tool.converseWithAgent(LEGAL, "Is clause 4 fine?", null);
+
+        assertTrue(result.contains("could not be read"), result);
+        verify(conversations, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversations).endConversation("conv-legal", "system:consult", "consult_start_unreadable");
     }
 
     @Test

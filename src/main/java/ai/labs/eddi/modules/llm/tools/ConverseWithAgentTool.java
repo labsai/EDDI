@@ -514,6 +514,9 @@ public class ConverseWithAgentTool {
                         // turn instead, as for a delegation that timed out.
                         hold.keep(remaining.getAsDouble());
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_start_unreadable");
+                        }
                         return "⚠️ What agent '%s' spent starting could not be read, so the message was not sent. Try again later."
                                 .formatted(agentId);
                     }
@@ -535,6 +538,9 @@ public class ConverseWithAgentTool {
                         budget.charge(startCost);
                         hold.release();
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_budget_exhausted");
+                        }
                         return "⚠️ This conversation's cost ceiling was reached while agent '%s' started, so the message was not sent."
                                 .formatted(agentId);
                     }
