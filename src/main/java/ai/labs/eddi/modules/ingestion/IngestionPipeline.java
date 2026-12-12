@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.connector.Partition;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
+import ai.labs.eddi.modules.ingestion.connector.SourceCredentials;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
@@ -37,6 +38,7 @@ import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
+import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.Metadata;
@@ -55,8 +57,10 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -142,6 +146,27 @@ public class IngestionPipeline {
     public static final String METADATA_SOURCE_KEY = "sourceKey";
     public static final String METADATA_INGESTED_AT = "ingestedAt";
 
+    /**
+     * The citation fingerprint ({@code ContentHashes.citation} of the title and
+     * URL) a chunk was written or last re-cited with — the compare-and-set
+     * condition of an in-place citation update. A run rewrites only the chunks that
+     * still carry the fingerprint it read from the document's state, so a run that
+     * has since been superseded cannot put back its title while the chunks carry
+     * another one. A title that returns to the one it read brings its fingerprint
+     * back, and the update can then match. Chunks written before it existed carry
+     * none, match no update, and are embedded again on their next rename — once.
+     */
+    public static final String METADATA_CITATION = "citationHash";
+
+    /**
+     * The citation fingerprint a document's state holds while its chunks are being
+     * re-cited in place. No chunk ever carries it, and no title and URL hash to it
+     * (a fingerprint is 64 hex digits), so a row left holding it — the update's
+     * outcome unknown, or the new fingerprint not recorded — matches neither the
+     * source's citation nor any chunk, and the document is embedded again.
+     */
+    static final String CITATION_PENDING = "pending";
+
     private final SourceConnectors connectors;
     private final HtmlToMarkdownConverter converter;
     private final IIngestionStateStore stateStore;
@@ -149,6 +174,15 @@ public class IngestionPipeline {
     private final EmbeddingModelFactory embeddingModelFactory;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final MeterRegistry meterRegistry;
+
+    /**
+     * Where a connector gets the credential for an authenticated provider —
+     * {@code SERVICE} connections only. Field-injected so the hand-assembled
+     * pipeline keeps working: it gets {@link SourceCredentials#NONE}, which
+     * refuses, and the two built-in connectors never ask.
+     */
+    @Inject
+    SourceCredentials sourceCredentials = SourceCredentials.NONE;
 
     /**
      * Refuses a run into a vector space other than the one the store holds, and
@@ -343,7 +377,12 @@ public class IngestionPipeline {
                 collector.storeRefused = new InMemoryStoreRetiredException(knowledgeBaseId).getMessage();
             }
 
-            IngestionReport report = collector.toReport(sourceRun.stopReason(), null, startedAt);
+            if (sourceRun.summary() != null && mode == Mode.INGEST) {
+                LOGGER.infof("Source '%s': %s", LogSanitizer.sanitize(source.getName()),
+                        LogSanitizer.sanitize(sourceRun.summary()));
+            }
+            IngestionReport report = collector.toReport(sourceRun.stopReason(), null, startedAt,
+                    mode == Mode.PREVIEW ? sourceRun.summary() : null);
             finish(mode, runId, sourceKey, report, statusFor(collector), trigger);
             return report;
         } catch (Throwable t) {
@@ -351,7 +390,7 @@ public class IngestionPipeline {
             try {
                 // What the caller reads in the run history: no driver text or SQL. The
                 // log line above has the whole failure.
-                IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt);
+                IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt, null);
                 finish(mode, runId, sourceKey, report, IngestionRun.Status.FAILED, trigger);
                 if (t instanceof Error error) {
                     // Recorded, then rethrown: an Error says the JVM is in trouble and
@@ -525,6 +564,15 @@ public class IngestionPipeline {
             LOGGER.infof("Not reconciling deletions for source '%s': the run stopped at %s rather than covering "
                     + "the source", LogSanitizer.sanitize(source.getName()),
                     sourceRun.incompleteReason() != null ? sourceRun.incompleteReason() : sourceRun.stopReason());
+            return 0;
+        }
+        if (collector.unreachableMarkLost) {
+            // A document the source listed could not be marked as looked at: counted
+            // now, it would be a miss, and with tombstoneAfterMissedRuns=1 its chunks
+            // would go although the source still has it. The next run reconciles.
+            collector.tombstoningSkipped = true;
+            LOGGER.infof("Not reconciling deletions for source '%s': a document the run saw but could not process "
+                    + "could not be marked as seen", LogSanitizer.sanitize(source.getName()));
             return 0;
         }
         List<DocumentState> gone = stateStore.bumpAndFindMissing(
@@ -771,6 +819,41 @@ public class IngestionPipeline {
     }
 
     /**
+     * Removes the chunks one run wrote for a source, and nothing else.
+     *
+     * <p>
+     * For a run that outlived its source — removed, or changed into another type —
+     * while another run may already be writing under the same source key. Removing
+     * by the key alone deleted that run's chunks too: a source switched from a
+     * crawl to Google Drive had the first Drive run's chunks taken away by the
+     * cleanup of the crawl that was still finishing. Every chunk carries the run
+     * that wrote it, so the filter is the fence; nothing in the ingestion state is
+     * touched.
+     *
+     * @return false when the vector store cannot delete by metadata, or the delete
+     *         failed, so the run's chunks may still be there
+     */
+    public boolean forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId) {
+        String sourceKey = stateKey(ragConfigId, source);
+        try {
+            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase)
+                    .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
+                            .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
+            return true;
+        } catch (UnsupportedFeatureException e) {
+            LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks run %s "
+                    + "wrote for source '%s' remain retrievable", LogSanitizer.sanitize(knowledgeBase.getName()),
+                    LogSanitizer.sanitize(runId), LogSanitizer.sanitize(source.getName()));
+            return false;
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Could not remove the chunks run %s wrote for source '%s' of knowledge base '%s'; they "
+                    + "stay retrievable", LogSanitizer.sanitize(runId), LogSanitizer.sanitize(source.getName()),
+                    LogSanitizer.sanitize(knowledgeBase.getName()));
+            return false;
+        }
+    }
+
+    /**
      * Claims the source's run slot for something other than a run.
      *
      * <p>
@@ -842,7 +925,7 @@ public class IngestionPipeline {
      *            the connector's explanation when coverage fell short, for the log
      */
     private record SourceRun(WebCrawler.StopReason stopReason, Coverage coverage, boolean coveredWholeSource,
-            String incompleteReason) {
+            String incompleteReason, String summary) {
     }
 
     /**
@@ -856,7 +939,12 @@ public class IngestionPipeline {
      */
     private SourceRun discover(SourceConnector connector, IngestionSource source, String sourceKey, String runId,
                                Mode mode, Collector collector) {
-        SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW);
+        // Set before the access check, not after it: the check, discovery and every
+        // fetch draw on one budget, so a request or a retry cannot start a fresh
+        // allowance past the point the run has to stop.
+        Instant deadline = uploadDeadline(Instant.now(), source);
+        SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW,
+                sourceCredentials, deadline);
         DiscoveryResult result;
         try {
             List<Partition> partitions = connector.listPartitions(context);
@@ -868,7 +956,6 @@ public class IngestionPipeline {
             }
             Partition partition = partitions.get(0);
             connector.verifyAccess(context, partition);
-            Instant deadline = uploadDeadline(Instant.now(), source);
             result = connector.discover(new Discovery(connector, context, partition, deadline, collector));
         } catch (SourceException e) {
             // A connector's own words about its own failure.
@@ -886,7 +973,7 @@ public class IngestionPipeline {
             case INCREMENTAL, PARTIAL -> false;
         };
         return new SourceRun(WebCrawler.StopReason.valueOf(result.stopReason().name()), result.coverage(), covered,
-                result.incompleteReason());
+                result.incompleteReason(), result.summary());
     }
 
     /**
@@ -1003,6 +1090,15 @@ public class IngestionPipeline {
         }
 
         @Override
+        public void reportSkipped(String documentId, String reason) {
+            if (LOGGER.isDebugEnabled()) {
+                LOGGER.debugf("Source '%s' skipped %s: %s", LogSanitizer.sanitize(context.source().getName()),
+                        LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(reason));
+            }
+            collector.onSkipped();
+        }
+
+        @Override
         public boolean isCancelled() {
             return collector.isCancelled();
         }
@@ -1045,6 +1141,26 @@ public class IngestionPipeline {
      */
     private static Duration staleRunThreshold(IngestionSource source) {
         return Duration.ofMinutes(source.settings().timeBudgetMinutesOrDefault()).plus(STALE_RUN_MARGIN);
+    }
+
+    /**
+     * What became of an unchanged document's citation — see
+     * {@code refreshCitation}.
+     */
+    private enum CitationCheck {
+        /** It already matched, or was adopted. */
+        CURRENT,
+        /** The chunks' metadata was rewritten in place. */
+        UPDATED,
+        /**
+         * It differs and was not written this time. The run no longer owns its source,
+         * or the state could not be marked, and the next run tries again; or the store
+         * failed mid-update, and the next run embeds the document again, since the
+         * chunks may carry either title. Unchanged for this run.
+         */
+        PENDING,
+        /** The store cannot rewrite it, so the document is embedded again. */
+        REEMBED
     }
 
     /**
@@ -1099,6 +1215,13 @@ public class IngestionPipeline {
         private int tombstoned;
         private boolean replaceUnsupported;
         private boolean tombstoningSkipped;
+
+        /**
+         * A document this run saw but could not process, whose "looked at, not missing"
+         * mark could not be written. Reconciliation would count it as missing, so the
+         * run reconciles nothing — set where such a write failure is swallowed.
+         */
+        private boolean unreachableMarkLost;
         private boolean budgetExhausted;
         /**
          * The run no longer owns its source: it was reaped, or the source was purged or
@@ -1117,6 +1240,8 @@ public class IngestionPipeline {
          * there rather than failing every remaining document the same way.
          */
         private String storeRefused;
+        /** A preview's answer to {@link #previewUpdatesMetadataInPlace}, once asked. */
+        private Boolean previewMetadataUpdates;
         private ExtractionLimits extractionLimits;
         private Instant nextOwnershipCheck = Instant.MIN;
         private final IngestionRun.Trigger trigger;
@@ -1165,8 +1290,11 @@ public class IngestionPipeline {
             return stateStore.lookup(sourceKey, documentId)
                     // A tombstoned document has no vectors any more, so revalidating it
                     // would earn a 304 and leave it permanently unretrievable. Ask for
-                    // the body.
-                    .filter(state -> !state.tombstoned())
+                    // the body. A pending citation is embedded again on its next fetch
+                    // (refreshCitation), and a 304 would skip that fetch: a page back at
+                    // the version its validators name would keep chunks cited by a
+                    // failed update for as long as it stayed there.
+                    .filter(state -> !state.tombstoned() && !CITATION_PENDING.equals(state.citationHash()))
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
         }
 
@@ -1266,8 +1394,14 @@ public class IngestionPipeline {
             SourceDocument document = item.prefetched();
             if (document == null) {
                 // Asked before the content is fetched: an unchanged document needs
-                // neither the download nor the extraction.
-                if (item.versionToken() != null && unchangedVersion(item.documentId(), item.versionToken())) {
+                // neither the download nor the extraction — unless it was renamed and
+                // its chunks cannot be given the new citation in place, in which case it
+                // is fetched and embedded again.
+                Optional<DocumentState> unchanged = item.versionToken() == null
+                        ? Optional.empty()
+                        : unchangedVersion(item.documentId(), item.versionToken());
+                if (unchanged.isPresent() && (item.citation() == null
+                        || refreshCitation(unchanged.get(), item.citation().title(), item.citation().url()) != CitationCheck.REEMBED)) {
                     onUnchanged(item.documentId());
                     return;
                 }
@@ -1298,12 +1432,160 @@ public class IngestionPipeline {
          * Whether a version token the source reported matches what was embedded — known
          * without the content, so the document is neither fetched nor parsed.
          */
-        private boolean unchangedVersion(String documentId, String versionToken) {
+        private Optional<DocumentState> unchangedVersion(String documentId, String versionToken) {
             if (reembedAll) {
-                return false;
+                return Optional.empty();
             }
-            var known = stateStore.lookup(sourceKey, documentId);
-            return known.isPresent() && !known.get().tombstoned() && !known.get().hasChanged(versionToken);
+            // A pending citation is never unchanged: no chunk carries the pending mark,
+            // so the update may have landed — whether or not the source still reports a
+            // citation, the document is fetched and embedded again, as knownVersion says.
+            return stateStore.lookup(sourceKey, documentId)
+                    .filter(known -> !known.tombstoned() && !known.hasChanged(versionToken)
+                            && !CITATION_PENDING.equals(known.citationHash()));
+        }
+
+        /**
+         * Brings the citation of an unchanged document up to date.
+         *
+         * <p>
+         * A document renamed at its source keeps its bytes — the same checksum for a
+         * Drive file, the same export for a Google Doc — so its change key does not
+         * move and it is not embedded again. Its chunks used to keep the old title and
+         * link as their citation for good. The title and URL the chunks carry are
+         * fingerprinted in the document's state; when what the source reports now
+         * differs, the chunks' metadata is rewritten in place, vectors untouched, on a
+         * store that can ({@link SegmentMetadataUpdates}). On one that cannot, the
+         * document is embedded again — the same cost as a content change, once.
+         *
+         * <p>
+         * A row with no fingerprint, which is every row written before it was recorded,
+         * adopts the current one: treating it as a change would rewrite, or on most
+         * stores re-embed, every document of every source on the first run after an
+         * upgrade.
+         *
+         * <p>
+         * A preview writes nothing, but reports what a run would do: a changed citation
+         * on a store that cannot update metadata in place is a re-embedding, and is
+         * counted as one. It asks the factory rather than taking the write store, which
+         * for an in-memory knowledge base would create or replace it. A store that
+         * implements the interface and then refuses the update is only found out by
+         * trying, so a preview counts that document as unchanged.
+         *
+         * @return whether the document can be treated as unchanged
+         *         ({@link CitationCheck#CURRENT}, {@link CitationCheck#UPDATED},
+         *         {@link CitationCheck#PENDING}) or has to be embedded again
+         */
+        private CitationCheck refreshCitation(DocumentState known, String title, String url) {
+            String chunkTitle = cap(title, MAX_TITLE_LENGTH);
+            String current = ContentHashes.citation(chunkTitle, url);
+            if (current.equals(known.citationHash())) {
+                return CitationCheck.CURRENT;
+            }
+            String documentId = known.documentId();
+            if (known.citationHash() == null) {
+                if (mode == Mode.INGEST) {
+                    stateStore.recordCitation(sourceKey, documentId, runId, current);
+                }
+                return CitationCheck.CURRENT;
+            }
+            if (mode != Mode.INGEST) {
+                if (CITATION_PENDING.equals(known.citationHash())) {
+                    // No chunk carries the pending mark, so a run finds nothing to update
+                    // in place and embeds the document again, whatever the store.
+                    return CitationCheck.REEMBED;
+                }
+                return previewUpdatesMetadataInPlace() ? CitationCheck.CURRENT : CitationCheck.REEMBED;
+            }
+            if (!(store() instanceof SegmentMetadataUpdates updates)) {
+                return CitationCheck.REEMBED;
+            }
+            if (!stillOwnsRun(true)) {
+                // Nothing written for a source that is no longer this run's.
+                return CitationCheck.PENDING;
+            }
+            Map<String, String> values = new HashMap<>();
+            values.put(METADATA_TITLE, chunkTitle);
+            values.put(METADATA_URL, url);
+            values.put(METADATA_CITATION, current);
+            // The row's citation is marked pending before the chunks change, and given
+            // the new fingerprint only once they carry it. Chunks rewritten and a state
+            // write that then fails would otherwise leave the row vouching for the old
+            // title: were the source to return to it, the row would match and the
+            // chunks keep the new one for good. Pending, the row matches nothing, and
+            // the next run embeds the document afresh. Only the citation is marked: the
+            // content version is left alone, so a cleanup that invalidates the source's
+            // content meanwhile (invalidateContent, which is not fenced) is not undone by
+            // this run putting the old hash back.
+            try {
+                stateStore.recordCitation(sourceKey, documentId, runId, CITATION_PENDING);
+            } catch (RuntimeException e) {
+                // Nothing changed yet: the next run tries again.
+                LOGGER.warnf(e, "Could not prepare the citation update of document '%s' of source '%s'; it keeps "
+                        + "its previous title until the next run", LogSanitizer.sanitize(documentId),
+                        LogSanitizer.sanitize(source.getName()));
+                return CitationCheck.PENDING;
+            }
+            int updated;
+            try {
+                // Conditional on the fingerprint this run read: the ownership check above
+                // and this write are not atomic, so a run superseded in between finds
+                // nothing to change while the chunks carry a newer run's other title.
+                updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
+                        documentId, METADATA_CITATION, known.citationHash()), values);
+            } catch (UnsupportedFeatureException e) {
+                restoreCitation(documentId, known);
+                return CitationCheck.REEMBED;
+            } catch (RuntimeException e) {
+                // An exception does not say the chunks are unchanged: the update can be
+                // applied and its acknowledgement lost. So the row stays pending and the
+                // next run embeds the document again, rather than trust the old
+                // fingerprint for chunks that may already carry the new title.
+                LOGGER.warnf(e, "Could not confirm the citation update of document '%s' of source '%s'; it is "
+                        + "embedded again on the next run", LogSanitizer.sanitize(documentId),
+                        LogSanitizer.sanitize(source.getName()));
+                return CitationCheck.PENDING;
+            }
+            if (updated == 0) {
+                // No chunk carries the fingerprint read: they predate it, or another run
+                // re-cited or replaced them meanwhile. Embedding again is correct for the
+                // first and, for the second, fenced like every write of a run that no
+                // longer owns its source.
+                restoreCitation(documentId, known);
+                return CitationCheck.REEMBED;
+            }
+            // A failure here leaves the row pending: the next run embeds again.
+            stateStore.recordCitation(sourceKey, documentId, runId, current);
+            LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
+                    updated, LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+            return CitationCheck.UPDATED;
+        }
+
+        /**
+         * For a preview: whether a run would rewrite a changed citation in place. Asked
+         * once per run, of the factory, so no write store is taken.
+         */
+        private boolean previewUpdatesMetadataInPlace() {
+            if (previewMetadataUpdates == null) {
+                try {
+                    previewMetadataUpdates = embeddingStoreFactory.updatesMetadataInPlace(knowledgeBase);
+                } catch (RuntimeException e) {
+                    // A store that cannot be reached must not fail a dry run over this
+                    // detail: the rename is counted as unchanged, as it always was.
+                    LOGGER.debugf("Preview of source '%s' could not tell whether its store updates metadata in "
+                            + "place: %s", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()));
+                    previewMetadataUpdates = true;
+                }
+            }
+            return previewMetadataUpdates;
+        }
+
+        /**
+         * A document the connector chose not to hand over. Not seen and not failed: it
+         * was never this run's to ingest.
+         */
+        void onSkipped() {
+            skipped++;
+            reportProgress(false);
         }
 
         void onUnchanged(String documentId) {
@@ -1384,7 +1666,7 @@ public class IngestionPipeline {
                 logIfTruncated(document);
                 acceptDocument(document, markdown);
             } catch (RuntimeException e) {
-                recordDocumentFailure(e);
+                recordDocumentFailure(document.documentId(), e);
             }
         }
 
@@ -1415,7 +1697,7 @@ public class IngestionPipeline {
                 try {
                     acceptDocument(document, markdown);
                 } catch (RuntimeException e) {
-                    recordDocumentFailure(e);
+                    recordDocumentFailure(document.documentId(), e);
                 }
             } catch (UnreadableDocumentException e) {
                 onUnreadable(document, describe(e));
@@ -1428,7 +1710,7 @@ public class IngestionPipeline {
                 logIfTruncated(document);
                 acceptDocument(document, text.text());
             } catch (RuntimeException e) {
-                recordDocumentFailure(e);
+                recordDocumentFailure(document.documentId(), e);
             }
         }
 
@@ -1530,7 +1812,7 @@ public class IngestionPipeline {
             tombstoned++;
         }
 
-        private void recordDocumentFailure(RuntimeException e) {
+        private void recordDocumentFailure(String documentId, RuntimeException e) {
             // Either refusal ends the run: no later document could be stored either.
             if ((e instanceof InMemoryStoreFullException || e instanceof InMemoryStoreRetiredException
                     || RagFailures.endsRun(e)) && storeRefused == null) {
@@ -1542,6 +1824,18 @@ public class IngestionPipeline {
             }
             failed++;
             inconclusive++;
+            if (mode == Mode.INGEST && documentId != null) {
+                // A document that was there but could not be stored this time keeps its
+                // previous vectors; the run still saw it, so it must not count as a miss
+                // at reconciliation.
+                try {
+                    stateStore.recordUnreachable(sourceKey, documentId, runId);
+                } catch (RuntimeException markFailure) {
+                    unreachableMarkLost = true;
+                    LOGGER.debugf(markFailure, "Could not mark document %s unreachable",
+                            LogSanitizer.sanitize(documentId));
+                }
+            }
             reportProgress(false);
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             LOGGER.warnf(e, "Failed to ingest a document of source '%s'",
@@ -1577,11 +1871,17 @@ public class IngestionPipeline {
             }
 
             var existing = stateStore.lookup(sourceKey, documentId);
-            if (!reembedAll && existing.isPresent() && !existing.get().hasChanged(changeKey)) {
+            CitationCheck citation = !reembedAll && existing.isPresent() && !existing.get().hasChanged(changeKey)
+                    ? refreshCitation(existing.get(), title, url)
+                    : CitationCheck.REEMBED;
+            if (citation != CitationCheck.REEMBED) {
                 unchanged++;
-                if (mode == Mode.INGEST && fromResponse) {
+                if (mode == Mode.INGEST && fromResponse && citation != CitationCheck.PENDING) {
                     // The page was downloaded again, so the validators the server sent
-                    // this time are the ones worth sending back next time.
+                    // this time are the ones worth sending back next time — unless the
+                    // new citation did not land. For a Google Doc the validator is its
+                    // version: recording the new one would let the next listing skip the
+                    // export, and with it the only chance to see the new title again.
                     stateStore.recordSeen(sourceKey, documentId, runId, etag, lastModified);
                 } else if (mode == Mode.INGEST) {
                     stateStore.recordSeen(sourceKey, documentId, runId);
@@ -1624,7 +1924,8 @@ public class IngestionPipeline {
             // Only now, with the vectors safely stored. Recording before this — or
             // while deciding whether to ingest, as the draft did — means one
             // provider timeout marks a page done forever.
-            stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId);
+            stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId,
+                    ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url));
 
             if (segments + discardedSegments >= source.settings().maxSegmentsPerRunOrDefault()) {
                 budgetExhausted = true;
@@ -1695,6 +1996,20 @@ public class IngestionPipeline {
             tombstoned++;
         }
 
+        /**
+         * Puts back the citation fingerprint a refresh marked pending, when the chunks
+         * are known not to have changed. A failure leaves the row pending, which only
+         * costs one more embedding of the document.
+         */
+        private void restoreCitation(String documentId, DocumentState known) {
+            try {
+                stateStore.recordCitation(sourceKey, documentId, runId, known.citationHash());
+            } catch (RuntimeException e) {
+                LOGGER.debugf(e, "Could not restore the citation fingerprint of document %s",
+                        LogSanitizer.sanitize(documentId));
+            }
+        }
+
         private void restoreContentVersion(String documentId, DocumentState known) {
             try {
                 stateStore.recordContentVersion(sourceKey, documentId, runId, known.contentHash(), known.etag(),
@@ -1726,7 +2041,9 @@ public class IngestionPipeline {
                     stateStore.recordUnreachable(sourceKey, documentId, runId);
                 } catch (RuntimeException e) {
                     // The same store that could not answer may not take this either; the
-                    // run is inconclusive regardless, which keeps the sweep away.
+                    // run is inconclusive regardless, which keeps the sweep away, and
+                    // reconciles nothing, since the document would count as missing.
+                    unreachableMarkLost = true;
                     LOGGER.debugf(e, "Could not mark document %s unreachable", LogSanitizer.sanitize(documentId));
                 }
             }
@@ -1780,6 +2097,7 @@ public class IngestionPipeline {
                     .put(METADATA_SOURCE_KEY, sourceKey)
                     .put(METADATA_RUN_ID, runId)
                     .put(METADATA_INGESTED_AT, Instant.now().toString())
+                    .put(METADATA_CITATION, ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url))
                     // What retrieval filters on in the per-id layout. Without it a
                     // crawled chunk would be invisible to its own knowledge base.
                     .put(KnowledgeBaseStorage.METADATA_KB_ID, chunkKbId);
@@ -1851,7 +2169,13 @@ public class IngestionPipeline {
             return textSegments.size();
         }
 
-        IngestionReport toReport(WebCrawler.StopReason stopReason, String error, Instant startedAt) {
+        /**
+         * @param summary
+         *            the connector's description of what it listed, returned as the
+         *            message of a preview that did not fail; null for a run, where the
+         *            message is the error column of the run history
+         */
+        IngestionReport toReport(WebCrawler.StopReason stopReason, String error, Instant startedAt, String summary) {
             double cost = currentCost();
             if (error == null && superseded) {
                 error = "The run stopped: its source was purged, removed or reaped while it was running";
@@ -1871,7 +2195,7 @@ public class IngestionPipeline {
                     replaceUnsupported, tombstoningSkipped,
                     stopReason,
                     Duration.between(startedAt, Instant.now()),
-                    error);
+                    error != null ? error : summary);
         }
     }
 

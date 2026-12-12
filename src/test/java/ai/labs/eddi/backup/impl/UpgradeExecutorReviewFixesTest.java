@@ -18,6 +18,8 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
+import ai.labs.eddi.configs.apicalls.IApiCallsStore;
+import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
@@ -31,6 +33,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.RestUtilities;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -269,6 +272,78 @@ class UpgradeExecutorReviewFixesTest {
         var stored = ArgumentCaptor.forClass(RagConfiguration.class);
         verify(ragStore).create(stored.capture());
         assertEquals(KnowledgeBaseStorage.NAMESPACE_ID, stored.getValue().getStoreNamespace());
+    }
+
+    @Test
+    @DisplayName("a created knowledge base naming a connection the caller may not use fails as that resource, unwritten")
+    void createdRagOnAnUnusableConnectionFailsAsThatResource() throws Exception {
+        var rag = new RagConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUseAll(rag);
+        executor.useSourceConnectionAccess(access);
+        var ragStore = mock(IRagStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+        when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+
+        var source = newWorkflowWithRag(ragWorkflow());
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        // Refused in the new workflow's preflight now, so it is the workflow that
+        // fails,
+        // before any of its extensions is written.
+        verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a refused connection on a knowledge base is caught in the workflow preflight, before an earlier extension is created")
+    void refusedConnectionOnARagLeavesNoEarlierExtensionBehind() throws Exception {
+        var rag = new RagConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+        when(jsonSerialization.deserialize(eq("{\"calls\":1}"), eq(ApiCallsConfiguration.class))).thenReturn(new ApiCallsConfiguration());
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUseAll(rag);
+        executor.useSourceConnectionAccess(access);
+        var ragStore = mock(IRagStore.class);
+        var callsStore = mock(IApiCallsStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+
+        var calls = new WorkflowConfiguration.WorkflowStep();
+        calls.setType(URI.create("eddi://ai.labs.httpcalls"));
+        calls.setConfig(new LinkedHashMap<>(Map.of("uri", "eddi://ai.labs.httpcalls/httpcallsstore/httpcalls/aabbccddeeff112233445566?version=1")));
+        WorkflowConfiguration config = ragWorkflow();
+        config.getWorkflowSteps().add(0, calls);
+
+        givenAgentWith(new ArrayList<>());
+        var keys = WorkflowExtensions.scan(config);
+        when(jsonSerialization.serialize(config)).thenReturn("wf-json");
+        when(jsonSerialization.deserialize("wf-json", WorkflowConfiguration.class))
+                .thenAnswer(inv -> new ObjectMapper().convertValue(config, WorkflowConfiguration.class));
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>();
+        for (var ref : keys) {
+            boolean isRag = ref.extensionUri().getHost().contains("rag");
+            extensions.put(ref.key(), isRag
+                    ? new ExtensionSourceData("src-rag", "KB", "rag", "eddi://ai.labs.rag", "{\"rag\":1}")
+                    : new ExtensionSourceData("src-calls", "Calls", "httpcalls", "eddi://ai.labs.httpcalls", "{\"calls\":1}"));
+        }
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, config, extensions)));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-calls", "httpcalls", "Calls", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        UpgradeResult result = withStoresInCdi(
+                Map.of(IRagStore.class, ragStore, IApiCallsStore.class, callsStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(callsStore, never()).create(any());
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
 
     @Test
