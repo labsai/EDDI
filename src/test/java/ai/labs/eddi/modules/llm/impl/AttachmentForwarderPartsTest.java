@@ -233,6 +233,20 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void thePageRangeTextSentAndPersistedCarriesTheRetrievedContextFence() throws Exception {
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            String text = assertInstanceOf(TextContent.class, contents(messages).get(1)).text();
+            assertTrue(text.contains("[end of retrieved context "), "sent text is fenced: " + text);
+            IData<List<?>> extracts = memory.getCurrentStep().getLatestData(MemoryKeys.ATTACHMENT_EXTRACTS.key());
+            String persisted = String.valueOf(extracts.getResult().get(0));
+            assertTrue(persisted.contains("[end of retrieved context "), "persisted text is fenced: " + persisted);
+        }
+
+        @Test
         void aSliceTooLargeBecomesTheRangesText() {
             // doThrow, not when(): stubbing a spy with when() calls the real method.
             doThrow(new SliceTooLargeException(10 * MB)).when(sliceBuilder).slice(any(), anyInt(), anyInt(), anyLong(), any());

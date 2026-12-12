@@ -34,3 +34,5 @@ New `PdfSliceBuilderTest` (exact pages and order, an outlined chapter, one page,
 ### What's next
 
 WP-2a.6 adds `describeDocument` / `readDocumentUnit` and carries parts through `converseWithAgent`; WP-3.1 materializes task selectors.
+
+- Page-range PDF text (the text fallback for a selected slice) is now fenced as retrieved context before it is sent and persisted, like whole-file extraction.

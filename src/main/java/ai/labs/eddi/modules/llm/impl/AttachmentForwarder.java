@@ -654,12 +654,15 @@ public class AttachmentForwarder {
             if (text == null || text.isBlank()) {
                 return partNote(errors, part, "those pages have no extractable text");
             }
-            extracts.add(part + ": " + text);
+            // Third-party page text: fenced like extractInline, and the fenced form is
+            // persisted.
+            String fenced = ToolResultProvenance.markRetrieved("attachment:" + part, text);
+            extracts.add(part + ": " + fenced);
             if (fellBack) {
                 errors.add("Attachment '" + part + "' was sent as text: " + reason + ".");
             }
             return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(range)
-                    + " only" + (reason != null ? "; " + reason : "") + "]\n" + text);
+                    + " only" + (reason != null ? "; " + reason : "") + "]\n" + fenced);
         } catch (AttachmentExtractionException e) {
             return partNote(errors, part, "text extraction failed: " + e.getMessage());
         }
