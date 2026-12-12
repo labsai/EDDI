@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -219,7 +220,7 @@ public class AuditCheckpointService {
         Timer.Sample sample = Timer.start(meterRegistry);
         try {
             RunResult result = writeCheckpoints(lookbackOverride != null && !lookbackOverride.isNegative() ? lookbackOverride : settings.lookback());
-            count(result.outcome().name().toLowerCase());
+            count(result.outcome().name().toLowerCase(Locale.ROOT));
             if (result.entries() > 0) {
                 meterRegistry.counter(METRIC_ENTRIES).increment(result.entries());
             }
@@ -309,7 +310,9 @@ public class AuditCheckpointService {
      * schedule's fire log, until someone has looked at the row.
      */
     private void requireTrustworthyHead(AuditCheckpoint head, long horizon) {
-        Verdict signature = checkSignature(head);
+        // The live vault record, not the cache: a write must be authorised by what the
+        // vault holds now, as heldKeyOrRefuse does for the configured version.
+        Verdict signature = checkSignature(head, true);
         if (signature != null) {
             throw new IllegalStateException("Audit checkpoint " + head.number() + ", the newest row in the checkpoint store, does not verify ("
                     + signature.status() + ": " + signature.detail() + "). No checkpoint is chained onto it. If the row was not written by this "
@@ -658,15 +661,20 @@ public class AuditCheckpointService {
         for (AuditCheckpoint checkpoint : range) {
             // Verifying loads every covered entry. One checkpoint is always verified,
             // whatever its size; after that the call stops at its budget.
-            if (!results.isEmpty() && leaves + checkpoint.leafCount() > verifyLeafBudget) {
+            // The signature is checked once and its verdict reused. Only an authenticated
+            // count is charged: a forged one is never read (see verifyOne), and a negative
+            // one must not credit the page.
+            Verdict signature = checkSignature(checkpoint);
+            long cost = signature == null ? Math.max(0L, checkpoint.leafCount()) : 0L;
+            if (!results.isEmpty() && leaves + cost > verifyLeafBudget) {
                 truncated = true;
                 break;
             }
-            leaves += checkpoint.leafCount();
+            leaves += cost;
             if (predecessor == null || predecessor.number() != checkpoint.number() - 1) {
                 predecessor = checkpoint.number() == 0 ? null : checkpointStore.byNumber(checkpoint.number() - 1).orElse(null);
             }
-            Result result = verifyOne(checkpoint, predecessor, trusted);
+            Result result = verifyOne(checkpoint, predecessor, trusted, signature);
             results.add(result);
             uncovered += result.uncoveredEntries();
             allValid &= result.status() == Status.VALID;
@@ -683,12 +691,12 @@ public class AuditCheckpointService {
                 strayCheckpointRows, truncated, nextFrom, results);
     }
 
-    private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor, Map<Long, Map<String, AuditCheckpointLeaf>> trusted) {
+    private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor, Map<Long, Map<String, AuditCheckpointLeaf>> trusted,
+                             Verdict signature) {
         EntryCheck entries = new EntryCheck();
         Status status = Status.VALID;
         String detail = null;
 
-        Verdict signature = checkSignature(checkpoint);
         if (signature != null) {
             status = signature.status();
             detail = signature.detail();
@@ -704,16 +712,26 @@ public class AuditCheckpointService {
         // signature failed: then the leaf count is not authenticated, and reading as
         // many leaves as a forged row claims would be work its author chose.
         List<AuditCheckpointLeaf> leaves = signature == null ? readLeaves(checkpoint) : List.of();
-        String rootProblem = signature == null ? checkRoot(checkpoint, leaves) : null;
+        // Entries are checked on the signed prefix, so a stray row after it does not
+        // hide
+        // a missing or changed entry among the signed leaves; the stray row is reported
+        // as a root problem of its own.
+        List<AuditCheckpointLeaf> signedPrefix = signature == null && leaves.size() > checkpoint.leafCount() && checkpoint.leafCount() >= 0
+                ? leaves.subList(0, (int) checkpoint.leafCount())
+                : leaves;
+        String rootProblem = signature == null ? checkRoot(checkpoint, signedPrefix) : null;
+        if (signature == null && rootProblem == null) {
+            rootProblem = checkRoot(checkpoint, leaves);
+        }
         // What this checkpoint covers, for the window scans of this call: its signed
         // leaves when the stored ones are exactly those, nothing otherwise.
         trusted.put(checkpoint.number(), signature == null ? signedSubset(checkpoint, leaves) : Map.of());
-        if (signature == null && rootProblem == null) {
-            checkEntries(leaves, entries);
+        if (signature == null && checkRoot(checkpoint, signedPrefix) == null) {
+            checkEntries(signedPrefix, entries);
             // The signed leaves are all there. A leaf row beside them, at a position the
             // checkpoint does not sign, is bound by nothing and was not written by EDDI.
             long stray = checkpointStore.strayLeafCount(checkpoint.id(), checkpoint.leafCount());
-            if (stray > 0) {
+            if (rootProblem == null && stray > 0) {
                 rootProblem = stray + " leaf row(s) are stored at positions the checkpoint does not sign";
             }
         }
@@ -745,6 +763,10 @@ public class AuditCheckpointService {
 
     /** Null when the signature verifies; otherwise what is wrong. */
     private Verdict checkSignature(AuditCheckpoint checkpoint) {
+        return checkSignature(checkpoint, false);
+    }
+
+    private Verdict checkSignature(AuditCheckpoint checkpoint, boolean live) {
         if (!AuditCheckpointFormat.VERSION.equals(checkpoint.format())) {
             return new Verdict(Status.SIGNATURE_INVALID, "Unknown checkpoint format '" + checkpoint.format() + "'");
         }
@@ -756,7 +778,7 @@ public class AuditCheckpointService {
         }
         Optional<CheckpointKey> key;
         try {
-            key = keys.existingKey(checkpoint.keyVersion());
+            key = live ? keys.liveKey(checkpoint.keyVersion()) : keys.existingKey(checkpoint.keyVersion());
         } catch (CheckpointKeyException e) {
             return new Verdict(Status.KEY_UNAVAILABLE, e.getMessage());
         }

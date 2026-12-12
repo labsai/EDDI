@@ -17087,7 +17087,7 @@
           "targets": [
             {
               "refId": "A",
-              "expr": "time() - max(eddi_audit_checkpoint_last_created_seconds{job=~\"$job\"} > 0)",
+              "expr": "time() - max(eddi_audit_checkpoint_last_created_seconds{job=~\"$job\"})",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"

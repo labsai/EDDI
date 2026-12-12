@@ -557,6 +557,7 @@ public class EmailControl {
          * @throws IllegalArgumentException
          *             for anything else, naming the accepted values
          */
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
         public static MinimumKey fromJson(Object value) {
             if (value instanceof String text) {
                 switch (text.trim().toLowerCase(Locale.ROOT)) {

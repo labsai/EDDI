@@ -413,6 +413,28 @@ class AuditCheckpointServiceTest {
             assertEquals(1, checkpoints.count());
         }
 
+        /**
+         * The head was signed with version 1. After a vault restore that dropped it, a
+         * warm node's cache must not let it extend the chain: a cold one refuses.
+         */
+        @Test
+        void aHeadWhoseKeyTheVaultNoLongerHolds_isNotExtendedFromTheCache() {
+            Map<String, String> vaultValues = new ConcurrentHashMap<>();
+            keys = new AuditCheckpointKeys(CheckpointTestSupport.vault(vaultValues));
+            AuditCheckpointService warm = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 100), null);
+            append(T0, 2);
+            assertEquals(Outcome.CREATED, warm.run(null).outcome());
+            keys.signingKey(2);
+            vaultValues.keySet().removeIf(name -> name.endsWith("1"));
+            AuditCheckpointService rotated = service(new AuditCheckpointSettings(true, Duration.ofHours(1), SETTLE, LOOKBACK, 100, 2), null);
+            clock.advance(Duration.ofHours(1));
+            append(T0.plus(Duration.ofMinutes(70)), 2);
+
+            assertThrows(IllegalStateException.class, () -> rotated.run(null));
+
+            assertEquals(1, checkpoints.count());
+        }
+
         @Test
         void anotherKeyUnderAVersionThatAlreadySigned_isRefusedToo() {
             append(T0, 2);
@@ -917,6 +939,21 @@ class AuditCheckpointServiceTest {
             assertEquals(Status.ROOT_MISMATCH, result.status());
         }
 
+        @Test
+        void aStrayLeafRowDoesNotHideAMissingSignedEntry() {
+            AuditEntry backdated = entry("conv-forged", 0, T0.plusSeconds(2), "v5:key:forged", null);
+            ledger.appendEntry(backdated);
+            checkpoints.insertLeaves(List.of(new AuditCheckpointLeaf(checkpoint.id(), 5, backdated.id(), "66".repeat(32), null)));
+            ledger.delete(entries.get(3).id());
+
+            Result result = verifyOnly();
+
+            assertEquals(Status.ROOT_MISMATCH, result.status());
+            assertEquals(1, result.missingEntries(), "the signed leaves are still checked");
+            assertEquals(List.of(entries.get(3).id()), result.missingEntryIds());
+            assertEquals(4, result.intactEntries());
+        }
+
         /**
          * The same with a whole checkpoint row: verification starts at number 0, so a
          * row numbered below it would never be looked at.
@@ -1115,6 +1152,20 @@ class AuditCheckpointServiceTest {
             assertEquals(List.of(1L, 2L), rest.checkpoints().stream().map(Result::number).toList());
             assertFalse(rest.truncated());
             assertNull(rest.nextFrom(), "the chain was verified to its end");
+        }
+
+        @Test
+        void aForgedLeafCount_isNotChargedToTheBudget_andDoesNotStopTheCall() {
+            AuditCheckpoint second = checkpoints.byNumber(1).orElseThrow();
+            checkpoints.tamper(new AuditCheckpoint(second.id(), 1, second.previousHash(), second.fromInclusive(), second.toExclusive(), 1_000_000L,
+                    second.merkleRoot(), second.createdAt(), 1, second.keyId(), second.algorithm(), second.signature(), second.format()));
+            service.verifyLeafBudget = 4;
+
+            AuditCheckpointVerification report = service.verify(0, 10);
+
+            assertEquals(3, report.verified());
+            assertFalse(report.truncated());
+            assertEquals(Status.SIGNATURE_INVALID, report.checkpoints().get(1).status());
         }
 
         @Test

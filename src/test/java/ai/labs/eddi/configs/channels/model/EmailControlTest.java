@@ -108,6 +108,13 @@ class EmailControlTest {
         }
 
         @Test
+        void minimumKeyIsAJsonCreatorSoJackson3ReadsEveryAcceptedSpelling() throws Exception {
+            var creator = EmailControl.MinimumKey.class.getMethod("fromJson", Object.class).getAnnotation(JsonCreator.class);
+            assertNotNull(creator, "Jackson 3 binds REST bodies through the creator");
+            assertEquals(EmailControl.MinimumKey.STRONG, EmailControl.MinimumKey.fromJson(" Strong "));
+        }
+
+        @Test
         void minimumKeyIsAnyOrStrongAndAbsentByDefault() throws Exception {
             var strong = new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert", EmailControl.MinimumKey.STRONG));
             assertEquals("{\"smime\":{\"sign\":true,\"connection\":\"cert\",\"minimumKey\":\"strong\"}}", MAPPER.writeValueAsString(strong));
