@@ -12,3 +12,4 @@
 - Operator revision 113 (the email section names `replyAudience: thread`).
 - Tests: `EmailChannelPiecesTest` (purge order, directory principal, export), `EmailReplyAudienceTest` (`readEveryReplyCoversEveryTurn`), `EmailMessageLedgerContract` (`turnCoverageSkipsRefusedMail`), `EmailReplySenderTest`.
 - **A failed recipient write keeps the group reply retryable** (`EmailReplySender`): the GROUP request is cached before `addReplyRecipients`, so a throw there no longer leaves a PENDING row the sweep can only fail as `CONTENT_UNAVAILABLE`; the entry is invalidated when the row completes. Test: `EmailReplySenderTest.recipientWriteFailureKeepsTheRequest`.
+- **A copy's bounce status is normalized too** (`EmailReplySender.copyBounced` uses `statusCode`): malformed report text no longer reaches the suppression reason. Test: `EmailReplySenderTest.copyStatusIsReducedToItsCode`.

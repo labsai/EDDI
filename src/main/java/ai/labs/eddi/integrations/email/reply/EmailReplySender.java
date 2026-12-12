@@ -1855,7 +1855,7 @@ public class EmailReplySender {
      * the thread.
      */
     private boolean copyBounced(String integrationId, LedgerEntry row, String address, DeliveryReport.Recipient block, Instant now) {
-        String status = block.status() == null ? "?" : block.status().strip();
+        String status = statusCode(block.status());
         // Suppress first: were the suppression to fail after the record was removed, a
         // later report could not find the address again and it would be copied anew.
         if (suppressions.suppress(integrationId, address, "bounce:" + status, now)) {
