@@ -117,6 +117,20 @@ class EmailControlTest {
         }
 
         @Test
+        void copyDeepCopiesRoleAndPolicyLists() {
+            var original = new EmailControl(List.of(new EmailControl.SenderRole("a", new ArrayList<>(List.of("a@x.com")))),
+                    Map.of("a", new EmailControl.RolePolicy(new ArrayList<>(List.of("t")), new ArrayList<>(List.of("k")), null, null, null)));
+            var copy = original.copy();
+            assertEquals(original, copy);
+            copy.getSenderRoles().getFirst().senders().add("b@x.com");
+            copy.getRolePolicies().get("a").targets().add("u");
+            copy.getRolePolicies().get("a").tools().add("m");
+            assertEquals(List.of("a@x.com"), original.getSenderRoles().getFirst().senders());
+            assertEquals(List.of("t"), original.getRolePolicies().get("a").targets());
+            assertEquals(List.of("k"), original.getRolePolicies().get("a").tools());
+        }
+
+        @Test
         void roundTripsOnTheIntegrationThroughTheStoreMapper() throws Exception {
             var configuration = email(trigger(), smime(EmailControl.SignMode.REQUIRED, "cert"));
             String json = MAPPER.writeValueAsString(configuration);

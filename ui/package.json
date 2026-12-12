@@ -11,6 +11,9 @@
   "scripts": {
     "lockfile:check": "node scripts/check-lockfile-platforms.mjs"
   },
+  "devDependencies": {
+    "vitest": "^5.1.1"
+  },
   "overrides": {
     "minimatch": "^11.0.10",
     "monaco-editor": {
