@@ -1135,6 +1135,9 @@ public class A2AToolProviderManager {
         try {
             response = outbound().send(requestBuilder.build(), BodyMode.bytes(MAX_RESPONSE_SIZE_BYTES, BodyMode.OnOverflow.TRUNCATE));
         } catch (OutboundBlockedException e) {
+            // Pre-dispatch refusals sent nothing; a post-connect or post-exchange one
+            // (DNS rebinding) may have delivered the files, so it counts as sent.
+            sent[0] = e.afterDispatch();
             throw e;
         } catch (Exception e) {
             sent[0] = true;

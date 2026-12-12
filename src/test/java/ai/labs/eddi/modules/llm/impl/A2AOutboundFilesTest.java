@@ -244,6 +244,19 @@ class A2AOutboundFilesTest {
         }
 
         @Test
+        @DisplayName("a refusal after the request went out (rebinding re-check) counts as sent")
+        void postExchangeRefusalIsSent() throws Exception {
+            when(http.send(any(), any()))
+                    .thenThrow(new OutboundBlockedException("Response discarded: the target no longer passes the SSRF check", true));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+
+            assertTrue(result.sent());
+            assertTrue(result.text().startsWith("Error calling A2A agent"), result.text());
+        }
+
+        @Test
         @DisplayName("a failure after dispatch still counts as sent: the files may have left")
         void failureAfterDispatchIsSent() throws Exception {
             when(http.send(any(), any())).thenThrow(new IOException("connection reset"));

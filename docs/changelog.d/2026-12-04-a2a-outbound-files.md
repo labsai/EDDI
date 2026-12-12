@@ -34,3 +34,5 @@ Files: `engine/attachments/EgressGate.java` (new), `TeamExternalShare.java` (new
 Review follow-up: `A2AFilesConfigValidator` accepts a `maxBytesPerCall` above the operator bound while a lenient write (import, sync, copy) is active, logging a warning (clamped at use); interactive saves still refuse. A text-only A2A tool now refuses a call whose `attachments` cannot be read instead of sending the message without them.
 
 Review follow-up: the outbound `eddi.a2a.files{direction=outbound}` count and the egress record now require the request to have been dispatched. A request the facade refuses (SSRF or redirect policy) is reported as not sent; a failure after dispatch (timeout, I/O) still counts, because the files may have left.
+
+`OutboundBlockedException` now carries `afterDispatch()`: the post-connect peer refusals and the post-exchange re-check set it, and an outbound A2A file call counts as sent for them (only pre-dispatch refusals leave it unsent).
