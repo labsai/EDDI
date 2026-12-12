@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -47,6 +48,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -549,6 +551,16 @@ public class ScheduleFireExecutor {
                 awaitingHuman = isAwaitingHuman(conversationId);
                 LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s): an earlier attempt's turn had already committed in conversation %s",
                         schedule.getName(), schedule.getId(), conversationId);
+            } else if (skipped.get() && snapshot != null && snapshot.getError() != null
+                    && TurnError.CEILING_REFRESH_FAILED.equals(snapshot.getError().code())) {
+                // The turn did not run: its tool authorization could not be refreshed, and
+                // the input was not consumed. The error says it is safe to retry, so the
+                // fire is FAILED (retried with the same key), not SKIPPED, which would
+                // move the schedule on to its next cadence and lose this occurrence.
+                status = ScheduleConfiguration.FireStatus.FAILED.name();
+                errorMessage = "The turn was not run: its tool authorization could not be refreshed; retried later";
+                LOGGER.warnf("[SCHEDULE] Fire of schedule '%s' (id=%s) was refused in conversation %s: tool authorization refresh failed; "
+                        + "retried later", schedule.getName(), schedule.getId(), conversationId);
             } else if (skipped.get() && ownsConversation && (state == ConversationState.IN_PROGRESS || state == ConversationState.ENDED)) {
                 // Nobody but this occurrence uses its own conversation, so busy there
                 // means an earlier attempt's turn is still running in it, and ended means
@@ -1511,6 +1523,8 @@ public class ScheduleFireExecutor {
                 context.put(EmailApprovalGate.CONTEXT_KEY, gate);
             }
         }
+        // ... and under the sender role's tool ceiling it was booked under (§9).
+        context = TurnToolCeiling.withCeiling(context, TurnToolCeiling.fromMetadata(schedule.getMetadata()));
 
         var result = conversationService.startConversation(env, schedule.getAgentId(), userId, context);
 
@@ -2121,6 +2135,10 @@ public class ScheduleFireExecutor {
         String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
         if (origin != null) {
             contextMap.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, origin));
+        }
+        Set<String> ceiling = TurnToolCeiling.fromMetadata(schedule.getMetadata());
+        if (ceiling != null) {
+            contextMap.put(TurnToolCeiling.CONTEXT_KEY, TurnToolCeiling.toContext(ceiling));
         }
 
         inputData.setContext(contextMap);

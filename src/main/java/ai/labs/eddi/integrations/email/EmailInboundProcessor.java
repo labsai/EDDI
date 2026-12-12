@@ -39,8 +39,10 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
@@ -476,6 +478,16 @@ public class EmailInboundProcessor {
             }
         }
 
+        // 6a. The sender's role (email plan v3 §9), after every check above: a role
+        // binds to the authenticated From of the signed view only, once the mail is
+        // known not to be a replay. An unauthenticated mail is "anonymous" before any
+        // pattern is looked at. A role only narrows what follows.
+        EmailSenderRoleResolver.Resolved role = EmailSenderRoleResolver.resolve(ctx.integration().getEmailControl(), sender, authenticated,
+                settings.maxTurnsPerSenderPerDay());
+        if (role.refusal() != null) {
+            return refuse(ctx, row, role.refusal(), EmailMetrics.BLOCKED, now);
+        }
+
         // 7. Addressed? Read from the signed view only, and after every refusal above
         // (so those reasons win, and a replayed copy is refused as a replay rather
         // than judged on headers its holder may have added), but before the budgets:
@@ -588,6 +600,9 @@ public class EmailInboundProcessor {
             if (!mayReach(target, sender, authenticated)) {
                 return refuse(ctx, row, "blocked:target_not_allowed", EmailMetrics.BLOCKED, now);
             }
+            if (!role.allowsTarget(target)) {
+                return refuse(ctx, row, "blocked:role_target_not_allowed", EmailMetrics.BLOCKED, now);
+            }
         } else {
             owner = ownerOf(existingConversation);
             // Without the owner's agent its allowedSenders cannot be checked: when any
@@ -598,13 +613,25 @@ public class EmailInboundProcessor {
             if (!ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated)) {
                 return refuse(ctx, row, "blocked:target_not_allowed", EmailMetrics.BLOCKED, now);
             }
+            // The role, too, is judged by the owner agent: some target of it must be one
+            // the role may reach. Without the owner it cannot be judged: wait.
+            if (role.targets() != null && owner.agentId() == null) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+            }
+            // One and the same target of the owner's agent must admit both the sender and
+            // the role: two targets of one agent, the first admitting the sender only and
+            // the second the role only, grant neither.
+            if (!roleAdmitsOwner(ctx.integration(), owner.agentId(), role)
+                    || !ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated, role)) {
+                return refuse(ctx, row, "blocked:role_target_not_allowed", EmailMetrics.BLOCKED, now);
+            }
             if (owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())) {
                 routeData.put("redirectRefused", target.getName());
                 LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
                         row.id(), sanitize(target.getName()), sanitize(existingConversation));
             }
         }
-        Map<String, Object> addressed = Map.of(ADDRESSING_KEY, addressing.toMap(), ROUTE_KEY, routeData);
+        Map<String, Object> addressed = Map.of(ADDRESSING_KEY, addressing.toMap(), ROUTE_KEY, routeData, SENDER_ROLE_KEY, role.role());
 
         // 12a. Budgets, after every refusal. Over one, the mail waits in the mailbox;
         // no sender hears anything.
@@ -613,8 +640,8 @@ public class EmailInboundProcessor {
             defer(ctx, row, now.plus(RETRY_BUDGET), "budget", EmailMetrics.BUDGET, now);
             return Disposition.STOP;
         }
-        if (settings.maxTurnsPerSenderPerDay() > 0
-                && ledger.countInboundTurns(id, sender, startOfUtcDay(now)) >= settings.maxTurnsPerSenderPerDay()) {
+        if (role.maxTurnsPerSenderPerDay() > 0
+                && ledger.countInboundTurns(id, sender, startOfUtcDay(now)) >= role.maxTurnsPerSenderPerDay()) {
             ownerNotifier.notifyOnce(id, ctx.integration().getName(), settings, Reason.THROTTLED, now);
             return defer(ctx, row, startOfUtcDay(now).plus(Duration.ofDays(1)), "throttled", EmailMetrics.THROTTLED, now);
         }
@@ -731,7 +758,7 @@ public class EmailInboundProcessor {
                 // before CONVERSATION_START: the start context then also carries the mail,
                 // so the sender's in-thread notice and the approver see what it is about.
                 conversationId = startConversation(target.getTargetId(), userId, id, intent, approvalGate,
-                        preRun ? mailData(parsed, List.of(), false, addressed) : null);
+                        preRun ? mailData(parsed, List.of(), false, addressed) : null, role.toolCeiling());
                 if (preRun && stateOf(conversationId) == ConversationState.AWAITING_HUMAN) {
                     return heldBeforeStart(ctx, row, conversationId, rawHash, now);
                 }
@@ -748,6 +775,11 @@ public class EmailInboundProcessor {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
             if (approvalGate != null) {
                 context.put(EmailApprovalGate.CONTEXT_KEY, approvalGate);
+            }
+            // And the sender role's tool ceiling, re-asserted per mail: the stored one is
+            // narrowed by it, never widened.
+            if (role.toolCeiling() != null) {
+                context.put(TurnToolCeiling.CONTEXT_KEY, TurnToolCeiling.toContext(role.toolCeiling()));
             }
             if (replyReview != null) {
                 context.put(EmailReplyReview.CONTEXT_KEY, replyReview);
@@ -1341,7 +1373,7 @@ public class EmailInboundProcessor {
     }
 
     private String startConversation(String agentId, String userId, String integrationId, String intent, Context approvalGate,
-                                     Map<String, Object> heldMail)
+                                     Map<String, Object> heldMail, Set<String> toolCeiling)
             throws Exception {
         // The taint (email plan v3 §5.3): this conversation, and every one it starts,
         // cannot change channel integrations or decide approvals.
@@ -1355,6 +1387,11 @@ public class EmailInboundProcessor {
         }
         if (heldMail != null) {
             startContext.put(MAIL_CONTEXT_KEY, new Context(Context.ContextType.object, heldMail));
+        }
+        // The sender role's tool ceiling (§9) holds from the CONVERSATION_START turn
+        // on.
+        if (toolCeiling != null) {
+            startContext.put(TurnToolCeiling.CONTEXT_KEY, TurnToolCeiling.toContext(toolCeiling));
         }
         String conversationId = conversationService.startConversation(Deployment.Environment.production, agentId, userId, startContext)
                 .conversationId();
@@ -1442,8 +1479,28 @@ public class EmailInboundProcessor {
         ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
         boolean conversationMode = !skipped && ctx.settings().replies();
         String note = completionNote(skipped, state, answered, conversationMode);
-        if (skipped) {
-            LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); the mail is not retried",
+        // Only a skip from BEFORE the turn ran is retried: a lease loss reports the
+        // same skipped outcome after an allowed POST may have executed, and a retry
+        // would repeat it. Those settle as before.
+        boolean notRun = skipped && snapshot != null && snapshot.getError() != null
+                && TurnError.CEILING_REFRESH_FAILED.equals(snapshot.getError().code());
+        if (notRun) {
+            // The turn did not run (its tool-ceiling refresh failed, reported as busy), so
+            // the mail is not answered yet. Releasing it is a retry; a terminal DONE would
+            // lose it. After MAX_ATTEMPTS it settles as before.
+            int attempt = row.attempts() + 1;
+            if (attempt < MAX_ATTEMPTS) {
+                LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); retrying it (attempt %d)",
+                        sanitize(integrationId), row.id(), state, attempt);
+                try {
+                    release(row, now.plus(RETRY_SHORT.multipliedBy(attempt)), "turn_skipped", now);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Email integration %s: mail %s could not be released for a retry: %s", sanitize(integrationId), row.id(),
+                            e.getMessage());
+                }
+                return;
+            }
+            LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s) on its last attempt; not retried",
                     sanitize(integrationId), row.id(), state);
         }
         boolean closed;
@@ -1662,6 +1719,11 @@ public class EmailInboundProcessor {
     static final String ADDRESSING_KEY = "addressing";
     /** Key of {@link RouteDecision#toMap()} in the mail map. */
     static final String ROUTE_KEY = "route";
+    /**
+     * Key in the {@code mail} context: the sender's role (email plan v3 §9), for a
+     * prompt to adapt its tone. Never read back for enforcement.
+     */
+    static final String SENDER_ROLE_KEY = "senderRole";
 
     /** Every address mail from which is this integration's own. */
     private static Set<String> ownSenders(EmailChannelSettings settings) {
@@ -1751,22 +1813,59 @@ public class EmailInboundProcessor {
      */
     static boolean ownerAdmits(ChannelIntegrationConfiguration integration, String agentId, ChannelTarget routed, String sender,
                                boolean authenticated) {
+        return ownerAdmits(integration, agentId, routed, sender, authenticated, null);
+    }
+
+    /**
+     * As
+     * {@link #ownerAdmits(ChannelIntegrationConfiguration, String, ChannelTarget, String, boolean)},
+     * and, when the sender's role restricts targets, the admitting target must also
+     * be one the role may reach.
+     */
+    static boolean ownerAdmits(ChannelIntegrationConfiguration integration, String agentId, ChannelTarget routed, String sender,
+                               boolean authenticated, EmailSenderRoleResolver.Resolved role) {
         if (agentId == null) {
             return true;
         }
+        boolean roleRestrictsTargets = role != null && role.targets() != null;
         boolean any = false;
         if (integration != null && integration.getTargets() != null) {
             for (ChannelTarget candidate : integration.getTargets()) {
                 if (candidate != null && !candidate.isObserveMode() && candidate.getType() != ChannelTarget.TargetType.GROUP
                         && agentId.equals(candidate.getTargetId())) {
-                    if (mayReach(candidate, sender, authenticated)) {
+                    if (mayReach(candidate, sender, authenticated) && (!roleRestrictsTargets || role.allowsTarget(candidate))) {
                         return true;
                     }
                     any = true;
                 }
             }
         }
+        if (roleRestrictsTargets) {
+            return false;
+        }
         return !any && (routed == null || mayReach(routed, sender, authenticated));
+    }
+
+    /**
+     * Whether the sender's role may reach the agent that owns a continued
+     * conversation: some target naming that agent must be one the role may reach.
+     */
+    static boolean roleAdmitsOwner(ChannelIntegrationConfiguration integration, String ownerAgentId,
+                                   EmailSenderRoleResolver.Resolved role) {
+        if (role.targets() == null) {
+            // No target restriction; a tool ceiling travels with the turn's context.
+            return true;
+        }
+        if (ownerAgentId == null || integration.getTargets() == null) {
+            return false;
+        }
+        for (ChannelTarget candidate : integration.getTargets()) {
+            if (candidate != null && ownerAgentId.equals(candidate.getTargetId()) && candidate.getType() != ChannelTarget.TargetType.GROUP
+                    && role.allowsTarget(candidate)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static String verdictId(MailAuthentication authentication) {

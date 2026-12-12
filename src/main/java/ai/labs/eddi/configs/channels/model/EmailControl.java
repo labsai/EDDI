@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
@@ -18,8 +19,10 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -44,6 +47,11 @@ import java.util.Objects;
  * Valid on {@code channelType: "email"} only; any other integration that
  * carries it is refused with a 400. Validated by
  * {@link EmailChannelSettings#validate(ChannelIntegrationConfiguration)}.
+ * <p>
+ * <b>Sender roles</b> (phase C5): {@link #getSenderRoles()} says who a sender
+ * is, {@link #getRolePolicies()} what a role may reach. A role can only
+ * <em>narrow</em> what the integration and its targets already allow; see
+ * {@link EmailSenderRoles}.
  *
  * @since 6.7.0
  */
@@ -55,6 +63,8 @@ public class EmailControl {
     private List<String> internalDomains;
     private OnRefused onRefused;
     private Review review;
+    private List<SenderRole> senderRoles;
+    private Map<String, RolePolicy> rolePolicies;
 
     public EmailControl() {
     }
@@ -70,17 +80,26 @@ public class EmailControl {
     }
 
     public EmailControl(Smime smime, OnRefused onRefused, Review review) {
-        this.smime = smime;
-        this.onRefused = onRefused;
-        this.review = review;
+        this(smime, onRefused, review, null, null, null, null);
+    }
+
+    public EmailControl(Smime smime, OnRefused onRefused, Review review, List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this(smime, onRefused, review, null, null, senderRoles, rolePolicies);
     }
 
     public EmailControl(Smime smime, OnRefused onRefused, Review review, ReplyReview replyReview, List<String> internalDomains) {
+        this(smime, onRefused, review, replyReview, internalDomains, null, null);
+    }
+
+    public EmailControl(Smime smime, OnRefused onRefused, Review review, ReplyReview replyReview, List<String> internalDomains,
+            List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
         this.smime = smime;
         this.onRefused = onRefused;
         this.review = review;
         this.replyReview = replyReview;
         this.internalDomains = internalDomains;
+        this.senderRoles = senderRoles;
+        this.rolePolicies = rolePolicies;
     }
 
     /**
@@ -147,18 +166,45 @@ public class EmailControl {
                         ? null
                         : new Review(review.getExpiry(), review.getMaxHeldPerDay(), review.getMaxHeldPerSenderDomainPerDay(),
                                 review.getReviewers() == null ? null : new ArrayList<>(review.getReviewers())),
-                replyReview, internalDomains == null ? null : new ArrayList<>(internalDomains));
+                replyReview, internalDomains == null ? null : new ArrayList<>(internalDomains),
+                copyRoles(senderRoles), copyPolicies(rolePolicies));
+    }
+
+    private static List<SenderRole> copyRoles(List<SenderRole> roles) {
+        if (roles == null) {
+            return null;
+        }
+        List<SenderRole> copy = new ArrayList<>(roles.size());
+        for (SenderRole role : roles) {
+            copy.add(role == null ? null : new SenderRole(role.role(), role.senders() == null ? null : new ArrayList<>(role.senders())));
+        }
+        return copy;
+    }
+
+    private static Map<String, RolePolicy> copyPolicies(Map<String, RolePolicy> policies) {
+        if (policies == null) {
+            return null;
+        }
+        Map<String, RolePolicy> copy = new LinkedHashMap<>();
+        policies.forEach((name, policy) -> copy.put(name,
+                policy == null
+                        ? null
+                        : new RolePolicy(policy.targets() == null ? null : new ArrayList<>(policy.targets()),
+                                policy.tools() == null ? null : new ArrayList<>(policy.tools()), policy.approvalPolicy(), policy.sendOut(),
+                                policy.maxTurnsPerSenderPerDay())));
+        return copy;
     }
 
     @Override
     public boolean equals(Object o) {
         return o instanceof EmailControl other && Objects.equals(smime, other.smime) && Objects.equals(onRefused, other.onRefused)
-                && Objects.equals(review, other.review) && replyReview == other.replyReview && Objects.equals(internalDomains, other.internalDomains);
+                && Objects.equals(review, other.review) && replyReview == other.replyReview && Objects.equals(internalDomains, other.internalDomains)
+                && Objects.equals(senderRoles, other.senderRoles) && Objects.equals(rolePolicies, other.rolePolicies);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(smime, onRefused, review, replyReview, internalDomains);
+        return Objects.hash(smime, onRefused, review, replyReview, internalDomains, senderRoles, rolePolicies);
     }
 
     /**
@@ -560,5 +606,96 @@ public class EmailControl {
                 return SignMode.TRUE;
             }
         }
+    }
+
+    public EmailControl(List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this(null, null, null, senderRoles, rolePolicies);
+    }
+
+    public EmailControl(Smime smime, List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this(smime, null, null, senderRoles, rolePolicies);
+    }
+
+    /**
+     * Who is who, in order: the first entry whose {@code senders} match an
+     * authenticated sender gives the role. A sender matching none is role
+     * {@value EmailSenderRoles#ROLE_DEFAULT}; an unauthenticated one is always
+     * {@value EmailSenderRoles#ROLE_ANONYMOUS}.
+     */
+    public List<SenderRole> getSenderRoles() {
+        return senderRoles != null ? new ArrayList<>(senderRoles) : null;
+    }
+
+    public void setSenderRoles(List<SenderRole> senderRoles) {
+        this.senderRoles = senderRoles;
+    }
+
+    /**
+     * What each role may do, by role name. Every role in {@link #getSenderRoles()}
+     * needs one; {@value EmailSenderRoles#ROLE_DEFAULT} and
+     * {@value EmailSenderRoles#ROLE_ANONYMOUS} may have one.
+     */
+    public Map<String, RolePolicy> getRolePolicies() {
+        return rolePolicies != null ? new LinkedHashMap<>(rolePolicies) : null;
+    }
+
+    public void setRolePolicies(Map<String, RolePolicy> rolePolicies) {
+        this.rolePolicies = rolePolicies;
+    }
+
+    /** Whether any sender role is listed in {@link #getSenderRoles()}. */
+    public boolean hasRoles() {
+        return senderRoles != null && !senderRoles.isEmpty();
+    }
+
+    /**
+     * Whether roles apply at all: any sender role, or any policy — a policy for
+     * {@code default} or {@code anonymous} alone is a restriction too, and must
+     * never be accepted and then ignored.
+     */
+    @JsonIgnore
+    public boolean isActive() {
+        return hasRoles() || (rolePolicies != null && !rolePolicies.isEmpty());
+    }
+
+    /**
+     * One role and the senders it is given to.
+     *
+     * @param role
+     *            the role's name, {@code [a-z0-9][a-z0-9_-]{0,39}}
+     * @param senders
+     *            sender patterns ({@code user@domain}, {@code *@domain},
+     *            {@code *@*.domain}), matched against the authenticated
+     *            {@code From} only
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SenderRole(String role, List<String> senders) {
+    }
+
+    /**
+     * What a role may do. Every field narrows; an absent one inherits.
+     *
+     * @param targets
+     *            names of the integration's targets the role may reach;
+     *            {@code ["*"]} or absent for all of them. A mail routed elsewhere
+     *            is refused, never rerouted
+     * @param tools
+     *            the only tool names a turn of this role may call (LLM tools of
+     *            every source, {@code mcpcalls} and rule-driven {@code httpcalls}),
+     *            intersected with what the agent has; absent for no restriction
+     * @param approvalPolicy
+     *            not settable per role: the approval gate is configured per target
+     *            ({@code ChannelTarget#approvalPolicy}); only {@code none} is
+     *            accepted here
+     * @param sendOut
+     *            reserved for send-out (phase C6); only {@code false} is accepted
+     *            until it ships
+     * @param maxTurnsPerSenderPerDay
+     *            at most the integration's {@code maxTurnsPerSenderPerDay}; absent
+     *            or {@code 0} inherits it
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RolePolicy(List<String> targets, List<String> tools, String approvalPolicy, Boolean sendOut,
+            Integer maxTurnsPerSenderPerDay) {
     }
 }

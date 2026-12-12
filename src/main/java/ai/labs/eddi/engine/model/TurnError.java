@@ -58,6 +58,12 @@ public record TurnError(String code, boolean retryable, Long retryAfterMs, Strin
 
     /** A task failed and nothing more specific is known. */
     public static final String TURN_FAILED = "TURN_FAILED";
+    /**
+     * A skipped turn that was refused BEFORE it ran: its tool ceiling could not be
+     * refreshed. Nothing of it executed, so retrying it is safe (unlike other
+     * skips, which may follow a side effect).
+     */
+    public static final String CEILING_REFRESH_FAILED = "CEILING_REFRESH_FAILED";
     /** The request could not be processed because of a server-side fault. */
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 

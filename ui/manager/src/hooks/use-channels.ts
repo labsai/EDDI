@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import {
   getEnrichedChannelDescriptors,
+  getChannelDescriptors,
   getChannel,
   getChannelCurrentVersion,
   createChannel,
@@ -10,6 +11,8 @@ import {
   duplicateChannel,
   getEmailSenders,
   updateEmailSenders,
+  getEmailRoles,
+  updateEmailRoles,
   getAllHeldEmail,
   getHeldEmailPreview,
   decideHeldEmail,
@@ -17,6 +20,7 @@ import {
   type HeldEmailQueue,
   type ChannelIntegrationConfiguration,
   type EmailSenderChange,
+  type EmailRolesChange,
 } from "@/lib/api/channels";
 
 const CHANNELS_KEY = ["channels"] as const;
@@ -31,6 +35,19 @@ export function useEnrichedChannelDescriptors(
   return useQuery({
     queryKey: [...CHANNELS_KEY, "enriched", { limit, index, filter }],
     queryFn: () => getEnrichedChannelDescriptors(limit, index, filter),
+  });
+}
+
+/**
+ * The plain descriptors (no per-channel config read), for a page that only needs
+ * the caller's level on one channel. `enabled` keeps it silent until the page knows
+ * which version it shows.
+ */
+export function useChannelDescriptors(limit = 20, index = 0, filter = "", enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, "descriptors", { limit, index, filter }],
+    queryFn: () => getChannelDescriptors(limit, index, filter),
+    enabled,
   });
 }
 
@@ -153,6 +170,30 @@ export function useUpdateEmailSenders() {
   return useMutation({
     mutationKey: EMAIL_SENDERS_UPDATE_KEY,
     mutationFn: ({ id, change }: { id: string; change: EmailSenderChange }) => updateEmailSenders(id, change),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: CHANNELS_KEY });
+    },
+  });
+}
+
+// ─── Email sender roles ──────────────────────────────────────────
+
+export function useEmailRoles(id: string, enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, id, "email-roles"],
+    queryFn: () => getEmailRoles(id),
+    enabled: !!id && enabled,
+  });
+}
+
+/**
+ * A targeted sender-role change: a new version of the integration, so every
+ * channel query is stale afterwards (as for the sender lists).
+ */
+export function useUpdateEmailRoles() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, change }: { id: string; change: EmailRolesChange }) => updateEmailRoles(id, change),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: CHANNELS_KEY });
     },

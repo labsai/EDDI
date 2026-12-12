@@ -259,6 +259,13 @@ audit trail → server log → the configuration that produced it. Follow
   ordinary approvals (`list_pending_approvals`, `resume_conversation`). Not on GROUP targets.
   Relay the warnings `email.approval-policy-none`, `email.rule-calls-refused` and
   `email.read-only-everything` (a `readOnlyTools` pattern such as `*` matches every tool).
+  Sender roles decide what an authenticated sender may reach: `list_email_roles` gives the
+  version, the ordered roles (first match wins) and their policies; `update_email_roles`
+  replaces both with that `expectedVersion`, a `roles` JSON and a `reason`. A role only narrows
+  (target names, a tool-name ceiling, a lower per-sender daily cap); every role needs a policy;
+  with roles active, unauthenticated mail is "anonymous" and gets no tools (with no roles or
+  policies configured it has no tool ceiling at all). Same `CONFLICT` and email-origin rules
+  as the sender lists.
   Reply review (conversation mode, `emailControl.replyReview`: `never`, `always`, `firstContact`,
   `external` with `emailControl.internalDomains`) holds a reply before it is sent. `get_approval_status`
   shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,

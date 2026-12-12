@@ -864,6 +864,92 @@ sender counts as new again once their rows expire (`eddi.email.ledger-retention`
 A conversation that a mail turn starts — a delegate, a group member — is tainted ([above](#a-mail-cannot-change-its-own-rules))
 but carries no target, so it has no email gate of its own; the delegating tool call itself is gated.
 
+## Sender roles
+
+Who sent a mail can decide what it may do. **Sender roles** give authenticated senders a role, and a role a policy:
+which targets the mail may reach, which tools its turns may call, and how many turns a day the sender gets. They live
+in the integration's typed `emailControl` object, next to `platformConfig`:
+
+```json
+"emailControl": {
+  "senderRoles": [
+    { "role": "exec",     "senders": ["cfo@company.com", "ceo@company.com"] },
+    { "role": "staff",    "senders": ["*@company.com"] },
+    { "role": "customer", "senders": ["*@customer-a.com", "*@customer-b.de"] }
+  ],
+  "rolePolicies": {
+    "exec":     {},
+    "staff":    { "maxTurnsPerSenderPerDay": 30 },
+    "customer": { "targets": ["support"], "tools": ["kb_search"] },
+    "anonymous": { "targets": ["support"] }
+  }
+}
+```
+
+- **First matching entry wins**, so the list is ordered: put the narrow patterns first.
+- **A role binds to the authenticated sender only**: the `From` of an aligned DKIM pass, read from the signed view
+  after the sender lists, `requireAuthentication` and replay protection have run. A `From` that is merely claimed —
+  an unaligned pass, a failure, no signature — never earns a role, and a replayed copy of an authenticated, signed mail is refused as
+  a replay before any role is looked at. (With `requireAuthentication: false` an unaligned signed mail skips the signature replay
+  check; a copy whose unsigned `Message-ID` differs is a new mail and resolves as `anonymous`.)
+- An authenticated sender no entry names is role **`default`**; an unauthenticated mail (only possible with
+  `requireAuthentication: false`) is role **`anonymous`**. Both may have a policy; without one, `default` is today's
+  behaviour, and `anonymous` reaches every target but **never gets a tool**, whatever is stored — once roles are active. With no `senderRoles` and no `rolePolicies` there is no ceiling at all, and unauthenticated mail (only possible with `requireAuthentication: false`) reaches the agent's own tools.
+- Every role in `senderRoles` needs a policy, even `{}`. A stored document whose role lacks one refuses that
+  sender's mail (`blocked:role_without_policy`) rather than guess.
+- Without any `senderRoles` **and** any `rolePolicies`, nothing changes: every sender is `default`. Roles apply as soon
+  as either is non-empty: a lone `anonymous` or `default` policy is a restriction and is enforced as one.
+- **Upgrade every node before you configure roles.** Only a node running this version reads `senderRoles` and
+  `rolePolicies`: an older node ignores both when it loads the integration and processes the mail without any role
+  restriction (a role with `tools: []` included), and it also drops a conversation's stored tool ceiling when it loads
+  and saves the conversation (the stored document has no schema bump that would stop it). During a rolling upgrade, and
+  after a rollback to an older release, leave both fields unset until no polling node of the old version is left; a
+  conversation an older node touched takes its ceiling again from the integration on its next turn on a current node.
+- **`anonymous` gets no tools at all:** the plan gives it the target's `readOnlyTools`; the approval gate is configured
+  per target and a role does not read it, so `anonymous` gets **no tools**, and once roles are active, unauthenticated mail
+  cannot reach a GROUP target either.
+
+**A role only narrows** — what applies is always the intersection of the role and what was already there:
+
+| Policy field | Meaning | Limit |
+|---|---|---|
+| `targets` | Target names the role may reach; `["*"]` or absent for all | A mail routed elsewhere is refused `blocked:role_target_not_allowed`, never rerouted. A target's own `allowedSenders` still apply: a role never lets a sender past them. A continued conversation is judged by its agent, as for [per-target senders](#per-target-senders) |
+| `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`scheduleFollowup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `talk_to_agent`, `create_conversation`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
+| `maxTurnsPerSenderPerDay` | The per-sender daily cap | At most the integration's `maxTurnsPerSenderPerDay`; absent or `0` inherits it; the lower one always applies |
+| `approvalPolicy` | Reserved for the email approval gate | Only `"none"` is accepted until the gate ships |
+| `sendOut` | Reserved for send-out to third parties | Only `false` is accepted until send-out ships |
+
+Saving refuses a widening policy (a cap above the integration's, a target it does not have, `"*"` mixed with named targets), two targets whose names differ only in case or padding, two policy keys that differ only in padding, an `anonymous` policy
+with tools, reserved names (`default`, `anonymous`) in `senderRoles`, and `emailControl` on any other channel type.
+The runtime computes every limit as an intersection again, so a document that slipped past the check widens nothing.
+
+An unauthenticated mail never enters an existing conversation (conversation mode requires authentication, and thread
+correlation only binds authenticated senders), so a forged `From` cannot strip a conversation's tools. A conversation
+keeps the **narrowest** tool ceiling of any mail that ran in it: a ceiling is never widened or cleared
+by a later turn. Widening a role's tools therefore applies to new conversations. The turn sees its role as
+`mail.senderRole`, so a prompt can adapt its tone; nothing that matters is decided by it.
+
+**Trust.** DKIM authenticates the sender's **domain**, not the person. Within one Workspace or Microsoft 365 domain a
+person normally cannot send as a colleague, but aliases, "send mail as" and shared mailboxes can open that up. Roles
+bind to addresses, not EDDI users; identities stay `SELF_ASSERTED` and `PER_USER` connections stay refused.
+
+**Editing roles.** Like the sender lists, roles are edited without rewriting the integration:
+
+| Method | Path | Body |
+|---|---|---|
+| `GET` | `/channelstore/channels/{id}/email-roles` | — answers `{version, senderRoles, rolePolicies}` (view access) |
+| `PUT` | `/channelstore/channels/{id}/email-roles` | `{expectedVersion, senderRoles, rolePolicies, reason}` (edit access); replaces both as a whole |
+
+A stale `expectedVersion` answers `409` with the current roles. Every change is a new version of the integration
+and, best effort (a disabled or full audit ledger drops the entry; the version history stays), one `EMAIL_SENDER_ROLES_CHANGED` audit entry naming the roles and policies added, removed or changed, and for a
+changed policy which fields (`policy~:customer[targets,tools,cap]`) — by role and field name, never an address — and
+the reason. The MCP tools are `list_email_roles` and `update_email_roles`. A
+whole-document save that leaves `emailControl` out while the stored version has roles is refused, so a client that
+does not know the field cannot drop them silently (a body that carries only `emailControl.smime` is refused the same way); remove them on purpose with `update_email_roles` and `{}` as its `roles` argument (the version goes in `expectedVersion`), or `PUT .../email-roles` with `{"expectedVersion": <current version>}` and no roles. Like every
+channel write, a conversation that an email started can never change the roles: the tool and the path are on the
+[escalation guard](#managing-senders)'s lists. The Manager shows the roles under the sender lists; the Platform
+Operator can read them but not change them.
+
 ### Reply review
 
 In conversation mode the reply to a mail can wait for a person before it is sent. One setting for the whole
@@ -1050,6 +1136,7 @@ anonymously with every tool its agent has — and saving one warns `email.anonym
 
 **Not in this version:** the mail log's state filter and the owner digest's "held" count (the mail log and digest are
 not on this base yet), and held-mail cards in Slack.
+
 ## Personal data
 
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are

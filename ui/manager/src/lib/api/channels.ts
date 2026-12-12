@@ -152,6 +152,10 @@ export interface EmailControl {
     /** Name of an `SMIME_SIGNING` connection. */
     connection?: string;
   };
+  /** Sender roles, first match wins; carried through every save. */
+  senderRoles?: EmailSenderRole[];
+  /** What each role may do; carried through every save. */
+  rolePolicies?: Record<string, EmailRolePolicy>;
   /** Which replies wait for review before they are sent (conversation mode only). */
   replyReview?: ReplyReviewMode;
   /** Domains whose addresses count as internal for `replyReview: external`. */
@@ -391,6 +395,67 @@ export function startEmailSelfTest(id: string): Promise<EmailSelfTestResult> {
 /** Where a self-test stands, once its mail was (or was not) read back. */
 export function getEmailSelfTest(id: string, token: string): Promise<EmailSelfTestResult> {
   return api.get<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test/${seg(token)}`);
+}
+
+// ─── Email sender roles ─────────────────────────────────────────
+
+/** One role and the authenticated senders it is given to (first match wins). */
+export interface EmailSenderRole {
+  role: string;
+  senders: string[];
+}
+
+/** What a role may do. Every field narrows; an absent one inherits. */
+export interface EmailRolePolicy {
+  /** Target names, or `["*"]` / absent for all of them. */
+  targets?: string[];
+  /** The only tool names the role's turns may call; absent for no restriction. */
+  tools?: string[];
+  /** Reserved for the approval gate; only `none` is accepted today. */
+  approvalPolicy?: string;
+  /** Reserved for send-out; only `false` is accepted today. */
+  sendOut?: boolean;
+  /** At most the integration's `maxTurnsPerSenderPerDay`; absent inherits it. */
+  maxTurnsPerSenderPerDay?: number;
+}
+
+/** An email integration's sender roles, as of one version. */
+export interface EmailSenderRoles {
+  version: number;
+  senderRoles: EmailSenderRole[];
+  rolePolicies: Record<string, EmailRolePolicy>;
+}
+
+/** The body of `PUT /channelstore/channels/{id}/email-roles`: replaces both, as a whole. */
+export interface EmailRolesChange {
+  expectedVersion: number;
+  senderRoles: EmailSenderRole[];
+  rolePolicies: Record<string, EmailRolePolicy>;
+  reason?: string;
+}
+
+/** What a sender-role change answers. */
+export interface EmailRolesChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  senderRoles: EmailSenderRole[];
+  rolePolicies: Record<string, EmailRolePolicy>;
+  changes: string[];
+  warnings: string[];
+}
+
+/** The current sender roles of an email integration. */
+export function getEmailRoles(id: string): Promise<EmailSenderRoles> {
+  return api.get<EmailSenderRoles>(`/channelstore/channels/${seg(id)}/email-roles`);
+}
+
+/**
+ * Replaces the sender roles without rewriting the integration: a new version,
+ * audited. A stale `expectedVersion` is refused with 409.
+ */
+export function updateEmailRoles(id: string, change: EmailRolesChange): Promise<EmailRolesChangeResult> {
+  return api.put<EmailRolesChangeResult>(`/channelstore/channels/${seg(id)}/email-roles`, change);
 }
 
 // ─── Held mail (email channel v3 §7) ────────────────────────────
