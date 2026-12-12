@@ -878,6 +878,26 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a Retry-After beyond a fetch's own window still holds the run back for the whole hint")
+        void cooldownOutlivesTheFetchWindow() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            Instant now = Instant.now();
+            connector.clock = () -> now;
+            var run = new SourceContext(source, "kb/handbook", "run-1", false, credentials, now.plus(Duration.ofHours(1)));
+            fake.script("f1?alt=media", FakeDrive.error(429, "rateLimitExceeded", "Rate Limit Exceeded", "600"));
+
+            assertThrows(SourceException.class, () -> connector.fetch(listing.item("f1"), run));
+            Instant later = now.plus(Duration.ofMinutes(5));
+            connector.clock = () -> later;
+            var held = assertThrows(SourceException.class, () -> connector.fetch(listing.item("f2"), run));
+
+            assertEquals(SourceError.Kind.THROTTLED, held.error().kind());
+            assertEquals(0, fake.countRequests("f2?alt=media"), "ten minutes were asked for, five have passed");
+        }
+
+        @Test
         @DisplayName("a short Retry-After left by one file is waited out before the next file's request")
         void shortThrottleIsWaitedOutByTheNextRequest() throws SourceException {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");

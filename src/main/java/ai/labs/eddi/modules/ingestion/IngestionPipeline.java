@@ -1497,6 +1497,22 @@ public class IngestionPipeline {
                 return previewUpdatesMetadataInPlace() ? CitationCheck.CURRENT : CitationCheck.REEMBED;
             }
             if (!(store() instanceof SegmentMetadataUpdates updates)) {
+                // The document is embedded again, and its row keeps the old fingerprint
+                // until that is recorded. A state write failing after the chunks were
+                // replaced would leave the row vouching for the old title: renamed back,
+                // it would match and the chunks keep the new one. Pending, it matches
+                // nothing and the next run embeds afresh.
+                if (!stillOwnsRun(true)) {
+                    return CitationCheck.PENDING;
+                }
+                try {
+                    stateStore.recordCitation(sourceKey, documentId, runId, CITATION_PENDING);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not prepare the re-embedding of document '%s' of source '%s'; it keeps "
+                            + "its previous title until the next run", LogSanitizer.sanitize(documentId),
+                            LogSanitizer.sanitize(source.getName()));
+                    return CitationCheck.PENDING;
+                }
                 return CitationCheck.REEMBED;
             }
             if (!stillOwnsRun(true)) {

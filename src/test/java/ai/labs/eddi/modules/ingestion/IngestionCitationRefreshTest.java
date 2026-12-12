@@ -26,11 +26,13 @@ import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
+import dev.langchain4j.store.embedding.EmbeddingStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -46,9 +48,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.when;
 
@@ -257,6 +261,36 @@ class IngestionCitationRefreshTest {
         run();
         assertEquals(0, embeddingStore.metadataUpdates());
         assertEquals(1, embedCalls.get());
+    }
+
+    @Test
+    @DisplayName("a store without metadata updates marks the citation pending before it re-embeds: a failed state write cannot leave the old fingerprint")
+    void reembeddingMarksTheCitationPendingFirst() {
+        run();
+        @SuppressWarnings("unchecked")
+        EmbeddingStore<TextSegment> plain = mock(EmbeddingStore.class, delegatesTo(embeddingStore));
+        assertTrue(!(plain instanceof SegmentMetadataUpdates));
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(plain);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(plain);
+        stateStore.failRecordIngested = true;
+        connector.name = "policy.txt";
+
+        try {
+            run();
+        } catch (RuntimeException expected) {
+            // the state write failed after the chunks were replaced
+        }
+
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "the row must not keep vouching for the old title");
+        connector.name = "notes.txt";
+        stateStore.failRecordIngested = false;
+        int fetchedBefore = connector.fetched.size();
+
+        run();
+
+        assertTrue(connector.fetched.size() > fetchedBefore, "renamed back, the document is embedded again, not CURRENT");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
     }
 
     @Test

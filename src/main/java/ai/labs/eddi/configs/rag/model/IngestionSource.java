@@ -752,16 +752,17 @@ public class IngestionSource {
 
         /**
          * Whether two configurations of one Drive source list the same files: the same
-         * connection, drive, folders, subfolder rule, formats and excluded names. Order
-         * and duplicates do not count, and an empty format list equals the full one it
-         * stands for. The limits ({@code maxFiles}, {@code maxFileBytes}) are not
-         * scope: they decide how much of the listing is read, not what it lists.
+         * connection, drive, effective root folders (an empty list is the drive's
+         * root), subfolder rule, formats and excluded names. Order and duplicates do
+         * not count, and an empty format list equals the full one it stands for. The
+         * limits ({@code maxFiles}, {@code maxFileBytes}) are not scope: they decide
+         * how much of the listing is read, not what it lists.
          */
         public boolean listsSameFilesAs(GoogleDriveSource other) {
             return other != null && Objects.equals(connection, other.connection)
                     && Objects.equals(sharedDriveId, other.sharedDriveId)
                     && includeSubfolders == other.includeSubfolders
-                    && Objects.equals(new LinkedHashSet<>(folderIds), new LinkedHashSet<>(other.folderIds))
+                    && Objects.equals(new LinkedHashSet<>(rootFolderIds()), new LinkedHashSet<>(other.rootFolderIds()))
                     && Objects.equals(formatsOrDefault(), other.formatsOrDefault())
                     && Objects.equals(foldedPatterns(), other.foldedPatterns());
         }

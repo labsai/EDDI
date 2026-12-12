@@ -100,10 +100,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         return Optional.ofNullable(documents.get(key(sourceId, documentId)));
     }
 
+    /**
+     * Makes the next {@code recordIngested} calls fail, as a lost database write
+     * does.
+     */
+    public volatile boolean failRecordIngested;
+
     @Override
     public synchronized void recordIngested(String sourceId, String documentId, String contentHash,
                                             String etag, String lastModified, String runId,
                                             String citationHash) {
+        if (failRecordIngested) {
+            throw new IllegalStateException("state write failed");
+        }
 
         Instant now = Instant.now();
         String documentKey = key(sourceId, documentId);

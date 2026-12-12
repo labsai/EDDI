@@ -240,6 +240,9 @@ class RagSourceScopeChangeCleanupTest {
             assertTrue(base.sameScopeAs(driveSource(drive -> drive.setMaxFileBytes(1024L))));
             assertTrue(base.sameScopeAs(driveSource(drive -> drive.setFolderIds(List.of("folderPolicies", "folderHandbooks")))));
             assertTrue(base.sameScopeAs(driveSource(drive -> drive.setMimeTypes(List.copyOf(IngestionSource.GoogleDriveSource.FORMATS)))));
+            assertTrue(driveSource(drive -> drive.setFolderIds(List.of())).sameScopeAs(
+                    driveSource(drive -> drive.setFolderIds(List.of("0AbCdEfGhIjKlMnOp")))),
+                    "no folders and the drive's own id are the same root");
         }
 
         @Test

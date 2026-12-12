@@ -378,9 +378,15 @@ final class DriveApi {
         if (error.kind() == SourceError.Kind.THROTTLED || error.kind() == SourceError.Kind.TRANSIENT) {
             error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero()).ifPresent(hint -> {
                 Instant now = clock.get();
-                // A hint beyond what the run can wait holds requests back to the deadline;
-                // adding an unbounded one to the clock would throw.
-                Instant until = hint.compareTo(Duration.between(now, deadline)) >= 0 ? deadline : now.plus(hint);
+                // The cooldown is shared by the whole run, so it is capped at the run's own
+                // deadline, not at this request's shorter window: the window limits how long
+                // this request waits, not how long Drive asked the run to stay away. A hint
+                // beyond the cap holds requests back to it; adding an unbounded one to the
+                // clock would throw.
+                Instant cap = context.deadline() != null && context.deadline().isAfter(deadline)
+                        ? context.deadline()
+                        : deadline;
+                Instant until = hint.compareTo(Duration.between(now, cap)) >= 0 ? cap : now.plus(hint);
                 cooldown.extend(until);
             });
         }
