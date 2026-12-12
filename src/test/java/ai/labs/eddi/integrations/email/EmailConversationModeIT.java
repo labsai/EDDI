@@ -167,7 +167,7 @@ class EmailConversationModeIT {
                 .thenReturn(new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "supplier.com"));
         ConnectionResolver resolver = mock(ConnectionResolver.class);
         when(resolver.authTypeOf("${connection:mailbox}")).thenReturn(Optional.of(AuthType.BASIC));
-        when(resolver.resolveBasicLogin(eq("${connection:mailbox}"), any())).thenReturn(new ConnectionResolver.BasicLogin(MAILBOX, PASSWORD));
+        when(resolver.resolveBasicLogin(eq("${connection:mailbox}"), any(), any())).thenReturn(new ConnectionResolver.BasicLogin(MAILBOX, PASSWORD));
         Instance<ConnectionResolver> resolverInstance = mock(Instance.class);
         when(resolverInstance.isResolvable()).thenReturn(true);
         when(resolverInstance.get()).thenReturn(resolver);
@@ -233,6 +233,7 @@ class EmailConversationModeIT {
     private SimpleConversationMemorySnapshot run(int turn, String answer) {
         String conversationId = sayConversations.get(turn);
         ConversationOutput step = new ConversationOutput();
+        step.put("input", "the mail");
         step.put("output", List.of(answer));
         step.put("context", new HashMap<>(Map.of("mail", inputs.get(turn).getContext().get("mail").getValue())));
         stored.computeIfAbsent(conversationId, id -> new ArrayList<>()).add(step);

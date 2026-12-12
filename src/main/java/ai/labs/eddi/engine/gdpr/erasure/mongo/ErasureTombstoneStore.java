@@ -14,6 +14,7 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.UpdateOneModel;
 import com.mongodb.client.model.UpdateOptions;
@@ -29,13 +30,17 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Updates.set;
@@ -163,6 +168,35 @@ public class ErasureTombstoneStore implements IErasureTombstoneStore {
         Date written = found.getDate("writtenAt");
         Date later = written != null && (erased == null || written.after(erased)) ? written : erased;
         return Optional.ofNullable(later).map(Date::toInstant);
+    }
+
+    /** How many keys one query of {@link #erasedKeys} reads. */
+    static final int ERASED_KEYS_CHUNK = 1_000;
+
+    /**
+     * One {@code $in} on {@code _id} per chunk of {@link #ERASED_KEYS_CHUNK} keys,
+     * from the primary at majority read concern (linearizable is defined for
+     * single-document reads only), each bounded by {@link #POINT_READ_MAX_TIME};
+     * expiry is checked here, as {@link #erasedAt} does.
+     */
+    @Override
+    public Set<String> erasedKeys(Kind kind, Collection<String> keys, Instant now) {
+        Set<String> erased = new LinkedHashSet<>();
+        List<String> all = keys == null ? List.of() : keys.stream().filter(Objects::nonNull).distinct().toList();
+        String prefix = id(kind, "");
+        Date at = Date.from(now);
+        for (int from = 0; from < all.size(); from += ERASED_KEYS_CHUNK) {
+            List<String> ids = all.subList(from, Math.min(all.size(), from + ERASED_KEYS_CHUNK)).stream().map(key -> id(kind, key)).toList();
+            for (Document found : tombstones.find(in("_id", ids)).projection(Projections.include("expiresAt"))
+                    .maxTime(POINT_READ_MAX_TIME.toMillis(), TimeUnit.MILLISECONDS)) {
+                Date expiresAt = found.getDate("expiresAt");
+                String id = found.getString("_id");
+                if (expiresAt != null && expiresAt.after(at) && id != null && id.startsWith(prefix)) {
+                    erased.add(id.substring(prefix.length()));
+                }
+            }
+        }
+        return erased;
     }
 
     @Override

@@ -71,7 +71,8 @@ export function useAgentHealth(agentId: string, query: HealthQuery, enabled = tr
     queryFn: () => getAgentHealth(agentId, normalize(query)),
     enabled,
     staleTime: STALE_MS,
-    placeholderData: keepPreviousData,
+    // No placeholder: another period, version or origin set shows the loading state,
+    // never the previous selection's numbers under the new filters.
     retry: false,
   });
 }
@@ -151,15 +152,18 @@ export function useHealthPortfolio(period: HealthPeriod, sort: "attention" | "na
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     staleTime: STALE_MS,
-    // No `keepPreviousData`: the rows of the previous period, sort or status must
-    // not stand under the new selection while it loads (same rule as the sessions).
+    // No placeholder: another status, period or sort shows the loading state,
+    // never the previous selection's agents under the new filters.
     retry: false,
   });
 }
 
-/** The agent's health profile; disabled while `enabled` is false (the dialog is closed). */
+/**
+ * The stored profile, for the editor only. Never fresh from the cache (`staleTime` 0): each opening
+ * of the editor asks the server, so a draft never starts from a profile someone has saved over since.
+ */
 export function useHealthProfile(agentId: string, enabled = true) {
-  return useQuery({ queryKey: healthKeys.profile(agentId), queryFn: () => getHealthProfile(agentId), enabled, retry: false });
+  return useQuery({ queryKey: healthKeys.profile(agentId), queryFn: () => getHealthProfile(agentId), enabled, retry: false, staleTime: 0 });
 }
 
 /** The preset list. Presets are static, so they are cached ten times longer than health data. */

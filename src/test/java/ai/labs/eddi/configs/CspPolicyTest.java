@@ -7,7 +7,7 @@ package ai.labs.eddi.configs;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import io.vertx.core.http.impl.HttpUtils;
+import io.vertx.core.internal.net.RFC3986;
 
 import java.io.Reader;
 import java.nio.file.Files;
@@ -258,12 +258,12 @@ class CspPolicyTest {
 
     /**
      * The regexes above are matched against the path as Vert.x normalises it
-     * ({@code RoutingContext.normalizedPath()}, which is {@code
-     * HttpUtils.normalizePath}: dot segments resolved, unreserved characters
-     * decoded, {@code %2F} and {@code //} left alone), so the spellings an attacker
-     * would try are fed through the same function here. What has to hold: the chat
-     * policy — the one whose frame-ancestors is an operator allow-list — is applied
-     * only to a path that is unambiguously under {@code /chat}, and everything else
+     * ({@code RoutingContext.normalizedPath()}, which in Vert.x 5 is {@code
+     * RFC3986.normalizePath}: dot segments resolved, unreserved characters decoded,
+     * {@code %2F} and {@code //} left alone), so the spellings an attacker would
+     * try are fed through the same function here. What has to hold: the chat policy
+     * — the one whose frame-ancestors is an operator allow-list — is applied only
+     * to a path that is unambiguously under {@code /chat}, and everything else
      * keeps the blanket deny.
      */
     @Test
@@ -279,10 +279,10 @@ class CspPolicyTest {
         // default policy. A matrix parameter on the first segment ("/chat;x=1")
         // is stripped by JAX-RS when it picks the chat shell, but the filter saw
         // "chat;" and gave it the default policy — strict, so safe.
-        assertEquals("/manage", HttpUtils.normalizePath("/chat/../manage"));
+        assertEquals("/manage", RFC3986.normalizePath("/chat/../manage"));
         for (var raw : new String[]{"/chat/../manage", "/%2Fchat", "/%2fchat", "/CHAT", "/Chat/production/x",
                 "/chat%2F../manage", "/chat;x=1/production/x", "/chatter"}) {
-            var path = HttpUtils.normalizePath(raw);
+            var path = RFC3986.normalizePath(raw);
             assertTrue(defaultFilter.matcher(path).matches(), raw + " (normalised: " + path + ") must get the default policy");
             assertFalse(chatFilter.matcher(path).matches(), raw + " (normalised: " + path + ") must not get the chat policy");
         }
@@ -292,9 +292,9 @@ class CspPolicyTest {
         // chat.html (verified live). The chat policy is the right one for the chat
         // shell, and the default filter must not match too, or the browser
         // enforces the intersection and frames nothing.
-        assertEquals("/chat", HttpUtils.normalizePath("//chat"));
+        assertEquals("/chat", RFC3986.normalizePath("//chat"));
         for (var raw : new String[]{"//chat", "//chat/production/x", "/chat/..;/manage"}) {
-            var path = HttpUtils.normalizePath(raw);
+            var path = RFC3986.normalizePath(raw);
             assertTrue(path.startsWith("/chat"), raw + " normalised to " + path);
             assertTrue(chatFilter.matcher(path).matches(), raw + " (normalised: " + path + ") stays a chat path");
             assertFalse(defaultFilter.matcher(path).matches(), raw + " must not ALSO get the default policy");

@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -22,6 +26,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -38,7 +43,10 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
+import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
 
@@ -118,6 +126,16 @@ public class GroupLifecycleOps {
     private final Counter counterGroupClose;
     private final Counter counterGroupFailure;
     private GroupSigningGuard signingGuard;
+    /**
+     * Owns the outcome of each ephemeral agent's permanent delete from before it
+     * starts; {@code null} (direct-construction tests): the delete runs unrecorded.
+     */
+    private PendingSubAgentDeletes pendingDeletes;
+    /**
+     * The cluster lease manager behind each agent's guard ({@link SubAgentLocks});
+     * {@code null}: this node only.
+     */
+    private IConversationLeaseManager leaseManager;
 
     public GroupLifecycleOps(IGroupConversationStore conversationStore, IAgentGroupStore groupStore,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
@@ -158,8 +176,37 @@ public class GroupLifecycleOps {
      * agent's answer with. Without it the follow-up sees the transcript as stored
      * and its answer is recorded unsigned.
      */
+    /**
+     * Flags an ephemeral agent's descriptor when the cleanup deletes it;
+     * {@code null} in tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    public void setDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+    }
+
     public void setSigningGuard(GroupSigningGuard signingGuard) {
         this.signingGuard = signingGuard;
+    }
+
+    /**
+     * Wires the pending-delete owner: each ephemeral agent's permanent delete first
+     * records an intent, so a failure or a crash part-way leaves it to the
+     * pending-delete sweep instead of to an administrator.
+     */
+    public void setPendingDeletes(PendingSubAgentDeletes pendingDeletes) {
+        this.pendingDeletes = pendingDeletes;
+    }
+
+    /**
+     * Wires the cluster lease manager behind each sub-agent's guard: the ephemeral
+     * cleanup undeploys and deletes an agent holding it, like
+     * {@code teardown_agent} and the pending-delete sweep. Without it the guard is
+     * this node's lock only.
+     */
+    public void setLeaseManager(IConversationLeaseManager leaseManager) {
+        this.leaseManager = leaseManager;
     }
 
     public GroupConversation readGroupConversation(String groupConversationId)
@@ -227,7 +274,14 @@ public class GroupLifecycleOps {
             // Ephemeral agent cleanup — deferred from executeDiscussion() to terminal
             // operations. Delete is terminal, so reclaim any dynamically-created agents
             // here; otherwise deleting a COMPLETED conversation would orphan them.
-            cleanupEphemeralAgentsForGroup(gc);
+            int pendingAgents = cleanupEphemeralAgentsForGroup(gc);
+            if (pendingAgents > 0) {
+                // Deleting the document would drop the only list that names them: they
+                // would stay deployed (or undeployed with their configuration) for good.
+                // Kept, the delete can be retried and runs this cleanup again.
+                throw new GroupDiscussionException(("Cannot delete yet: %d dynamically created agent(s) of this group conversation could not "
+                        + "be cleaned up right now; the conversation was kept — retry the delete").formatted(pendingAgents));
+            }
             // The discussion's shared attachments are blobs owned by THIS conversation
             // id. Left behind they were unreachable: no document points at them any
             // more, and the 1:1 attachment endpoints do not accept a group id. Unlike
@@ -291,6 +345,9 @@ public class GroupLifecycleOps {
             try {
                 // Re-read after CAS to get the freshest transcript
                 gc = conversationStore.read(groupConversationId);
+                // A follow-up from a tainted turn taints the discussion (email plan v3
+                // §5.3), persisted with the follow-up below.
+                gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));
 
                 // Resolve targetAgentId — accept either agent ID or display name
                 String resolvedAgentId = targetAgentId;
@@ -345,7 +402,7 @@ public class GroupLifecycleOps {
                 context.put("groupTranscript", new Context(Context.ContextType.object, followUpTranscript));
                 context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
                 context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
-                inputData.setContext(context);
+                inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();
                 final GroupConversation followUpGc = gc;
@@ -492,6 +549,9 @@ public class GroupLifecycleOps {
 
             // Re-read after CAS
             gc = conversationStore.read(groupConversationId);
+            // A continuation from a tainted turn taints the discussion for good (email
+            // plan v3 §5.3); every member turn of this round reads it from gc.
+            gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));
 
             // Increment round and append the new question. Persist the follow-up as the
             // run's resumeQuestion so that if a continuation round pauses at an HITL gate,
@@ -753,69 +813,186 @@ public class GroupLifecycleOps {
      * Called in the {@code executeDiscussion} finally block.
      */
     public void cleanupEphemeralAgents(GroupConversation gc, AgentGroupConfiguration config) {
+        cleanupEphemeralAgentsCountingPending(gc, config);
+    }
+
+    /**
+     * As {@link #cleanupEphemeralAgents}, and counts the agents left for a later
+     * cleanup: those whose guard could not be had or was lost, whose configuration
+     * could not be read, or whose undeploy or delete did not go through. An agent
+     * left alone on purpose (retained, another conversation's, the policy keeps it)
+     * is not counted.
+     *
+     * @return how many agents still need a cleanup
+     */
+    int cleanupEphemeralAgentsCountingPending(GroupConversation gc, AgentGroupConfiguration config) {
         List<String> createdIds = gc.getCreatedAgentIds();
         if (createdIds == null || createdIds.isEmpty()) {
-            return;
+            return 0;
         }
 
         var dynamicConfig = config.getDynamicAgents();
         LifecyclePolicy policy = dynamicConfig != null ? dynamicConfig.getLifecyclePolicy() : LifecyclePolicy.EPHEMERAL;
 
+        // 'keep-deployed': no cleanup
+        if (policy == LifecyclePolicy.KEEP_DEPLOYED) {
+            return 0;
+        }
+
+        int pending = 0;
         for (String agentId : createdIds) {
-            // 'agent-decides': skip retained agents
-            if (policy == LifecyclePolicy.AGENT_DECIDES && gc.getRetainedAgentIds().contains(agentId)) {
-                LOGGER.infof("Ephemeral cleanup: agent '%s' retained by creator — skipping", agentId);
-                continue;
-            }
-
-            // 'keep-deployed': no cleanup
-            if (policy == LifecyclePolicy.KEEP_DEPLOYED) {
-                continue;
-            }
-
             try {
-                // The created list alone used to decide a PERMANENT delete here, the
-                // same trust teardown_agent placed in it. The agent's own dynamicOrigin
-                // must name this discussion too (review #3):
-                // - names this discussion: the policy applies in full;
-                // - names another conversation/discussion: not ours — left alone;
-                // - no marker (created before markers existed, or never created by
-                // create_sub_agent at all) or unreadable: undeploy only, never delete.
-                OriginVerdict verdict = originVerdict(agentId, gc.getId());
-                if (verdict == OriginVerdict.FOREIGN) {
-                    LOGGER.warnf("Ephemeral cleanup: agent '%s' was not created by group conversation %s — leaving it alone",
-                            LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(gc.getId()));
-                    continue;
-                }
-                boolean shouldDelete = (policy == LifecyclePolicy.EPHEMERAL || policy == LifecyclePolicy.AGENT_DECIDES)
-                        && verdict == OriginVerdict.CREATED_HERE;
-                if (verdict == OriginVerdict.UNVERIFIED && policy != LifecyclePolicy.UNDEPLOY_ONLY) {
-                    LOGGER.warnf("Ephemeral cleanup: agent '%s' carries no verifiable dynamic origin — undeploying only, not deleting",
+                // Under the agent's guard, cluster-wide — the one teardown_agent, retain /
+                // unretain and the pending-delete sweep take: none of them runs beside this
+                // undeploy and delete on any node. Not to be had (held elsewhere, or the
+                // lease manager degraded): the agent is left as it is and stays tracked;
+                // the discussion's delete then refuses until a later attempt cleans it up.
+                Boolean done = SubAgentLocks.withGuard(leaseManager, agentId, held -> {
+                    if (!held.coordinated()) {
+                        LOGGER.warnf("Ephemeral cleanup: cluster lease of agent '%s' is unfenced (degraded) — left for a later cleanup",
+                                LogSanitizer.sanitize(agentId));
+                        return false;
+                    }
+                    try {
+                        return cleanupEphemeralAgentGuarded(agentId, gc, policy, held);
+                    } finally {
+                        // Inside the guard: only the holder clears what the holder marked.
+                        SubAgentLocks.clearTearingDown(agentId);
+                    }
+                }, () -> null);
+                if (done == null) {
+                    LOGGER.warnf("Ephemeral cleanup: agent '%s' is being changed elsewhere — left for a later cleanup",
                             LogSanitizer.sanitize(agentId));
                 }
-                // The records first, the registry second: the deployment sweep deploys
-                // what is recorded deployed and not served, so a sweep running between a
-                // registry drop and the record write would deploy the agent again.
-                List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
-                try {
-                    agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
-                } catch (RuntimeException e) {
-                    // Still served: the records go back to deployed, or they would say
-                    // undeployed for an agent that answers. Nothing is deleted either.
-                    restoreDeploymentRecords(agentId, flipped);
-                    throw e;
-                }
-                LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
-
-                if (shouldDelete) {
-                    agentStore.deleteAllPermanently(agentId);
-                    retireDeploymentRecords(agentId);
-                    LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
+                if (!Boolean.TRUE.equals(done)) {
+                    pending++;
                 }
             } catch (Exception e) {
                 LOGGER.warnf("Ephemeral cleanup failed for agent '%s': %s", agentId, e.getMessage());
+                pending++;
             }
         }
+        return pending;
+    }
+
+    /**
+     * One agent's ephemeral cleanup, holding its guard.
+     *
+     * @return {@code true} when nothing is left to do for the agent (cleaned up,
+     *         gone, or left alone on purpose); {@code false} when it needs a later
+     *         cleanup
+     */
+    private boolean cleanupEphemeralAgentGuarded(String agentId, GroupConversation gc, LifecyclePolicy policy, SubAgentLocks.Guard guard) {
+        // Origin and retain flag in one read from the primary, under the guard: a
+        // lagging secondary could still answer the version before a retain_agent
+        // stored retained=true. Unreadable decides nothing — not "not retained", not
+        // "no origin": the agent is left for a later cleanup.
+        IAgentStore.CurrentAgent current;
+        try {
+            current = agentStore.readCurrentOnPrimary(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' could not be read — left for a later cleanup: %s", LogSanitizer.sanitize(agentId),
+                    e.getMessage());
+            return false;
+        }
+        if (current == null || current.configuration() == null) {
+            // No configuration left (an earlier cleanup or teardown_agent deleted it):
+            // nothing to delete or decide. Dropped from the runtime once more, best
+            // effort, and done — a retry of the discussion's delete must not wait on an
+            // agent that no longer exists.
+            try {
+                agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Ephemeral cleanup: could not drop deleted agent '%s' from the runtime: %s", LogSanitizer.sanitize(agentId),
+                        e.getMessage());
+            }
+            return true;
+        }
+        AgentConfiguration.DynamicOrigin origin = current.configuration().getDynamicOrigin();
+        // The created list alone used to decide a PERMANENT delete here, the
+        // same trust teardown_agent placed in it. The agent's own dynamicOrigin
+        // must name this discussion too (review #3):
+        // - names this discussion: the policy applies in full;
+        // - names another conversation/discussion: not ours — left alone;
+        // - no marker (created before markers existed, or never created by
+        // create_sub_agent at all): undeploy only, never delete.
+        OriginVerdict verdict = origin == null
+                ? OriginVerdict.UNVERIFIED
+                : gc.getId() != null && gc.getId().equals(origin.getCreatedInGroupConversationId())
+                        ? OriginVerdict.CREATED_HERE
+                        : OriginVerdict.FOREIGN;
+        if (verdict == OriginVerdict.FOREIGN) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' was not created by group conversation %s — leaving it alone",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(gc.getId()));
+            return true;
+        }
+        if (policy == LifecyclePolicy.AGENT_DECIDES) {
+            // The flag on the agent is the authority: retain_agent and unretain_agent
+            // write it at once, under this same guard, and the discussion's own list may
+            // lag behind either. The list decides only for an agent without the flag.
+            Boolean flag = origin != null ? origin.getRetained() : null;
+            if (flag != null ? flag : gc.getRetainedAgentIds().contains(agentId)) {
+                LOGGER.infof("Ephemeral cleanup: agent '%s' retained by creator — skipping", LogSanitizer.sanitize(agentId));
+                return true;
+            }
+        }
+        boolean shouldDelete = (policy == LifecyclePolicy.EPHEMERAL || policy == LifecyclePolicy.AGENT_DECIDES)
+                && verdict == OriginVerdict.CREATED_HERE;
+        if (verdict == OriginVerdict.UNVERIFIED && policy != LifecyclePolicy.UNDEPLOY_ONLY) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' carries no verifiable dynamic origin — undeploying only, not deleting",
+                    LogSanitizer.sanitize(agentId));
+        }
+        if (!guard.stillHeld()) {
+            LOGGER.warnf("Ephemeral cleanup: lost the lease of agent '%s' — left for a later cleanup", LogSanitizer.sanitize(agentId));
+            return false;
+        }
+        String intentId = PendingSubAgentDeletes.newIntentId();
+        boolean intentRecorded = false;
+        if (shouldDelete) {
+            // A retain_agent waiting for this guard on this node refuses once it gets it.
+            SubAgentLocks.markTearingDown(agentId);
+            if (pendingDeletes != null) {
+                // Write-ahead, before the first deployment change: whatever this cleanup
+                // cannot finish from here (a failure, a crash, a marker write that fails
+                // afterwards) the pending-delete sweep does. Not recorded, nothing changes.
+                if (!pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
+                    LOGGER.warnf("Ephemeral cleanup: agent '%s' left as it is — its delete could not be recorded", LogSanitizer.sanitize(agentId));
+                    return false;
+                }
+                intentRecorded = true;
+                if (!guard.stillHeld()) {
+                    // Lost while the intent was written: no deployment write without the
+                    // guard. Nothing changed, so the intent goes.
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                    LOGGER.warnf("Ephemeral cleanup: lost the lease of agent '%s' — left for a later cleanup", LogSanitizer.sanitize(agentId));
+                    return false;
+                }
+            }
+        }
+        // The records first, the registry second: the deployment sweep deploys
+        // what is recorded deployed and not served, so a sweep running between a
+        // registry drop and the record write would deploy the agent again.
+        List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
+        try {
+            agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+        } catch (RuntimeException e) {
+            // Still served: the records go back to deployed, or they would say
+            // undeployed for an agent that answers. Nothing is deleted either, so the
+            // intent goes.
+            restoreDeploymentRecords(agentId, flipped);
+            if (intentRecorded) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
+            LOGGER.warnf("Ephemeral cleanup: could not undeploy agent '%s' — left for a later cleanup: %s", LogSanitizer.sanitize(agentId),
+                    e.getMessage());
+            return false;
+        }
+        LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
+
+        if (!shouldDelete) {
+            return true;
+        }
+        return deleteEphemeralAgent(agentId, gc.getId(), guard, intentId, intentRecorded);
     }
 
     /** What an agent's {@code dynamicOrigin} says about who created it. */
@@ -824,44 +1001,40 @@ public class GroupLifecycleOps {
     }
 
     /**
-     * Reads the agent's current configuration and compares its
-     * {@code dynamicOrigin} with this discussion. Never throws: anything that
-     * cannot be read is {@link OriginVerdict#UNVERIFIED}, which the caller turns
-     * into "undeploy, never delete".
-     */
-    OriginVerdict originVerdict(String agentId, String groupConversationId) {
-        try {
-            IResourceStore.IResourceId current = agentStore.getCurrentResourceId(agentId);
-            AgentConfiguration configuration = current != null ? agentStore.read(agentId, current.getVersion()) : null;
-            AgentConfiguration.DynamicOrigin origin = configuration != null ? configuration.getDynamicOrigin() : null;
-            if (origin == null) {
-                return OriginVerdict.UNVERIFIED;
-            }
-            return groupConversationId != null && groupConversationId.equals(origin.getCreatedInGroupConversationId())
-                    ? OriginVerdict.CREATED_HERE
-                    : OriginVerdict.FOREIGN;
-        } catch (Exception e) {
-            LOGGER.debugf("Ephemeral cleanup: could not read agent '%s' to verify its origin: %s", LogSanitizer.sanitize(agentId),
-                    e.getMessage());
-            return OriginVerdict.UNVERIFIED;
-        }
-    }
-
-    /**
      * Load the group config and run ephemeral-agent cleanup for a terminal
-     * operation (close / delete). Tolerant of config-load failures.
+     * operation (close / delete).
+     *
+     * @return how many agents still need a cleanup; a group configuration that
+     *         cannot be read counts every created agent. A group configuration that
+     *         no longer exists cleans up nothing and counts nothing: no later
+     *         attempt could read its policy either, so the discussion is not held
+     *         back by it (its agents stay as they are; see the Group Conversations
+     *         guide)
      */
-    private void cleanupEphemeralAgentsForGroup(GroupConversation gc) {
+    private int cleanupEphemeralAgentsForGroup(GroupConversation gc) {
+        AgentGroupConfiguration config;
         try {
             IResourceStore.IResourceId currentGroupId = groupStore.getCurrentResourceId(gc.getGroupId());
-            if (currentGroupId != null) {
-                AgentGroupConfiguration config = groupStore.read(gc.getGroupId(), currentGroupId.getVersion());
-                cleanupEphemeralAgents(gc, config);
+            if (currentGroupId == null) {
+                return groupGone(gc);
             }
+            config = groupStore.read(gc.getGroupId(), currentGroupId.getVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return groupGone(gc);
         } catch (Exception e) {
             LOGGER.warnf("Ephemeral agent cleanup failed for group conversation %s: %s",
                     LogSanitizer.sanitize(gc.getId()), e.getMessage());
+            return gc.getCreatedAgentIds() == null ? 0 : gc.getCreatedAgentIds().size();
         }
+        return cleanupEphemeralAgentsCountingPending(gc, config);
+    }
+
+    private static int groupGone(GroupConversation gc) {
+        if (gc.getCreatedAgentIds() != null && !gc.getCreatedAgentIds().isEmpty()) {
+            LOGGER.warnf("Ephemeral agent cleanup skipped for group conversation %s: its group no longer exists, so its lifecycle policy "
+                    + "is unknown — %d created agent(s) left as they are", LogSanitizer.sanitize(gc.getId()), gc.getCreatedAgentIds().size());
+        }
+        return 0;
     }
 
     /**
@@ -882,8 +1055,10 @@ public class GroupLifecycleOps {
         try {
             for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)) {
                 if (info.getEnvironment() == DEFAULT_ENV && agentId.equals(info.getAgentId())) {
-                    deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, info.getAgentVersion(), DeploymentStatus.undeployed);
+                    // Listed before the write: the store commits it before announcing it,
+                    // so a throw after the commit still leaves it to be put back.
                     flipped.add(info.getAgentVersion());
+                    deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, info.getAgentVersion(), DeploymentStatus.undeployed);
                 }
             }
         } catch (Exception e) {
@@ -906,19 +1081,108 @@ public class GroupLifecycleOps {
     }
 
     /**
+     * Permanently deletes an undeployed ephemeral agent, whose intent (if there is
+     * a pending-delete owner) {@link #cleanupEphemeralAgentGuarded} recorded before
+     * the undeploy. A delete that fails or stops part-way is then finished, or
+     * found never to have happened, by the pending-delete sweep; nothing is started
+     * once the agent's guard is lost.
+     *
+     * @return {@code true} when the configuration is gone (what is left of it is
+     *         the sweep's); {@code false} when it may still be there and the agent
+     *         needs a later cleanup
+     */
+    private boolean deleteEphemeralAgent(String agentId, String groupConversationId, SubAgentLocks.Guard guard, String intentId,
+                                         boolean intentRecorded) {
+        if (!guard.stillHeld()) {
+            // Nothing irreversible without the guard. Nothing to put back (the
+            // undeploy was decided), so the intent goes.
+            if (intentRecorded) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its lease was lost", LogSanitizer.sanitize(agentId));
+            return false;
+        }
+        try {
+            agentStore.deleteAllPermanently(agentId);
+        } catch (RuntimeException e) {
+            CurrentVersion current = currentVersionOnPrimary(agentId);
+            if (current == CurrentVersion.EXISTS) {
+                // Survived: undeployed, still tracked, and the discussion's delete waits
+                // for a later cleanup. The intent would only be dropped by the sweep.
+                if (intentRecorded) {
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                }
+                LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but its delete failed — left for a later cleanup: %s",
+                        LogSanitizer.sanitize(agentId), e.getMessage());
+                return false;
+            }
+            if (current == CurrentVersion.UNREADABLE) {
+                // May be gone, may not: the intent stays and the sweep decides from the
+                // primary. Until then, a later cleanup tries again.
+                LOGGER.warnf("Ephemeral cleanup: delete of agent '%s' failed and its outcome could not be read: %s",
+                        LogSanitizer.sanitize(agentId), e.getMessage());
+                return false;
+            }
+            // A partial delete: the current version is gone (MongoDB removes it before
+            // the history). The intent hands the history to the sweep.
+            LOGGER.warnf("Ephemeral cleanup: delete of agent '%s' removed its configuration but then failed — the rest is retried in the "
+                    + "background: %s", LogSanitizer.sanitize(agentId), e.getMessage());
+            retireDescriptor(agentId, groupConversationId);
+            boolean recordsLeft = !retireDeploymentRecords(agentId);
+            if (pendingDeletes != null) {
+                pendingDeletes.record(agentId, true, recordsLeft);
+            }
+            return true;
+        }
+        retireDescriptor(agentId, groupConversationId);
+        boolean recordsLeft = !retireDeploymentRecords(agentId);
+        if (pendingDeletes != null) {
+            if (recordsLeft) {
+                pendingDeletes.record(agentId, false, true);
+            } else {
+                pendingDeletes.clearIntent(agentId, intentId);
+            }
+        }
+        LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
+        return true;
+    }
+
+    private void retireDescriptor(String agentId, String groupConversationId) {
+        ConfigChangeContext.run(ChangeContext.system("ephemeral cleanup of group conversation " + groupConversationId, null),
+                () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
+    }
+
+    private enum CurrentVersion {
+        GONE, EXISTS, UNREADABLE
+    }
+
+    /** Whether the agent still has a current version, read from the primary. */
+    private CurrentVersion currentVersionOnPrimary(String agentId) {
+        try {
+            return agentStore.hasCurrentVersionOnPrimary(agentId) ? CurrentVersion.EXISTS : CurrentVersion.GONE;
+        } catch (Exception unreadable) {
+            return CurrentVersion.UNREADABLE;
+        }
+    }
+
+    /**
      * A deployment record left behind by a deleted ephemeral agent makes the
      * runtime retry a doomed redeploy. Never fatal — the agent is already gone
-     * either way, and the startup sweep in AgentDeploymentManagement retires
-     * anything missed here.
+     * either way, the pending-delete sweep retries it, and the startup sweep in
+     * AgentDeploymentManagement retires anything missed here.
+     *
+     * @return whether the records are gone
      */
-    private void retireDeploymentRecords(String agentId) {
+    private boolean retireDeploymentRecords(String agentId) {
         if (deploymentStore == null) {
-            return;
+            return true;
         }
         try {
             deploymentStore.deleteDeploymentInfos(agentId);
+            return true;
         } catch (Exception e) {
             LOGGER.warnf("Ephemeral cleanup: could not clear deployment record(s) for agent '%s': %s", agentId, e.getMessage());
+            return false;
         }
     }
 

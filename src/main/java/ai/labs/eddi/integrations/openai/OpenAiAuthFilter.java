@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.openai;
 
+import ai.labs.eddi.engine.org.OrgNeutral;
 import ai.labs.eddi.integrations.channels.HmacSignatures;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.inject.Inject;
@@ -53,6 +54,7 @@ import java.util.List;
  * @since 6.1.0
  */
 @Provider
+@OrgNeutral("compares the bearer with the configured /v1 key; reads no stored data (per-org keys: plan §7.1)")
 public class OpenAiAuthFilter implements ContainerRequestFilter {
 
     private static final Logger LOGGER = Logger.getLogger(OpenAiAuthFilter.class);
@@ -100,8 +102,12 @@ public class OpenAiAuthFilter implements ContainerRequestFilter {
         }
 
         if (!config.isEnabled()) {
-            // Let the resource answer with the disabled-endpoint error, so the
-            // reason is explicit rather than an authentication failure.
+            // The disabled-endpoint error, the same one the resource gives, so the
+            // reason is explicit rather than an authentication failure. Answered here
+            // rather than left to the resource because a filter runs before the
+            // request body is read: with the adapter off, nobody can make EDDI parse
+            // and bind a /v1 body (into Jackson 2 trees, since Quarkus 4) for free.
+            requestContext.abortWith(new OpenAiExceptionMapper().toResponse(RestOpenAiAdapter.disabledError()));
             return;
         }
 

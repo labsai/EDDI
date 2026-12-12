@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.integrations.slack.SlackConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -112,6 +113,16 @@ public class ChannelTargetRouter {
      * not mistake it for two integrations.
      */
     private volatile TypeIndex integrationsByType = new TypeIndex(Map.of(), Map.of());
+
+    /**
+     * Each indexed integration (the router's own copy, by identity) → the resource
+     * id of the channel integration it was loaded from. Lets an access check name
+     * the descriptor behind an integration that was resolved by name. Swapped just
+     * before {@link #integrationMap}, so a copy from a newer snapshot is never
+     * reported without its id; a copy from an older snapshot may be, and then
+     * {@link #resourceIdOf} answers empty, which callers treat as "not allowed".
+     */
+    private volatile Map<ChannelIntegrationConfiguration, String> resourceIds = Map.of();
 
     /**
      * The per-type view of one {@link #integrationMap} snapshot. Derived from the
@@ -580,6 +591,25 @@ public class ChannelTargetRouter {
         return integrationMap.get(typeAndChannel);
     }
 
+    /**
+     * Whether any integration of {@code channelType}, channel-bound or not,
+     * declares {@code applicationId}. Lets an adapter refuse a token whose audience
+     * no integration names before doing any work for it.
+     */
+    public boolean declaresApplication(String channelType, String applicationId) {
+        refreshIfNeeded();
+        if (applicationId == null || applicationId.isBlank()) {
+            return false;
+        }
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        Optional<ChannelTypeDescriptor> descriptor = channelTypes.find(normalizedType);
+        if (descriptor.isEmpty()) {
+            return false;
+        }
+        return integrationsOf(normalizedType).stream()
+                .anyMatch(cfg -> descriptor.get().applicationId(cfg.getPlatformConfig()).filter(applicationId::equals).isPresent());
+    }
+
     /** The distinct indexed integrations of a type, lowest routing key first. */
     private List<ChannelIntegrationConfiguration> integrationsOf(String channelType) {
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
@@ -957,6 +987,37 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * The resource id of an integration this router handed out, for an access check
+     * on its descriptor; empty for an object it did not hand out, or one from a
+     * snapshot that has since been replaced.
+     */
+    public Optional<String> resourceIdOf(ChannelIntegrationConfiguration integration) {
+        return integration == null ? Optional.empty() : Optional.ofNullable(resourceIds.get(integration));
+    }
+
+    /**
+     * The resource ids of every indexed integration of {@code channelType} named
+     * {@code name} (case-sensitive, as {@link #getIntegrationByName} matches) — all
+     * of them, not only an unambiguous one, so a save-time access check covers each
+     * integration the name could resolve to.
+     */
+    public List<String> resourceIdsByName(String channelType, String name) {
+        refreshIfNeeded();
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        Map<ChannelIntegrationConfiguration, String> ids = resourceIds;
+        List<String> found = new ArrayList<>();
+        for (var cfg : integrationsOf(channelType)) {
+            String id = ids.get(cfg);
+            if (name.equals(cfg.getName()) && id != null && !found.contains(id)) {
+                found.add(id);
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    /**
      * The observe-mode targets configured for this channel, in configuration order.
      *
      * Deliberately separate from {@link #resolveTarget}, which answers "who was
@@ -1221,7 +1282,7 @@ public class ChannelTargetRouter {
         }
         refreshIfNeeded();
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
-        ChannelIntegrationConfiguration integration = integrationMap.get(normalizedType + ":" + platformChannelId);
+        ChannelIntegrationConfiguration integration = byChannel(normalizedType + ":" + platformChannelId);
         if (integration != null) {
             String token = integration.getPlatformConfig() == null ? null : integration.getPlatformConfig().get("botToken");
             if (token != null && !token.isBlank()) {
@@ -1408,6 +1469,7 @@ public class ChannelTargetRouter {
 
     private void refreshInternal() {
         var newIntegrationMap = new HashMap<String, ChannelIntegrationConfiguration>();
+        var newResourceIds = new IdentityHashMap<ChannelIntegrationConfiguration, String>();
         var newSigningSecretsByType = new HashMap<String, Set<String>>();
         var coveredChannelKeys = new HashSet<String>();
 
@@ -1461,6 +1523,7 @@ public class ChannelTargetRouter {
                                 }
                                 String key = typePrefix + routingKey;
                                 newIntegrationMap.put(key, copy);
+                                newResourceIds.put(copy, resId.getId());
                                 coveredChannelKeys.add(key); // type:key — scoped to prevent cross-type suppression
                             }
 
@@ -1541,6 +1604,7 @@ public class ChannelTargetRouter {
         // briefly observe a mixed snapshot (e.g., new integrationMap with old
         // signingSecretsByType). This is acceptable: the data converges within
         // nanoseconds, and stale reads only affect a single request at worst.
+        resourceIds = Collections.unmodifiableMap(newResourceIds);
         integrationMap = Map.copyOf(newIntegrationMap);
         legacyMap = Map.copyOf(newLegacyMap);
         // Freeze each per-type set, then freeze the outer map
@@ -1778,11 +1842,18 @@ public class ChannelTargetRouter {
         return weakWebhookSecretWarnings.get();
     }
 
+    /**
+     * A channel integration's platform credentials (bot token, signing secret) are
+     * used by the channel adapter, not by the agent it routes to, and the agent
+     * grant has never governed them (see {@link SecretAccess}).
+     */
+    private static final SecretAccess CHANNEL_CREDENTIALS = SecretAccess.outsideAgentGrants("channel integration");
+
     private String resolveSecret(String value) {
         if (value == null || value.isBlank())
             return null;
         try {
-            return secretResolver.resolveValue(value);
+            return secretResolver.resolveValue(value, CHANNEL_CREDENTIALS);
         } catch (Exception e) {
             LOGGER.warn("Failed to resolve secret", e);
             return null;
