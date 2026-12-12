@@ -1959,6 +1959,21 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("the turn of a schedule an administrator created records an administrator's booking, so a recovery keeps it")
+        void adminScheduleTurnRecordsAnAdministratorsBooking() {
+            var scheduled = memoryOf("system:scheduler", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(scheduled, null, false, true);
+            assertEquals(PendingContinuation.BOOKING_ADMIN, decidedBooking(scheduled));
+
+            // A rerun reuses the step: the no-person marker an earlier run left in a
+            // channel user's conversation does not make the booking a channel's.
+            var rerun = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(rerun, null, false, false);
+            ConversationContinuations.recordBookingCaller(rerun, null, false, true);
+            assertEquals(PendingContinuation.BOOKING_ADMIN, decidedBooking(rerun));
+        }
+
+        @Test
         @DisplayName("a link of a chain booked before the marker existed is recorded as a person's, not exempt — unless a channel owns it")
         void unmarkedContinuationTurnIsRecordedAsAPersons() {
             var legacy = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);

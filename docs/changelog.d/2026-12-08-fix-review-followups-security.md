@@ -46,9 +46,10 @@ paragraph says what failed and what changed.
   (`system:scheduler`, or the configured `userId`): on an agent that user may not use, the chain stopped with
   `access_revoked` while the schedule itself went on firing there. Such a fire now books its chain as an administrator's
   (`bookedByAdmin`), on the same `creatorAdmin` snapshot the schedule's own fire-time check admits it by. A schedule
-  anybody else created is unchanged and stays re-checked against the conversation's owner. Not covered: a continuation
-  that the `CONVERSATION_START` turn of a conversation the fire starts books itself. See [long-jobs.md](../long-jobs.md)
-  and [scheduling.md](../scheduling.md).
+  anybody else created is unchanged and stays re-checked against the conversation's owner. The crash-recovery outbox
+  record of such a turn says `admin`, so a continuation the recovery sweep arms keeps the booking (pinned by a test).
+  Not covered: a continuation that the `CONVERSATION_START` turn of a conversation the fire starts books itself. See
+  [long-jobs.md](../long-jobs.md) and [scheduling.md](../scheduling.md).
 
 ### Cluster signing
 
