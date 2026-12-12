@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import io.quarkus.runtime.ShutdownEvent;
+import jakarta.enterprise.inject.Vetoed;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.sse.OutboundSseEvent;
 import jakarta.ws.rs.sse.SseEventSink;
@@ -623,6 +624,7 @@ class SseChannelLoadTest {
     }
 
     /** An {@link SseStreams} that holds one thread around its node reservation. */
+    @Vetoed
     private static final class GatedStreams extends SseStreams {
         private final boolean holdAfter;
         final CountDownLatch entered = new CountDownLatch(1);
