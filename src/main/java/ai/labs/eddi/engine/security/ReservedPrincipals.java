@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.runtime.BoundedLogStore;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.openai.OpenAiUserIdentity;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
+import ai.labs.eddi.integrations.teams.TeamsUserIdentity;
 
 import java.util.List;
 import java.util.Locale;
@@ -52,6 +53,8 @@ public final class ReservedPrincipals {
             OpenAiUserIdentity.PREFIX,
             // Slack users of a channel integration: slack:<team>:<user>
             SlackUserIdentity.PREFIX,
+            // Microsoft Teams users of a channel integration: teams:<tenant>:<aadObjectId>
+            TeamsUserIdentity.PREFIX,
             // Signed inbound webhook channel events (PR #1059): webhook:<integrationId>
             "webhook:",
             // Email channel senders: email:<integrationId>[:<address>]

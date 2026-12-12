@@ -48,9 +48,17 @@ class ReservedPrincipalsTest {
             Map.entry("self-test:", "email self-test token hash used as a ledger sourceRef (EmailSelfTest), not a principal"),
             Map.entry("user:", "grant subject / attachment lock key (Subjects.USER_PREFIX encodes the principal)"),
             Map.entry("team:", "grant subject (Subjects.TEAM_PREFIX)"),
+            Map.entry("role:",
+                    "a reviewers entry naming a role (EmailChannelSettings.REVIEWER_ROLE_PREFIX), matched against the caller's roles, never a principal"),
             Map.entry("owner:", "descriptor access token (Subjects.OWNER_TOKEN_PREFIX)"),
             Map.entry("space:", "descriptor access token (Subjects.SPACE_TOKEN_PREFIX)"),
             Map.entry("conversation:", "attachment lock key"),
+            Map.entry("session:",
+                    "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),
+            Map.entry("health:",
+                    "Agent Health alert dedupe subject (AlertEngine.fireHealth), a ledger key naming the condition, not a principal"),
+            Map.entry("refused:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
+            Map.entry("deferred:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
             Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("derived:", "ConversationListing de-duplication key of a recorded derived selector, never a principal"),
@@ -64,6 +72,7 @@ class ReservedPrincipalsTest {
                     "ChannelTargetRouter signer key of a channel integration (UserConversation.channelSigner), names an app, not a principal"),
             Map.entry("msg:", "SlackEventHandler de-duplication key of one Slack message (msg:<workspace>:<channel>:<ts>)"),
             Map.entry("eddi-audit-entry:", "audit agent-signature domain-separation prefix (AuditAgentSigner.SIGNED_PREFIX), not a principal"),
+            Map.entry("workflow:", "ResourceInUseGuard de-duplication key for a workflow id, never a principal"),
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
             Map.entry("file:", "URL scheme"),
@@ -98,6 +107,8 @@ class ReservedPrincipalsTest {
             Map.entry("pool:", "tool quota counter name (ToolQuotaRules)"),
             Map.entry("status:", "ingestion status cache key (RagIngestionService)"),
             Map.entry("warning:", "ingestion warning cache key (RagIngestionService)"),
+            Map.entry("extraction-policy:",
+                    "ingestion state-store key of a source's recorded visibleTextOnly policy (IngestionPipeline), not a principal"),
             Map.entry("rule:", "derived HITL approval category of a rule pause (ApprovalCategories)"),
             Map.entry("hitl:", "transcript speaker id of a reviewer's SYNTHESIS edit (GroupReviewEditor)"),
             Map.entry("v2:", "ciphertext/HMAC format version"),
@@ -134,6 +145,7 @@ class ReservedPrincipalsTest {
             Map.entry("unauthenticated:", "inbound mail refusal reason"),
             Map.entry("failed:", "inbound mail refusal reason"),
             Map.entry("recovered:", "inbound ledger note of the stranded-turn sweep"),
+            Map.entry("delete:", "per-request de-duplication key of a resource delete (ConfigChangeRecorder), never a principal"),
             Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"));
 
     @Test

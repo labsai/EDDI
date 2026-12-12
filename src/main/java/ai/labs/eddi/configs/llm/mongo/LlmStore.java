@@ -19,7 +19,9 @@ import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
+import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
 import ai.labs.eddi.modules.llm.impl.RescueOptions;
+import ai.labs.eddi.modules.llm.impl.StreamTextFieldValidator;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfigValidator;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -30,6 +32,7 @@ import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
 import ai.labs.eddi.modules.llm.tools.ToolDisplayConfigValidator;
 import ai.labs.eddi.modules.llm.tools.guardrail.ToolCallGuardrailConfigValidator;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaConfigValidator;
+import ai.labs.eddi.modules.llm.model.ToolContextConfigValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -65,6 +68,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
     @Override
     public IResourceStore.IResourceId create(LlmConfiguration content) throws IResourceStore.ResourceStoreException {
         validateTaskToolApprovals(content);
+        LlmConfigSaveValidator.validate(content);
         return super.create(content);
     }
 
@@ -73,6 +77,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
     public Integer update(String id, Integer version, LlmConfiguration content)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         validateTaskToolApprovals(content);
+        LlmConfigSaveValidator.validate(content);
         return super.update(id, version, content);
     }
 
@@ -107,16 +112,33 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 HandoffConfigValidator.validateTask(task.getTeamHandoff(), "langchain.task[" + i + "].teamHandoff");
                 AgentOpsConfigValidator.validate(task.getAgentOps(), "langchain.task[" + i + "].agentOps");
                 DocumentsConfigValidator.validate(task.getDocuments(), "langchain.task[" + i + "].documents");
+                ToolContextConfigValidator.validate(task.getToolContext(), task.getMaxContextTokens(), "langchain.task[" + i + "].toolContext");
                 SecretScopeValidation.validate(task.getPreRequest(), "langchain.task[" + i + "].preRequest");
                 SecretScopeValidation.validate(task.getPostResponse(), "langchain.task[" + i + "].postResponse");
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");
                 RescueOptions.validate(task.getResponseValidation(), task.getFieldAliases(), "langchain.task[" + i + "]",
                         convertsToObject(task));
+                validateStreamTextField(task, "langchain.task[" + i + "]");
                 warnStrictModeImplications(task.getToolApprovals(), fieldPath);
                 // answerMode: the terminal reply tool (convertToObject + object-root
                 // responseSchema, no name collision).
                 AnswerToolConfigValidator.validate(task, "langchain.task[" + i + "]");
             }
+        }
+    }
+
+    /**
+     * A {@code streamTextField} the task cannot use is refused on an interactive
+     * save. An import, sync, upgrade or copy keeps the key with a warning: at run
+     * time it is inert there (it applies only to a {@code convertToObject} task
+     * without {@code answerMode: "tool"}), so the existing config still works as it
+     * did.
+     */
+    private static void validateStreamTextField(LlmConfiguration.Task task, String taskPath) {
+        try {
+            StreamTextFieldValidator.validate(task, taskPath, convertsToObject(task));
+        } catch (IllegalArgumentException e) {
+            refuseOrWarn(List.of(e.getMessage()), "");
         }
     }
 

@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 
+import java.sql.BatchUpdateException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,7 +50,10 @@ import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 import static org.mockito.MockitoAnnotations.openMocks;
@@ -318,9 +322,11 @@ class RagIngestionServiceTest {
 
         String[] result = ingestAfterRotation("prefix-${vault:kb-key}", secret, secret);
 
-        assertTrue(result[0].startsWith("failed"), result[0]);
+        // The status is a fixed sentence, never the provider's text (RagFailures);
+        // only the log carries that text, redacted.
+        assertEquals("failed: " + RagFailures.GENERIC, result[0]);
         assertFalse(result[0].contains(secret), result[0]);
-        assertTrue(result[0].contains("was revoked"), result[0]);
+        assertFalse(result[0].contains("was revoked"), result[0]);
         assertTrue(result[1].contains("was revoked"), "the redacted provider text is logged: " + result[1]);
         assertFalse(result[1].contains(secret), result[1]);
     }
@@ -331,7 +337,7 @@ class RagIngestionServiceTest {
 
         String[] result = ingestAfterRotation("${vault:kb-key}", shortSecret, shortSecret);
 
-        assertTrue(result[0].startsWith("failed: The provider's error was withheld"), result[0]);
+        assertEquals("failed: " + RagFailures.GENERIC, result[0]);
         assertFalse(result[0].contains("was revoked"), result[0]);
         assertFalse(result[1].contains("was revoked"), result[1]);
         assertFalse(result[1].contains("key " + shortSecret), result[1]);
@@ -343,7 +349,7 @@ class RagIngestionServiceTest {
 
         String[] result = ingestAfterRotation("gemini", "${vault:kb-key}", shortSecret, shortSecret);
 
-        assertTrue(result[0].startsWith("failed: The provider's error was withheld"), result[0]);
+        assertEquals("failed: " + RagFailures.GENERIC, result[0]);
         assertFalse(result[0].contains("was revoked"), result[0]);
         assertFalse(result[1].contains("was revoked"), result[1]);
         assertFalse(result[1].contains("key " + shortSecret), result[1]);
@@ -376,7 +382,7 @@ class RagIngestionServiceTest {
         }
 
         String status = service.getStatus(KB, id);
-        assertTrue(status.startsWith("failed: The provider's error was withheld"), status);
+        assertEquals("failed: " + RagFailures.GENERIC, status);
         assertFalse(status.contains(shortPassword), status);
         assertFalse(status.contains("password authentication failed"), status);
     }
@@ -657,6 +663,121 @@ class RagIngestionServiceTest {
 
     private static final String ALPHA_ID = "65f0aa11bb22cc33dd44ee55";
     private static final String BETA_ID = "65f0aa11bb22cc33dd44ee66";
+
+    private String awaitFinished(String ingestionId) {
+        long deadline = System.currentTimeMillis() + 5000;
+        String status = service.getStatus(KB, ingestionId);
+        while (("pending".equals(status) || "processing".equals(status)) && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
+            status = service.getStatus(KB, ingestionId);
+        }
+        return status;
+    }
+
+    @Test
+    void aKnowledgeBaseWhoseStoreHoldsAnotherEmbeddingSpace_isNotWritten() {
+        wireRealStore(embeddingStore);
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        doThrow(new VectorSpaceMismatchException("holds emb-8, configured other-8")).when(guard).requireCompatibleForWrite(anyString(), any(),
+                any());
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        // The reason, in words, reaches whoever polls the status.
+        assertEquals("failed: holds emb-8, configured other-8", awaitFinished(id));
+        verify(embeddingStore, never()).addAll(anyList(), anyList());
+    }
+
+    @Test
+    void aReembedThatStartsWhileTheDocumentIsEmbedded_stopsTheWrite() {
+        // The first check passes; a re-embed on another node takes its claim while
+        // the provider is answering, and the check right before the write sees it.
+        wireRealStore(embeddingStore);
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        doNothing().doThrow(new VectorSpaceMismatchException("being re-embedded")).when(guard).requireNoReembedInFlight(anyString(), any());
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertEquals("failed: being re-embedded", awaitFinished(id));
+        verify(guard, times(2)).requireNoReembedInFlight(eq(KB), any());
+        verify(embeddingStore, never()).addAll(anyList(), anyList());
+    }
+
+    @Test
+    void aReembedWhoseRemovalMissedTheWrite_isMetAfterTheWrite_andTheChunksAreTakenOut() {
+        // Both checks before the write pass; the re-embed claims, marks and removes
+        // while the write is in flight, so its delete does not see these rows. The
+        // check after the write meets it, and the ingestion takes its own chunks out.
+        var store = new InMemoryEmbeddingStore<TextSegment>();
+        wireRealStore(store);
+        awaitCompleted(service.ingest(KB, "Shipping takes 3 days.", "other.txt", createConfig()));
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        doNothing().doNothing().doThrow(new VectorSpaceMismatchException("being re-embedded")).when(guard)
+                .requireNoReembedInFlight(anyString(), any());
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertEquals("failed: being re-embedded", awaitFinished(id));
+        verify(guard, times(3)).requireNoReembedInFlight(eq(KB), any());
+        assertEquals(List.of("Shipping takes 3 days."), storedTexts(store),
+                "only this ingestion's chunks are taken out again, nothing else");
+    }
+
+    @Test
+    void anEmbeddingThatFails_recordsNoModel() {
+        // A first ingestion whose provider call fails has written nothing: recording
+        // its model would refuse the corrected configuration of an empty knowledge
+        // base.
+        wireRealStore(embeddingStore);
+        when(embeddingModel.embedAll(anyList())).thenThrow(new IllegalStateException("model not found"));
+        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertTrue(awaitFinished(id).startsWith("failed"));
+        verify(guard).requireCompatibleBeforeEmbedding(eq(KB), any());
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any());
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any(), any());
+        verify(embeddingStore, never()).addAll(anyList(), anyList());
+    }
+
+    @Test
+    void theFirstEmbeddingIsCheckedAgainstTheStoreBeforeAnythingIsWritten() {
+        wireRealStore(embeddingStore);
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        doThrow(new VectorSpaceMismatchException("vectors of 2 dimensions, table made for 1536")).when(guard)
+                .verifyDimension(anyString(), any(), anyInt(), anyBoolean());
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertEquals("failed: vectors of 2 dimensions, table made for 1536", awaitFinished(id));
+        // The fake model returns two numbers per segment. Checked without recording
+        // anything, before the model is recorded: a refused size leaves no model
+        // record that would refuse the corrected configuration.
+        verify(guard).verifyDimension(eq(KB), any(), eq(2), eq(false));
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any(), any());
+        verify(embeddingStore, never()).addAll(anyList(), anyList());
+    }
+
+    @Test
+    void aDriverFailureIsNotHandedToWhoeverPollsTheStatus() {
+        wireRealStore(embeddingStore);
+        doThrow(new RuntimeException("insert failed", new BatchUpdateException(
+                "Batch entry 0 INSERT INTO eddi_kbid_x (embedding_id, embedding, text, metadata) VALUES (...)", new int[0])))
+                .when(embeddingStore).addAll(anyList(), anyList());
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        String status = awaitFinished(id);
+        assertTrue(status.startsWith("failed: "), status);
+        assertFalse(status.contains("INSERT") || status.contains("Batch entry"), status);
+    }
 
     private void wireRealStore(EmbeddingStore<TextSegment> store) {
         EmbeddingModel fixed = new EmbeddingModel() {

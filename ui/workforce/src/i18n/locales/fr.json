@@ -17,7 +17,8 @@
       "unparsedJudgment": "Verdict non interprété",
       "minorityReport": "Avis minoritaire",
       "finalAnswer": "Réponse finale",
-      "phase": "Phase"
+      "phase": "Phase",
+      "roundResult": "Résultat du tour"
     }
   },
   "Workforce": {

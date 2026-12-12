@@ -57,6 +57,7 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.UnaryOperator;
 
 /**
  * Orchestrates GDPR-compliant data operations across all stores.
@@ -1120,7 +1121,12 @@ public class GdprComplianceService {
             // exactly this token — any other value would stop it verifying. In the
             // default redact mode step 7a has already moved every row it could reach to
             // the keyed pseudonym.
-            long remaining = auditStore.pseudonymizeByUserId(userId, AuditHmac.pseudonymFor(userId));
+            // The rows hold the id in the store's form (PostgreSQL replaces NUL and
+            // unpaired surrogates), and so does what their HMAC covers: the pseudonym is
+            // derived from that form, or a matched row would stop verifying.
+            UnaryOperator<String> storableText = auditStore.storableText();
+            String storedUserId = storableText == null ? userId : storableText.apply(userId);
+            long remaining = auditStore.pseudonymizeByUserId(storedUserId, AuditHmac.pseudonymFor(storedUserId));
             auditPseudonymized += remaining;
             LOGGER.infof("[GDPR] Pseudonymized %d audit entries [%s]",
                     auditPseudonymized, pseudonym);
@@ -1899,14 +1905,26 @@ public class GdprComplianceService {
             }
         }
         request.put(STOP_STEPS, localSteps);
+        // The id as the audit store holds it, when that differs: a peer's queued audit
+        // entries carry that form (see UserErasureParticipant#noteStoredUserIdHash).
+        UnaryOperator<String> storableText = auditStore != null ? auditStore.storableText() : null;
+        String storedUserId = storableText == null ? userId : storableText.apply(userId);
+        String storedHash = storedUserId.equals(userId) ? null : KvKeys.sha256(storedUserId);
         if (clusterSigner != null && clusterSigner.isResolvable()) {
             String sealed = clusterSigner.get().seal(hash);
-            if (sealed != null) {
+            String storedSealed = storedHash == null ? null : clusterSigner.get().seal(storedHash);
+            if (sealed != null && (storedHash == null || storedSealed != null)) {
                 request.put("userIdSealed", sealed);
+                if (storedSealed != null) {
+                    request.put("storedUserIdSealed", storedSealed);
+                }
                 return request;
             }
         }
         request.put("userIdHash", hash);
+        if (storedHash != null) {
+            request.put("storedUserIdHash", storedHash);
+        }
         return request;
     }
 

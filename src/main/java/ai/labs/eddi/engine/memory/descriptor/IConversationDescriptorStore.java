@@ -18,7 +18,32 @@ import java.util.List;
 public interface IConversationDescriptorStore extends IDescriptorStore<ConversationDescriptor> {
     String resourceUri = "eddi://ai.labs.conversation/conversationstore/conversations/";
 
+    Integer updateDescriptor(String resourceId, Integer version, ConversationDescriptor descriptor)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException;
+
+    void setDescriptor(String resourceId, Integer version, ConversationDescriptor descriptor)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
+
+    void createDescriptor(String resourceId, Integer version, ConversationDescriptor descriptor) throws IResourceStore.ResourceStoreException;
+
+    void deleteDescriptor(String resourceId, Integer version)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException;
+
+    void deleteAllDescriptor(String resourceId);
+
     void updateTimeStamp(String conversationId);
+
+    /**
+     * {@link #readDescriptor}, served by the authoritative copy of the data (the
+     * replica-set primary on MongoDB) rather than the nearest member, which may
+     * lag. For a caller that treats a missing descriptor as final. The default
+     * reads as {@link #readDescriptor} does: a backend without replicas has nothing
+     * fresher.
+     */
+    default ConversationDescriptor readDescriptorFromPrimary(String resourceId, Integer version)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return readDescriptor(resourceId, version);
+    }
 
     /**
      * As {@link #readDescriptors(String, String, Integer, Integer, boolean)}, with

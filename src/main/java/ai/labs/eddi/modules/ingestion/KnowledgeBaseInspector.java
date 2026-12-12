@@ -10,6 +10,7 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.embedding.Embedding;
@@ -73,6 +74,14 @@ public class KnowledgeBaseInspector {
     private final IIngestedFileStore fileStore;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final EmbeddingModelFactory embeddingModelFactory;
+
+    /**
+     * Refuses a search in a vector space other than the store's. Field-injected so
+     * the constructor keeps its shape; null when built by hand, which skips the
+     * check.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
 
     @Inject
     public KnowledgeBaseInspector(IIngestionStateStore stateStore, IIngestedFileStore fileStore,
@@ -162,15 +171,42 @@ public class KnowledgeBaseInspector {
      */
     public List<Chunk> documentChunks(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
                                       String documentId, int limit) {
+        return documentChunkPage(ragConfigId, knowledgeBase, source, documentId, limit).chunks();
+    }
+
+    /**
+     * A document's chunks, and whether it has more than were returned.
+     *
+     * @param truncated
+     *            the document has more chunks than {@code limit} (at most
+     *            {@link #MAX_CHUNKS}) allowed; the rest are not listed.
+     *            {@code true} is reliable; {@code false} means the search found no
+     *            more, which on a store that filters after an approximate index
+     *            scan (pgvector with an HNSW index) is not a count: no supported
+     *            store offers an exact, store-independent one
+     */
+    public record ChunkPage(List<Chunk> chunks, boolean truncated) {
+    }
+
+    /**
+     * As {@link #documentChunks}, saying when the list is not the whole document.
+     * The store has no "list everything", so the chunks come from a similarity
+     * search; asking for one more than the limit is how a cut-off is noticed.
+     */
+    public ChunkPage documentChunkPage(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                       String documentId, int limit) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         Filter filter = metadataKey(IngestionPipeline.METADATA_DOCUMENT_ID).isEqualTo(documentId)
                 .and(metadataKey(IngestionPipeline.METADATA_SOURCE_KEY).isEqualTo(sourceKey));
         int max = clamp(limit, 1, MAX_CHUNKS);
-        List<EmbeddingMatch<TextSegment>> matches = search(ragConfigId, knowledgeBase, documentId, filter, max, 0.0);
-        return matches.stream()
+        List<EmbeddingMatch<TextSegment>> matches = search(ragConfigId, knowledgeBase, documentId, filter, max + 1, 0.0);
+        boolean truncated = matches.size() > max;
+        List<Chunk> chunks = matches.stream()
+                .limit(max)
                 .map(match -> toChunk(match, false))
                 .sorted(Comparator.comparing(Chunk::index, Comparator.nullsLast(Comparator.naturalOrder())))
                 .toList();
+        return new ChunkPage(chunks, truncated);
     }
 
     /**
@@ -198,8 +234,9 @@ public class KnowledgeBaseInspector {
     /**
      * Pins every failure to the credentials of the clients it used, read while
      * holding them (see {@link ResolvedCredentials#pin}): the REST layer redacts
-     * the failure with exactly those, even if a rotation has since evicted the
-     * clients and their references resolve to something else.
+     * the failure's log line with exactly those, even if a rotation has since
+     * evicted the clients and their references resolve to something else. The
+     * caller itself only ever gets a fixed sentence ({@code RagFailures}).
      */
     private List<EmbeddingMatch<TextSegment>> search(String ragConfigId, RagConfiguration knowledgeBase, String text,
                                                      Filter narrowing, int maxResults, double minScore) {
@@ -215,9 +252,17 @@ public class KnowledgeBaseInspector {
     private List<EmbeddingMatch<TextSegment>> searchWith(String ragConfigId, RagConfiguration knowledgeBase, String text,
                                                          Filter narrowing, int maxResults, double minScore,
                                                          Set<String> clientCredentials) {
+        if (vectorSpaceGuard != null) {
+            // Before the query is embedded: no provider call for a search that cannot
+            // be answered.
+            vectorSpaceGuard.requireCompatible(ragConfigId, knowledgeBase);
+        }
         EmbeddingModel model = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.QUERY);
         clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
         Embedding queryVector = model.embed(text).content();
+        if (vectorSpaceGuard != null) {
+            vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, queryVector.dimension(), false);
+        }
         // Retrieval's own isolation, always: a knowledge base in the per-id layout
         // only ever sees the chunks tagged with its own id, even in a shared table.
         Filter isolation = EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase);
@@ -232,7 +277,12 @@ public class KnowledgeBaseInspector {
         EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase);
         clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
         try {
-            return store.search(request).matches();
+            List<EmbeddingMatch<TextSegment>> matches = store.search(request).matches();
+            if (vectorSpaceGuard != null && !matches.isEmpty()) {
+                // The store holds vectors: an unrecorded model is recorded now.
+                vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(model));
+            }
+            return matches;
         } catch (UnsupportedFeatureException e) {
             LOGGER.infof("The vector store of knowledge base %s cannot filter by metadata: %s",
                     LogSanitizer.sanitize(ragConfigId), e.getMessage());

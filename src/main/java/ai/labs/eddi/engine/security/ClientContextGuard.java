@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -63,10 +64,43 @@ public class ClientContextGuard {
      */
     public static final String KEY_SELF_CONTINUATION = "selfContinuation";
     /**
+     * Written by the delegation tools; what the delegating conversation had left
+     * under its cost ceiling, in USD — the callee's turn is held to it.
+     */
+    public static final String KEY_DELEGATION_MAX_COST = "delegationMaxCostUsd";
+    /**
+     * Written by the schedule executor; names the run a scheduled fire belongs to,
+     * which {@code toolQuotas} rules with {@code window: "RUN"} count per. From a
+     * client, a fresh value each turn reset every such quota.
+     */
+    public static final String KEY_SCHEDULE_FIRE_ID = ScheduleConfiguration.CONTEXT_FIRE_ID;
+    /**
+     * Written by the schedule executor; the fire's {@code maxCostPerFire}
+     * allowance.
+     */
+    public static final String KEY_SCHEDULE_MAX_COST_PER_FIRE = ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE;
+    /**
+     * Written by the email channel, a group and a scheduled check-back; the origin
+     * taint of the conversation ({@link TurnOrigin}). A client could only ever
+     * restrict itself with it, but only EDDI has a reason to set it.
+     */
+    public static final String KEY_TURN_ORIGIN = TurnOrigin.CONTEXT_KEY;
+    /**
      * Written by the delegation tool when it hands files on; how many hops a file
      * has travelled to reach the conversation ({@code documents.sharing.maxDepth}).
      */
     public static final String KEY_ATTACHMENT_SHARE_DEPTH = "attachmentShareDepth";
+    /**
+     * Written by the email channel; the target's approval gate for a mail turn
+     * ({@link EmailApprovalGate}). A client value could name its own read-only
+     * tools, so only EDDI may set it.
+     */
+    public static final String KEY_EMAIL_APPROVAL = EmailApprovalGate.CONTEXT_KEY;
+    /**
+     * Written by the email channel on a mail turn whose reply waits for review
+     * ({@link EmailReplyReview}). Only EDDI decides which replies are reviewed.
+     */
+    public static final String KEY_EMAIL_REPLY_REVIEW = EmailReplyReview.CONTEXT_KEY;
 
     /**
      * Every context key only EDDI itself may set. Case-sensitive names; every
@@ -77,7 +111,8 @@ public class ClientContextGuard {
      */
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
-            KEY_ATTACHMENT_SHARE_DEPTH);
+            KEY_DELEGATION_MAX_COST, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH,
+            KEY_EMAIL_APPROVAL, KEY_EMAIL_REPLY_REVIEW);
 
     private final Set<String> permittedReservedKeys;
 

@@ -126,11 +126,21 @@ public final class EmailReplyRecipients {
                 && !EmailUserIdentity.perSender(integrationId, sender).equals(conversationUserId)) {
             return Decision.refuse("identity_mismatch");
         }
-        String recipient = settings.honorReplyTo() ? singleReplyTo(stepMail).orElse(sender) : sender;
-        if (recipient.equals(settings.address())) {
+        String recipient = recipientOf(settings, sender, stepMail);
+        if (isOwn(settings, recipient)) {
             return Decision.refuse("own_address");
         }
         return new Decision(recipient, null);
+    }
+
+    /**
+     * Where a reply to {@code sender}'s mail goes: the sender, or its single
+     * {@code Reply-To} under {@code honorReplyTo}. The address part of
+     * {@link #decide} alone, for a caller that knows the mail but not yet a turn
+     * (reply review's {@code external} test, email plan v3 §8.2).
+     */
+    public static String recipientOf(EmailChannelSettings settings, String sender, Map<String, Object> stepMail) {
+        return settings.honorReplyTo() ? singleReplyTo(stepMail).orElse(sender) : sender;
     }
 
     /**
@@ -152,6 +162,18 @@ public final class EmailReplyRecipients {
     /**
      * The one valid {@code Reply-To} address of the step's mail, if exactly one.
      */
+    /**
+     * The integration's address, an alias, or a plus-address of either: a reply
+     * there would come back into the mailbox, and an alias that is a distribution
+     * list would mail all of its members.
+     */
+    static boolean isOwn(EmailChannelSettings settings, String recipient) {
+        if (settings.isOwnAddress(recipient) || EmailChannelSettings.isPlusAddressOf(recipient, settings.address())) {
+            return true;
+        }
+        return settings.aliases().stream().anyMatch(alias -> EmailChannelSettings.isPlusAddressOf(recipient, alias));
+    }
+
     static Optional<String> singleReplyTo(Map<String, Object> stepMail) {
         if (!(stepMail.get("replyTo") instanceof List<?> replyTo) || replyTo.size() != 1 || !(replyTo.get(0) instanceof String only)) {
             return Optional.empty();

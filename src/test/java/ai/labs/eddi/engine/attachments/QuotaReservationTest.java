@@ -89,6 +89,16 @@ class QuotaReservationTest {
                 () -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, Duration.ofMinutes(-1)));
         assertThrows(IllegalArgumentException.class,
                 () -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, QuotaReservation.MAX_TTL.plusMillis(1)));
+        assertDoesNotThrow(() -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, Duration.ofMillis(1)));
+    }
+
+    @Test
+    void aLifetimeTooFarOutOfRangeForMillisecondsIsRefusedLikeAnyOther() {
+        // toMillis() overflows for these: the refusal must still be the documented one
+        assertThrows(IllegalArgumentException.class,
+                () -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, Duration.ofSeconds(Long.MIN_VALUE)));
+        assertThrows(IllegalArgumentException.class,
+                () -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, Duration.ofSeconds(Long.MAX_VALUE)));
     }
 
     @Test

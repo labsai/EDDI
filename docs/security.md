@@ -275,7 +275,62 @@ When OIDC is enabled, the following permission rules apply (see `application.pro
 | `/.well-known/agent-card.json`, `/.well-known/agent.json`, `/a2a/agents/*/agent.json`, `/a2a/agents/*/.well-known/agent-card.json` | **Permit** (GET) — A2A Agent Card discovery: a peer agent fetches these before it has any credential |
 | `/.well-known/capabilities`, `/.well-known/capabilities/skills` | **Permit** (GET) — A2A capability discovery, and additionally gated by `eddi.a2a.capabilities.public` (default `false`, which answers 404) |
 | `/mcp`, `/mcp/*`, `/secretstore`, `/secretstore/*` | **Authenticated** — named explicitly rather than inheriting the catch-all, so a future permit rule cannot open them by accident; `HighValueSurfaceGuard` refuses a production boot if either is reachable unauthenticated |
+| `/health/reports/*` | **Permit** (GET/HEAD) — Agent Health [owner report links](agent-health.md#owner-report-links): the link's token is the credential. See [below](#agent-health-owner-reports) |
 | `/*` (catch-all) | **Authenticated** — All other API endpoints require a valid Bearer token |
+
+#### Agent Health owner reports
+
+`GET /health/reports/{token}` is unauthenticated on purpose: a business owner
+without a Manager account reads an agent's health through a link an editor
+created. The rule `health-report` permits exactly `GET` and `HEAD` of
+`/health/reports/*` — the portfolio (`/health/agents`), the presets and every
+`/agents/{agentId}/health/*` endpoint, link creation and revocation included,
+stay behind the catch-all. What protects it:
+
+- **The token** is 256 random bits (`SecureRandom`, base64url), shown once in the
+  creation response. Only its SHA-256 is stored and a request is answered by a
+  hash lookup in a unique index: no stored value is a usable link, and no token
+  is compared character by character.
+- **No enumeration**: a malformed (never looked up), unknown, expired or revoked
+  token gets the same `404`. Links expire after 1–90 days and can be revoked.
+- **Rate limits** per node, ordered so that junk never costs a real link: a
+  malformed token is a 404 before any limit; a token not recently found is
+  charged, before its database lookup, to 10 lookups a minute per client
+  address and 60 in all (refunded when it turns out to be live); only a found
+  link is charged to its 30 reads a minute and the 300 a minute for all found
+  reports. `429` with `Retry-After` beyond. The client address is the remote
+  address as Quarkus resolves it — a forwarded one only from a proxy in
+  `quarkus.http.proxy.trusted-proxies`, never a raw `X-Forwarded-For`.
+- **The creator's authority is re-checked on every read**: where workspaces
+  are enforced (`eddi.workspaces.enabled=true` with authentication on), the
+  link shows only while its creator still holds `EDIT` on the agent (ownership,
+  grants, shares and the agent's space as they are now; the creator's teams as
+  they were at creation). Losing `EDIT` makes the link a 404. Without workspace
+  enforcement (the default) there is no per-agent access to re-check. Either
+  way, with authentication on, a link whose creator was erased (GDPR) is a 404. **What revoking a person does
+  not do**: their roles and team memberships live in their identity provider
+  and cannot be re-checked without their sign-in, so removing someone's
+  `eddi-editor` role, or removing them from a team, does not end their links.
+  Revoke them (`DELETE /agents/{agentId}/health/reports`, per agent) when a
+  person leaves. Erasing the person (GDPR) does end them.
+- **What it shows**: the link's sections of the §1 report shape and the brand,
+  with the status judged over those sections only — no drill-down,
+  conversation ids, user ids, series, hints or marker ids; `quality` only when
+  the creator could read the agent's ratings.
+- **Headers**: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the
+  token is in the page URL; it replaces the deployment-wide value instead of
+  adding a second header), `X-Robots-Tag: noindex`; no cookie, no CORS of its
+  own.
+- **The token is in the URL path** — of the report, `/health/reports/<token>`,
+  and of the Manager page the link's URL names,
+  `/manage/health-report/<token>`. EDDI scrubs it from its trace spans on both
+  paths (`HealthReportSpanScrubber`); a reverse proxy's access log is the
+  proxy's to mask — exclude both `/manage/health-report/` and
+  `/health/reports/`, or redact the token segment.
+- Creation and revocation need `EDIT` on the agent and are logged and recorded
+  in the audit ledger without the token. The Platform Operator cannot create
+  or revoke links (its tool results are kept in conversation memory and the
+  audit ledger).
 
 > **`@PermitAll` does not make a path public.** Quarkus evaluates these path policies *before* declarative RBAC, so an endpoint annotated `@PermitAll` but not named in a `permit` rule still answers `401`. That ordering is also why the discovery document above needs its own rule: quarkus-oidc serves it from a Vert.x filter at priority 50, and authorization runs at 100 — higher first.
 
@@ -318,6 +373,26 @@ A reference — `${vault:…}`, `${vars:…}`, `${connection:…}`, `${caller:�
 **Nor a vault secret, through a model parameter.** A `${vault:…}` in a chat model's, embedding model's or vector store's parameters is resolved only where the provider takes a credential (`apiKey`, `customHeaders`, `password`, …); in `modelName`, `model`, `baseUrl` or any other parameter it is refused before anything is resolved: written literally, at save time with a `400` (an agent upgrade or sync instead skips that extension, lists it as failed and answers `207 Multi-Status`); and at build time — after `${vars:…}` expansion, so also when a variable expands to one — with an error naming only the parameter. Resolved into the model name, the secret would come back in the provider's "model does not exist" error, in `taskErrors` and in the `gen_ai.request.model` span attribute. The credentials a chat model was built with are also scrubbed by value from `taskErrors`, the failure summary and `llm:error:<taskId>`. The per-provider list is in [Secrets Vault → Model parameters: credentials only](secrets-vault.md#model-parameters-credentials-only).
 
 Server-side work started by an editor reads the unredacted document, with the same access check: RAG ingestion (so a knowledge base whose key is a literal still ingests) and agent upgrade and sync (`StructuralMatcher` compares against, and `UpgradeExecutor` writes back, the target's stored values — an export's `${vault:REDACTED}` placeholder is replaced by the target's own key, never by the marker). A sync **source** read from a peer through a non-admin credential does carry the marker, so its affected resources are refused rather than stored. The upgrade and sync **previews** those reads feed are redacted again at the REST boundary for anyone who is not `eddi-admin` (`PreviewRedaction`), so an editor's preview shows the marker where the stored document holds a literal.
+
+### LLM provider settings only an administrator may author
+
+Some LLM settings reach further than the agent they configure, so with `authorization.enabled=true` only an `eddi-admin` may save or import them (`LlmProviderAuthorPolicy`). Everyone else gets `403` with a JSON `error` naming the setting:
+
+- **Restricted providers** — `eddi.llm.restricted-providers`, default `bedrock,gemini-vertex,oracle-genai,jlama`, and for a knowledge base's `embeddingProvider` `eddi.llm.restricted-embedding-providers`, default `bedrock,vertex`. Bedrock, Vertex and OCI authenticate with the server's own ambient identity (the AWS default credential chain, Google application default credentials, an OCI config profile), so whoever writes the config spends the operator's cloud account; Jlama downloads any Hugging Face model into the shared JVM.
+- **Jlama paths** — `modelCachePath` and `workingDirectory` decide where the server writes gigabytes of weights. With `eddi.llm.jlama.model-dir` set they must resolve under it after lexical normalisation (no `..` escape, no absolute path elsewhere, no sibling that merely shares the prefix); without it only an administrator may set them. They are judged wherever Jlama may run on them: a Jlama element, a cascade step that runs on Jlama, and an element whose provider is a variable or template, which could resolve to Jlama. The base directory is also enforced when the model is built, for every config: a path outside it is replaced by the base (`modelCachePath`) or dropped (`workingDirectory`).
+- **Content logging** — `logRequests`, `logResponses`, `logRequestsAndResponses` write prompts and responses, other users' conversations included, to the server log. Anything but an explicit `false` counts as on. `eddi.llm.content-logging.editors-allowed=true` lets editors set them.
+
+The check is a scan of the whole document, so a provider counts wherever it is named: an LLM task, a cascade step, a judge, a guardrail's `provider` parameter, a summary's `llmProvider`, a RAG's `embeddingProvider`, an agent's Dream settings and a group's LLM settings (context-window and stance summaries, lesson consolidation). It runs on REST create, update, JSON Patch and duplicate of LLM, RAG, agent and group configurations, on every resource an import or upgrade creates directly, and on `setup_agent`, which writes through the LLM store.
+
+**A provider must be named literally.** An LLM task's, cascade step's and judge's `type` is expanded through `${vars:…}` at run time, so a provider field holding a variable or a template (`${vars:p}`, `{context.p}`) is refused from a non-administrator like a restricted provider — matching is case- and whitespace-insensitive, so `" Bedrock "` counts too. Independently of who wrote the config, and whether or not `authorization.enabled` is set, a type that reaches a restricted provider only through a variable is not resolved when the model is built: the registry refuses it as an unsupported type (`ProviderTypes`). And `create_sub_agent` never lets the model pick a restricted provider other than its parent's own, whatever `allowedModels` lists.
+
+**A stored setting carries over.** A setting the version being replaced already had, exactly, passes — a logging flag on the same task (by `id`), a restricted provider with the same pointing parameters; each setting bound to the task and step that sets it, so an approval on one task never carries over to another, and a document that repeats a task `id` carries nothing over; an element without an `id` (a task, a cascade step) keeps its setting only while it is unchanged (its content: the order its keys are written in does not count) — edit it as an administrator, or give the task an `id`, which covers the task's own fields but not its cascade steps: a step has no `id` field, so an edit to a step that carries such a setting always needs an administrator; a cascade step counts with the provider and parameters it runs with (an untyped step runs on its task's type; a step of its task's provider inherits all the task's parameters, a step of another provider only the vendor-neutral ones such as the model name and sampling settings, never an endpoint or credential, as at run time; its own parameters overlay them); so do the two models that run on a restricted task's own provider with only the model swapped, `toolResponseLimits.summarizerModel` and the `llmModel` of a `conversationSummary` that names no `llmProvider`; Vertex's `publisher` (its legacy spelling of `location`), OCI's `servingType` and Azure OpenAI's `deploymentName` count as pointing parameters: an editor may change the prompt or temperature of an administrator's Bedrock agent, but not point it at another model, region, profile or credential, and not add a restricted provider elsewhere. A duplicate or an import that creates a resource is a new document and carries nothing over. Documents an administrator stored keep working, except one: a task, cascade-step or judge `type` that reaches a restricted provider only through `${vars:…}` is refused when the model is built, whoever saved it, because whoever controls the global variable controls the provider — write that provider type literally.
+
+**Known limit: a pointing parameter read from a variable.** The check compares the text of the configuration, so a restricted provider's model, region, endpoint, profile, deployment or credential parameter written as `${vars:…}` carries over as that reference, and the value it resolves to is never checked. `ChatModelRegistry` expands `${vars:…}` in every model parameter when the model is built, after the authoring check, and writing a global variable invalidates the model cache. An `eddi-editor` may write the deployment-wide `default` tenant while workspace enforcement is off (only `platform.*` keys and values holding a vault or connection reference are admin-only), and a space's own variables under enforcement. Such an editor can therefore re-point an administrator's Bedrock, Vertex or OCI task at another model, region or endpoint by editing the variable, not the config. `ProviderTypes` covers this for `type` only. Until it is closed, write a restricted provider's pointing parameters literally, or keep them in variables only an administrator can write. Closing it (refusing such a parameter at build time, as for `type`) is tracked in [#1621](https://github.com/labsai/EDDI/issues/1621); it can break stored configs and will ship with its own upgrade note.
+
+A merge import that replaces such a configuration checks first that the original could be written back if a later step failed, and refuses up front when it could not.
+
+**Upgrade note.** An administrator-authored config whose `type` reaches a restricted provider only through `${vars:…}` is refused when its model is built after the upgrade; write the provider type literally. What that does depends on where the `type` sits. An LLM task's or a cascade step's model is not built, so the task (or that step) fails. A cascade **judge** so refused fails the cascade too, before any step runs, with an error that names the judge's `type` — it no longer runs without the judge and returns an unjudged answer. The one exception is a cascade with `heuristic.fallbackWhenJudgeUnavailable=true`: its author chose the heuristic for an unavailable judge, so the heuristic scores the answers and the refusal is only logged. Check your judges' types before upgrading. The restricted providers are those in `eddi.llm.restricted-providers` — by default `bedrock`, `gemini-vertex`, `oracle-genai` and `jlama`; if you added others, check your configured list before upgrading. Editors can no longer create or re-point these configurations, nor turn content logging on. `setup_agent` (and the REST `/administration/agents/setup`) is admin-only whatever the provider, so an editor cannot call it at all; for an administrator it goes through the same LLM store and is never refused by this check.
 
 ### RestAgentManagement Gate
 
@@ -466,7 +541,7 @@ When an LLM is given access to tools, every argument it supplies must be treated
 
 ### Input and output screening
 
-Tool *arguments* are governed at the tool-execution layer, tool *results* by the tool-result guardrail. The user's message and the model's final answer are screened by **input and output guardrails** — opt-in per LLM task (`inputGuardrails`, `outputGuardrails`), see [Input and Output Guardrails](langchain.md#input-and-output-guardrails). The built-ins are deterministic and cheap: `prompt-injection` (instruction-override phrasings), `pii-redaction` (e-mail, SSN, payment card, phone and IBAN by default; national identifiers of 27 countries, IP addresses and passport MRZs on request; each checked by check digit or keyword), `regex-filter` (author patterns), `max-length`, `json-object` and `expression` (an author-written check over a JSON answer). Design points that matter for a security review:
+Tool *arguments* are governed at the tool-execution layer, tool *results* by the tool-result guardrail. The user's message and the model's final answer are screened by **input and output guardrails** — opt-in per LLM task (`inputGuardrails`, `outputGuardrails`), see [Input and Output Guardrails](guardrails.md). The built-ins are deterministic and cheap: `prompt-injection` (instruction-override phrasings), `pii-redaction` (e-mail, SSN, payment card, phone and IBAN by default; national identifiers of 27 countries, IP addresses and passport MRZs on request; each checked by check digit or keyword), `regex-filter` (author patterns), `max-length`, `json-object` and `expression` (an author-written check over a JSON answer). Design points that matter for a security review:
 
 - **A blocked input never reaches the model** — and no `preRequest` property mutation runs for it. Earlier messages of the history window are screened again on every turn, so a message blocked or redacted on its own turn is not replayed to the model later.
 - **Redaction changes what the model sees and what is delivered, not what is stored as the user's message.** Conversation memory keeps the user's input as typed — `input:initial` always (a turn flagged `secretInput` is masked once the turn ends), and the output `input` the model reads, minus leading and trailing whitespace, whenever the parser has no normalizers (see `preserveInput` in [Semantic Parser](semantic-parser.md); `preserveInput: false` restores the normalised text) — because it is the record; the ledger records the guardrail outcome and the delivered answer, never the guardrail's view of the screened text.
@@ -644,8 +719,8 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > The validation described in this section is unconditional for **tool** URLs,
 > because those are chosen by the LLM and therefore attacker-influenceable. It is
 > **not** applied by default to outbound calls whose target comes from *your own
-> configuration* — httpCalls, MCP servers and A2A peers — because those routinely
-> and legitimately address internal hosts (`http://billing.internal/api`), which
+> configuration*, because those routinely and legitimately address internal hosts
+> (`http://billing.internal/api`, a local Ollama, an in-cluster pgvector), which
 > the validator would reject.
 >
 > Turn it on with:
@@ -653,6 +728,24 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > ```properties
 > eddi.security.ssrf-protection.enabled=true   # default: false
 > ```
+>
+> **What the switch covers.** It is one global switch for every configured outbound
+> target, not for httpCalls alone:
+>
+> | Target | Checked by | `allowed-hosts` admits an internal host |
+> |---|---|---|
+> | httpCalls | `ApiCallExecutor` | Yes |
+> | LLM provider `baseUrl`/`endpoint`/`apiEndpoint` (every builder), embedding endpoints | `OutboundTargetPolicy` | Yes; so does this deployment's own origin (`eddi.self.base-url`) |
+> | Vector-store hosts: pgvector, Qdrant, every host of a MongoDB connection string, Elasticsearch, Chroma | `OutboundTargetPolicy` (`EmbeddingStoreFactory`) | Yes |
+> | OpenAPI spec location (endpoint discovery, MCP API tools) and the setup wizard's `llmBaseUrl` | `OutboundTargetPolicy` | Yes; so does EDDI's own origin |
+> | MCP servers | `McpToolProviderManager` | Yes, on images newer than 6.7.1. **No** up to and including 6.7.1 (6.6.0, the chart's default, among them): an internal MCP server is refused while protection is on |
+> | A2A peers | `A2AToolProviderManager` | Yes, on images newer than 6.7.1. **No** up to and including 6.7.1: an internal A2A peer is refused while protection is on |
+>
+> So turning it on for an existing deployment that reaches an Ollama, a pgvector
+> database, an MCP server or an A2A peer on a private address breaks those calls:
+> list those hosts in `allowed-hosts` first. On an image up to and including 6.7.1,
+> where MCP servers and A2A peers ignore the list, keep protection off (or give the
+> server a public address) for an internal MCP server or A2A peer.
 >
 > When enabled, `ApiCallExecutor`, `McpToolProviderManager` and
 > `A2AToolProviderManager` validate the **fully resolved** target — after
@@ -685,9 +778,10 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > with no wildcards; a bare host matches any port. An httpCall to a listed host
 > skips the private-address check but never the cloud-metadata check, and
 > redirects stay off. A templated host can then only resolve to a listed host or
-> a public one. MCP servers and A2A peers honour the same list with the same
-> match: a listed server or peer skips the private-address check, never the
-> scheme or cloud-metadata check, and neither client follows redirects.
+> a public one. The allow-list applies to httpCalls and to the configured
+> endpoints of the table above. MCP servers and A2A peers honour the same list
+> with the same match: a listed server or peer skips the private-address check,
+> never the scheme or cloud-metadata check, and neither client follows redirects.
 > httpCalls have **no self exception**: an httpCall to
 > EDDI's own address (`127.0.0.1:7070`, or whatever `eddi.self.base-url` names —
 > the Platform Operator's tools, for one) must be on this list unless that
@@ -717,6 +811,41 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > WARN at startup in production while `eddi.security.ssrf-protection.enabled` is
 > `false`. The default stays `false` because configured targets legitimately reach
 > internal hosts (the rule-based reference agent calls `http://localhost:7070`).
+>
+> **Two Kubernetes paths turn it on; the plain manifests do not.** The
+> `k8s/overlays/production` component turns it on. The Helm chart turns it on
+> conditionally: it renders `eddi.security.ssrfProtection.enabled` as `true` whenever
+> `eddi.oidc.enabled` or `ingress.enabled` is true (an install other people can reach)
+> and as `false` when both are off; set the value explicitly to override either way.
+> The `k8s/base` ConfigMap and `k8s/quickstart.yaml` keep the application default
+> (off).
+> `eddi.security.ssrfProtection.allowedHosts` defaults to `127.0.0.1:7070` and
+> `localhost:7070`: the allow-list compares the URL's host text exactly, so
+> `127.0.0.1` does not admit `localhost`, and the Platform Operator calls
+> `127.0.0.1:7070` while the shipped rule-based reference agent's httpCalls target
+> `http://localhost:7070`. Both entries keep those working — add your internal
+> hosts to the list, because with protection on an in-cluster Service name is
+> refused: an httpCall's API, an Ollama at `http://ollama.<ns>.svc:11434`, the
+> chart's PostgreSQL used as a pgvector store. **Upgrading a chart install that has
+> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 2.15.0), so
+> those calls start failing after the upgrade unless their hosts are listed first.
+> An in-cluster MCP server or A2A peer can be listed like any other host on an image
+> that carries the MCP and A2A allow-list support described above. Images up to and
+> including 6.7.1 do not — among them 6.6.0, the chart's default `appVersion` and the
+> tag `k8s/base` pins: there MCP server and A2A peer URLs ignore the list, so an
+> install that uses an in-cluster MCP server or A2A peer needs
+> `eddi.security.ssrfProtection.enabled=false` until it runs a newer image. The
+> `k8s/overlays/production` component sets the same two properties, with the same
+> effect on a running install it is applied to, and the Helm value does not reach
+> it: on a Kustomize install set `EDDI_SECURITY_SSRF_PROTECTION_ENABLED` to `"false"`
+> instead, in the component's `eddi-config` patch or in a `patches:` entry of the
+> kustomization that lists the component (those apply after the component's). EDDI reads `eddi-config` only at container start,
+> so if the component was already applied, restart the pods after reapplying
+> (`kubectl rollout restart deployment/eddi -n eddi`). Docker Compose keeps the application default (service names are
+> its internal APIs). The compose files pass `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
+> (default `false`) and `EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS` (default
+> `127.0.0.1:7070,localhost:7070`) to the container, so setting them in `.env`
+> turns it on; `.env.example` carries the commented lines.
 >
 > **The cloud instance-metadata service is blocked either way.** With protection
 > off, httpCalls, MCP servers and A2A peers still refuse
@@ -754,9 +883,28 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > and a URL on this deployment's own origin (`eddi.self.base-url`), so an agent
 > may still call EDDI's own `/v1` API. The spec document is fetched by EDDI
 > itself (`OpenApiSpecFetcher`: every redirect hop checked, body capped at 16 MB)
-> rather than by swagger-parser. Residual:
-> `$ref`s inside a fetched spec are resolved by swagger-parser's own resolver,
-> which checks each reference's URL but follows that URL's redirects itself.
+> rather than by swagger-parser — and so is **every document a `$ref` names**,
+> in a downloaded spec or an inline one, recursively (a relative reference resolves against the URL its document was read from, so only a downloaded spec, or a document it references, may use one; an inline spec has no URL, and its external references must be absolute `http(s)` URLs — or import the spec by URL instead):
+> `OpenApiRefBundler` fetches each through `OpenApiSpecFetcher` (the same policy
+> on every hop, the same 16 MB cap, at most 32 documents and 16 MB together, a
+> reference chain at most 16 deep) and inlines the referenced node before
+> parsing, so swagger-parser is handed internal (`#/…`) references only and
+> never opens a connection. A reference that cannot be fetched under the policy
+> refuses the spec, with the reason. Until this release swagger-parser fetched
+> `$ref`s with its own client, whose deny-list missed `100.64.0.0/10` (Alibaba's
+> `100.100.100.200`), Azure's `168.63.129.16` and OCI's `192.0.0.192`, ignored
+> `eddi.security.ssrf-protection.*`, resolved the host again after checking it,
+> followed same-scheme redirects unchecked and read the body without a limit.
+> A recursive schema across remote documents is cut where it recurses (an empty
+> schema), a relative or `#` reference inside a schema whose `$id` names another base is refused (that base is not tracked), siblings beside a `$ref` are merged with its target (bounds keep the stricter value, `required` and `properties` the union, `enum` the values both allow; any other keyword both set, `type` included, takes the sibling's value; the union of `properties` stops at either side's `additionalProperties`: a property only the other side declares is dropped where that is `false`, which refuses the spec if the merged `required` names it, and merged with it where it is a schema; `patternProperties` are not evaluated and are taken to match nothing), a `$ref` inside literal data (`example`, `examples` arrays, `default`, `const`, `enum`, an Example `value`, a Link Object's `parameters` and `requestBody`, `x-` extensions) is kept as a value and never fetched (in an inline spec only when it is internal (`#…`) or an absolute `http(s)` URL: the editor's own document is checked before bundling over every object, literal data included, so a literal `{"$ref": "customer-record:42"}` or `{"$ref": "./local.json"}` there refuses the spec; a downloaded document is checked over its structure only, and keeps any literal value), a discriminator `mapping` in a referenced document is rewritten to the mapped schema moved into the root's `components.schemas`, the bundled document is capped at 32 M characters while it is written, and a schema `$id` is dropped, since every reference is already
+> resolved. A discriminator `mapping` value is resolved by the parser like a
+> `$ref`. In the root spec, a mapping value outside the document is refused.
+> In a referenced document, an external mapping target is fetched like any
+> other reference (the same policy and caps), moved into the root and the
+> mapping rewritten to it, so it succeeds when that fetch does. Backstop: the parser runs
+> with a remote-reference deny list of `*`, which its checker applies to every
+> host before any DNS lookup, so a reference-bearing field the bundler did not
+> know about is refused rather than fetched.
 
 ### Scheme Allowlist
 
@@ -823,6 +971,7 @@ The checks above resolve the host; the HTTP client then resolves it **again** to
 | `OutboundHttp` on the Vert.x engine (`eddi.http.outbound.<profile>.engine=vertx`; the `apicalls` profile's default, which nothing sends through yet) | As on the JDK engine below, **plus** the address the connection actually reached is checked before a byte of the request is written, on every hop and every pooled connection: a `STRICT` hop refuses a loopback, private, link-local or metadata peer, a `METADATA_ONLY` hop a metadata or link-local one (`ConnectedPeers`). The request fails and its connection is closed, which evicts it from the pool, so no later request is sent over it; a pooled connection is checked again by each request it is handed to. | Nothing for the address check — except through a forward proxy, whose connection's peer is the proxy; there only the post-exchange recheck applies |
 | `OutboundHttp` (LLM tools, crawler, attachments, A2A, OpenAPI specs) | The hop's check runs a second time once the response headers are in. The connection's own lookup is the one the cache now holds, so a target that has turned private, or into the metadata service, is refused and its response discarded before it reaches the caller or a redirect. | The request itself was sent (a blind request, no response). An exchange slower than the cache lifetime, or `networkaddress.cache.ttl=0`, defeats the second look; EDDI logs a warning at startup when the cache is disabled. A pooled connection opened under a laxer policy for the same host is not re-checked |
 | LLM providers and embedding models (langchain4j JDK client, `BoundedJdkHttpClient`) | Models are cached for as long as they are used, so the endpoint is validated when the model is built **and** again before every request the cached client sends (OpenAI, OpenAI-compatible presets, Ollama, Anthropic, Gemini, Mistral; OpenAI, Ollama, Gemini and Mistral embeddings; the Chroma vector store). | The same cache-expiry window as any pre-connect check. Providers built on their own SDK transport (Azure, Bedrock, Vertex, Oracle, Hugging Face; the other embedding providers) and the other vector stores are checked at build time only. A MongoDB Atlas store's checks cover the hosts its connection string names and its `proxyHost`; replica-set members the driver discovers from those seeds are not re-checked, so list only seeds you trust |
+| Any path through the forward proxy (`eddi.http.outbound.proxy.*`) | None of the above can help: the proxy resolves the target name itself and connects wherever its own answer points, so EDDI's checks — and the post-exchange recheck, which looks up the target host itself — rest on a lookup the proxy need not share (split-horizon DNS, or a rebinding name answering the two resolvers differently). EDDI logs a `WARN` at startup when a proxy is configured while `eddi.security.ssrf-protection.enabled=true`. | Everything: **the proxy must enforce the egress deny list itself** — loopback, private, CGNAT (`100.64.0.0/10`), link-local, unique-local and the cloud metadata addresses listed above. Proxy routing is unchanged |
 | MCP servers (langchain4j transport on `BoundedJdkHttpClient`, `McpToolProviderManager`) | The server URL is validated on every discovery, a cache hit included, and again by the transport's HTTP client before each request — handshake, `tools/list`, every tool call — is sent. The same client caps each response at `eddi.llm.max-response-bytes`, and a paginated listing at `eddi.mcp.list.max-pages` pages, `eddi.mcp.list.max-items` entries and `eddi.mcp.list.deadline-ms` (see [MCP Client](mcp-client.md#what-is-governed)). | The same cache-expiry window as any pre-connect check; the transport exposes no connected address to check after the fact |
 
 Keep `networkaddress.cache.ttl` at its default or above 0: with the positive cache off every lookup is fresh and the two answers can differ at will.
@@ -1086,6 +1235,38 @@ One path is bounded by the file's size rather than by this cap: when a damaged f
 
 ---
 
+## PDF Image Bounds
+
+A PDF's images are the part of the file whose declared size has least to do with its real size: a hundred bytes of dictionary can declare a 100,000 × 100,000 raster, a few hundred kilobytes of Flate data can decompress to gigabytes, and a page can draw a form that draws itself. Every PDF read already runs under two bounds: a raw-byte pre-scan of its compressed streams, and a decode budget that counts what PDFBox's filters decode (64 MB per stream, 128 MB per document by default). Neither covers image rasters. The pre-scan skips image streams, and the budget counts what a filter writes, not the raster or buffer PDFBox then sizes from the image's dictionary.
+
+The image reader (`PdfImageCollector`, `ImageDecodeGuard` and `ImageNormalizer` in `modules/ingestion/extract`) closes that gap. **Nothing calls it yet in this version.** Embedded images reach models in a later release, behind the agent's `documents.images` settings.
+
+Every size is checked as PDFBox reads it, because a check on one number and an allocation from another is no check:
+- An inline image's abbreviated keys are read first (`/W` before `/Width`, `/F` before `/Filter`), and an XObject's full keys only. Decode parameters are found as PDFBox's filters find them, for both: `/DP` before `/DecodeParms`, a dictionary for one filter name, an array for an array of filters, and none otherwise.
+- A colour space given by name is followed through the resources the way PDFBox follows it, up to 8 names deep, through `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` where those replace a device space. A name that resolves to nothing, or a chain deeper than 8 (a loop, say), is refused.
+- A JPEG is checked against its own frame header as well as its dictionary.
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| Huge declared image | Before PDFBox builds a raster or a decode buffer, `eddi.documents.images.max-pixels` (40 MP) caps each of these: the image's width × height, every mask it carries (`/SMask`, a stream `/Mask`), the image PDFBox builds when it applies a mask (at the larger width and the larger height of the two), and a CCITT image's buffer (sized from its decode parameters' `/Columns`). The decoded samples plus those buffers and rasters must also fit what the document's decode budget has left. The arithmetic is exact `long` arithmetic | That image is refused; the rest of the document is read |
+| Colour spaces | The component count is read from the colour space. More than 32 (a DeviceN with more colourants, an ICC profile claiming more) is refused, not costed as 32. Four is assumed where the colour space does not say | That image is refused |
+| A JPEG's frame header disagreeing with its dictionary | The JPEG decoder sizes its raster from the frame header. The header must be found within the first 4 MiB, after one line feed at most, and must match the declared width and height and pass the same checks. The header is read without running the JPEG decoder, also behind another filter. An inline JPEG is checked at full size, because PDFBox decodes it without subsampling | That image is refused |
+| Flate bomb inside an image | The decode budget counts the image's decoded bytes like any other stream's | The document is refused, as for any PDF over its budget |
+| Page and form content | A page's content is charged to the decode budget before it is parsed, including the unfiltered and single-Flate streams PDFBox reads past its counted filters. An unfiltered form is charged again on every draw | The document is refused, as for any PDF over its budget |
+| Form XObjects drawing each other | Followed 8 deep at most. A form that is already being drawn is not drawn again. Every operator counts against one cap per read (5,000,000), forms included however often they are drawn. The deadline is checked every 1,024 operators and on every form drawn. A form PDFBox cannot read is skipped | Past the depth or on a cycle the form is skipped. Past the cap the read stops and says it was cut. Past the deadline the document is refused |
+| Many images | At most 10,000 draws are recorded per read. An inline image keeps at most 1 MiB of its bytes, and a read keeps 16 MiB of inline images in all | Past the draw cap the read stops and says it was cut. Over the inline caps the draw is listed without its pixels |
+| Deep `q` nesting | `q` nests at most 64 deep within one page or form. Each form keeps its own count | A deeper `q` and the `Q` that closes it are ignored. That keeps the read bounded; positions inside such a file may be off |
+| Codecs without a decoder | JBIG2 and JPEG 2000 are refused before PDFBox is asked anything | That image is refused |
+| Re-encoding | Images are decoded subsampled to near 1,568 px on the longer edge, scaled to fit it and encoded to at most 10 MiB. A JPEG is passed through byte for byte, without being decoded, only when it would look the same anywhere. That means: an 8-bit baseline or progressive JPEG of one or three components, in plain gray or RGB, with no masks, no `/Decode` array, no decode parameters, not a stencil, and with a frame header that agrees with its dictionary | That image is refused |
+
+Images are collected without decoding them. A collection keeps one small record and a stream handle per draw, plus at most 16 MiB of inline image bytes, never decoded pixels. A test reads 10,000 images of 128 × 128 in a JVM limited to 256 MB to prove it; holding their pixels would need about 650 MB. Text, fonts and Type 3 glyphs are never interpreted while images are collected.
+
+**Residual:**
+- A page or form made of millions of operands and no operator is held by PDFBox's parser as one list. Its size is bounded only by the decode budget charged for that content, as on the text path.
+- A progressive JPEG is decoded by the JDK's native decoder, which allocates its coefficient buffer at the full frame size, outside the Java heap and the budget. The pixel cap bounds that size to 40 MP.
+
+---
+
 ## Tool Execution Pipeline
 
 All tool invocations — both built-in and HTTP-call-based — are routed through `ToolExecutionService.executeToolWrapped()`. This ensures consistent security and operational controls:
@@ -1260,11 +1441,123 @@ the ref is a release tag the installers check every downloaded file against it a
 one whose hash differs. A ref without the asset (`main`, a branch, a release published
 before it existed) still installs, with a warning that only TLS vouches for the files; an
 unlisted file is warned about, not refused. The installers do not verify themselves —
-fetch `install.sh` from a release tag rather than `main` for a pinned install. The CLI's
-`eddi update` re-downloads compose files without this check. The GCP provisioner
-(`gcp/provision-vm.sh`) now defaults `--eddi-branch` to `--eddi-version`'s tag or the
-newest stable release instead of `main`, falling back to `main` with a warning when the
-lookup fails.
+fetch `install.sh` from a release tag rather than `main` for a pinned install; the release
+job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` can be compared
+with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
+functions and the Windows `eddi.cmd` hands the download to the generated `eddi-fetch.ps1`,
+which embeds the installer's functions. Every compose file and monitoring asset is fetched
+and checked before any is moved into place, with one exception: files generated on the
+machine itself are kept as they are and never downloaded — `docker-compose.local.yml` (the
+checkout's overlay on a `--local` install) and `docker-compose.override.yml` (written by the
+GCP provisioner with the HTTPS issuer and proxy settings, and listed in `COMPOSE_FILES`).
+Neither pins an image, so neither has to match the selected ref. Optional Grafana provisioning files (the files inside the
+`grafana-provisioning/*` directory mounts) are a second exception on both update paths: one
+the selected ref answers with HTTP 404 for is skipped, and an installed copy, which may come
+from an earlier ref, stays in place; any other failure to fetch one refuses the update. A
+checksum mismatch, a file whose hash cannot be computed, or, when
+`cosign` is installed, a list whose signature does not verify stops the update with nothing
+changed (without `cosign` the unsigned list is used, as described below). One case
+installs without any checksum check: on the bash CLI, when the selected release is older
+than 6.6.0 (the first that signs its `SHA256SUMS`) and the host has neither `sha256sum` nor
+`shasum`, the update prints a warning and installs the downloaded files unverified; from
+6.6.0 on the same host is refused. (The Windows path always has `Get-FileHash`.) If a move fails
+part-way, the update tries to restore every file already replaced before it stops. A
+restore can fail too: both update paths then name each file they could not restore, keep
+its original beside it as `<file>.eddi-old` and record no version or ref — move each
+`.eddi-old` back over its file before running EDDI again; until then the next `eddi update`
+refuses to start. Each run stages its downloads under its own name
+(`<file>.<pid>.tmp`, `<file>.<pid>.download`).
+
+**Running two `eddi update`s at the same time is not supported.** There is no lock: run one
+update at a time per installation. **An update killed while it is replacing files** (Ctrl+C,
+SIGTERM, a lost SSH session, a power cut) is not rolled back: it can leave originals as
+`<file>.eddi-old`, some files already replaced, and the version and ref of the previous
+update still recorded. To recover, find every backup under the install directory
+(`EDDI_DIR`, by default `~/.eddi`) with `find ~/.eddi -name '*.eddi-old'` (PowerShell:
+`Get-ChildItem -Recurse -Filter *.eddi-old $HOME\.eddi`) and move each one back over its
+file: `mv -f <file>.eddi-old <file>` (PowerShell: `Move-Item -Force <file>.eddi-old <file>`).
+Then run `eddi update` again with the same arguments (the same `--eddi-version`, if one was
+given): that also records the version and ref an update killed after its last move did not
+get to write. Move the backups back first: the next update refuses to start
+while a backup of a file it would replace exists, but it does **not** look for backups of
+optional Grafana provisioning files the selected ref no longer carries (HTTP 404, skipped
+as above), so such a leftover is only found by the search. An install
+pinned to a release (a version tag, or
+`latest` resolved to one) **refuses** to fall back to `main` when the lookup of the newest
+release fails — retry, name a version, or choose `main` on purpose by setting
+`EDDI_BRANCH` to `main` for that one run: `EDDI_BRANCH=main eddi update` (bash),
+`set "EDDI_BRANCH=main" & eddi update & set "EDDI_BRANCH="` (Windows cmd; the quotes stop
+a trailing space being stored in the value, `eddi.cmd` trims one anyway, and the last
+command clears the variable, which otherwise stays set for that cmd session) or `& { $previousBranch = $env:EDDI_BRANCH; try { $env:EDDI_BRANCH = 'main'; eddi update } finally { $env:EDDI_BRANCH = $previousBranch } }`
+(PowerShell; restores the previous value, and assigning `$null` removes the variable when it was unset). A required file that cannot be downloaded also
+refuses the update: nothing is replaced, and the recorded version and ref stay as they were. The GCP provisioner
+(`gcp/provision-vm.sh`) defaults `--eddi-branch` to `--eddi-version`'s tag or the
+newest stable release instead of `main`, and stops before creating anything when that
+lookup fails (`--eddi-branch=main` installs `main` on purpose); on the VM it downloads `install.sh` to a file and, for a release tag, compares
+it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
+release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
+(fail closed; reboot the VM to retry a failed download). For an old release that never
+listed `install.sh`, opt in explicitly when provisioning:
+`EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
+warning and runs the installer with TLS as the only check, as it always does for a ref that
+is not a release. It also validates
+`--eddi-version` and `--eddi-branch` with the installer's own patterns, creates the VM with
+no service account and no scopes (nothing on it calls a Google API), and with `--https` opens
+no direct EDDI port, binds EDDI to the VM's loopback so nginx on 443 is the only way in, and
+replaces the loopback redirect URIs and the `+` web origin of the `eddi-frontend` client with
+the public origin instead of adding to them. It does that first: the public site is
+enabled only once Keycloak has accepted the client change, and the override that
+points EDDI's token issuer and Keycloak's hostname at the public domain is written and
+applied only after the site is live. A run that stops at either step leaves the issuer,
+the hostname and the running stack as they were; when nginx rejects the site, the
+client's previous redirect URIs and web origins are put back. The startup script runs
+again on every boot. On such a re-run the public site an earlier run enabled stays up
+while the installer is downloaded and verified and the client is rechecked, so a
+transient failure there (GitHub, `SHA256SUMS`, the external IP lookup, the Keycloak
+admin API not answering) leaves the VM serving HTTPS as before and ends the run with an
+error. The site is taken down only when the run reads the client from Keycloak, finds
+`localhost` redirect URIs or web origins (or `+`) on it, and cannot remove them; or when
+no certificate can be obtained and the existing one expires within a day. Before any
+admin password is sent to a local port, Docker must report this installation's running
+container with that host port bound on `127.0.0.1` or `0.0.0.0` (`docker port`). The
+installers do not rely on `docker ps --filter publish=` for this: whether it matches the
+host or the container port has differed between Docker versions, and it ignores the
+address the port is bound to.
+
+**Known limits.** Two guarantees are narrower than they may look:
+
+- **`eddi update` replaces files all-or-nothing, but not the installed release as a
+  whole.** The rollback covers moving the compose files and assets into place. Recording
+  and activating the release are later, separate steps: the bash CLI deletes the
+  `.eddi-old` backups, then writes `EDDI_VERSION` to `.env` and `EDDI_BRANCH` to
+  `.eddi-config`, then runs `docker compose pull` and `up -d`; on Windows `eddi-fetch.ps1`
+  deletes its backups before it returns, and `eddi.cmd` then records the ref and starts the
+  stack. An update interrupted between those steps leaves the new files with the previous
+  version and ref recorded, and a failed `pull` or `up` leaves the new version and ref
+  recorded ahead of the containers still running. `eddi start` and `eddi restart` do not
+  detect either. Recover by running `eddi update` again with the same arguments: it fetches
+  the files, records the version and ref, and activates them. On an installation that
+  tracks `latest`, that retry looks the newest release up again, so if a release was
+  published in between it completes the update to that newer release rather than the one
+  the interrupted run had selected; pass `--eddi-version=<tag>` to finish a specific one.
+- **The GCP HTTPS setup is ordered, not transactional.** Its three changes — the
+  `eddi-frontend` client in Keycloak, the public nginx site, the Compose override with the
+  public issuer and hostname — are applied one after the other, and only the first gates
+  the others. When the client update gets no 204, the run reads the client back and
+  carries on if the update was in fact applied. When even that read fails (Keycloak
+  applied the update but the admin API stopped answering), the client has lost its
+  `localhost` redirects while the site stays unpublished: a `localhost` sign-in through
+  the SSH tunnel then fails until a re-run succeeds, which recognises the applied change. After an acknowledged update the
+  site is public before the override is applied, so a failed `docker compose` restart
+  leaves the public site and the restricted client while the stack is down or still on the
+  loopback issuer, and the run stops with an error. Readiness is checked through nginx on 443, so it
+  confirms that the public site serves and EDDI answers behind it; when that fails within
+  five minutes of the restart, the run also ends with an error and prints no success
+  message, with the site already enabled. A re-run whose re-rendered site nginx rejects
+  puts the previous site back and keeps serving it; a first run withdraws the site (or
+  stops nginx, if it cannot reload without it) before it gives the client its `localhost`
+  redirects back. In each case fix the cause and re-run the startup script
+  (`sudo google_metadata_script_runner startup`).
 
 The checksum list is signed too. A `SHA256SUMS` on its own proves only that the files
 match whatever list the release carries; whoever could replace one release asset could

@@ -198,8 +198,10 @@ class RestImportServiceReviewFixesTest {
     }
 
     @Test
-    @DisplayName("a parser document naming a dictionary the archive left out needs VIEW on it, as on the REST create")
+    @DisplayName("on a merge, a new parser document naming a dictionary the archive left out needs VIEW on it, as on the REST create")
     void parserDocumentReferenceIsChecked() throws Exception {
+        // A merge keeps the entry, answered by this deployment's own copy, so the
+        // reference is access-checked. A create drops and records it instead (below).
         String parserUri = "eddi://ai.labs.parser/parserstore/parsers/" + PARSER_ORIGIN_ID + "?version=1";
         givenArchive(List.of(WORKFLOW_ID), workflowDir -> {
             Files.writeString(new File(workflowDir, WORKFLOW_ID + ".workflow.json").toPath(),
@@ -213,9 +215,31 @@ class RestImportServiceReviewFixesTest {
         doThrow(new ForbiddenException("no")).when(guard).requireAccess(eq(FOREIGN_DICTIONARY_ID), eq(AccessLevel.VIEW), anyString());
         var parserStore = mock(IParserStore.class);
 
-        assertThrows(ForbiddenException.class, () -> runImport("create", parserStore, mock(IRestParserStore.class)));
+        assertThrows(ForbiddenException.class, () -> runImport("merge", parserStore, mock(IRestParserStore.class)));
 
         verify(parserStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("on a create, a parser document naming a dictionary the archive left out is refused before anything is written")
+    void parserDocumentMissingDictionaryRefusesCreate() throws Exception {
+        String parserUri = "eddi://ai.labs.parser/parserstore/parsers/" + PARSER_ORIGIN_ID + "?version=1";
+        givenArchive(List.of(WORKFLOW_ID), workflowDir -> {
+            Files.writeString(new File(workflowDir, WORKFLOW_ID + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"type\":\"eddi://ai.labs.parser\",\"config\":{\"uri\":\"" + parserUri + "\"}}]}");
+            Files.writeString(new File(workflowDir, PARSER_ORIGIN_ID + ".parser.json").toPath(), "PARSERJSON");
+        });
+        var parser = new ParserConfiguration();
+        parser.setExtensions(Map.of("dictionaries", List.of(Map.of("type", "eddi://ai.labs.parser.dictionaries.regular",
+                "config", Map.of("uri", "eddi://ai.labs.dictionary/dictionarystore/dictionaries/" + FOREIGN_DICTIONARY_ID + "?version=1")))));
+        when(jsonSerialization.deserialize(eq("PARSERJSON"), eq(ParserConfiguration.class))).thenReturn(parser);
+        var parserStore = mock(IParserStore.class);
+
+        var thrown = assertThrows(WebApplicationException.class, () -> runImport("create", parserStore, mock(IRestParserStore.class)));
+
+        assertEquals(422, thrown.getResponse().getStatus());
+        verify(parserStore, never()).create(any());
+        verify(workflowStore, never()).create(any());
     }
 
     @Test

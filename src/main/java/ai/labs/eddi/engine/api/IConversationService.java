@@ -129,6 +129,25 @@ public interface IConversationService {
     void endConversation(String conversationId, String endedBy, String endReason);
 
     /**
+     * {@link #endConversation(String, String, String)}, unless the conversation is
+     * {@code AWAITING_HUMAN} at the moment its state is written: the write is a
+     * compare-and-set from the state just read, so a conversation that pauses for a
+     * human between that read and the write is left paused, its approval intact. It
+     * also refuses while the conversation still carries its pause bookmark (a
+     * resume of the approval running, or one that crashed), for the same reason.
+     * For callers that must not end a pending approval as a side effect (deleting
+     * an agent). A turn running when the end wins finds its pause commit refused,
+     * as for any end.
+     *
+     * @return {@code true} when this call ended the conversation; {@code false}
+     *         when it was left alone: awaiting a human (or a resume of that),
+     *         already ended, or unknown
+     * @throws IllegalStateException
+     *             when the state kept changing under the compare-and-set
+     */
+    boolean endConversationUnlessAwaitingHuman(String conversationId, String endedBy, String endReason);
+
+    /**
      * End reason for a conversation ended because the agent version it ran on was
      * taken out of service by an undeploy, with no compatible version to continue
      * on. Clients that start a fresh conversation for the user on an ended one can
@@ -142,6 +161,13 @@ public interface IConversationService {
      * admin bulk end of inactive conversations.
      */
     String END_REASON_IDLE = "idle";
+
+    /**
+     * End reason for a conversation ended because its agent was deleted with
+     * {@code endAllActiveConversations=true}. Unlike a retired version, there is no
+     * newer version of the assistant to start over with.
+     */
+    String END_REASON_AGENT_DELETED = "agent-deleted";
 
     /**
      * Read conversation log in text or structured format.
@@ -296,6 +322,21 @@ public interface IConversationService {
         }
 
         /**
+         * Whether this handler's client can take back streamed text — see
+         * ConversationEventSink#canRetractStreamedText. Default {@code false}.
+         */
+        default boolean canRetractStreamedText() {
+            return false;
+        }
+
+        /**
+         * The streamed text of an LLM task's answer is withdrawn — see
+         * ConversationEventSink#onStreamRetracted. Default no-op.
+         */
+        default void onStreamRetracted(String reason, String taskId, int chars) {
+        }
+
+        /**
          * Called when an LLM task's input or output guardrail fired. Default no-op.
          */
         default void onGuardrailTriggered(String type, String phase, String action, String taskId) {
@@ -403,6 +444,18 @@ public interface IConversationService {
      * Get the conversation state — no environment needed.
      */
     ConversationState getConversationState(String conversationId);
+
+    /**
+     * The conversation state as the store holds it now, bypassing this node's state
+     * cache — which can be stale in a cluster (another node ended or deleted the
+     * conversation). For the answers that must agree with the store: the
+     * {@code 404} of an end on a deleted conversation, the {@code 410} of an
+     * undo/redo refused because it is ended. Throws
+     * {@link ConversationNotFoundException} when there is no such conversation.
+     */
+    default ConversationState getStoredConversationState(String conversationId) {
+        return getConversationState(conversationId);
+    }
 
     /**
      * Refuses a turn up front when this node is already at its effective turn
@@ -751,6 +804,20 @@ public interface IConversationService {
 
     class AgentNotReadyException extends Exception {
         public AgentNotReadyException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The agent's deployment failed on the server (its load threw — a store error,
+     * a deleted agent or configuration): a server-side fault, answered {@code 503}
+     * on REST rather than the {@code 404} of a missing deployment. A subclass, so
+     * every surface that handles a not-ready agent still handles it. A deployment
+     * refused for a missing vault grant is not one: that is a configuration denial
+     * and stays an {@link AgentNotReadyException}.
+     */
+    class AgentDeploymentFailedException extends AgentNotReadyException {
+        public AgentDeploymentFailedException(String message) {
             super(message);
         }
     }

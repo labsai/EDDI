@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.health.HealthRollupService;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
@@ -23,6 +25,8 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -44,6 +48,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -75,6 +80,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * maintenance ({@link DreamService})</li>
  * <li>{@code alertType=alert_maintenance} — alert delivery retries, digests and
  * retention ({@link AlertMaintenanceService})</li>
+ * <li>{@code healthType=rollup} — the Agent Health daily rollup
+ * ({@link HealthRollupService})</li>
  * <li>{@code continuationType=conversation_continuation} — the next turn of a
  * self-continuing conversation ({@link ContinuationFireHandler}); a turn, but
  * one whose input, identity and once-only check are the engine's, not a
@@ -132,6 +139,9 @@ public class ScheduleFireExecutor {
 
     @Inject
     HitlAutonomyMaintenanceService hitlAutonomyMaintenanceService;
+
+    @Inject
+    HealthRollupService healthRollupService;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -245,6 +255,25 @@ public class ScheduleFireExecutor {
      * @return the completed fire log
      */
     public ScheduleFireLog fire(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        // A schedule a tainted turn created or changed carries the origin taint (email
+        // plan v3 §5.3), and so does all its fire does — every branch, the team cadence
+        // discussion and the conversation strategies alike — on top of whatever taint
+        // the thread already has (a manual fire from a tainted request).
+        String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
+        if (origin == null) {
+            return fireBound(schedule, instanceId, attemptNumber);
+        }
+        try {
+            return TurnOrigin.callWith(origin, () -> fireBound(schedule, instanceId, attemptNumber));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            // fireBound records every failure as a fire log; nothing checked escapes it.
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private ScheduleFireLog fireBound(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
         Map<String, Object> md = schedule.getMetadata();
         if (HitlSchedules.isHitlTimeout(md)) {
             // HITL timeout fast-path — isolate exceptions and record a fire log for
@@ -275,6 +304,11 @@ public class ScheduleFireExecutor {
             // runs before the creator check. The poller's claim and lease make one
             // node run it at a time.
             return fireAlertMaintenance(schedule, instanceId, attemptNumber);
+        }
+        if (HealthSchedules.isRollup(md)) {
+            // Agent Health rollup fast-path — a system job like alert maintenance:
+            // recomputes the daily rows of dirty agent days.
+            return fireHealthRollup(schedule, instanceId, attemptNumber);
         }
         if (HitlAutonomySchedules.isMaintenance(md)) {
             // HITL oversight maintenance fast-path (sample expiry, earned-autonomy
@@ -1100,6 +1134,38 @@ public class ScheduleFireExecutor {
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "alert maintenance", false);
     }
 
+    /**
+     * One pass of the Agent Health rollup. Like alert maintenance, a pass that did
+     * nothing writes no fire log.
+     */
+    private ScheduleFireLog fireHealthRollup(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        boolean worthLogging;
+        try {
+            HealthRollupService.Result result = healthRollupService.run();
+            worthLogging = !result.isEmpty();
+            if (worthLogging) {
+                LOGGER.debugf("[SCHEDULE] Health rollup: sessions=%d, days=%d, rows=%d, skipped=%d, failed=%d, superseded=%d, pending=%d",
+                        result.sessions(), result.days(), result.rows(), result.skipped(), result.failed(), result.superseded(), result.pending());
+            }
+        } catch (Exception e) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = failureMessage(e);
+            worthLogging = true;
+            LOGGER.warnf(e, "[SCHEDULE] Health rollup failed (schedule %s)", schedule.getId());
+        }
+        // An interrupted outcome wait leaves the flag set; park it so the FAILED fire
+        // log can check out a store connection, then restore it (see restoreInterrupt).
+        boolean interrupted = Thread.interrupted();
+        if (!worthLogging) {
+            restoreInterrupt(interrupted);
+            return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        }
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", interrupted);
+    }
+
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
         Instant startedAt = Instant.now();
         String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
@@ -1428,10 +1494,43 @@ public class ScheduleFireExecutor {
         if (allowance > 0 && Double.isFinite(allowance)) {
             context.put(ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE, new Context(Context.ContextType.object, allowance));
         }
+        // A check-back a mail-started turn booked starts a conversation that is just as
+        // tainted (email plan v3 §5.3).
+        String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
+        context = TurnOrigin.withOrigin(context, origin);
+        // ... and runs under the email gate of the turn that booked it: the tool
+        // overlay and the rule-call refusal apply from CONVERSATION_START on. The
+        // value carries no preRun on purpose: the new conversation records the gate,
+        // and the scheduled message - the turn the mail influenced - inherits
+        // everyTurn's wait (EmailApprovalGate#preRunRequested), so it is held on its
+        // own step and runs after the approval instead of being lost with a paused
+        // start. Only for a tainted schedule: the gate is armed only with the taint.
+        if (origin != null) {
+            Context gate = EmailApprovalGate.startContextValue(carriedGateOf(schedule));
+            if (gate != null) {
+                context.put(EmailApprovalGate.CONTEXT_KEY, gate);
+            }
+        }
 
         var result = conversationService.startConversation(env, schedule.getAgentId(), userId, context);
 
         return result.conversationId();
+    }
+
+    /**
+     * The email gate a check-back carries in its metadata
+     * ({@link EmailApprovalGate#SCHEDULE_METADATA_KEY}), or null for none. A value
+     * that is not a map cannot be read, and an unreadable gate fails closed (an
+     * unknown policy name parses to the fail-closed gate).
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> carriedGateOf(ScheduleConfiguration schedule) {
+        Map<String, Object> metadata = schedule.getMetadata();
+        Object carried = metadata == null ? null : metadata.get(EmailApprovalGate.SCHEDULE_METADATA_KEY);
+        if (carried == null) {
+            return null;
+        }
+        return carried instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of("policy", "unreadable");
     }
 
     /**
@@ -1690,6 +1789,11 @@ public class ScheduleFireExecutor {
      * state of a conversation whose timed-out attempt is still running reads
      * {@code READY}. Once that turn has stopped and left no record of the
      * occurrence, the reset is allowed.
+     * <p>
+     * The record is looked up under every key the run's attempts can have used
+     * ({@link #storedRunIdsOf}), not only the one a polled retry would use next: a
+     * dead-lettered row whose last attempt was a manual fire committed that turn
+     * under the click's own key.
      */
     public boolean occurrenceMayStillLandIn(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
@@ -1701,8 +1805,18 @@ public class ScheduleFireExecutor {
                 return true;
             }
             ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
-            return existing != null && (existing.getConversationState() == ConversationState.IN_PROGRESS
-                    || occurrenceRecordedIn(existing, runIdOf(schedule)));
+            if (existing == null) {
+                return false;
+            }
+            if (existing.getConversationState() == ConversationState.IN_PROGRESS) {
+                return true;
+            }
+            for (String runId : storedRunIdsOf(schedule)) {
+                if (occurrenceRecordedIn(existing, runId)) {
+                    return true;
+                }
+            }
+            return false;
         } catch (Exception e) {
             LOGGER.warnf("[SCHEDULE] Could not read persistent conversation %s of schedule %s: %s", sanitize(conversationId),
                     sanitize(schedule.getId()), e.getMessage());
@@ -1722,12 +1836,18 @@ public class ScheduleFireExecutor {
      * within {@link #END_WAIT}. The end runs in the conversation's turn order
      * ({@code IConversationService.endInTurnOrder}). One that is running or paused
      * on a human is left as it is, for the same reason a rollover leaves it, and so
-     * is one the schedule does not own (another agent's, another user's, or gone).
-     * Never throws.
+     * is one the schedule does not own (another agent's, another user's, gone, or
+     * the conversation an agent check-back was booked into: that one is the user's
+     * chat, which the check-back only continues). Never throws.
      */
     public boolean endPersistentConversation(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
         if (conversationId == null || conversationId.isBlank()) {
+            return false;
+        }
+        if (FollowUpTools.continuesBookersConversation(schedule)) {
+            LOGGER.debugf("[SCHEDULE] Check-back %s continues conversation %s it did not create — not ended", sanitize(schedule.getId()),
+                    sanitize(conversationId));
             return false;
         }
         try {
@@ -1903,6 +2023,30 @@ public class ScheduleFireExecutor {
     }
 
     /**
+     * Every run id the attempts of a stored row's current run can have sent their
+     * turns under, for a check made outside a fire (the reset). A fire knows its
+     * one run id ({@link #runIdOf}); a row read later does not know which kind of
+     * attempt ran last. The run of its due time always counts. So does the run id a
+     * manual fire recorded on the row before sending its turn, when it belongs to
+     * that due time and the row is still on that run
+     * ({@link ScheduleConfiguration.FireStatus#holdsUnresolvedRun}) - including a
+     * {@code DEAD_LETTERED} row, which {@link #runIdOf} never sees (a requeue makes
+     * it {@code PENDING} first) and so never reads the record for. Both can hold a
+     * turn: a polled attempt under the plain id, then a "fire now" of the failed
+     * row under its own.
+     */
+    static List<String> storedRunIdsOf(ScheduleConfiguration schedule) {
+        Instant due = schedule.getNextFire();
+        String run = schedule.getId() + "@" + (due == null ? "none" : Long.toString(due.toEpochMilli()));
+        String recorded = schedule.getOccurrenceRunId();
+        ScheduleConfiguration.FireStatus status = schedule.getFireStatus();
+        if (status != null && status.holdsUnresolvedRun() && recorded != null && recorded.startsWith(run + "#")) {
+            return List.of(run, recorded);
+        }
+        return List.of(run);
+    }
+
+    /**
      * Whether a turn with this fire's idempotency key is already stored in the
      * conversation — the sign that a "skipped" retry was a duplicate of a turn that
      * did run. Never throws; anything unreadable is "not recorded".
@@ -1974,6 +2118,10 @@ public class ScheduleFireExecutor {
         // Set userId context
         String userId = schedule.getUserId() != null ? schedule.getUserId() : DreamService.SCHEDULER_PLACEHOLDER_USER_ID;
         contextMap.put("userId", new Context(Context.ContextType.string, userId));
+        String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
+        if (origin != null) {
+            contextMap.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, origin));
+        }
 
         inputData.setContext(contextMap);
         return inputData;

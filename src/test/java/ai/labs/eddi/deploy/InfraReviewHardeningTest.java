@@ -50,7 +50,10 @@ class InfraReviewHardeningTest {
         // The listener check matches this installation's project and the port the
         // credentials go to, and withholds them when Docker cannot be asked.
         assertTrue(sh.contains("--filter \"label=com.docker.compose.project=$(compose_project_name)\""));
-        assertTrue(sh.contains("--filter \"publish=$2\""));
+        assertFalse(sh.contains("--filter \"publish=$2\""), "publish= matches the host or the container port, by Docker version");
+        // The actual binding must be the port on the 127.0.0.1 the credentials go to.
+        assertTrue(sh.contains("bindings=$(docker port \"$id\" 2>/dev/null) || continue"));
+        assertTrue(sh.contains("(127\\.0\\.0\\.1|0\\.0\\.0\\.0):$2\\$\" <<<\"$bindings\" && return 0"));
         assertTrue(sh.contains("--filter \"status=running\" 2>/dev/null) || return 1"), "a failed docker query must fail closed");
         // Every password grant goes through the check, not only keycloak_admin_login's.
         assertTrue(sh.contains("compose_service_running keycloak \"${kc_base##*:}\" || return 0"));
@@ -247,7 +250,10 @@ class InfraReviewHardeningTest {
         assertFalse(sh.contains("http://localhost:8180"), "a fixed 8180 may be someone else's listener");
         assertTrue(sh.contains("proxy_pass         http://127.0.0.1:__KC_PORT__;") && sh.contains("-e \"s|__KC_PORT__|"));
         assertTrue(sh.contains("--filter \"label=com.docker.compose.service=keycloak\""));
-        assertTrue(sh.contains("--filter \"publish=\\${KC_PORT}\""));
+        assertFalse(sh.contains("--filter \"publish=\\${KC_PORT}\""), "publish= matches the host or the container port, by Docker version");
+        assertTrue(sh.contains("KC_BINDINGS=\\$(docker port \"\\${KC_CID}\" 2>/dev/null)"));
+        assertTrue(sh.contains("(127[.]0[.]0[.]1|0[.]0[.]0[.]0):\\${KC_PORT}\" <<<\"\\${KC_BINDINGS}\" || KC_OWNED=\"\""),
+                "the Keycloak container's binding must cover 127.0.0.1");
         assertFalse(sh.contains("-H \"Authorization: Bearer"), "-H puts the token in argv");
         assertTrue(sh.contains("curl --noproxy 127.0.0.1 -K - "));
     }

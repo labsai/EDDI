@@ -24,6 +24,10 @@ import java.util.UUID;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * GDPR Art. 17 erasure of the audit ledger: the erased user's recorded content
@@ -432,5 +436,23 @@ class AuditLedgerErasureRedactionTest {
         assertEquals(2, result.pseudonymized());
         assertTrue(store.rows().stream().noneMatch(AuditLedgerErasureRedactionTest::containsSsn));
         assertEquals(0, ledger.eraseUser(USER).redacted(), "a re-run reports nothing twice");
+    }
+
+    @Test
+    @DisplayName("a queued entry whose re-signing fails is not counted as redacted")
+    void aQueuedEntryThatCouldNotBePreparedIsNotCounted() {
+        ledger.submit(turn(USER, 0));
+        ledger.flush();
+        AuditEntry signed = store.rows().getFirst();
+        ledger.markUserErased(USER);
+        var failing = spy(ledger);
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any());
+
+        assertThrows(IllegalStateException.class, () -> failing.pseudonymiseIfErased(signed, true));
+
+        // the spy shares the ledger's counters; only the stored row was redacted
+        var result = ledger.eraseUser(USER);
+        assertEquals(1, result.redacted(), "the failed preparation is not reported as a redaction");
+        assertEquals(1, result.resealed());
     }
 }

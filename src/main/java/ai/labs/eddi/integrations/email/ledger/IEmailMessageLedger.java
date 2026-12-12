@@ -4,8 +4,13 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -15,7 +20,9 @@ import java.util.Optional;
  * MongoDB and PostgreSQL twins, selected by {@code eddi.datastore.type}.
  * <p>
  * <b>What a row is not:</b> a copy of the message. No body, subject or rendered
- * MIME is ever stored; a retry re-renders the message from its source (for a
+ * MIME is ever stored (an inbound row the email approval gate holds keeps a
+ * SHA-256 of the raw mail, {@link LedgerEntry#contentHash()}, which reveals
+ * nothing of it); a retry re-renders the message from its source (for a
  * notification, the pause it is about), so personal data lives in one place and
  * an erased conversation leaves nothing readable behind here. The one address a
  * row holds is its {@link LedgerEntry#recipient()} — the counterpart of the
@@ -150,10 +157,22 @@ public interface IEmailMessageLedger {
          * Inbound: deliberately not processed, the reason in {@code lastError}.
          * Terminal.
          */
-        REFUSED;
+        REFUSED,
+        /**
+         * Inbound: refused for reviewable reasons only, and held for a reviewer (email
+         * channel v3 plan §7.2). The mail is marked processed (moved to the Held
+         * folder) so the cursor advances; {@code nextAttemptAt} is when the review
+         * expires. A decision moves it to {@link #RECEIVED} (released) or
+         * {@link #REFUSED}. Not terminal, but never due for a poll: only a reviewer or
+         * the expiry sweep moves it.
+         */
+        HELD;
 
         public boolean isTerminal() {
-            return this != PENDING && this != RECEIVED && this != CLAIMED && this != TURN_SUBMITTED;
+            return switch (this) {
+                case PENDING, RECEIVED, CLAIMED, TURN_SUBMITTED, HELD -> false;
+                case SENT, FAILED, SUPPRESSED, DONE, REFUSED -> true;
+            };
         }
     }
 
@@ -202,20 +221,142 @@ public interface IEmailMessageLedger {
      *            when it last changed
      * @param expiresAt
      *            when retention removes it
+     * @param threadKey
+     *            for a {@link Kind#REPLY}, the thread it answers —
+     *            {@code sha256(integrationId + "\n" + threadRoot)}, see
+     *            {@code EmailThreads} — so a thread's replies are counted together
+     *            whoever they went to; null on every other row and on replies
+     *            written before it existed (email v2 plan §7.7)
+     * @param approvalState
+     *            inbound only: where the email approval gate's hold of the mail
+     *            stands ({@code EmailApprovalNotes}), or null. Its own field, so
+     *            that a deferral, a claim or a retry — which rewrite
+     *            {@code lastError} — never lose an approval; changed only by
+     *            {@link #transitionApproval}
+     * @param contentHash
+     *            inbound only: SHA-256 (hex) of the raw mail the gate held, so the
+     *            mail that runs after the approval is the mail that was approved;
+     *            or null. Also set when a mail is held for review (v3 §7.2): only
+     *            that mail may run once released
+     * @param signed
+     *            OUT rows: whether the message left S/MIME-signed, or null when not
+     *            known (inbound rows, rows written before v3 phase C2)
+     * @param authVerdict
+     *            inbound rows held for review: the sender authentication verdict
+     *            when it was held ({@code aligned-pass}, {@code fail}, ...), or
+     *            null
+     * @param review
+     *            inbound rows held for review: where the review stands —
+     *            {@code held:<reasons>}, {@code released:<decision>:<reasons>},
+     *            {@code discarded:<reasons>} or {@code expired:<reasons>}, reasons
+     *            joined by {@code +} — or null. Its own field, so deferrals and the
+     *            approval gate, which rewrite {@code lastError}, never lose it;
+     *            changed only by {@link #transitionReview}
+     * @param heldAt
+     *            inbound rows held for review: when the mail was held (the daily
+     *            caps count by it), or null
      */
     record LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId, String sourceRef,
             String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken, String providerId,
-            String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, Boolean signed) {
+            String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey, String approvalState, String contentHash,
+            Boolean signed, String authVerdict, String review, Instant heldAt) {
+
+        /** A row whose review, if any, records no hold time, and of no thread. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState,
+                String contentHash, Boolean signed, String authVerdict, String review) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, approvalState, contentHash, signed,
+                    authVerdict, review, (Instant) null);
+        }
+
+        /** A row of no thread, with a review and the time it was held. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState,
+                String contentHash, Boolean signed, String authVerdict, String review, Instant heldAt) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, approvalState, contentHash, signed,
+                    authVerdict, review, heldAt);
+        }
+
+        /** A row of a thread, with an approval hold and no review. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey,
+                String approvalState, String contentHash, Boolean signed) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState, contentHash, signed, (String) null,
+                    (String) null, (Instant) null);
+        }
 
         /**
-         * A row whose {@code signed} is not known (inbound rows, and every row written
-         * before v3 phase C2).
+         * A row without an approval hold whose {@code signed} is not known (inbound
+         * rows, and every row written before v3 phase C2).
          */
         public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
                 String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
                 String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt) {
-            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts,
-                    nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, null);
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, (String) null, (String) null, (Boolean) null);
+        }
+
+        /** A row of a thread, without an approval hold. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, (String) null, (String) null, (Boolean) null);
+        }
+
+        /**
+         * A row of a thread, without an approval hold, whose {@code signed} is known.
+         */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey, Boolean signed) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, (String) null, (String) null, signed);
+        }
+
+        /** A row of no thread and no approval hold whose {@code signed} is known. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, Boolean signed) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, (String) null, (String) null, signed);
+        }
+
+        /**
+         * A row of no thread with an approval hold whose {@code signed} is not known.
+         */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState,
+                String contentHash) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, approvalState, contentHash, (Boolean) null);
+        }
+
+        /** A row of no thread with an approval hold. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState,
+                String contentHash, Boolean signed) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, approvalState, contentHash, signed);
+        }
+
+        /**
+         * This row with the approval hold, the content hash and the review of
+         * {@code other} — every field the row-rewriting copies must carry over.
+         */
+        public LedgerEntry withApprovalOf(LedgerEntry other) {
+            return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
+                    attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey,
+                    other == null ? null : other.approvalState(), other == null ? null : other.contentHash(), signed,
+                    other == null ? null : other.authVerdict(), other == null ? null : other.review(), other == null ? null : other.heldAt());
         }
 
         public LedgerEntry {
@@ -338,14 +479,98 @@ public interface IEmailMessageLedger {
 
     /**
      * Up to {@code limit} {@link Kind#TRIGGER} rows of {@code integrationId} in
-     * {@link State#RECEIVED} that already name a conversation and whose
-     * {@code nextAttemptAt} is at or before {@code now}, oldest first — the mail
-     * one integration's poll must find again by its Message-ID and submit once
-     * more. Scoped to the integration in the store, so rows nobody polls any more
-     * (a deleted integration's, an invalid one's) never take another integration's
-     * places; retention removes them.
+     * {@link State#RECEIVED} that already name a conversation — or that a reviewer
+     * released from review ({@link LedgerEntry#review()} {@code released:…}, with
+     * or without a conversation; v3 §7.3) — and whose {@code nextAttemptAt} is at
+     * or before {@code now}, oldest first — the mail one integration's poll must
+     * find again by its Message-ID and submit once more. Scoped to the integration
+     * in the store, so rows nobody polls any more (a deleted integration's, an
+     * invalid one's) never take another integration's places; retention removes
+     * them.
      */
     List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit);
+
+    /**
+     * The most of {@link LedgerEntry#review()} a store keeps (the PostgreSQL column
+     * width).
+     */
+    int MAX_REVIEW = 128;
+
+    /**
+     * The most of {@link LedgerEntry#authVerdict()} a store keeps (the PostgreSQL
+     * column width).
+     */
+    int MAX_AUTH_VERDICT = 32;
+
+    /**
+     * Moves a row from {@code from} to {@code to}, only if it is still in
+     * {@code from}, and sets its {@link LedgerEntry#review()} — the held-mail
+     * transitions (v3 §7): held, released, discarded, expired. Of two reviewers (or
+     * a reviewer and the expiry sweep) exactly one wins. Sets {@code nextAttemptAt}
+     * and {@code lastError} as given; {@link LedgerEntry#authVerdict()} and
+     * {@link LedgerEntry#contentHash()} only when not null.
+     *
+     * @return whether the row was changed
+     */
+    default boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash,
+                                     Instant nextAttemptAt, String lastError, Instant now) {
+        return transitionReview(id, from, to, review, authVerdict, contentHash, nextAttemptAt, lastError, null, now);
+    }
+
+    /**
+     * As the other {@code transitionReview}, also moving {@code expiresAt} to
+     * {@code expiresAt} when that is later — a released row must outlive its run.
+     * Moving to {@link State#HELD} sets {@link LedgerEntry#heldAt()} to
+     * {@code now}.
+     */
+    boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash, Instant nextAttemptAt,
+                             String lastError, Instant expiresAt, Instant now);
+
+    /**
+     * Up to {@code limit} {@link Kind#TRIGGER} rows of {@code integrationId} in
+     * {@link State#HELD}, oldest first — the review queue.
+     */
+    List<LedgerEntry> findHeld(String integrationId, int limit);
+
+    /**
+     * How many {@link Kind#TRIGGER} rows of {@code integrationId} were held for
+     * review at or after {@code since} ({@link LedgerEntry#heldAt()}, whatever was
+     * decided since — a discard does not free a place).
+     * <ul>
+     * <li>{@code aligned} null: all of them;</li>
+     * <li>{@code aligned} true: those held with an aligned pass from a sender of
+     * {@code senderDomain} — so a forged From cannot use up a real domain's
+     * share;</li>
+     * <li>{@code aligned} false: those held without one, whatever their From claims
+     * — one shared bucket ({@code senderDomain} is ignored).</li>
+     * </ul>
+     */
+    long countHeldSince(String integrationId, String senderDomain, Boolean aligned, Instant since);
+
+    /**
+     * The most of {@link LedgerEntry#approvalState()} a store keeps (the PostgreSQL
+     * column width).
+     */
+    int MAX_APPROVAL_STATE = 64;
+
+    /**
+     * Sets a row's {@link LedgerEntry#approvalState()} to {@code to}, only if it is
+     * still {@code from} ({@code null}: none yet) — so the resume observer and the
+     * stranded sweep, which both settle a held mail, settle it once. Sets
+     * {@link LedgerEntry#contentHash()} too when {@code contentHash} is not null,
+     * and leaves state, {@code lastError} and {@code nextAttemptAt} alone.
+     *
+     * @return whether the row was changed
+     */
+    boolean transitionApproval(String id, String from, String to, String contentHash, Instant now);
+
+    /**
+     * Up to {@code limit} {@link Kind#TRIGGER} rows whose
+     * {@link LedgerEntry#approvalState()} is {@code approvalState} and whose
+     * {@code nextAttemptAt} is unset or at or before {@code now}, oldest first —
+     * the held mails the stranded sweep reconciles with their conversation.
+     */
+    List<LedgerEntry> findByApprovalState(String approvalState, Instant now, int limit);
 
     /**
      * How many {@link Kind#TRIGGER} rows of {@code integrationId} from
@@ -379,6 +604,15 @@ public interface IEmailMessageLedger {
      */
     long countByConversationSince(String conversationId, Kind kind, Instant since);
 
+    /**
+     * How many {@code kind} rows of {@code integrationId} with {@code threadKey}
+     * were created at or after {@code since} and not {@link State#SUPPRESSED} — the
+     * per-thread reply budget ({@code maxRepliesPerThreadPerHour}) across every
+     * conversation of one mail thread, counted cluster-wide. Rows without a thread
+     * key never count.
+     */
+    long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since);
+
     /** Rows addressed to {@code recipient} (normalised), for GDPR export. */
     List<LedgerEntry> findByRecipient(String recipient);
 
@@ -386,4 +620,184 @@ public interface IEmailMessageLedger {
      * Removes rows addressed to {@code recipient} (normalised), for GDPR erasure.
      */
     long deleteByRecipient(String recipient);
+
+    /**
+     * The {@code lastError} of a signature marker row (one per DKIM signature that
+     * ran, written by the replay guard): a dedup record, not a mail. The mail log
+     * leaves these out unless asked, and the outcome counts never include them.
+     */
+    String MARKER_REASON = "signature_seen";
+
+    /** The most rows one {@link #findByIntegration} page returns. */
+    int MAX_PAGE = 200;
+
+    /**
+     * The category of a reason: {@code lastError} up to its first {@code :}
+     * ({@code blocked:not_allowlisted} → {@code blocked}), or null without one.
+     */
+    static String reasonCategory(String lastError) {
+        if (lastError == null || lastError.isBlank()) {
+            return null;
+        }
+        int colon = lastError.indexOf(':');
+        return colon < 0 ? lastError : lastError.substring(0, colon);
+    }
+
+    /**
+     * The key {@link #countInboundByOutcome} counts a row under: the state in lower
+     * case, and for a {@link State#REFUSED} row also the reason category
+     * ({@code refused:blocked}, {@code refused:unknown} without a reason). A
+     * {@link State#RECEIVED} row with a reason (deferred: a budget, a temporary
+     * authentication result) is counted as {@code deferred:<category>}.
+     */
+    static String outcomeKey(State state, String lastError) {
+        String category = reasonCategory(lastError);
+        if (state == State.REFUSED) {
+            return "refused:" + (category == null ? "unknown" : category);
+        }
+        if (state == State.RECEIVED && category != null) {
+            return "deferred:" + category;
+        }
+        return state.name().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * A position in a {@link #findByIntegration} listing: the last row of the
+     * previous page. Opaque to clients ({@link #encode()}).
+     */
+    record Cursor(Instant createdAt, String id) {
+
+        public Cursor {
+            Objects.requireNonNull(createdAt, "createdAt");
+            Objects.requireNonNull(id, "id");
+        }
+
+        public static Cursor after(LedgerEntry row) {
+            return new Cursor(row.createdAt(), row.id());
+        }
+
+        public String encode() {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString((createdAt + "|" + id).getBytes(StandardCharsets.UTF_8));
+        }
+
+        /**
+         * @throws IllegalArgumentException
+         *             when {@code value} is not a cursor this ledger issued
+         */
+        public static Cursor decode(String value) {
+            try {
+                String decoded = new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8);
+                int bar = decoded.indexOf('|');
+                if (bar <= 0 || bar == decoded.length() - 1) {
+                    throw new IllegalArgumentException("malformed cursor");
+                }
+                return new Cursor(Instant.parse(decoded.substring(0, bar)), decoded.substring(bar + 1));
+            } catch (IllegalArgumentException | DateTimeParseException e) {
+                throw new IllegalArgumentException("malformed cursor", e);
+            }
+        }
+    }
+
+    /**
+     * A filter over one integration's rows. Every field but {@code limit} may be
+     * null (no filter).
+     *
+     * @param direction
+     *            in or out
+     * @param kind
+     *            what the rows are for
+     * @param state
+     *            their state
+     * @param reasonCategory
+     *            the {@link IEmailMessageLedger#reasonCategory reason category}
+     *            equals it: {@code lastError} is the category itself or starts with
+     *            it followed by {@code :}. Whole categories only, never a prefix of
+     *            the text: the mail log shows a reason redacted, and a filter
+     *            matching the stored text would let a caller find out, one
+     *            character at a time, what the redaction hides. The category itself
+     *            is shown unredacted in every row, so selecting by it reveals
+     *            nothing the listing does not
+     * @param since
+     *            created at or after
+     * @param until
+     *            created before
+     * @param limit
+     *            rows per page, clamped to 1..{@link #MAX_PAGE}
+     * @param after
+     *            continue after this row
+     * @param includeMarkers
+     *            also list signature marker rows ({@link #MARKER_REASON})
+     */
+    record LedgerQuery(Direction direction, Kind kind, State state, String reasonCategory, Instant since, Instant until, int limit, Cursor after,
+            boolean includeMarkers) {
+
+        public LedgerQuery {
+            limit = Math.max(1, Math.min(limit, MAX_PAGE));
+            if (reasonCategory != null && reasonCategory.isBlank()) {
+                reasonCategory = null;
+            }
+        }
+
+        /** Every row, newest first, {@code limit} per page. */
+        public static LedgerQuery all(int limit) {
+            return new LedgerQuery(null, null, null, null, null, null, limit, null, false);
+        }
+
+        /**
+         * Whether {@code lastError} is of {@code category}: the category itself, or the
+         * category followed by {@code :} — {@link IEmailMessageLedger#reasonCategory}
+         * read backwards, and what both stores evaluate.
+         */
+        public static boolean inCategory(String lastError, String category) {
+            return lastError != null && (lastError.equals(category) || lastError.startsWith(category + ":"));
+        }
+
+        /** Whether {@code row} passes this filter (cursor and integration aside). */
+        public boolean matches(LedgerEntry row) {
+            return (direction == null || row.direction() == direction) && (kind == null || row.kind() == kind)
+                    && (state == null || row.state() == state)
+                    && (reasonCategory == null || inCategory(row.lastError(), reasonCategory))
+                    && (since == null || !row.createdAt().isBefore(since)) && (until == null || row.createdAt().isBefore(until))
+                    && (includeMarkers || !MARKER_REASON.equals(row.lastError()));
+        }
+    }
+
+    /**
+     * One page of a listing.
+     *
+     * @param rows
+     *            newest first
+     * @param nextCursor
+     *            {@link Cursor#encode()} of the last row when more may follow, else
+     *            null
+     */
+    record LedgerPage(List<LedgerEntry> rows, String nextCursor) {
+
+        /**
+         * The page from up to {@code limit + 1} rows read in order: the extra row only
+         * says that there is more.
+         */
+        public static LedgerPage of(List<LedgerEntry> readAhead, int limit) {
+            if (readAhead.size() <= limit) {
+                return new LedgerPage(List.copyOf(readAhead), null);
+            }
+            List<LedgerEntry> page = List.copyOf(readAhead.subList(0, limit));
+            return new LedgerPage(page, Cursor.after(page.get(limit - 1)).encode());
+        }
+    }
+
+    /**
+     * Rows of one integration, newest first — keyset-paginated on
+     * {@code (createdAt desc, id desc)}, so equal timestamps neither repeat nor
+     * skip a row across pages. The mail log of the Manager and of {@code GET
+     * /channelstore/channels/{id}/email-log}.
+     */
+    LedgerPage findByIntegration(String integrationId, LedgerQuery query);
+
+    /**
+     * How many {@link Kind#TRIGGER} rows of one integration were created in
+     * {@code [since, until)}, by {@link #outcomeKey} — the owner digest. Signature
+     * markers are not counted.
+     */
+    Map<String, Long> countInboundByOutcome(String integrationId, Instant since, Instant until);
 }

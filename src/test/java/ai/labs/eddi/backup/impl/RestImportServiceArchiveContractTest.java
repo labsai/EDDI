@@ -1005,7 +1005,7 @@ class RestImportServiceArchiveContractTest {
         }
 
         @Test
-        @DisplayName("a create drops the step it cannot resolve instead of failing the whole import")
+        @DisplayName("a create with allowIncomplete drops the step it cannot resolve instead of failing the whole import")
         void missingExtensionFileOnCreateDropsTheStep() throws Exception {
             stubSelectiveArchive();
             when(jsonSerialization.deserialize(anyString(), eq(WorkflowConfiguration.class)))
@@ -1021,8 +1021,10 @@ class RestImportServiceArchiveContractTest {
                 // A create has no local copy to answer the reference from. Failing the
                 // import with "The archive references ... but does not contain ..." told
                 // the operator to fix an archive the product itself had written.
+                // Without allowIncomplete the same archive is refused with 422 (see
+                // RestImportServiceUnresolvableReferenceTest); the caller opts in here.
                 response = importService.importAgent(
-                        new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+                        new ByteArrayInputStream(new byte[0]), "create", null, null, null, false, true);
             }
 
             assertEquals(201, response.getStatus());
@@ -1093,6 +1095,44 @@ class RestImportServiceArchiveContractTest {
 
             assertThrows(BadRequestException.class, () -> importService.previewImport(
                     new ByteArrayInputStream(new byte[0]), null));
+        }
+    }
+
+    @Nested
+    @DisplayName("the agent's healthConfig")
+    class HealthConfigOnImport {
+
+        @Test
+        @DisplayName("a healthConfig the REST save refuses is refused by a create import too, before anything is written")
+        void invalidHealthConfigIsRefused() throws Exception {
+            stubUnzip(dir -> Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(),
+                    "{\"workflows\":[],\"healthConfig\":{\"outcomes\":{\"order_confirmed\":\"SOLVED\"}}}"));
+
+            var agentStore = stubAgentCreation();
+            try (var cdi = stubCdi(IAgentStore.class, agentStore)) {
+                var ex = assertThrows(BadRequestException.class, () -> importService.importAgent(
+                        new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+
+                assertTrue(ex.getMessage().contains("healthConfig.outcomes.order_confirmed"), ex.getMessage());
+                verify(agentStore, never()).create(any());
+            }
+        }
+
+        @Test
+        @DisplayName("a valid healthConfig imports unchanged")
+        void validHealthConfigIsImported() throws Exception {
+            stubUnzip(dir -> Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(),
+                    "{\"workflows\":[],\"healthConfig\":{\"outcomes\":{\"order_confirmed\":\"RESOLVED\"},"
+                            + "\"inactivityWindowHours\":{\"email\":72}}}"));
+
+            var agentStore = stubAgentCreation();
+            var stored = ArgumentCaptor.forClass(AgentConfiguration.class);
+            try (var cdi = stubCdi(IAgentStore.class, agentStore)) {
+                Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+                assertEquals(201, response.getStatus());
+            }
+            verify(agentStore).create(stored.capture());
+            assertEquals(Map.of("order_confirmed", "RESOLVED"), stored.getValue().getHealthConfig().getOutcomes());
         }
     }
 

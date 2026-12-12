@@ -14,11 +14,16 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
+import ai.labs.eddi.engine.health.HealthRollupService;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
@@ -51,6 +56,8 @@ import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -218,6 +225,97 @@ class ScheduleFireExecutorTest {
         ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
         assertEquals(0.3, (double) input.getValue().getContext().get(ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE).getValue(), 1e-9);
+    }
+
+    /**
+     * Email plan v3 §5.3: a check-back a mail-started turn booked fires into a
+     * conversation that is just as tainted, the new one included.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void fire_taintedCheckBack_carriesTheOriginIntoTheStartAndTheTurn() throws Exception {
+        var schedule = makeCronSchedule("sched-taint", "new");
+        schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-taint", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(startContext.getValue()));
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(input.getValue().getContext()));
+    }
+
+    private ArgumentCaptor<Map<String, Context>> fireNewConversationWithMetadata(Map<String, Object> metadata) throws Exception {
+        var schedule = makeCronSchedule("sched-gate", "new");
+        schedule.setMetadata(new HashMap<>(metadata));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-gate", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        return startContext;
+    }
+
+    /**
+     * A check-back a mail-started turn booked starts its new conversation under the
+     * gate of that turn - the tool overlay and the rule-call refusal apply from
+     * CONVERSATION_START on - without a start-turn pause (the scheduled message is
+     * the turn that waits, see ConversationEmailPreRunTest).
+     */
+    @Test
+    void fire_taintedCheckBack_startsTheNewConversationUnderTheCarriedEmailGate() throws Exception {
+        var startContext = fireNewConversationWithMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL,
+                EmailApprovalGate.SCHEDULE_METADATA_KEY,
+                Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"), "rejectedReply", "No.")));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) startContext.getValue().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+        assertEquals("everyTurn", gate.get("policy"));
+        assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+        assertEquals("No.", gate.get("rejectedReply"));
+        assertEquals(false, gate.get("preRun"), "the start holds nothing a mail wrote: the message turn waits, not the start");
+    }
+
+    @Test
+    void fire_taintedCheckBackWithAnUnreadableGate_failsClosed() throws Exception {
+        var startContext = fireNewConversationWithMetadata(
+                Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, "garbage"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) startContext.getValue().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+        assertEquals("actions", gate.get("policy"));
+        assertEquals(List.of(), gate.get("readOnlyTools"));
+    }
+
+    @Test
+    void fire_taintedCheckBackWithoutAGate_startsWithNone() throws Exception {
+        assertFalse(fireNewConversationWithMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)).getValue()
+                .containsKey(EmailApprovalGate.CONTEXT_KEY));
+    }
+
+    @Test
+    void fire_gateWithoutTheTaint_isNotArmed() throws Exception {
+        assertFalse(fireNewConversationWithMetadata(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "everyTurn"))).getValue()
+                .containsKey(EmailApprovalGate.CONTEXT_KEY), "the gate is armed only for a tainted turn");
     }
 
     @Test
@@ -1372,6 +1470,62 @@ class ScheduleFireExecutorTest {
     }
 
     /**
+     * A dead-lettered row whose last attempt was a manual fire: that attempt
+     * recorded its own run id ({@code <run>#<fireId>}) on the row and committed its
+     * turn under that key after it timed out. The reset must find it there: runIdOf
+     * reads the record only for FAILED and CLAIMED rows (the fire path never sees a
+     * DEAD_LETTERED one), so a lookup under the plain key let the reset detach the
+     * check-back and a requeue run the input again in a new conversation.
+     */
+    @Test
+    void occurrenceMayStillLandIn_aDeadLetteredRowWhoseManualTurnCommitted() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-dlm", "persistent");
+        schedule.setNextFire(Instant.ofEpochMilli(5_000));
+        schedule.setPersistentConversationId("conv-dlm");
+        schedule.setFireStatus(FireStatus.DEAD_LETTERED);
+        schedule.setOccurrenceRunId("sched-dlm@5000#sched-dlm_manual");
+        storedConversation("conv-dlm", ConversationState.READY, 1);
+        when(conversationService.mayHaveLiveTurn("conv-dlm")).thenReturn(false);
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf("sched-dlm@5000#sched-dlm_manual"))))
+                .thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "the manual attempt's turn is stored under the click's key");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf("sched-dlm@5000")))).thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "an earlier polled attempt's turn under the plain key counts too");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "no turn of the run under either key: the reset may detach");
+    }
+
+    /**
+     * The keys a reset looks under: the due time's plain run id always, and the
+     * manual run id recorded for that due time while the row is still on that run.
+     */
+    @Test
+    void storedRunIdsOf_addsTheRecordedManualRunOnlyForAnUnresolvedRunOfThatDueTime() {
+        var s = makeCronSchedule("sched-k", "persistent");
+        s.setNextFire(Instant.ofEpochMilli(5_000));
+        s.setOccurrenceRunId("sched-k@5000#sched-k_manual");
+        for (FireStatus unresolved : List.of(FireStatus.CLAIMED, FireStatus.FAILED, FireStatus.DEAD_LETTERED)) {
+            s.setFireStatus(unresolved);
+            assertEquals(List.of("sched-k@5000", "sched-k@5000#sched-k_manual"), ScheduleFireExecutor.storedRunIdsOf(s),
+                    unresolved.name());
+        }
+        s.setFireStatus(FireStatus.PENDING); // a new occurrence at the same due time
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+        s.setFireStatus(FireStatus.DEAD_LETTERED);
+        s.setOccurrenceRunId("sched-k@9000#sched-k_other"); // another due time's record
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+        s.setOccurrenceRunId("sched-k@5000"); // an ordinary (strategy=new) record
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+    }
+
+    /**
      * $0.50 per fire, $0.40 spent by the startup of the conversation the first
      * attempt started: the retry that continues that conversation gets $0.10, not
      * the full $0.50 again.
@@ -1993,6 +2147,39 @@ class ScheduleFireExecutorTest {
     }
 
     /**
+     * The health rollup throws with the interrupt flag still set when its outcome
+     * wait is interrupted; the FAILED fire log must be written first.
+     */
+    @Test
+    @Timeout(10)
+    void fire_healthRollupInterrupted_writesFireLogBeforeRestoringTheFlag() throws Exception {
+        var rollup = mock(HealthRollupService.class);
+        setField(executor, "healthRollupService", rollup);
+        var schedule = new ScheduleConfiguration();
+        schedule.setId("health");
+        schedule.setName(HealthSchedules.SCHEDULE_NAME);
+        schedule.setMetadata(HealthSchedules.rollupMetadata());
+        when(rollup.run()).thenAnswer(inv -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted");
+        });
+
+        List<ScheduleFireLog> persisted = interruptSensitiveFireLogStore();
+
+        assertFalse(Thread.currentThread().isInterrupted(), "precondition: flag starts clear");
+        try {
+            ScheduleFireLog result = executor.fire(schedule, "instance-1", 3);
+
+            assertEquals(1, persisted.size(), "the FAILED pass must be logged before the flag is re-asserted");
+            assertEquals(FireStatus.FAILED.name(), persisted.get(0).status());
+            assertEquals(FireStatus.FAILED.name(), result.status());
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt must still reach the caller");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /**
      * Stubs {@code logFire} the way the synchronous MongoDB driver behaves: a write
      * attempted while the calling thread's interrupt flag is set aborts instead of
      * persisting.
@@ -2324,6 +2511,64 @@ class ScheduleFireExecutorTest {
                 TeamCadenceService.METADATA_GROUP_ID_KEY, "group-1",
                 TeamCadenceService.METADATA_CADENCE_ID_KEY, "cadence-1"));
         return s;
+    }
+
+    /**
+     * Email plan v3 §5.3: a cadence a mail-started turn added (its schedule carries
+     * the taint) starts its discussion with the taint bound, so
+     * createGroupConversation stores it and every member inherits it — the cadence
+     * path used to start the discussion untainted.
+     */
+    @Test
+    @Timeout(10)
+    void fire_taintedTeamCadence_startsTheDiscussionTainted() throws Exception {
+        var schedule = makeTeamCadenceSchedule("sched-cadence-taint");
+        var metadata = new HashMap<>(schedule.getMetadata());
+        metadata.put(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL);
+        schedule.setMetadata(metadata);
+        var duringFire = new AtomicReference<String>("not fired");
+        when(teamCadenceService.processScheduledFire(any(), any())).thenAnswer(inv -> {
+            duringFire.set(TurnOrigin.current());
+            return new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null);
+        });
+
+        executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(TurnOrigin.EMAIL, duringFire.get());
+        assertNull(TurnOrigin.current(), "the binding ends with the fire");
+    }
+
+    /**
+     * The schedule route end to end, past the REST layer: a schedule a tainted turn
+     * created fires, and the conversation it starts cannot call
+     * {@code update_email_senders} in its first turn.
+     */
+    @Test
+    @Timeout(10)
+    void fire_taintedSchedule_startedConversationCannotEditSenders() throws Exception {
+        var schedule = makeCronSchedule("sched-taint-e2e", "new");
+        schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)));
+        var tools = TurnOriginTestSupport.toolExecutionService();
+        var resultInStart = new AtomicReference<String>();
+        var executed = new AtomicBoolean();
+        when(conversationService.startConversation(any(), eq("agent-1"), any(), any())).thenAnswer(inv -> {
+            resultInStart.set(tools.executeToolWrapped("update_email_senders", "{}", null, "conv-taint", () -> {
+                executed.set(true);
+                return "updated";
+            }, false, false, false, 60));
+            return new IConversationService.ConversationResult("conv-taint", null);
+        });
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        assertFalse(executed.get(), "the guarded tool must never run in the scheduled conversation");
+        assertTrue(resultInStart.get().contains("started by an email"), resultInStart.get());
     }
 
     @Test
@@ -2703,6 +2948,78 @@ class ScheduleFireExecutorTest {
         s.setNextFire(Instant.now().minusSeconds(60));
         s.setMetadata(RagIngestionSchedules.metadata(ragConfigId, version, sourceId));
         return s;
+    }
+
+    /** Shaped like the schedule FollowUpTools writes for target 'conversation'. */
+    private static ScheduleConfiguration makeCheckBack(String id, String bookedConversationId) {
+        var s = makeCronSchedule(id, "persistent");
+        s.setUserId("user-1");
+        s.setPersistentConversationId(bookedConversationId);
+        s.setMetadata(new LinkedHashMap<>(Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId",
+                bookedConversationId)));
+        return s;
+    }
+
+    @Test
+    void endPersistentConversation_neverEndsTheConversationACheckBackWasBookedInto() throws Exception {
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+
+        assertFalse(executor.endPersistentConversation(makeCheckBack("cb-1", "user-chat")));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void endPersistentConversation_checkBackMarkerWithoutBookedConversation_endsTheScheduleOwnConversation() throws Exception {
+        // No booked conversation recorded: nothing proves the conversation is
+        // borrowed, so it is the one the schedule's own fire created, and it ends.
+        // (The marker alone used to count as proof; a schedule writer could supply it.)
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-2", "fire-created");
+        checkBack.getMetadata().remove("conversationId");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
+    @Test
+    void endPersistentConversation_endsAConversationTheCheckBacksFirePathCreated() throws Exception {
+        // A rollover moved the check-back to a conversation the fire path created.
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-3", "user-chat");
+        checkBack.setPersistentConversationId("fire-created");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
+    @Test
+    void endPersistentConversation_endsTheConversationOfAnAgentTargetCheckBackSwitchedToPersistent() throws Exception {
+        // Booked with target 'agent': no booked conversation, so the one it points at
+        // was created by its own fire after an edit switched it to persistent.
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-4", "fire-created");
+        checkBack.getMetadata().remove("conversationId");
+        checkBack.getMetadata().put("followupTarget", "agent");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
+    @Test
+    void endPersistentConversation_checkBackRelabelledAsAgentTarget_stillSparesItsBookedConversation() throws Exception {
+        // An agent-target label next to a recorded booked conversation is not a
+        // genuine agent booking: the conversation it points at is the user's.
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-5", "user-chat");
+        checkBack.getMetadata().put("followupTarget", "agent");
+
+        assertFalse(executor.endPersistentConversation(checkBack));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
     }
 
     private static ScheduleConfiguration makeCronSchedule(String id, String strategy) {

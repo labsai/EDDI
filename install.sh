@@ -1053,6 +1053,11 @@ load_release_checksums() {
     return 0
   fi
   if ! sha256_of /dev/null &>/dev/null; then
+    # Same rule as `eddi update`: a release that publishes a signed SHA256SUMS is
+    # refused, not installed unchecked, when nothing can hash the downloads.
+    if release_is_signed "$EDDI_BRANCH"; then
+      fail "Release ${EDDI_BRANCH} publishes SHA256SUMS, but neither sha256sum nor shasum is installed to check the downloads against it.\n     Nothing was downloaded. Install one of them and retry."
+    fi
     warn "Neither sha256sum nor shasum is installed — downloaded files are not checksum-verified."
     return 0
   fi
@@ -1084,11 +1089,40 @@ verify_download() {
     warn "${rel} is not listed in the SHA256SUMS of release ${EDDI_BRANCH} — not verified."
     return 0
   fi
-  actual=$(sha256_of "$file") || return 0
+  if ! actual=$(sha256_of "$file"); then
+    rm -f "$file"
+    fail "Cannot compute the checksum of ${rel}; it was not installed."
+  fi
   if [[ "$actual" != "$expected" ]]; then
     rm -f "$file"
     fail "Checksum mismatch for ${rel} from release ${EDDI_BRANCH}.\n     Expected: ${expected}\n     Got:      ${actual}\n     The file was not installed. Retry later; if it persists, report it."
   fi
+}
+
+# monitoring_assets <docker-compose.monitoring.yml>: the files to fetch for the monitoring
+# overlay of THIS ref, one repository-relative path per line.
+#   - every regular file the compose mounts (./docs/monitoring/x.json:/...) is REQUIRED
+#     and printed as is;
+#   - a DIRECTORY mount (./docs/monitoring/grafana-provisioning/dashboards:/...) holds
+#     files the compose text never names, and raw.githubusercontent.com has no directory
+#     listing (the GitHub API would be one more rate-limited network dependency), so the
+#     files under each known provisioning directory come from the fixed table below and
+#     are printed with a leading "?" = OPTIONAL: a release that does not carry one is
+#     skipped with a note instead of failing the download. Without these Grafana starts
+#     with no dashboards and no datasource. DeploymentHardeningTest fails when a file
+#     under a mounted provisioning directory is missing from this table.
+# Read with grep/sed only (no eval, no word splitting of file content); `..` and
+# absolute paths are dropped.
+monitoring_assets() {
+  local compose="$1" dir
+  { grep -oE '\./docs/monitoring/[A-Za-z0-9._/-]+\.(json|ya?ml)' "$compose" || true; } | sed 's|^\./||' | sort -u
+  { grep -oE '\./docs/monitoring/[A-Za-z0-9_/-]+:' "$compose" || true; } | sed 's|^\./||; s|:$||' | sort -u | while IFS= read -r dir; do
+    case "$dir" in *..*|/*) continue ;; esac
+    case "$dir" in
+      docs/monitoring/grafana-provisioning/dashboards) echo "?${dir}/dashboards.yml" ;;
+      docs/monitoring/grafana-provisioning/datasources) echo "?${dir}/datasources.yml" ;;
+    esac
+  done
 }
 
 resolve_compose_files() {
@@ -1156,16 +1190,31 @@ resolve_compose_files() {
   if [[ "$WITH_MONITORING" == "true" ]]; then
     echo ""
     echo -e "  ${DIM}Downloading monitoring configuration...${RESET}"
-    local monitoring_files=(
-      "docs/monitoring/prometheus.yml"
-      "docs/monitoring/eddi-alerts.yml"
-      "docs/monitoring/grafana-provisioning/dashboards/dashboards.yml"
-      "docs/monitoring/grafana-provisioning/datasources/datasources.yml"
-      "docs/monitoring/eddi-grafana-dashboard.json"
-      "docs/monitoring/eddi-operations-dashboard.json"
-      "docs/monitoring/eddi-full-metrics-dashboard.json"
-    )
+    # The required files are the ones the SELECTED ref's docker-compose.monitoring.yml
+    # bind-mounts as regular files (just fetched and verified above), not a fixed
+    # list: an older release does not mount a dashboard a newer one added, and
+    # requiring it would make that release uninstallable. Every file the compose
+    # file DOES mount stays required. Read with grep/sed only (no eval, no word
+    # splitting of file content); a path with `..` is refused, and the pattern
+    # cannot produce an absolute one.
+    # Files inside the directory mounts (the Grafana provisioning config) come from a
+    # fixed table and are optional: see monitoring_assets.
+    local monitoring_files=() mf_line
+    while IFS= read -r mf_line; do
+      case "$mf_line" in
+        ""|*..*|/*) continue ;;
+      esac
+      monitoring_files+=("$mf_line")
+    done < <(monitoring_assets "$EDDI_DIR/docker-compose.monitoring.yml")
+    if [[ ${#monitoring_files[@]} -eq 0 ]]; then
+      fail "docker-compose.monitoring.yml from '${EDDI_BRANCH}' mounts no monitoring files, which cannot be right.\n     Not continuing with a half-configured monitoring stack."
+    fi
     for mf in "${monitoring_files[@]}"; do
+      local mf_optional=false
+      if [[ "$mf" == \?* ]]; then
+        mf_optional=true
+        mf="${mf#\?}"
+      fi
       local mf_target="$EDDI_DIR/$mf"
       local mf_dir
       mf_dir=$(dirname "$mf_target")
@@ -1174,37 +1223,48 @@ resolve_compose_files() {
       if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$mf" ]]; then
         cp "$SCRIPT_DIR/$mf" "$mf_target"
       else
-        local mf_url="${COMPOSE_BASE_URL}/${mf}"
+        local mf_url="${COMPOSE_BASE_URL}/${mf}" mf_tmp="${mf_target}.tmp" mf_code
         echo -ne "  Downloading ${mf}... "
-        if curl -fsSL "${mf_url}" -o "$mf_target"; then
-          verify_download "$mf" "$mf_target"
+        # Into a temp file, with the HTTP status: the target is replaced only after the
+        # download succeeded AND verify_download passed, so a failure of any kind can never
+        # delete or truncate a file that is already there. An OPTIONAL file (a provisioning
+        # file of a directory mount) is skipped only on a confirmed 404; a network error, a
+        # timeout or a 5xx aborts like a required file, or Grafana would come up without
+        # its dashboards for a reason nobody sees.
+        mf_code=$(curl -sSL -w '%{http_code}' -o "$mf_tmp" "${mf_url}" 2>/dev/null) || mf_code=000
+        if [[ "$mf_code" == "200" && -s "$mf_tmp" ]]; then
+          verify_download "$mf" "$mf_tmp"
+          if [[ -d "$mf_target" ]]; then
+            # What Docker leaves behind after a failed bind mount: only an EMPTY one goes.
+            rmdir "$mf_target" 2>/dev/null || { rm -f "$mf_tmp"; fail "${mf_target} is a directory with content; remove it by hand and re-run."; }
+          fi
+          mv -f "$mf_tmp" "$mf_target"
           echo -e "${GREEN}✅${RESET}"
+        elif [[ "$mf_optional" == "true" && "$mf_code" == "404" ]]; then
+          # Provisioning file of a directory mount that this ref does not carry. Any file
+          # that is already installed stays.
+          rm -f "$mf_tmp"
+          echo -e "${YELLOW}not in ${EDDI_BRANCH} (HTTP 404), skipped${RESET}"
         else
-          # Every one of these is bind-mounted as a FILE by
-          # docker-compose.monitoring.yml, so a missing one is worse than it
-          # sounds: Docker creates a *directory* at the mount path. What happens
-          # next depends on the grafana-data volume, and neither outcome is
-          # acceptable — on a fresh volume the container starts and the dashboard
-          # is silently absent with nothing logged, and on a volume that already
-          # holds a file there runc fails the mount ("Are you trying to mount a
-          # directory onto a file") and the container never leaves state Created.
-          # The first case also poisons the volume: it creates a directory inside
-          # it, after which restoring the host file fails the mount in the
-          # opposite direction until that stale directory is deleted. Same
-          # reasoning as the Keycloak realm below; a half-built monitoring stack
-          # is not better than a refusal to build one.
+          rm -f "$mf_tmp"
+          # Required (or an optional file that failed for any reason but a 404): every
+          # file here is bind-mounted by docker-compose.monitoring.yml, so a missing one
+          # is worse than it sounds: Docker creates a *directory* at the mount path. What
+          # happens next depends on the grafana-data volume, and neither outcome is
+          # acceptable: on a fresh volume the container starts and the dashboard is
+          # silently absent with nothing logged, and on a volume that already holds a file
+          # there runc fails the mount and the container never leaves state Created.
+          # Same reasoning as the Keycloak realm below; a half-built monitoring stack is
+          # not better than a refusal to build one.
           #
-          # This list must therefore stay in step with every file-type bind
-          # mount in docker-compose.monitoring.yml. Adding a dashboard there
-          # without adding it here breaks --with-monitoring outright.
-          # -rf, not -f: the thing in the way is most likely a DIRECTORY that a
-          # previous run's failed mount left behind, and `rm -f` cannot remove
-          # one. Under `set -e` that turns this cleanup into the script's exit
-          # point, so the user sees "rm: cannot remove ...: Is a directory"
-          # instead of the message below, and the stale path survives to break
-          # the next run too.
-          rm -rf "$mf_target"
-          fail "Failed to download ${mf} (required for --with-monitoring).\n     URL: ${mf_url}"
+          # The list is read from the selected ref's docker-compose.monitoring.yml, so
+          # it is by construction every FILE bind mount of that release. The files
+          # inside its DIRECTORY mounts (the Grafana provisioning config) are not named
+          # there: they come from the fixed table in monitoring_assets and are optional.
+          # Only an EMPTY directory left by an earlier failed mount is removed; an
+          # existing file is never touched by a failed download.
+          if [[ -d "$mf_target" ]]; then rmdir "$mf_target" 2>/dev/null || true; fi
+          fail "Failed to download ${mf} (HTTP ${mf_code}; required for --with-monitoring).\n     URL: ${mf_url}"
         fi
       fi
     done
@@ -1497,15 +1557,25 @@ wait_for_ready() {
 # The credential requests go to 127.0.0.1, the address those ports are published on,
 # not to "localhost": that name can resolve to ::1 first, where a listener of another
 # local user would hold the same port number.
+# The port is checked on the container's actual binding (`docker port`), which must
+# be the host port on 127.0.0.1 or 0.0.0.0: `docker ps --filter publish=` is not
+# used, since what it matches (host or container port) has differed between Docker
+# versions, and it ignores the address the port is bound to.
 # Args: service host_port
 compose_service_running() {
-  local ids
+  local ids id bindings
+  [[ "$2" =~ ^[0-9]+$ ]] || return 1
   ids=$(docker ps -q \
     --filter "label=com.docker.compose.project=$(compose_project_name)" \
     --filter "label=com.docker.compose.service=$1" \
-    --filter "publish=$2" \
     --filter "status=running" 2>/dev/null) || return 1
-  [[ -n "$ids" ]]
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9a-f]+$ ]] || continue
+    # Captured first: under pipefail, grep -q closing the pipe early could fail docker.
+    bindings=$(docker port "$id" 2>/dev/null) || continue
+    grep -Eq "^[0-9]+/tcp -> (127\.0\.0\.1|0\.0\.0\.0):$2\$" <<<"$bindings" && return 0
+  done
+  return 1
 }
 
 # Prints a password-grant access token for USER against REALM's admin-cli, or
@@ -2616,6 +2686,141 @@ _set_kv() {
   cat "$tmp" > "$file"
   rm -f "$tmp"
 }
+# ── Release verification (what `eddi update` shares with the installer) ──
+# Same rules as load_release_checksums / verify_download in install.sh: a file
+# fetched at a release tag is compared with that release's SHA256SUMS, and the
+# list's cosign signature is verified when cosign is installed — the certificate
+# must name the EDDI release workflow at THIS tag. A moved tag or a swapped
+# compose file (which runs with the vault key and the database credentials) is
+# refused, not installed. Keep FIRST_SIGNED_RELEASE in step with install.sh.
+RELEASE_SIGNER_IDENTITY_PREFIX="https://github.com/labsai/EDDI/.github/workflows/ci.yml@refs/tags/"
+FIRST_SIGNED_RELEASE="6.6.0"
+RELEASE_SIGNER_ISSUER="https://token.actions.githubusercontent.com"
+# Bare assignment on purpose: InstallerReleaseRefTest extracts the installer's own
+# functions with a sed range that starts at the line RELEASE_CHECKSUMS="" and must
+# not find a second start here.
+RELEASE_CHECKSUMS=
+_sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+_release_is_signed() {
+  local a b c x y z
+  IFS=. read -r a b c <<<"${1%%-*}"
+  IFS=. read -r x y z <<<"$FIRST_SIGNED_RELEASE"
+  (( a > x || (a == x && (b > y || (b == y && c >= z))) ))
+}
+_is_release_tag() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; }
+# _monitoring_assets <docker-compose.monitoring.yml>: the files to fetch for the monitoring
+# overlay of THIS ref, one repository-relative path per line.
+#   - every regular file the compose mounts (./docs/monitoring/x.json:/...) is REQUIRED
+#     and printed as is;
+#   - a DIRECTORY mount (./docs/monitoring/grafana-provisioning/dashboards:/...) holds
+#     files the compose text never names, and raw.githubusercontent.com has no directory
+#     listing (the GitHub API would be one more rate-limited network dependency), so the
+#     files under each known provisioning directory come from the fixed table below and
+#     are printed with a leading "?" = OPTIONAL: a release that does not carry one is
+#     skipped with a note instead of failing the download. Without these Grafana starts
+#     with no dashboards and no datasource. DeploymentHardeningTest fails when a file
+#     under a mounted provisioning directory is missing from this table.
+# Read with grep/sed only (no eval, no word splitting of file content); `..` and
+# absolute paths are dropped.
+_monitoring_assets() {
+  local compose="$1" dir
+  { grep -oE '\./docs/monitoring/[A-Za-z0-9._/-]+\.(json|ya?ml)' "$compose" || true; } | sed 's|^\./||' | sort -u
+  { grep -oE '\./docs/monitoring/[A-Za-z0-9_/-]+:' "$compose" || true; } | sed 's|^\./||; s|:$||' | sort -u | while IFS= read -r dir; do
+    case "$dir" in *..*|/*) continue ;; esac
+    case "$dir" in
+      docs/monitoring/grafana-provisioning/dashboards) echo "?${dir}/dashboards.yml" ;;
+      docs/monitoring/grafana-provisioning/datasources) echo "?${dir}/datasources.yml" ;;
+    esac
+  done
+}
+
+# _load_release_checksums: fetches and (with cosign) verifies the SHA256SUMS of
+# EDDI_BRANCH into RELEASE_CHECKSUMS. Exits when a release that must carry a
+# signed list does not, or when the signature does not verify.
+_load_release_checksums() {
+  RELEASE_CHECKSUMS=""
+  if ! _is_release_tag "$EDDI_BRANCH"; then
+    echo "WARNING: '${EDDI_BRANCH}' is not a release: there are no checksums to verify its files against (TLS only)." >&2
+    return 0
+  fi
+  if ! _sha256_of /dev/null >/dev/null 2>&1; then
+    # From the first signed release on, every release publishes a SHA256SUMS, so
+    # being unable to hash is a refusal, not a warning (cosign or not).
+    if _release_is_signed "$EDDI_BRANCH"; then
+      echo "Release ${EDDI_BRANCH} publishes SHA256SUMS but neither sha256sum nor shasum is installed to check against it. Nothing was changed; install one of them and retry." >&2
+      exit 1
+    fi
+    echo "WARNING: neither sha256sum nor shasum is installed; downloaded files are not checksum-verified." >&2
+    return 0
+  fi
+  local sums bundle
+  sums=$(mktemp "${TMPDIR:-/tmp}/eddi-sums.XXXXXX")
+  if curl -fsSL --max-time 20 "https://github.com/labsai/EDDI/releases/download/${EDDI_BRANCH}/SHA256SUMS" -o "$sums" 2>/dev/null \
+      && [[ -s "$sums" ]]; then
+    if command -v cosign >/dev/null 2>&1; then
+      bundle=$(mktemp "${TMPDIR:-/tmp}/eddi-sums-bundle.XXXXXX")
+      if ! curl -fsSL --max-time 20 "https://github.com/labsai/EDDI/releases/download/${EDDI_BRANCH}/SHA256SUMS.sigstore.json" -o "$bundle" 2>/dev/null \
+          || [[ ! -s "$bundle" ]]; then
+        rm -f "$bundle"
+        if _release_is_signed "$EDDI_BRANCH"; then
+          rm -f "$sums"
+          echo "Release ${EDDI_BRANCH} should carry SHA256SUMS.sigstore.json but it could not be fetched. Nothing was changed; retry later." >&2
+          exit 1
+        fi
+        echo "WARNING: release ${EDDI_BRANCH} predates signed checksums; its SHA256SUMS is used unsigned." >&2
+      elif cosign verify-blob --bundle "$bundle" \
+          --certificate-identity "${RELEASE_SIGNER_IDENTITY_PREFIX}${EDDI_BRANCH}" \
+          --certificate-oidc-issuer "$RELEASE_SIGNER_ISSUER" \
+          "$sums" >/dev/null 2>&1; then
+        rm -f "$bundle"
+        echo "SHA256SUMS signature verified for release ${EDDI_BRANCH}."
+      else
+        rm -f "$bundle" "$sums"
+        echo "The SHA256SUMS of release ${EDDI_BRANCH} is not signed by the EDDI release workflow at that tag (cosign verify-blob failed). Nothing was changed; retry later, and report it if it persists." >&2
+        exit 1
+      fi
+    else
+      echo "WARNING: cosign is not installed; the SHA256SUMS of release ${EDDI_BRANCH} is used without checking its signature." >&2
+    fi
+    RELEASE_CHECKSUMS="$sums"
+  else
+    rm -f "$sums"
+    if _release_is_signed "$EDDI_BRANCH"; then
+      echo "Release ${EDDI_BRANCH} should publish SHA256SUMS but it could not be fetched. Nothing was changed; retry later." >&2
+      exit 1
+    fi
+    echo "WARNING: release ${EDDI_BRANCH} publishes no SHA256SUMS; downloaded files are verified by TLS only." >&2
+  fi
+}
+# _verify_download <repository path> <file>: 0 when the file matches the release's
+# list (or there is nothing to check against), 1 on a mismatch or when its hash
+# cannot be computed.
+_verify_download() {
+  local rel="$1" file="$2" expected actual
+  [[ -n "$RELEASE_CHECKSUMS" ]] || return 0
+  expected=$(awk -v f="$rel" '$2 == f || $2 == "*" f { print $1; exit }' "$RELEASE_CHECKSUMS")
+  if [[ -z "$expected" ]]; then
+    echo "WARNING: ${rel} is not listed in the SHA256SUMS of release ${EDDI_BRANCH}; not verified." >&2
+    return 0
+  fi
+  if ! actual=$(_sha256_of "$file"); then
+    echo "Cannot compute the checksum of ${rel}; it was not installed." >&2
+    return 1
+  fi
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Checksum mismatch for ${rel} from release ${EDDI_BRANCH} (expected ${expected}, got ${actual}). It was not installed." >&2
+    return 1
+  fi
+  return 0
+}
 EDDI_BRANCH_FROM_ENV="${EDDI_BRANCH:-}"
 EDDI_BRANCH_SOURCE=$(_cfg EDDI_BRANCH_SOURCE || true)
 EDDI_BRANCH="${EDDI_BRANCH:-$(_cfg EDDI_BRANCH || true)}"
@@ -2687,8 +2892,9 @@ case "${1:-help}" in
         echo "Invalid --eddi-version: $NEW_VERSION (expected an image tag such as 6.5.0 or latest)" >&2
         exit 1
       fi
-      echo "Pinning EDDI_VERSION=${NEW_VERSION} in ${ENV_FILE}..."
-      _set_kv EDDI_VERSION "$NEW_VERSION" "$ENV_FILE"
+      # Recorded in .env only AFTER the compose files below are verified and in
+      # place: a refused update must leave the recorded tag and ref as they were.
+      echo "Will pin EDDI_VERSION=${NEW_VERSION} in ${ENV_FILE} once the new files are verified..."
     fi
 
     # Fetch the compose files from the git ref that matches the image about to be
@@ -2717,6 +2923,18 @@ case "${1:-help}" in
       EDDI_BRANCH="$LATEST_TAG"
       EDDI_BRANCH_SOURCE="latest-release"
     else
+      # An install that tracks releases must not slide onto `main` because one
+      # API call failed: `main` has no SHA256SUMS, so its compose files (which run
+      # with the vault key and the database credentials) would be unverified, and
+      # they can be newer than the image. Refuse; an operator who wants `main`
+      # says so: EDDI_BRANCH=main eddi update
+      if [[ "$EDDI_BRANCH_SOURCE" == "version" || "$EDDI_BRANCH_SOURCE" == "latest-release" ]] \
+          || _is_release_tag "$EDDI_BRANCH"; then
+        echo "Could not look up the newest EDDI release, and this install is pinned to a release (${EDDI_BRANCH})." >&2
+        echo "Not falling back to 'main': its compose files are not checksum-verified. Nothing was changed." >&2
+        echo "Retry later, or name the release: eddi update --eddi-version=<version>. To use main on purpose: EDDI_BRANCH=main eddi update" >&2
+        exit 1
+      fi
       EDDI_BRANCH="main"
       EDDI_BRANCH_SOURCE="fallback-main"
       echo "WARNING: could not look up the newest EDDI release; refreshing compose files from 'main'," >&2
@@ -2727,25 +2945,256 @@ case "${1:-help}" in
       exit 1
     fi
     COMPOSE_BASE_URL="https://raw.githubusercontent.com/labsai/EDDI/${EDDI_BRANCH}"
-    # Persist so `eddi start`/`restart`/`update` know which ref the files are from.
-    _set_kv EDDI_BRANCH "$EDDI_BRANCH" "$CONFIG_FILE"
-    _set_kv EDDI_BRANCH_SOURCE "$EDDI_BRANCH_SOURCE" "$CONFIG_FILE"
+    # The ref is persisted (for `eddi start`/`restart`/`update`) only after the
+    # files from it are verified and in place; see below.
     echo "Compose files from: ${EDDI_BRANCH} (${EDDI_BRANCH_SOURCE})"
+
+    # Staged downloads carry this run's pid, so they are this invocation's bytes only,
+    # and are removed however this run ends (a refused update, an error, Ctrl+C).
+    # Running two `eddi update`s at once is not supported (see docs/security.md).
+    stage_ext=".$$.tmp"
+    staged=()
+    asset_targets=()
+    # Optional files this ref does not have (HTTP 404): never replaced, but still
+    # checked for an .eddi-old an interrupted earlier update left behind.
+    skipped_targets=()
+    _discard_staged() {
+      for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
+      for s in ${asset_targets[@]+"${asset_targets[@]}"}; do rm -f "${s}${stage_ext}"; done
+      if [[ -n "${tmp_file:-}" ]]; then rm -f "$tmp_file"; fi
+      if [[ -n "${tmp_asset:-}" ]]; then rm -f "$tmp_asset"; fi
+    }
+    trap _discard_staged EXIT
+
+    # Same checks as a fresh install: the list is fetched (and, with cosign,
+    # its signature verified) before anything is downloaded, every file is
+    # compared with it, and nothing is moved into place until ALL of them passed.
+    _load_release_checksums
 
     echo "Refreshing compose files from GitHub..."
     for f in "${COMPOSE_FILE_LIST[@]}"; do
       local_name=$(basename "$f")
       download_url="${COMPOSE_BASE_URL}/${local_name}"
-      tmp_file="${f}.tmp"
-      echo -n "  Updating ${local_name}... "
+      # Files generated on this machine are not release files: the --local overlay is
+      # the checkout's own file, and the GCP provisioner writes docker-compose.override.yml
+      # (HTTPS issuer, proxy settings) and lists it in COMPOSE_FILES. They are kept as
+      # they are and never downloaded; they do not pin an image, so they cannot drift
+      # from the release.
+      case "$local_name" in
+        docker-compose.local.yml|docker-compose.override.yml)
+          if [[ -s "$f" ]]; then
+            echo "  Keeping ${local_name} (generated locally, not a release file)"
+            continue
+          fi
+          # An empty docker-compose.local.yml is fetched (and verified) below: the
+          # repository has one. The override exists only on this machine, so
+          # downloading it can only fail: say how to get out instead.
+          if [[ "$local_name" == docker-compose.override.yml ]]; then
+            echo "  ${local_name}: ❌ empty or missing" >&2
+            for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
+            echo "Aborting: ${f} is listed in COMPOSE_FILES but is empty or missing. It is generated on this machine, not a release file, so it cannot be downloaded. Nothing was changed." >&2
+            echo "To recover: restore its content (re-run the tool that wrote it, e.g. the GCP provisioner's startup script), or delete the file and remove it from the COMPOSE_FILES line of ${CONFIG_FILE}; then run eddi update again." >&2
+            exit 1
+          fi ;;
+      esac
+      tmp_file="${f}${stage_ext}"
+      echo -n "  Fetching ${local_name}... "
       if curl -fsSL "${download_url}" -o "$tmp_file" 2>/dev/null && [[ -s "$tmp_file" ]]; then
-        mv -f "$tmp_file" "$f"
+        if ! _verify_download "$local_name" "$tmp_file"; then
+          echo "❌"
+          rm -f "$tmp_file"
+          for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
+          echo "Aborting: nothing was changed." >&2
+          exit 1
+        fi
+        staged+=("$f")
         echo "✅"
       else
+        # Every other compose file is REQUIRED: keeping the old one and recording the new
+        # version would start the new image with an old compose file. A file that
+        # cannot be fetched refuses the whole update; nothing is replaced or recorded.
+        echo "❌"
         rm -f "$tmp_file"
-        echo "⚠️  (keeping existing file)"
+        for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
+        echo "Aborting: ${local_name} could not be downloaded from ${EDDI_BRANCH}. Nothing was changed (no file, version or ref was replaced or recorded). Retry once GitHub is reachable." >&2
+        echo "If GitHub is reachable, ${local_name} is not a file of ${EDDI_BRANCH} (renamed by hand, or a local file): every entry of the COMPOSE_FILES line in ${CONFIG_FILE} must be a compose file of the release, docker-compose.local.yml or docker-compose.override.yml. Put the release file name back (or remove the entry), then run eddi update again." >&2
+        exit 1
       fi
     done
+    # Everything below is STAGED first: the compose files above (verified, still
+    # as <file>.tmp) and the monitoring assets they bind-mount. Nothing is replaced
+    # until BOTH groups passed, so a refused asset cannot leave new compose files
+    # beside old or missing assets (_discard_staged, above, removes them all).
+
+    # Refreshing the compose files can introduce new file-type bind mounts. When a
+    # bind-mount source is missing Docker creates a *directory* at that path, which
+    # either silently drops the dashboard or fails the mount outright depending on
+    # what the grafana-data volume already holds, so any monitoring asset added
+    # upstream has to be on disk BEFORE `up -d`. The list is read out of the NEW
+    # (staged) monitoring compose file, so the next asset added to
+    # docker-compose.monitoring.yml needs no change to this wrapper. File mounts are
+    # fetched and required; the files inside the grafana-provisioning/* DIRECTORY
+    # mounts come from a fixed table (see _monitoring_assets) and are optional.
+    monitoring_compose=""
+    for f in "${COMPOSE_FILE_LIST[@]}"; do
+      if [[ "$(basename "$f")" == "docker-compose.monitoring.yml" ]]; then
+        monitoring_compose="$f"
+      fi
+    done
+    if [[ -n "$monitoring_compose" ]]; then
+      asset_source="${monitoring_compose}${stage_ext}"
+      [[ -f "$asset_source" ]] || asset_source="$monitoring_compose"
+    fi
+
+    if [[ -n "$monitoring_compose" && -f "$asset_source" ]]; then
+      echo ""
+      echo "Fetching monitoring assets..."
+      compose_dir=$(cd "$(dirname "$monitoring_compose")" && pwd)
+      missing_assets=""
+      while read -r rel_path; do
+        [[ -n "$rel_path" ]] || continue
+        asset_optional=false
+        if [[ "$rel_path" == \?* ]]; then
+          asset_optional=true
+          rel_path="${rel_path#\?}"
+        fi
+        case "$rel_path" in *..*|/*) continue ;; esac
+        asset="${rel_path#./}"
+        target="${compose_dir}/${asset}"
+        mkdir -p "$(dirname "$target")"
+        tmp_asset="${target}${stage_ext}"
+        echo -n "  Fetching ${asset}... "
+        # Status code, not the curl exit code: a provisioning file (optional) is skipped only on
+        # a confirmed 404. Everything lands in a .tmp file; the target is only replaced later,
+        # after every group was verified.
+        asset_code=$(curl -sSL -w '%{http_code}' -o "$tmp_asset" "${COMPOSE_BASE_URL}/${asset}" 2>/dev/null) || asset_code=000
+        if [[ "$asset_code" == "200" && -s "$tmp_asset" ]]; then
+          asset_targets+=("$target")
+          if ! _verify_download "$asset" "$tmp_asset"; then
+            echo "❌"
+            _discard_staged
+            echo "Aborting: nothing was changed (no compose file, asset, version or ref was replaced)." >&2
+            exit 1
+          fi
+          echo "✅"
+        elif [[ "$asset_optional" == "true" && "$asset_code" == "404" ]]; then
+          # Provisioning file of a directory mount: a release that predates it has none;
+          # the installed copy (if any) stays.
+          rm -f "$tmp_asset"
+          skipped_targets+=("$target")
+          echo "not in ${EDDI_BRANCH} (HTTP 404), skipped"
+        else
+          # Required too, even when an older copy is on disk: the new compose file
+          # may mount a changed asset, and the recorded version must match the files.
+          # An optional file that failed for any reason but a 404 (network error, timeout,
+          # 5xx) lands here too and refuses the update; the installed file is untouched.
+          rm -f "$tmp_asset"
+          echo "❌ (HTTP ${asset_code})"
+          missing_assets="${missing_assets} ${asset}"
+        fi
+      done < <(_monitoring_assets "$asset_source")
+
+      if [[ -n "$missing_assets" ]]; then
+        _discard_staged
+        echo ""
+        echo "Aborting before anything was replaced. These files are bind-mounted by" >&2
+        echo "docker-compose.monitoring.yml and could not be downloaded:" >&2
+        for a in $missing_assets; do echo "  - $a" >&2; done
+        echo "Starting now would leave Grafana unable to mount them, so the" >&2
+        echo "running stack and every installed file were left untouched. Re-run once" >&2
+        echo "GitHub is reachable, or re-run the install script." >&2
+        exit 1
+      fi
+    fi
+
+    # An earlier failed rollback, or an update killed in the middle of the swap,
+    # leaves an original as <file>.eddi-old. Replacing again would overwrite that
+    # backup, so refuse before anything changes and let the user decide which copy
+    # is right (docs/security.md has the recovery step). A skipped optional file is
+    # checked too: its original may sit there as the only copy.
+    for t in ${staged[@]+"${staged[@]}"} ${asset_targets[@]+"${asset_targets[@]}"} ${skipped_targets[@]+"${skipped_targets[@]}"}; do
+      if [[ -e "${t}.eddi-old" ]]; then
+        _discard_staged
+        echo "Aborting: ${t}.eddi-old is the original kept by an earlier update that failed or was interrupted. Nothing was changed; restore it as ${t} (or delete it if ${t} is correct) and retry." >&2
+        exit 1
+      fi
+    done
+
+    # A DIRECTORY at a compose file's path is refused outright, before anything moves
+    # (as eddi-fetch.ps1 does): the swap would rename it to <file>.eddi-old, which
+    # `rm -f` cannot remove afterwards, and every later update would then refuse.
+    for t in ${staged[@]+"${staged[@]}"}; do
+      if [[ -d "$t" ]]; then
+        _discard_staged
+        echo "Aborting: ${t} is a directory where a compose file belongs. Nothing was changed; move it away and retry." >&2
+        exit 1
+      fi
+    done
+
+    # Every group passed. FIRST clear what is in the way of an asset: Docker leaves a
+    # DIRECTORY at a bind-mount path whose source was missing. Only an EMPTY one is
+    # removed (`rmdir`, as the fresh install does); one with files in it refuses the
+    # update and its files stay. This comes before the first replacement so that a
+    # refusal here leaves every file as it was.
+    for t in ${asset_targets[@]+"${asset_targets[@]}"}; do
+      if [[ -d "$t" ]]; then
+        if ! rmdir "$t" 2>/dev/null; then
+          _discard_staged
+          echo "Aborting: ${t} is a directory with files in it where a monitoring asset belongs. Nothing was changed; move its contents away and retry." >&2
+          exit 1
+        fi
+      fi
+    done
+    # Then replace, keeping each original as <file>.eddi-old until EVERY move
+    # succeeded: a move that fails part-way (a full disk, a locked file) restores
+    # every file already replaced, so a later `eddi start` never runs a mixture of
+    # releases under the old recorded version.
+    replaced=()
+    _roll_back() {
+      local r restore_failed=""
+      echo "" >&2
+      echo "Aborting: ${1} could not be replaced." >&2
+      for r in ${replaced[@]+"${replaced[@]}"}; do
+        if [[ -e "${r}.eddi-old" ]]; then
+          mv -f "${r}.eddi-old" "$r" || restore_failed="${restore_failed} ${r}"
+        else
+          rm -f "$r" || restore_failed="${restore_failed} ${r}"
+        fi
+      done
+      _discard_staged
+      if [[ -n "$restore_failed" ]]; then
+        echo "These files could NOT be restored:" >&2
+        for r in $restore_failed; do echo "  - ${r}" >&2; done
+        echo "Fix each by hand before running eddi again: where <file>.eddi-old exists, move it back over <file>;" >&2
+        echo "where it does not, the file is new in this update and has no original, so delete it. No version or ref was recorded." >&2
+      else
+        echo "Nothing was changed: every file already replaced was restored, and no version or ref was recorded." >&2
+      fi
+      exit 1
+    }
+    _replace_or_roll_back() {
+      if [[ -e "$1" ]] && ! mv -f "$1" "${1}.eddi-old"; then
+        _roll_back "$1"
+      fi
+      replaced+=("$1")
+      mv -f "${1}${stage_ext}" "$1" || _roll_back "$1"
+    }
+    for s in ${staged[@]+"${staged[@]}"}; do _replace_or_roll_back "$s"; done
+    for s in ${asset_targets[@]+"${asset_targets[@]}"}; do
+      _replace_or_roll_back "$s"
+      echo "  Updated ${s#"${compose_dir}"/}"
+    done
+    for r in ${replaced[@]+"${replaced[@]}"}; do rm -f "${r}.eddi-old"; done
+
+    # Record the version and ref the files now in place belong to. Reached only when
+    # every compose file and asset was fetched, verified and replaced: a file that
+    # cannot be downloaded aborts above, so these always match what is on disk.
+    if [[ -n "$NEW_VERSION" ]]; then
+      echo "Pinning EDDI_VERSION=${NEW_VERSION} in ${ENV_FILE}..."
+      _set_kv EDDI_VERSION "$NEW_VERSION" "$ENV_FILE"
+    fi
+    _set_kv EDDI_BRANCH "$EDDI_BRANCH" "$CONFIG_FILE"
+    _set_kv EDDI_BRANCH_SOURCE "$EDDI_BRANCH_SOURCE" "$CONFIG_FILE"
 
     # An install from before docker-compose.postgres-only.yml required
     # POSTGRES_PASSWORD has none in .env, and its data volume was initialised with
@@ -2762,70 +3211,6 @@ case "${1:-help}" in
           break
         fi
       done
-    fi
-
-    # Refreshing the compose files above can introduce new file-type bind
-    # mounts. When a bind-mount source is missing Docker creates a *directory*
-    # at that path, which either silently drops the dashboard or fails the mount
-    # outright depending on what the grafana-data volume already holds — and in
-    # the first case leaves a stale directory inside the volume that keeps
-    # failing the mount even after the host file is restored. So any monitoring
-    # asset added upstream has to be on disk BEFORE `up -d`: refreshing the
-    # compose files on their own is what breaks a previously working Grafana.
-    #
-    # The list is read out of the refreshed compose file instead of hardcoded
-    # here, so the next asset added to docker-compose.monitoring.yml needs no
-    # change to this wrapper. Only file-type mounts are fetched; the
-    # grafana-provisioning/* mounts are directories, which cannot be downloaded
-    # and do not fail the mount when their contents are stale.
-    monitoring_compose=""
-    for f in "${COMPOSE_FILE_LIST[@]}"; do
-      if [[ "$(basename "$f")" == "docker-compose.monitoring.yml" ]]; then
-        monitoring_compose="$f"
-      fi
-    done
-
-    if [[ -n "$monitoring_compose" && -f "$monitoring_compose" ]]; then
-      echo ""
-      echo "Refreshing monitoring assets..."
-      compose_dir=$(cd "$(dirname "$monitoring_compose")" && pwd)
-      missing_assets=""
-      while read -r rel_path; do
-        [[ -n "$rel_path" ]] || continue
-        asset="${rel_path#./}"
-        target="${compose_dir}/${asset}"
-        mkdir -p "$(dirname "$target")"
-        # -rf, not -f: what is in the way is most likely a DIRECTORY left behind
-        # by an earlier failed mount, and `rm -f` cannot remove one.
-        if [[ -d "$target" ]]; then
-          rm -rf "$target"
-        fi
-        tmp_asset="${target}.tmp"
-        echo -n "  Updating ${asset}... "
-        if curl -fsSL "${COMPOSE_BASE_URL}/${asset}" -o "$tmp_asset" 2>/dev/null && [[ -s "$tmp_asset" ]]; then
-          mv -f "$tmp_asset" "$target"
-          echo "✅"
-        elif [[ -f "$target" ]]; then
-          rm -f "$tmp_asset"
-          echo "⚠️  (keeping existing file)"
-        else
-          rm -f "$tmp_asset"
-          echo "❌"
-          missing_assets="${missing_assets} ${asset}"
-        fi
-      done < <(grep -oE '\./docs/monitoring/[A-Za-z0-9._/-]+\.(json|ya?ml)' "$monitoring_compose" | sort -u || true)
-
-      if [[ -n "$missing_assets" ]]; then
-        echo ""
-        echo "Aborting before restart. These files are bind-mounted by" >&2
-        echo "docker-compose.monitoring.yml but are not on disk and could not be" >&2
-        echo "downloaded:" >&2
-        for a in $missing_assets; do echo "  - $a" >&2; done
-        echo "Starting now would leave Grafana unable to mount them, so the" >&2
-        echo "running stack has been left untouched. Re-run once GitHub is" >&2
-        echo "reachable, or re-run the install script." >&2
-        exit 1
-      fi
     fi
 
     echo ""
