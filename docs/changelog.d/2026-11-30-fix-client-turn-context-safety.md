@@ -287,8 +287,9 @@ branch fixes, so nothing was dropped. Four files conflicted, and each keeps both
   endpoints are covered, as before.
 
 Tests: `RestChannelIntegrationStoreSlackWorkspaceTest`, `MemoryItemConverterTest`,
-`RestAgentEngineTurnContextTest`; each new test was run against the code without its fix and
-failed. Docs: [security.md → Client turn context](../security.md#client-turn-context),
+`RestAgentEngineTurnContextTest`. The alias, `userInfo` / `conversationInfo` and NUL-key tests
+fail on the code without their fix; the update and duplicate cases fail when the check's call
+is removed from `saveChannel` / `duplicateChannel`. Docs: [security.md → Client turn context](../security.md#client-turn-context),
 [passing-context-information.md](../passing-context-information.md),
 [architecture.md](../architecture.md#differences-the-postgresql-boundary-hides).
 
