@@ -1640,7 +1640,8 @@ public class RestScheduleStore implements IRestScheduleStore {
             // its next fire to a full interval from now, so an editor could keep pushing
             // the deployment-wide checkpoint back. With workspace restrictions off the
             // owner and manage checks below pass for an unowned system row.
-            return Response.status(Response.Status.FORBIDDEN).entity("Changing the audit checkpoint schedule (" + operation + ") requires eddi-admin.")
+            return Response.status(Response.Status.FORBIDDEN)
+                    .entity("Changing the audit checkpoint schedule (" + operation + ") requires eddi-admin.")
                     .build();
         }
         Response hitlGuard = requireAdminForHitl(stored, operation);
