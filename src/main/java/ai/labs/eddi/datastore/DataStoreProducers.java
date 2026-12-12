@@ -45,6 +45,9 @@ import ai.labs.eddi.datastore.postgres.PostgresUserConversationStore;
 import ai.labs.eddi.datastore.postgres.PostgresUserMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresAgentTriggerStore;
 import ai.labs.eddi.engine.audit.AuditStore;
+import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
+import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
+import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.health.IHealthAlertStateStore;
 import ai.labs.eddi.engine.health.IHealthDailyStore;
@@ -384,6 +387,12 @@ public class DataStoreProducers {
     @ApplicationScoped
     public IPendingSubAgentDeleteStore pendingSubAgentDeleteStore(Instance<MongoPendingSubAgentDeleteStore> mongo,
                                                                   Instance<PostgresPendingSubAgentDeleteStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IDocumentSpendStore documentSpendStore(Instance<MongoDocumentSpendStore> mongo, Instance<PostgresDocumentSpendStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

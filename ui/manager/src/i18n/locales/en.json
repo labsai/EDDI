@@ -4054,7 +4054,9 @@
     "noReason": "No reason",
     "reasonLabel": "Reason (for a rejection or an edit)",
     "reviewerEdit": "Reviewer edit",
-    "showOriginal": "Show the original"
+    "showOriginal": "Show the original",
+    "replyReviewTitle": "Email reply waiting for review",
+    "replyReviewHint": "This is the draft of the reply {{productName}} will send. The email integration chooses the recipient, and the final email may add its template and disclosure. Approve it, edit it and approve, or reject it; a rejected or expired review sends nothing. The recipient and the subject cannot be changed."
   },
   "chatDrawer": {
     "deploying": "Deploying agent…",
@@ -6044,7 +6046,9 @@
       "smimeNoCertificate": "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
       "smimeCertificateUnusable": "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
       "smimeCertificateExpiring": "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
-      "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted."
+      "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted.",
+      "replyReviewNoInternalDomains": "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
+      "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
     "triggerLabel": "Plus-tags or subject words",
@@ -6161,7 +6165,27 @@
     "smimeSignRequiredHint": "A missing, expired or mismatched certificate holds outgoing mail and tells the owners; nothing goes out unsigned.",
     "smimeSignHint": "Recipients' mail clients show signed mail as coming from this mailbox. Mail the system mailer sends (owner notices) is not signed.",
     "smimeConnection": "Signing certificate connection",
-    "smimeConnectionHint": "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin."
+    "smimeConnectionHint": "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin.",
+    "replyReview": {
+      "title": "Reply review",
+      "triggerNote": "Trigger mode never replies, so there is no reply to review.",
+      "modeLabel": "Review replies before they are sent",
+      "mode": {
+        "never": "Never",
+        "always": "Every reply",
+        "firstContact": "The reply to a sender's first mail",
+        "external": "Replies to external addresses"
+      },
+      "hint": {
+        "never": "Replies are sent as the agent wrote them.",
+        "always": "Every reply waits on the Approvals page until a person approves, edits or rejects it.",
+        "firstContact": "The reply to a sender's first mail to a target waits for review; later replies are sent directly.",
+        "external": "A reply to an address outside the internal domains waits for review."
+      },
+      "internalDomainsLabel": "Internal domains",
+      "internalDomainsHint": "Domains whose addresses count as internal, such as contoso.com or *.contoso.com (subdomains only). With none, every recipient is external.",
+      "internalDomainInvalid": "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."
+    }
   },
   "emailSenders": {
     "loading": "Loading the sender lists…",
@@ -6568,5 +6592,51 @@
     "endpointHint": "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.",
     "appPackageHint": "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.",
     "downloadAppPackage": "Download app package"
+  },
+  "heldEmail": {
+    "loadFailed": "Held mail could not be read:",
+    "retry": "Retry",
+    "moreWaiting": "More held mail is waiting: only the oldest are listed. Decide these to see the rest.",
+    "title": "Held mail",
+    "subtitle": "Mail an email integration would have dropped — the sender is not on its allowlist, or did not authenticate. Decide whether it is processed at all.",
+    "integration": "Integration",
+    "sender": "Sender",
+    "reason": "Held because",
+    "expires": "Dropped on",
+    "review": "Review",
+    "unauthenticated": "not authenticated",
+    "reasonNotAllowlisted": "not on the allowlist",
+    "reasonUnauthenticated": "sender not authenticated",
+    "discarded": "Discarded.",
+    "releasedAllowed": "Released, and the sender is on the allowlist now. It runs at the next poll.",
+    "released": "Released. It runs at the next poll.",
+    "dialogTitle": "Held mail",
+    "from": "From",
+    "loadingPreview": "Reading the mail from the mailbox…",
+    "previewUnavailable": "The mail could not be read from the mailbox:",
+    "noSubject": "(no subject)",
+    "attachments": "Attachments",
+    "truncated": "Only the start of the text is shown.",
+    "untrusted": "The mail is untrusted input. Releasing it means \"process it\", not \"do what it asks\": the target's approval policy still applies.",
+    "anonymousWarning": "This sender did not authenticate, so the From may be forged. If you run it, it runs anonymously, may use only the target's read-only tools, and nothing is ever sent to anyone because of it. It cannot be allowed.",
+    "note": "Note (for the audit log)",
+    "discard": "Discard",
+    "runOnce": "Run once",
+    "runAndAllow": "Run and allow this sender"
+  },
+  "emailHeld": {
+    "title": "Held mail: review instead of drop",
+    "hint": "Mail that would be refused can be held for a person instead, who discards it, runs it once, or runs it and allows the sender. Loops, bounces, the blocklist and limits are never reviewable.",
+    "notAllowlisted": "Sender not on the allowlist",
+    "drop": "Drop",
+    "review": "Hold for review",
+    "unauthenticated": "Sender not authenticated",
+    "unauthenticatedHint": "A released unauthenticated mail runs anonymously, with read-only tools only, and never causes outgoing mail.",
+    "expiry": "Drop undecided mail after",
+    "expiryHint": "An ISO-8601 duration from PT1H to P90D, at most the ledger retention minus a day.",
+    "maxPerDay": "Held mail per day at most",
+    "maxPerDomain": "Per sender domain and day at most",
+    "reviewers": "Reviewers",
+    "reviewersHint": "Besides this integration's editors: role:eddi-approver, role:eddi-editor or role:eddi-admin, or user ids of people who hold one of those roles. Empty: eddi-approver. Run and allow always needs edit access."
   }
 }

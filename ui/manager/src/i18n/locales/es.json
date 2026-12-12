@@ -4049,7 +4049,9 @@
     "noReason": "Sin motivo",
     "reasonLabel": "Motivo (de un rechazo o un cambio)",
     "reviewerEdit": "Cambio del revisor",
-    "showOriginal": "Mostrar el original"
+    "showOriginal": "Mostrar el original",
+    "replyReviewTitle": "Respuesta por correo pendiente de revisión",
+    "replyReviewHint": "Este es el borrador de la respuesta que {{productName}} enviará. La integración de correo elige el destinatario, y el correo final puede añadir su plantilla y un aviso. Apruébelo, edítelo y apruébelo, o recházelo; una revisión rechazada o caducada no envía nada. El destinatario y el asunto no se pueden cambiar."
   },
   "chatDrawer": {
     "deploying": "Desplegando agente…",
@@ -6099,7 +6101,9 @@
       "smimeNoCertificate": "Guardado, pero el correo sale sin firmar: la firma S/MIME está activada y no se indica ninguna conexión SMIME_SIGNING. Añada una en Firma S/MIME o desactive la firma.",
       "smimeCertificateUnusable": "Guardado, pero el certificado S/MIME no puede firmar el correo de este buzón (dirección incorrecta, falta el uso de clave, caducado o cadena incompleta), así que el correo sale sin firmar.",
       "smimeCertificateExpiring": "Guardado. El certificado S/MIME caduca en menos de 30 días: renuévelo y actualice la conexión SMIME_SIGNING.",
-      "smimeUntrustedChain": "Guardado, pero el certificado S/MIME no conduce a una raíz de confianza pública, así que los clientes de correo de los destinatarios mostrarán la firma como no fiable."
+      "smimeUntrustedChain": "Guardado, pero el certificado S/MIME no conduce a una raíz de confianza pública, así que los clientes de correo de los destinatarios mostrarán la firma como no fiable.",
+      "replyReviewNoInternalDomains": "Guardado. La revisión se aplica a respuestas externas, pero no hay ningún dominio interno: cada respuesta espera revisión.",
+      "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo no autenticado liberado desde revisión nunca: se limita a herramientas de solo lectura."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -6216,7 +6220,27 @@
     "smimeSignRequiredHint": "Un certificado ausente, caducado o que no coincide retiene el correo saliente y avisa a los responsables; nada sale sin firmar.",
     "smimeSignHint": "Los clientes de correo de los destinatarios muestran el correo firmado como procedente de este buzón. El correo del remitente del sistema (avisos a responsables) no se firma.",
     "smimeConnection": "Conexión del certificado de firma",
-    "smimeConnectionHint": "El nombre de una conexión SMIME_SIGNING con un certificado emitido para la dirección del buzón; su lista de permitidos debe contener el origen SMTP."
+    "smimeConnectionHint": "El nombre de una conexión SMIME_SIGNING con un certificado emitido para la dirección del buzón; su lista de permitidos debe contener el origen SMTP.",
+    "replyReview": {
+      "title": "Revisión de respuestas",
+      "triggerNote": "El modo disparador nunca responde, así que no hay respuesta que revisar.",
+      "modeLabel": "Revisar las respuestas antes de enviarlas",
+      "mode": {
+        "never": "Nunca",
+        "always": "Cada respuesta",
+        "firstContact": "La respuesta al primer correo de un remitente",
+        "external": "Respuestas a direcciones externas"
+      },
+      "hint": {
+        "never": "Las respuestas se envían tal como las escribió el agente.",
+        "always": "Cada respuesta espera en la página Aprobaciones hasta que una persona la apruebe, la edite o la rechace.",
+        "firstContact": "La respuesta al primer correo de un remitente a un destino espera revisión; las siguientes se envían directamente.",
+        "external": "Una respuesta a una dirección fuera de los dominios internos espera revisión."
+      },
+      "internalDomainsLabel": "Dominios internos",
+      "internalDomainsHint": "Dominios cuyas direcciones cuentan como internas, como contoso.com o *.contoso.com (solo subdominios). Sin ninguno, todo destinatario es externo.",
+      "internalDomainInvalid": "Introduzca un dominio como contoso.com, o *.contoso.com para sus subdominios."
+    }
   },
   "emailSenders": {
     "loading": "Cargando las listas de remitentes…",
@@ -6623,5 +6647,51 @@
     "endpointHint": "Pegue esta URL en Configuración → Punto de conexión de mensajería del bot de Azure. Todas las integraciones de Teams la comparten.",
     "appPackageHint": "Cargue el paquete de la aplicación en Teams (Aplicaciones → Administrar sus aplicaciones → Cargar una aplicación) o en el centro de administración de Teams.",
     "downloadAppPackage": "Descargar paquete de aplicación"
+  },
+  "heldEmail": {
+    "loadFailed": "No se pudo leer el correo retenido:",
+    "retry": "Reintentar",
+    "moreWaiting": "Hay más correo retenido esperando: solo se listan los más antiguos. Decida estos para ver el resto.",
+    "title": "Correo retenido",
+    "subtitle": "Correo que una integración de correo habría descartado: el remitente no está en su lista de permitidos o no se autenticó. Decida si se procesa.",
+    "integration": "Integración",
+    "sender": "Remitente",
+    "reason": "Retenido porque",
+    "expires": "Se descarta el",
+    "review": "Revisar",
+    "unauthenticated": "no autenticado",
+    "reasonNotAllowlisted": "no está en la lista de permitidos",
+    "reasonUnauthenticated": "remitente no autenticado",
+    "discarded": "Descartado.",
+    "releasedAllowed": "Liberado, y el remitente ya está en la lista de permitidos. Se ejecuta en el próximo sondeo.",
+    "released": "Liberado. Se ejecuta en el próximo sondeo.",
+    "dialogTitle": "Correo retenido",
+    "from": "De",
+    "loadingPreview": "Leyendo el correo del buzón…",
+    "previewUnavailable": "No se pudo leer el correo del buzón:",
+    "noSubject": "(sin asunto)",
+    "attachments": "Adjuntos",
+    "truncated": "Solo se muestra el inicio del texto.",
+    "untrusted": "El correo es una entrada no confiable. Liberarlo significa «procesarlo», no «hacer lo que pide»: la política de aprobación del destino sigue aplicándose.",
+    "anonymousWarning": "Este remitente no se autenticó, así que el From puede estar falsificado. Si lo ejecuta, se ejecuta de forma anónima, solo puede usar las herramientas de solo lectura del destino y nunca se envía nada a nadie por su causa. No se puede permitir.",
+    "note": "Nota (para el registro de auditoría)",
+    "discard": "Descartar",
+    "runOnce": "Ejecutar una vez",
+    "runAndAllow": "Ejecutar y permitir este remitente"
+  },
+  "emailHeld": {
+    "title": "Correo retenido: revisar en lugar de descartar",
+    "hint": "El correo que se rechazaría puede retenerse para una persona, que lo descarta, lo ejecuta una vez o lo ejecuta y permite al remitente. Los bucles, rebotes, la lista de bloqueo y los límites nunca son revisables.",
+    "notAllowlisted": "Remitente fuera de la lista de permitidos",
+    "drop": "Descartar",
+    "review": "Retener para revisión",
+    "unauthenticated": "Remitente no autenticado",
+    "unauthenticatedHint": "Un correo no autenticado liberado se ejecuta de forma anónima, solo con herramientas de solo lectura, y nunca provoca correo saliente.",
+    "expiry": "Descartar el correo sin decidir tras",
+    "expiryHint": "Una duración ISO-8601 de PT1H a P90D, como máximo la retención del registro menos un día.",
+    "maxPerDay": "Correo retenido por día como máximo",
+    "maxPerDomain": "Como máximo por dominio remitente y día",
+    "reviewers": "Revisores",
+    "reviewersHint": "Además de los editores de esta integración: role:eddi-approver, role:eddi-editor o role:eddi-admin, o IDs de usuarios que tengan uno de esos roles. Vacío: eddi-approver. Ejecutar y permitir siempre requiere permiso de edición."
   }
 }
