@@ -176,13 +176,17 @@ final class MaintenanceClaimLease implements AutoCloseable {
             return;
         }
         if (renewed == null || renewed.isEmpty()) {
-            lost = true;
+            synchronized (this) {
+                lost = true;
+            }
             LOGGER.warnf("The claim on %s was reaped or closed while its work ran; nothing more is written under it",
                     LogSanitizer.sanitize(description));
             return;
         }
         synchronized (this) {
-            if (renewed.get().isAfter(confirmedUntil)) {
+            // A loss recorded by a concurrent renewal wins over a deadline from one that
+            // succeeded before the reap.
+            if (!lost && renewed.get().isAfter(confirmedUntil)) {
                 confirmedUntil = renewed.get();
             }
         }
@@ -193,7 +197,9 @@ final class MaintenanceClaimLease implements AutoCloseable {
      * asking the store — see the class Javadoc.
      */
     boolean held() {
-        return !lost && clock.instant().isBefore(confirmedUntil.minus(SAFETY_MARGIN));
+        synchronized (this) {
+            return !lost && clock.instant().isBefore(confirmedUntil.minus(SAFETY_MARGIN));
+        }
     }
 
     /**

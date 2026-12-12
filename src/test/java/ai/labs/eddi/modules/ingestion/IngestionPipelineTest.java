@@ -322,6 +322,7 @@ class IngestionPipelineTest {
             assertEquals(IngestionReport.Outcome.FAILED, refused.outcome());
             assertTrue(embeddingStore.textsOf(SITE).stream().anyMatch(text -> text.contains("10 euro")),
                     "pins the path: the superseded chunks were not removed");
+            assertTrue(refused.segmentsStored() > 0, "the chunks that were published are counted as stored, not discarded");
 
             // The grant comes back, and so does the old text.
             revoked.set(false);

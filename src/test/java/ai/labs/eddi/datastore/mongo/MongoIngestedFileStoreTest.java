@@ -81,6 +81,7 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
 
         var current = store.find(SOURCE, first.fileId());
         assertTrue(current.isPresent(), "the later upload must survive");
+        assertNotEquals(listed.version(), current.get().version(), "the survivor is the later upload, not the removed copy");
         assertEquals("two".length(), current.get().sizeBytes());
     }
 
@@ -209,30 +210,44 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
                 }
             };
             var slow = new AtomicReference<IIngestedFileStore.StoredFile>();
-            Thread slowUpload = new Thread(() -> slow.set(gated.store(SOURCE, "handbook.pdf", "application/pdf",
-                    "slow".getBytes(StandardCharsets.UTF_8))), "slow");
+            // A different length from the fast copy, so the assertions below tell the two
+            // apart.
+            byte[] slowBytes = "slow upload".getBytes(StandardCharsets.UTF_8);
+            Thread slowUpload = new Thread(() -> slow.set(gated.store(SOURCE, "handbook.pdf", "application/pdf", slowBytes)), "slow");
+            slowUpload.setDaemon(true);
             slowUpload.start();
-            assertTrue(uploadedSeen.await(30, TimeUnit.SECONDS));
-            // The slow upload has written its bytes and waits; another finishes and is
-            // listed.
-            gated.store(SOURCE, "handbook.pdf", "application/pdf", "fast".getBytes(StandardCharsets.UTF_8));
-            var listed = gated.list(SOURCE).get(0);
+            try {
+                assertTrue(uploadedSeen.await(30, TimeUnit.SECONDS));
+                // The slow upload has written its bytes and waits; another finishes and is
+                // listed.
+                gated.store(SOURCE, "handbook.pdf", "application/pdf", "fast".getBytes(StandardCharsets.UTF_8));
+                var listed = gated.list(SOURCE).get(0);
 
-            slowGate.countDown();
-            if (publishesBeforeRemoval) {
+                if (publishesBeforeRemoval) {
+                    slowGate.countDown();
+                    publishedGate.countDown();
+                    slowUpload.join(30_000);
+                    assertTrue(gated.deleteVersion(SOURCE, listed));
+                } else {
+                    // The removal runs while the slow upload is still unpublished: its gate
+                    // stays closed until the listed version is gone.
+                    assertTrue(gated.deleteVersion(SOURCE, listed));
+                    slowGate.countDown();
+                    assertTrue(publishedSeen.await(30, TimeUnit.SECONDS));
+                    publishedGate.countDown();
+                    slowUpload.join(30_000);
+                }
+                assertTrue(slow.get() != null, "the slow upload must have reported success");
+                var surviving = gated.find(SOURCE, slow.get().fileId()).orElseThrow();
+                assertEquals(slow.get().version(), surviving.version(),
+                        "the upload that reported success must still be there (publishes before removal: " + publishesBeforeRemoval + ")");
+                assertEquals(slowBytes.length, surviving.sizeBytes());
+            } finally {
+                // A failed assertion must not leave the worker blocked on a gate.
+                slowGate.countDown();
                 publishedGate.countDown();
-                slowUpload.join();
-                assertTrue(gated.deleteVersion(SOURCE, listed));
-            } else {
-                // Visible, but still without its number, when the removal runs.
-                assertTrue(publishedSeen.await(30, TimeUnit.SECONDS));
-                assertTrue(gated.deleteVersion(SOURCE, listed));
-                publishedGate.countDown();
-                slowUpload.join();
+                slowUpload.join(30_000);
             }
-
-            assertEquals("slow".length(), gated.find(SOURCE, slow.get().fileId()).orElseThrow().sizeBytes(),
-                    "the upload that reported success must still be there (publishes before removal: " + publishesBeforeRemoval + ")");
         }
     }
 

@@ -1632,6 +1632,12 @@ class ToolLoopRunner {
         return new ToolResponseTruncator.SummarizerSpend() {
             @Override
             public boolean admit() {
+                // A stopped turn (cancelled, past its deadline, interrupted) starts no paid
+                // call: the refusal for a call that never ran is cut locally.
+                if (Thread.currentThread().isInterrupted() || (memory != null && (memory.isCancelled()
+                        || (memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired())))) {
+                    return false;
+                }
                 // Refused (fail closed on a tenant check that cannot answer): the result
                 // is truncated.
                 return LoopSideCallSpend.refusal(memory, tenantQuotaService, runSpend != null ? runSpend.getAsDouble() : 0.0) == null;

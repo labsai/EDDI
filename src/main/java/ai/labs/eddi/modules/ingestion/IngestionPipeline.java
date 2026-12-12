@@ -70,6 +70,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -712,9 +713,20 @@ public class IngestionPipeline {
                 sweptOrphans = sweepOrphans(source, sourceKey, runId, collector);
                 continue;
             }
+            if (collector.unverifiedDocuments.contains(document.documentId())) {
+                // Present this run, only not confirmed as seen (the unreachable mark
+                // may not have been written): its chunks are not deleted, and it is not
+                // tombstoned.
+                continue;
+            }
             try {
                 // Per document: the store's grant is read again before each delete.
                 EmbeddingStore<TextSegment> store = collector.store();
+                // The grant lookup can wait: a claim reaped meanwhile would let this delete
+                // match the vectors the successor published for the same document.
+                if (!collector.stillOwnsRun(true)) {
+                    break;
+                }
                 store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
                 removedIds.add(document.documentId());
@@ -1602,6 +1614,8 @@ public class IngestionPipeline {
          * content version stays cleared so the next run finishes the replacement.
          */
         private boolean replacementIncomplete;
+        /** Documents this run could not confirm as seen: never counted as missed. */
+        private final Set<String> unverifiedDocuments = new HashSet<>();
         private boolean tombstoningSkipped;
         private boolean budgetExhausted;
         /**
@@ -1681,7 +1695,7 @@ public class IngestionPipeline {
             // Both fields are set only once the binding is known, so a refused acquisition
             // never leaves a held store without its binding.
             Map<String, String> binding = requireBinding(embeddingStoreFactory.bindingOf(acquired),
-                    embeddingStoreFactory.credentialBinding(knowledgeBase), "vector store");
+                    () -> embeddingStoreFactory.credentialBinding(knowledgeBase), "vector store");
             storeBinding = binding;
             store = acquired;
         }
@@ -1693,7 +1707,7 @@ public class IngestionPipeline {
                 EmbeddingModel acquired = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT,
                         RagIngestionService.KNOWLEDGE_BASE_INGESTION);
                 Map<String, String> binding = requireBinding(embeddingModelFactory.bindingOf(acquired),
-                        embeddingModelFactory.credentialBinding(knowledgeBase), "embedding model");
+                        () -> embeddingModelFactory.credentialBinding(knowledgeBase), "embedding model");
                 modelBinding = binding;
                 model = acquired;
             } else {
@@ -2096,10 +2110,14 @@ public class IngestionPipeline {
          * Any non-empty one is refused, secret or not: the read-back fails only in a
          * race with a cache invalidation, and the next run starts clean.
          */
-        private Map<String, String> requireBinding(Map<String, String> builtWith, Map<String, String> current, String what) {
+        private Map<String, String> requireBinding(Map<String, String> builtWith, Supplier<Map<String, String>> currentSupplier,
+                                                   String what) {
             if (builtWith != null) {
+                // Recorded when the client was built: the current parameters are not
+                // expanded at all, so an edit made since cannot fail a valid run.
                 return builtWith;
             }
+            Map<String, String> current = currentSupplier.get();
             if (current == null || current.isEmpty()) {
                 return Map.of();
             }
@@ -2341,6 +2359,7 @@ public class IngestionPipeline {
          */
         private void ownershipUnverified(String documentId, boolean known) {
             inconclusive++;
+            unverifiedDocuments.add(documentId);
             if (known && mode == Mode.INGEST) {
                 try {
                     stateStore.recordUnreachable(sourceKey, documentId, runId);
@@ -2473,6 +2492,7 @@ public class IngestionPipeline {
             if (!stillOwnsRun(true)) {
                 return -1;
             }
+            boolean published = false;
             try {
                 // The store's grant again, after the embedding call: it can take long
                 // enough for a grant to be narrowed meanwhile (#1179).
@@ -2489,6 +2509,7 @@ public class IngestionPipeline {
                     stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
                 }
                 embeddingStore.addAll(embeddings, textSegments);
+                published = true;
 
                 try {
                     // And again before the delete: a large addAll takes time too.
@@ -2497,11 +2518,11 @@ public class IngestionPipeline {
                     // delete match the successor's vectors (anything not tagged with this
                     // run), so it is skipped; the cleared row has the next run embed again.
                     if (!stillOwnsRun(true)) {
-                        ownershipUnverified(documentId, true);
+                        ownershipUnverified(documentId, known);
                         // The new chunks are in and the superseded ones are not removed:
                         // the caller must not record the new hash, or the next unchanged
                         // run would skip the replacement and leave both versions retrievable.
-                        replacementIncomplete = known;
+                        replacementIncomplete = true;
                         return textSegments.size();
                     }
                     embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
@@ -2517,7 +2538,14 @@ public class IngestionPipeline {
                 // segments: they are paid for and count against the budget and the cost,
                 // as a discarded embedding does. The caller counts nothing for a document
                 // that throws, so this is once.
-                discardedSegments += textSegments.size();
+                if (published) {
+                    // Already in the store: stored and billable, though the replacement
+                    // is not finished (the caller leaves the content hash uncommitted).
+                    segments += textSegments.size();
+                    meterRegistry.counter("eddi.ingestion.segments.stored", metricTags).increment(textSegments.size());
+                } else {
+                    discardedSegments += textSegments.size();
+                }
                 throw e;
             }
             return textSegments.size();

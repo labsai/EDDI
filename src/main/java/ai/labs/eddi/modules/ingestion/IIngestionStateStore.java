@@ -596,7 +596,9 @@ public interface IIngestionStateStore {
      * the record's identity like {@link #notePendingCleanupAttempt}; also pins the
      * destination where none was pinned yet.
      *
-     * @return whether that record was still there
+     * @return whether the acknowledgment was recorded: {@code false} when the
+     *         record is gone, or still there but with another pinned destination,
+     *         in which case it is still owed
      */
     boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup);
 

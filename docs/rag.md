@@ -1031,14 +1031,19 @@ operator removes them from the vector store by hand.
   behind the same reference is not detected by this pin. A pgvector table named with a schema in one
   place and without one in the other (`public.docs` and `docs`), or named without a schema under two
   logins (`user`), may or may not be the same table, so the removal stays held until both name it the
-  same way, with its schema, or its chunks are removed by hand. A bare table name records the login
+  same way, with its schema, or its chunks are removed by hand. Editing the live configuration does
+  not settle a record that is already pinned: the retry keeps using the target saved with it, so
+  changing `docs` to `public.docs` there still compares as ambiguous. Qualify both names *before* a
+  removal is recorded. For one already recorded, removing the chunks by hand does not clear the
+  record either: it is settled by the retry, which needs the destination to compare as the same
+  one, or by deleting the record from the state store (`rag_ingestion_pending_cleanups`). A bare table name records the login
   it was written for, so changing a pgvector store's `user` also makes every source embed again on its
   next run; the default table name (`eddi_kbid_<id>`) carries no schema, so this applies to it too.
   Collection names of MongoDB Atlas and Qdrant are compared with their case (`Facts` and `facts` are
   two collections). A MongoDB Atlas connection string is compared by its hosts only: its user name,
   password and options do not make another destination, and the digest holds none of them. Hosts
-  written differently (another order, an SRV name instead of a seed list) still compare as two
-  destinations.
+  written differently (an SRV name instead of a seed list) still compare as two destinations; the
+  order of the seed hosts does not matter, they are sorted before comparing.
 - **Retries run under the source's run claim** and re-read the stored configuration. A source added
   back under the same id and type at the same store takes its documents over, and the record is
   dropped. Added back at another store, only the old store's vectors are removed. Added back with
@@ -1068,9 +1073,10 @@ operator removes them from the vector store by hand.
   state for that destination embeds again. What no lease can do is recall a delete already sent: a
   node frozen, or cut off from the state store, for a whole lease while its delete still runs can
   still race a run admitted after the claim was reaped. The same limit applies to the files: the
-  claim is checked before the uploaded files are deleted, not between them, so a claim that expires
-  during the first deletion does not stop the later files of that listing from going, nor the record
-  from being cleared. Only the files listed, each in the version listed, are ever deleted; a
+  claim is checked before each uploaded file is deleted; on MongoDB there is a short window between
+  that check and the delete itself (PostgreSQL does both in one transaction), so a claim that expires
+  inside it can still lose one file's delete race, and an in-flight vector delete is not recalled.
+  Only the files listed, each in the version listed, are ever deleted; a
   same-name replacement is kept.
 - **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
   record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves

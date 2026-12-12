@@ -343,13 +343,32 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
                     unlock.setLong(1, lockKey);
                     unlock.execute();
                 } catch (SQLException e) {
-                    // The connection is closed next; a pooled one that kept the lock is
-                    // retired by the pool's validation.
                     LOGGER.debugf(e, "Could not release the upload admission of source %s", LogSanitizer.sanitize(sourceKey));
+                    discardWhileLocked(lockConnection, sourceKey);
                 }
             }
         } catch (SQLException e) {
             throw new IngestedFileStoreException("Could not take the upload admission of source " + sourceKey, e);
+        }
+    }
+
+    /**
+     * A session whose unlock failed must not go back to the pool holding the
+     * source's lock (validation of a live connection does not look for advisory
+     * locks): every later upload to the source would wait out the admission period.
+     * Releases all of the session's locks, and when even that fails, aborts the
+     * connection so the session ends and the server drops the lock.
+     */
+    private static void discardWhileLocked(Connection lockConnection, String sourceKey) {
+        try (PreparedStatement unlockAll = lockConnection.prepareStatement("SELECT pg_advisory_unlock_all()")) {
+            unlockAll.execute();
+        } catch (SQLException again) {
+            try {
+                lockConnection.abort(Runnable::run);
+            } catch (SQLException | RuntimeException abortFailure) {
+                LOGGER.warnf(abortFailure, "Could not end the session holding the upload admission of source %s",
+                        LogSanitizer.sanitize(sourceKey));
+            }
         }
     }
 

@@ -218,7 +218,7 @@ public class ConnectionResolver {
             // result fetched under another header name is not the same call's answer.
             fingerprint.append('|').append(sendsCredential ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getValueTemplate()) : "")
                     .append('|')
-                    .append(sendsLogin ? expansion.of(staticAuth.getUsername()) : "").append('|')
+                    .append(sendsLogin ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getUsername()) : "").append('|')
                     .append(sendsLogin ? expansion.of(staticAuth.getPasswordRef()) : "");
         }
         if (mintsTokens(connection)) {

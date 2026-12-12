@@ -37,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -119,6 +120,24 @@ class IngestedFileServiceTest {
 
     private static IngestedFileService.IncomingFile file(String name, int bytes) {
         return IngestedFileService.IncomingFile.of(name, "x".repeat(bytes).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("a failure releasing the admission after the file was stored leaves it accepted, in exactly one list")
+    void aFailedAdmissionReleaseDoesNotRejectAStoredFile() {
+        var failingRelease = new InMemoryIngestedFileStore() {
+            @Override
+            public <T> T withUploadAdmission(String sourceKey, Supplier<T> action) {
+                super.withUploadAdmission(sourceKey, action);
+                throw new IngestedFileStoreException("Could not take the upload admission of source " + sourceKey);
+            }
+        };
+        var releasing = new IngestedFileService(failingRelease, extractors(), pipeline, stateStore, meterRegistry);
+
+        var outcome = releasing.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("a.txt", 10)));
+
+        assertEquals(1, outcome.accepted().size());
+        assertTrue(outcome.rejected().isEmpty(), "stored, so not also rejected");
     }
 
     @Test

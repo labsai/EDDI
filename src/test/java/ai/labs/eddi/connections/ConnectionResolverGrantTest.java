@@ -255,6 +255,19 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("changing the BASIC header name changes the binding fingerprint")
+    void basicHeaderNameIsPartOfTheFingerprint() {
+        var connection = staticHeader();
+        connection.setAuthType(AuthType.BASIC);
+        connection.getStaticAuth().setUsername("mailer");
+        connection.getStaticAuth().setPasswordRef("${vault:mail-password}");
+        register(connection);
+        String before = resolver.bindingFingerprint("${connection:crm}");
+        connection.getStaticAuth().setHeaderName("X-Other-Auth");
+        assertFalse(before.equals(resolver.bindingFingerprint("${connection:crm}")));
+    }
+
+    @Test
     @DisplayName("a credential variable repointed to another secret changes the binding fingerprint, so a cached card is not reused")
     void fingerprintFollowsTheVariable() {
         var connection = staticHeader();

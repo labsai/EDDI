@@ -1797,7 +1797,22 @@ public class McpToolProviderManager {
      */
     private static boolean countsTowardsCircuit(Throwable failure) {
         return credentialFailure(failure) == null && !isAuthenticationChallenge(failure) && !(failure instanceof IllegalArgumentException)
-                && !(failure instanceof ClientRetiredException);
+                && !(failure instanceof ClientRetiredException) && !vaultUnreadable(failure);
+    }
+
+    /**
+     * A vault that could not be read for a secret's stored state: nothing was sent
+     * to the server, and the next discovery retries the read, so it says nothing
+     * about the server's health.
+     */
+    private static boolean vaultUnreadable(Throwable failure) {
+        var seen = new IdentityHashMap<Throwable, Boolean>();
+        for (Throwable current = failure; current != null && seen.put(current, Boolean.TRUE) == null; current = current.getCause()) {
+            if (current instanceof SecretResolver.CredentialBindingUnavailableException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Waits for another caller's build, rethrowing its failure unwrapped. */
