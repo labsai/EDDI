@@ -2107,7 +2107,18 @@ public class McpToolProviderManager {
         // check above can rebind to a private address later (DNS rebinding). A
         // refusal throws out of the request, unsent.
         // streamingBackpressure(true) keeps what the transport's own JDK backend sets.
+        //
+        // maxMessageSize(Integer.MAX_VALUE - 5): the 5 leaves room for the "data:"
+        // length
+        // that langchain4j adds (as an int) in its SSE size check; Integer.MAX_VALUE
+        // itself would wrap negative and reject every SSE reply. langchain4j 1.24 added
+        // its own 20 MiB
+        // per-message limit, which sits below the default eddi.llm.max-response-bytes
+        // (32 MB) and would silently override whatever an operator configures there.
+        // The bounded backend above already caps every response, so the transport's
+        // limit is lifted and the one EDDI setting stays the only one that applies.
         var transportBuilder = StreamableHttpMcpTransport.builder().url(config.getUrl()).timeout(timeout).followRedirects(false)
+                .maxMessageSize(Integer.MAX_VALUE - 5)
                 .httpClientBuilder(BoundedJdkHttpClient.builder(uri -> validateServerUrl(uri.toString())).streamingBackpressure(true));
         if (!isNullOrEmpty(apiKey)) {
             final String configuredKey = apiKey;

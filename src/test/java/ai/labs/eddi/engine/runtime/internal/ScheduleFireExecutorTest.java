@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
+import java.util.Set;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -41,6 +43,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -233,6 +236,32 @@ class ScheduleFireExecutorTest {
      */
     @Test
     @SuppressWarnings("unchecked")
+    void fire_checkBackUnderACeiling_carriesTheCeilingIntoTheStartAndTheTurn() throws Exception {
+        // Email plan v3 §9: the ceiling a check-back was booked under holds in the
+        // conversation it starts and in the turn it submits.
+        var schedule = makeCronSchedule("sched-ceiling", "new");
+        schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, TurnToolCeiling.CONTEXT_KEY, List.of("kb_search"))));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-ceiling", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        assertEquals(Set.of("kb_search"), TurnToolCeiling.fromContext(startContext.getValue()));
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        assertEquals(Set.of("kb_search"), TurnToolCeiling.fromContext(input.getValue().getContext()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void fire_taintedCheckBack_carriesTheOriginIntoTheStartAndTheTurn() throws Exception {
         var schedule = makeCronSchedule("sched-taint", "new");
         schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)));
@@ -404,6 +433,30 @@ class ScheduleFireExecutorTest {
         assertNotEquals(FireStatus.FAILED.name(), result.status(), "a dropped turn must not enter the retry/dead-letter machine");
         assertNotNull(result.errorMessage(), "a skipped fire must say why, or nothing distinguishes it from a green one");
         assertTrue(result.errorMessage().contains("skipped"), "the reason must name the skip: " + result.errorMessage());
+    }
+
+    /**
+     * A refusal because the tool-ceiling refresh failed ran nothing and consumed
+     * nothing, and is safe to retry: FAILED retries the occurrence, SKIPPED would
+     * move a persistent schedule on and lose it.
+     */
+    @Test
+    void fire_turnRefusedBecauseTheCeilingRefreshFailed_isFailedAndRetried() throws Exception {
+        var schedule = makeCronSchedule("sched-ceiling", "persistent");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-ceiling", null));
+
+        var refused = new SimpleConversationMemorySnapshot();
+        refused.setConversationState(ConversationState.READY);
+        refused.setError(new TurnError(TurnError.CEILING_REFRESH_FAILED, true, null, "not run"));
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onSkipped(refused);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status(), "the unconsumed input must be retried, not dropped");
     }
 
     /** The same, for a conversation already paused on a human approval. */

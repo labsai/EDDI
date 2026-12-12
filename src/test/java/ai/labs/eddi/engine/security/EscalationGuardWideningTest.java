@@ -68,6 +68,7 @@ class EscalationGuardWideningTest {
                 "POST, /connectionstore/connections",
                 "PUT, /connectionstore/settings",
                 "PUT, /workspaces/settings",
+                "PUT, /groupstore/groups/g1/budget/current-month",
                 "PUT, /eddi/api/secretstore/secrets/default/key/grant"})
         @DisplayName("a tainted write is refused, approved or not, and the refusal is the 'never' one")
         void refused(String method, String path) throws Exception {
@@ -75,6 +76,14 @@ class EscalationGuardWideningTest {
             assertTrue(EscalationGuard.isGuardedRequest(method, uri));
             assertEquals(Optional.of(EscalationGuard.REFUSAL), tainted(() -> EscalationGuard.refuseRequest(method, uri, true)));
             assertEquals(Optional.of(EscalationGuard.REFUSAL), EscalationGuard.refuseInbound(method, path, true, true));
+        }
+
+        @Test
+        @DisplayName("the team budget tools are guarded tools: a mail's turn never changes a spending cap")
+        void teamBudgetToolsAreGuarded() {
+            assertTrue(EscalationGuard.isGuardedTool("adjust_team_budget"));
+            assertTrue(EscalationGuard.isGuardedTool("eddi_transfer_team_budget"));
+            assertFalse(EscalationGuard.isGuardedRequest("GET", "/groupstore/groups/g1/budget/current-month"));
         }
 
         @Test

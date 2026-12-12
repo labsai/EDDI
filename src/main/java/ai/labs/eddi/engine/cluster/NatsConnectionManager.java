@@ -289,6 +289,9 @@ public class NatsConnectionManager {
         // (opentls://, jnats' trust-anything scheme, fails ClusterConfig.validate().)
         if (config.natsTlsRequired()) {
             builder.sslContext(buildSslContext());
+            // jnats 2.27 verifies the host name itself by default; without this,
+            // eddi.nats.tls.verify-hostname=false would no longer switch the check off.
+            builder.tlsVerifyHostname(config.natsTlsVerifyHostname());
             if (config.natsTlsVerifyHostname()) {
                 // jnats' default (ResolveToAll) dials the resolved IP addresses. The
                 // certificate check (ServerNameTrustManager) uses the configured names
@@ -348,9 +351,9 @@ public class NatsConnectionManager {
      * The trust store's managers (or the JVM's default CAs), each X.509 one wrapped
      * so that the certificate must also name a configured NATS host
      * ({@link ServerNameTrustManager}) unless
-     * {@code eddi.nats.tls.verify-hostname=false}. jnats sets no endpoint
-     * identification, and with its default resolution it dials — and hands TLS —
-     * the resolved IP (so do servers it discovers from INFO): without this, a
+     * {@code eddi.nats.tls.verify-hostname=false}. jnats before 2.27 set no
+     * endpoint identification, and with its default resolution it dials — and hands
+     * TLS — the resolved IP (so do servers it discovers from INFO): without this, a
      * certificate for ANY host the trust store accepts authenticated the broker.
      */
     TrustManager[] trustManagers() throws IOException, GeneralSecurityException {

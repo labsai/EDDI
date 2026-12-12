@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
@@ -85,6 +86,8 @@ public class ConversationMemory implements IConversationMemory {
     private ResolutionPrincipal.Provenance resolutionProvenance;
     /** The origin taint (TurnOrigin), sticky once set. */
     private String origin;
+    /** The tool ceiling (TurnToolCeiling), sticky and only narrowing. */
+    private Set<String> toolCeiling;
     /** The email approval gate of the latest mail turn, sticky once set. */
     private Map<String, Object> emailApprovalGate;
     /** Raised by compare-and-set, so the listeners run exactly once. */
@@ -571,6 +574,16 @@ public class ConversationMemory implements IConversationMemory {
         if (gate != null) {
             this.emailApprovalGate = new LinkedHashMap<>(gate);
         }
+    }
+
+    @Override
+    public Set<String> getToolCeiling() {
+        return this.toolCeiling;
+    }
+
+    @Override
+    public void setToolCeiling(Set<String> toolCeiling) {
+        this.toolCeiling = TurnToolCeiling.intersect(this.toolCeiling, toolCeiling);
     }
 
     @Override
