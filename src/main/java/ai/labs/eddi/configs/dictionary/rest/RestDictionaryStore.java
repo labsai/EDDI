@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.dictionary.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.patch.PatchInstruction;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
@@ -31,6 +32,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
  */
 
 @ApplicationScoped
+@OrgBound
 public class RestDictionaryStore implements IRestDictionaryStore {
     private final IDictionaryStore regularDictionaryStore;
     private final IJsonSchemaCreator jsonSchemaCreator;
@@ -128,8 +130,8 @@ public class RestDictionaryStore implements IRestDictionaryStore {
     }
 
     @Override
-    public Response deleteRegularDictionary(String id, Integer version, Boolean permanent) {
-        return restVersionInfo.delete(id, version, permanent);
+    public Response deleteRegularDictionary(String id, Integer version, Boolean permanent, Boolean force) {
+        return restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
     }
 
     @Override

@@ -156,7 +156,7 @@ public final class EmailReplyRecipients {
                 && !EmailUserIdentity.perSender(integrationId, sender).equals(conversationUserId)) {
             return Decision.refuse("identity_mismatch");
         }
-        String recipient = recipientFor(settings, stepMail, sender);
+        String recipient = recipientOf(settings, sender, stepMail);
         if (isOwn(settings, recipient)) {
             return Decision.refuse("own_address");
         }
@@ -165,11 +165,12 @@ public final class EmailReplyRecipients {
     }
 
     /**
-     * The {@code To} of a reply to {@code sender}'s mail: the sender, or its single
-     * {@code Reply-To} under {@code honorReplyTo}. Public so the inbound processor
-     * can tell the agent who will read its answer before the turn runs.
+     * Where a reply to {@code sender}'s mail goes: the sender, or its single
+     * {@code Reply-To} under {@code honorReplyTo}. The address part of
+     * {@link #decide} alone, for a caller that knows the mail but not yet a turn
+     * (reply review's {@code external} test, email plan v3 §8.2).
      */
-    public static String recipientFor(EmailChannelSettings settings, Map<String, Object> stepMail, String sender) {
+    public static String recipientOf(EmailChannelSettings settings, String sender, Map<String, Object> stepMail) {
         return settings.honorReplyTo() ? singleReplyTo(stepMail).orElse(sender) : sender;
     }
 

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.descriptors.mongo;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.changes.ConfigChangeRecorder;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.DescriptorStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
@@ -11,23 +13,37 @@ import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.AccessScope;
+import ai.labs.eddi.utils.RestUtilities;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.net.URI;
 import java.util.List;
 
 import static ai.labs.eddi.datastore.IResourceStore.*;
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
+ * The configuration descriptor store, on both backends. Every write records a
+ * row in the configuration change log through {@link ConfigChangeRecorder} once
+ * it has succeeded (see {@link IDocumentDescriptorStore} for the
+ * {@link ChangeKind} contract).
+ *
  * @author ginccc
  */
 @ApplicationScoped
 public class DocumentDescriptorStore implements IDocumentDescriptorStore {
+    private static final Logger LOGGER = Logger.getLogger(DocumentDescriptorStore.class);
+
     private final DescriptorStore<DocumentDescriptor> descriptorStore;
+    private final ConfigChangeRecorder recorder;
 
     @Inject
-    public DocumentDescriptorStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
+    public DocumentDescriptorStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder, ConfigChangeRecorder recorder) {
         descriptorStore = new DescriptorStore<>(storageFactory, documentBuilder, DocumentDescriptor.class);
+        this.recorder = recorder;
     }
 
     @Override
@@ -66,19 +82,27 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
     }
 
     @Override
-    public Integer updateDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor)
+    public Integer updateDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
             throws ResourceStoreException, ResourceModifiedException, ResourceNotFoundException {
 
         requireOwnShape(resourceId, descriptor);
-        return descriptorStore.updateDescriptor(resourceId, version, descriptor);
+        Integer updated = descriptorStore.updateDescriptor(resourceId, version, descriptor);
+        recorder.record(kind, descriptor.getResource(), kind == ChangeKind.UPDATE ? previousVersion(descriptor.getResource()) : null);
+        return updated;
     }
 
     @Override
-    public void setDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor)
+    public void recordChange(URI resource, ChangeKind kind) {
+        recorder.record(kind, resource, kind == ChangeKind.UPDATE ? previousVersion(resource) : null);
+    }
+
+    @Override
+    public void setDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
             throws ResourceStoreException, ResourceNotFoundException {
 
         requireOwnShape(resourceId, descriptor);
         descriptorStore.setDescriptor(resourceId, version, descriptor);
+        recorder.record(kind, descriptor.getResource(), null);
     }
 
     /**
@@ -104,9 +128,11 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
     }
 
     @Override
-    public void createDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor) throws ResourceStoreException {
+    public void createDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
+            throws ResourceStoreException {
 
         descriptorStore.createDescriptor(resourceId, version, descriptor);
+        recorder.record(kind, descriptor.getResource(), null);
     }
 
     @Override
@@ -115,14 +141,61 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
     }
 
     @Override
-    public void deleteDescriptor(String resourceId, Integer version) throws ResourceNotFoundException, ResourceModifiedException {
+    public void deleteDescriptor(String resourceId, Integer version, ChangeKind kind)
+            throws ResourceNotFoundException, ResourceModifiedException {
 
+        URI described = kind == ChangeKind.NONE ? null : describedResource(resourceId, version);
         descriptorStore.deleteDescriptor(resourceId, version);
+        recordRemoval(kind, resourceId, described);
     }
 
     @Override
-    public void deleteAllDescriptor(String resourceId) {
+    public void deleteAllDescriptor(String resourceId, ChangeKind kind) {
+        URI described = kind == ChangeKind.NONE ? null : describedResource(resourceId, null);
         descriptorStore.deleteAllDescriptor(resourceId);
+        recordRemoval(kind, resourceId, described);
+    }
+
+    /**
+     * The resource URI a descriptor names, read before it is removed, or
+     * {@code null} when it cannot be read: a removal is still recorded without it.
+     *
+     * @param version
+     *            the descriptor version, or {@code null} for the current one
+     */
+    private URI describedResource(String resourceId, Integer version) {
+        try {
+            Integer v = version != null ? version : descriptorStore.getCurrentResourceId(resourceId).getVersion();
+            DocumentDescriptor descriptor = descriptorStore.readDescriptorWithHistory(resourceId, v);
+            return descriptor == null ? null : descriptor.getResource();
+        } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
+            LOGGER.debugf("No descriptor to name the removed resource %s: %s", sanitize(resourceId), e.getMessage());
+            return null;
+        }
+    }
+
+    private void recordRemoval(ChangeKind kind, String resourceId, URI described) {
+        if (described != null) {
+            recorder.record(kind, described, null);
+        } else {
+            // The descriptor could not be read, so its version says nothing about the
+            // resource's: recorded without one.
+            recorder.record(kind, null, resourceId, null, null);
+        }
+    }
+
+    /** For an update, the resource version it started from. */
+    private static Integer previousVersion(URI resource) {
+        if (resource == null) {
+            return null;
+        }
+        try {
+            IResourceId id = RestUtilities.extractResourceId(resource);
+            return id == null || id.getVersion() == null || id.getVersion() <= 1 ? null : id.getVersion() - 1;
+        } catch (RuntimeException e) {
+            // Recording must never fail a write that already succeeded.
+            return null;
+        }
     }
 
     @Override

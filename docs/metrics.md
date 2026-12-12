@@ -97,8 +97,24 @@ All metrics are served at `/q/metrics`. Micrometer mostly uses **dot notation** 
 source (`eddi.tool.cache.hits`) and Prometheus renders it with underscores. The
 rules below are worth knowing exactly, because guessing wrong yields a panel that
 is silently empty rather than an error. They were verified against Micrometer
-1.17.0 with `micrometer-registry-prometheus-simpleclient`, the registry Quarkus
-pulls in.
+1.17.0 with `micrometer-registry-prometheus-simpleclient`, the registry Quarkus 3
+pulled in. Quarkus 4 uses `micrometer-registry-prometheus` (Prometheus client
+1.x). The rules below still hold, and EDDI's own series kept their names. Measured
+on a live 4.0.1 scrape against 3.40:
+- **Number format:** the `_count` of a timer or summary renders as an integer (`1`, not
+  `1.0`), while counters (`_total`) still render as `0.0`.
+- **Label sets:** these lost their trailing comma.
+- **`jvm_info_total`** became `jvm_total`.
+- **`http_server_connections_seconds_active_count` / `_duration_sum`** became `_count` /
+  `_sum`.
+- **`netty_allocator_pooled_*` and `netty_allocator_memory_pinned`** are gone (Netty 4.2's
+  adaptive allocator).
+- **`worker_pool_rejected_total`** is no longer published.
+- **`tcp_*` connection series** are new.
+- **Histogram plus percentiles:** a meter that asks for both now publishes only the
+  histogram.
+
+No shipped dashboard or alert reads any of the changed series.
 
 | Meter | Source name | Prometheus series |
 |-------|-------------|-------------------|
@@ -152,8 +168,10 @@ series never reaches `/q/metrics` at all. (Re-verified for this page against
 `micrometer-registry-prometheus-simpleclient` 1.17.1, the registry in the 6.5.0
 image, both directly and behind the composite registry Quarkus wraps it in:
 the second registration returns normally and the scrape shows only the first
-shape. Micrometer's newer `micrometer-registry-prometheus` reports the conflict
-differently, so re-check if Quarkus switches registries.)
+shape.) **Quarkus 4 switched registries:** it uses `micrometer-registry-prometheus`
+and builds it with `throwExceptionOnRegistrationFailure()`, so the second
+registration now **throws** instead of being dropped. A conflict is no longer
+silent, but it fails the code path that registers the meter.
 
 So a metric must be registered with the same tag keys at every call site. Where
 you want both a total and a breakdown, tag everything and aggregate at query time
@@ -198,15 +216,17 @@ eddi_tool_execution_failure_total           # Failed executions
 eddi_tool_execution_cached_total            # Cache-served executions
 eddi_tool_execution_ratelimited_total       # Rate-limited executions
 eddi_tool_execution_timeout_total           # Executions abandoned at their per-tool timeout
+eddi_tool_execution_escalation_refused_total  # Calls refused because an email-started turn tried to change a channel or decide an approval (tag: tool)
 eddi_tool_execution_abandoned               # Timed-out workers still running, nobody waiting (gauge)
 eddi_tool_repeat_refused_total             # Repeated identical failing calls refused without running (tags: source, reason)
 eddi_tool_arguments_refused_total          # Calls refused before the approval gate because their arguments violate the tool's argumentSchema (tag: source)
+eddi_httpcalls_tool_argument_refused_total # httpcall tool request attempts the argument guard refused, before the first send or on a retry after an attempt was sent (`raw_alias` is a template error, refused whatever the value); tagged by reason, not tool (tag: reason = structure | not_json | bare_value | empty | reference | header | raw_alias)
 eddi_tool_quota_decisions_total            # toolQuotas decisions per call (tags: tool, outcome = allowed | refused | precheck_refused | unavailable | released)
 eddi_tool_quota_store_failures_total      # toolQuotas counter-store operations that failed, calls refused fail closed (tag: operation = reserve | precheck | release)
 eddi_tool_execution_duration_seconds        # Execution duration (timer)
 ```
 
-All execution metrics support a `tool` label for per-tool breakdown:
+All execution metrics support a `tool` label for per-tool breakdown (except `eddi_httpcalls_tool_argument_refused_total`, which is labelled by `reason` only):
 ```promql
 rate(eddi_tool_execution_success_total{tool="weather"}[5m])
 ```
@@ -230,6 +250,7 @@ and the propagation rules are in the
 eddi_tool_cache_hits_total                  # Cache hits
 eddi_tool_cache_misses_total                # Cache misses
 eddi_tool_cache_puts_by_tool_total{tool}    # Cache puts (per tool; there is no untagged variant)
+eddi_tool_cache_skipped_oversized_total{tool}  # Results not cached: longer than eddi.tools.cache.max-entry-chars (counter)
 eddi_tool_cache_hits_by_tool_total{tool}    # Cache hits, per tool
 eddi_tool_cache_misses_by_tool_total{tool}  # Cache misses, per tool
 eddi_tool_cache_get_duration_seconds        # Get latency (timer)
@@ -293,7 +314,7 @@ eddi_tool_costs_total{tool="weather"}       # Cost per tool
 
 ```text
 eddi_group_discussion_count_total           # Discussions started
-eddi_group_discussion_failure_count_total   # Discussions failed
+eddi_group_discussion_failure_count_total   # Rounds whose outcome is FAILED (see below), whether or not the discussion stays COMPLETED
 eddi_group_discussion_duration_seconds      # Duration (timer)
 eddi_group_cost_dollars                     # Cumulative discussion cost (gauge)
 eddi_group_cost_ceiling_hit_total           # maxCostPerDiscussion reached
@@ -305,9 +326,95 @@ eddi_group_close_count_total                # Conversations closed to further ro
 eddi_group_task_reworks_total               # Tasks VERIFY sent back for rework (maxReworks)
 eddi_group_approved_action_total{outcome}   # phase.onApproved calls: succeeded|failed|outcome_unknown|skipped
 eddi_group_verify_unparseable_total         # VERIFY verdicts that could not be parsed (tasks auto-verified)
+eddi_group_verify_unanswered_total          # VERIFY passes whose verifier did not answer (tasks failed, not verified)
+eddi_group_discussion_unanswered_total{outcome,reason}  # Rounds that ended NO_ANSWER or FAILED, once stored (see below)
 eddi_group_vote_tiebreaks_total{policy,resolution}  # HUMAN_DECIDES tie-breaks resolved (human, timeout_none, timeout_moderator)
 eddi_group_convergence_judge_duration_seconds{judge,mode,outcome}  # SERVICE convergence judge calls (timer)
 ```
+
+What the two round counters count. Every round of a discussion, a continuation included, ends
+with an `outcome` (`ANSWERED`, `NO_ANSWER` or `FAILED`) and a `reason`; see
+[Group Conversations](group-conversations.md).
+
+- **`eddi_group_discussion_failure_count_total`** counts each round whose outcome is `FAILED`:
+  member turns ran and none answered because they failed or timed out (`NO_MEMBER_ANSWERED`),
+  the run failed with an error (`DISCUSSION_ERROR`), or a TASK approval cycle made no progress
+  (`NO_PROGRESS`). It counts the round, not the discussion. A failed continuation of a discussion
+  that answered earlier counts, although the discussion stays `COMPLETED`. A `NO_ANSWER` round is
+  not a failure and is not counted here: members were all skipped, the synthesis did not answer,
+  or no decision was reached. A `DISCUSSION_ERROR` round is counted as soon as its error reaches
+  the failure handler, before the stored state is checked, so it is counted even when another
+  pod has already stored a cancel (for example a continuation whose configuration fails to load).
+  The exception is an error from a member turn that the run sees only after re-reading a stored
+  cancel: the run then stops as superseded and is not counted. Settled rounds and `NO_PROGRESS`
+  failures are counted only once their result is stored.
+- **`eddi_group_discussion_unanswered_total{outcome,reason}`** counts each round that ended
+  `NO_ANSWER` or `FAILED`, once that outcome is stored. A round whose result was discarded
+  because a cancel won the conditional write is not counted. This includes rounds that fail with an
+  error (`DISCUSSION_ERROR`) and no-progress failures (`NO_PROGRESS`). A result rejected at an
+  approval gate (`REJECTED_BY_HUMAN`, `APPROVAL_TIMED_OUT`) is not counted.
+- **Cut-short rounds.** `TURN_LIMIT_REACHED` and `COST_CEILING_REACHED` are never a `FAILED`
+  outcome. A cut-short round is in the unanswered meter under that reason only when it ended
+  `NO_ANSWER`. A cut-short round that still answered is in neither meter. A cut-short round
+  whose member turns ran and all failed is `FAILED` with reason `NO_MEMBER_ANSWERED`, and so it
+  is in both meters.
+
+### Standalone Sub-agent Metrics
+
+```text
+eddi_subagents_standalone_cleanup_total{outcome}  # Sub-agents create_sub_agent deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted: deleted, retained, skipped, failed, pending
+```
+
+`deleted` is a sub-agent undeployed and permanently deleted. `retained` is one kept by its retain
+flag. `skipped` is one left for a later cleanup because its lease was unavailable or degraded,
+or it changed while it was being torn down. A skip at purge time is not retried: the purge deletes
+the conversation snapshot anyway, so undeploy and delete that sub-agent by hand, as
+[Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion) describes.
+`failed` is one whose version or deployment records could not be read or written, or whose
+teardown failed. A failure before the undeploy leaves the agent deployed. A failure after it (the
+permanent delete) puts its deployment records back, so it is unavailable until the deployment sweep
+redeploys it; if putting them back fails too, it stays undeployed (logged as an error) and no
+longer counts against the cap until it is redeployed by hand. A skipped sub-agent, and a failed one
+that is still or again deployed, counts against its user's
+`eddi.dynamic-agents.standalone.max-live-per-user` cap, so a steady rate of either means
+sub-agents are accumulating. `pending` is one whose permanent delete failed while the primary
+could not say whether it had removed the configuration: its records stay undeployed and the
+pending-delete intent recorded before the delete (below) decides later, so until then it does not count against
+the cap. The log names each one; the counter carries no conversation or user label.
+
+```text
+eddi_subagents_pending_delete_total{outcome}  # Permanent deletes of dynamic sub-agents that the pending-delete sweep owns: intent_failed, recorded, record_failed, cleared, retry_failed, exhausted, abandoned, survived, deferred
+```
+
+Before any permanent delete of a sub-agent starts — by the automatic teardown,
+`teardown_agent(delete=true)` or a discussion's ephemeral cleanup — the teardown records an *intent*:
+a pending-delete marker naming the deployment records it is about to mark undeployed. From then on,
+whatever the teardown cannot finish (a failure, a crash part-way, a marker update that fails) is the
+sweep's on every node ([Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion)).
+A teardown that finishes clears its intent and counts nothing here. `intent_failed` is an intent
+that could not be written: the agent is not deleted that time (the automatic teardown and the
+ephemeral cleanup keep it, `teardown_agent` writes its intent before undeploying and answers that
+nothing was changed). `recorded`
+is a delete that removed the configuration but left the version history or deployment records
+behind, and `record_failed` one whose marker could not be updated to say so — the intent written
+before the delete still hands it to the sweep, so nothing has to be removed by hand. `cleared` is a
+marker whose leftovers were all removed. `retry_failed` is a retry that left something behind; the
+marker is tried again after a backoff. `exhausted` is a marker given up on after
+`eddi.dynamic-agents.pending-delete.max-attempts` retries: it leaves data for an administrator to
+remove by hand, and the ERROR log names the agent and its marker (keyed by the agent id) so the
+alert is actionable without an agent label here. `abandoned` is a confirmed marker dropped because
+its agent id has a configuration again (read from the primary); nothing more is deleted for it.
+`survived` is an intent whose configuration turned out to be still there — the delete never ran, or
+failed before it removed anything: the sweep sets each deployment record the teardown marked
+undeployed deployed again, but only while that record still carries the write token the teardown
+stamped on it, so a deploy or undeploy decided since (by an operator, by `teardown_agent`) stands,
+and drops the marker. Only the automatic teardown names records to put back: `teardown_agent` and
+the ephemeral cleanup undeployed on purpose, so a `survived` agent of theirs stays undeployed, and
+their intent also cancels what an earlier failed teardown of the same agent left to put back.
+`deferred` is a marker the sweep left for later because the agent's guard (the cluster lease
+teardown, retain and unretain take) was held elsewhere; no attempt is counted. An intent that ends
+`exhausted` may name an agent that survived undeployed rather than leftovers: check whether its
+configuration exists and redeploy it, or remove what is left. No agent, conversation or user label.
 
 ### Standing Team (Cadence) Metrics
 
@@ -316,6 +423,7 @@ eddi_team_cadence_runs_started_total        # Cadence fires that started a discu
 eddi_team_cadence_runs_skipped_total        # Fires skipped (run still in flight, empty backlog, claim lost)
 eddi_team_cadence_writebacks_total          # Completed runs written back to the backlog
 eddi_team_cadence_claims_reclaimed_total    # Stale claims reclaimed after claim-ttl
+eddi_team_cadence_runs_parked_total         # Paused runs parked so a new run could start (hitlConfig.maxPausedCadenceRuns)
 eddi_team_handoff_total{trigger,mode,outcome}  # Cross-team handoff attempts (see team-handoff.md)
 eddi_group_outcomes_total{outcome}  # Team outcome reports: recorded, duplicate, disabled, invalid, not_found, subject_full (see team-learning-loop.md)
 eddi_group_lessons_total{outcome}  # Team lesson consolidation: merged, retired, rejected, skipped_changed, run_completed, run_skipped, run_failed (see team-learning-loop.md)
@@ -343,6 +451,18 @@ Writes to the model price catalog and tenant quotas over MCP, and the decisions 
 eddi_spendcontrol_changes_total             # tags: kind (MODEL_PRICES|TENANT_QUOTA), result (APPLIED|PROPOSED|APPROVED|REJECTED|WITHDRAWN|STALE|EXPIRED)
 ```
 
+### Configuration Change Log Metrics
+
+Rows of the [configuration change history](config-change-history.md), charted in the
+`Tenancy, Quotas & Audit` row.
+
+```text
+eddi_config_changes_recorded_total          # rows appended, one per configuration write
+eddi_config_changes_unbound_total           # rows written with no change context in effect (recorded as SYSTEM); non-zero = a writer path to fix
+eddi_config_changes_append_failures_total   # rows that could not be written while the write itself succeeded; alert on it
+eddi_config_changes_erasure_check_failures_total  # post-append erasure checks that did not complete: an unreadable check still pseudonymises the row (fail closed); a failed rewrite leaves it naming the actor, logged at error with the row id: re-run that actor's erasure
+```
+
 ### Input Parser Metrics
 
 The parser's [semantic fallback](semantic-parser.md#semantic-fallback). The counter appears on the
@@ -360,6 +480,7 @@ eddi_schedule_fire_count_total              # Schedules fired
 eddi_schedule_fire_failed_total             # Fire failures
 eddi_schedule_fire_skipped_total            # Fires the coordinator dropped without running the turn
 eddi_schedule_fire_timedout_total           # Fires interrupted at eddi.schedule.fire-timeout (recorded FAILED, retried)
+eddi_schedule_nextfire_exhausted_total      # Fires that completed with no next fire to arm (the schedule is disabled, reason no-next-fire)
 eddi_schedule_claim_conflict_total          # Claim conflicts (multi-instance)
 eddi_schedule_fire_deadlettered_total       # Dead-lettered schedules
 eddi_schedule_fire_duration_seconds         # Fire latency (timer)
@@ -412,20 +533,43 @@ Metrics Reference, since every continuation is delivered as a one-shot schedule.
 eddi_continuation_scheduled_total           # Continuations armed after a committed turn
 eddi_continuation_run_total                 # Continuation turns that ran
 eddi_continuation_refused_total             # Continuations ignored or stopped; tag: reason
+eddi_continuation_recovered_total           # Decided continuations the recovery sweep armed after a crash
+eddi_continuation_deferred_total            # Fires deferred behind a newer decision not yet confirmed armed
 ```
 
 `reason` is one of `disabled` (the agent sets no `maxContinuations`), `limit`,
 `cost_ceiling`, `not_settled` (the asking turn failed, ended or paused),
 `group_member`, `schedule_failed`, and — decided when the schedule fires —
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
-18), `undeployed`, `interrupted`, `duplicate` and `owner_mismatch` (the schedule's
+18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
+the schedule was armed) and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
-any). Every reason except
-`undeployed` ends the chain; an `undeployed` fire is retried with the schedule
-backoff and dead-lettered like any failed fire. A steady `disabled` rate means a
+any) and `access_revoked` (enforced workspaces: the owner may no longer use the
+agent). Every reason except
+`undeployed`, `schedule_failed` and `superseded` ends the chain; a `superseded` fire stops only the
+older decision's schedule, while the newer decision carries the job on; an `undeployed` fire is retried with the schedule
+backoff and dead-lettered like any failed fire. `schedule_failed` does not by itself
+mean the job stopped: while the recovery sweep is on and the decision was stored, the sweep may arm
+it later, and it is then counted in `recovered` — though nothing guarantees that it will. With the
+sweep off, or no stored decision for it, the chain ends there. A steady `disabled` rate means a
 rule emits the action on an agent that never opted in. `duplicate` counts
 re-delivered fires that found their turn already ran — the at-least-once
 delivery working as designed, not an error.
+
+`recovered` counts continuations a turn decided and committed but never armed —
+its node stopped between the commit and the schedule write, or the write kept
+failing (`schedule_failed`) — which the recovery sweep then armed (see
+[Long jobs → Crash recovery](long-jobs.md#crash-recovery)). It should be near
+zero; a steady rate means nodes are dying mid-turn or the schedule store is
+failing writes.
+
+`deferred` counts fires of an older decision that waited because a newer turn's decision
+was not yet confirmed armed: the recovery sweep had not marked its record handled. The newer
+schedule may already be enabled. Each fire is retried 30 seconds later (see
+[Long jobs → When a continuation does not run](long-jobs.md#when-a-continuation-does-not-run)).
+A few around crashes are expected. A steady rate with no `recovered` beside it does not prove
+decisions went unarmed: it can also mean newer decisions are waiting for the sweep to confirm
+them, so check the sweep (its WARN logs, `eddi.continuation.recovery.enabled`) first.
 
 ### Agent Test Metrics
 
@@ -523,6 +667,8 @@ eddi_runtime_executor_queued                # Conversation work waiting for a th
 eddi_runtime_executor_max_threads           # Worker pool size (quarkus.thread-pool.max-threads); tag: pool
 eddi_turn_rejected_total                    # Turns refused before they were queued; tag: reason (in_flight_limit|conversation_queue = 503 capacity_exceeded, caller_timed_out = 408)
 eddi_turn_skipped_total                     # Queued turns dropped unrun; tag: reason (caller_timed_out)
+eddi_turn_not_stored_total                  # Turns that ran but are not (verifiably) stored; tag: reason (conversation_too_large|data_rejected|conflict|fenced|conversation_ended|store_failure|outcome_unknown)
+eddi_turn_long_term_writes_total            # Deferred long-term memory writes that failed after a stored turn, or were dropped with an unstored one; tag: outcome (failed|discarded|skipped_newer)
 eddi_conversation_max_in_flight_turns       # The node's resolved eddi.conversation.max-in-flight-turns (gauge; heap-derived with auto)
 eddi_datastore_pool_wait_seconds            # Wait for a pooled MongoDB connection, per checkout (timer; PostgreSQL: agroal_blocking_time_*)
 eddi_datastore_pool_wait_timeouts_total     # Checkouts that gave up waiting for a connection
@@ -580,6 +726,30 @@ the engine, and was answered `408` without queueing a turn; in
 the node takes longer to start a turn than its callers wait: it is overloaded,
 so add nodes or shed load earlier with a lower `max-in-flight-turns`.
 
+`eddi_turn_not_stored_total` counts turns that ran but were not stored: the
+conversation write failed, or the size guard (`eddi.conversations.max-document-bytes`)
+refused it. The caller is answered with `error.code` `TURN_NOT_STORED` instead of
+the answer (REST: 507, 422, 410, 409 or 503 by reason; a stream ends with an `error`
+event), and the log line names the conversation, the agent and the reason.
+`conversation_too_large` means the turn would have pushed the conversation past
+its size limit (`eddi.conversations.max-document-bytes`, or the database's own). The
+turn was not stored and the stored conversation is unchanged, so a later, smaller
+turn can still succeed; once the stored conversation itself is over the limit (an
+upgrade can leave existing ones there), each further say turn is refused before it
+runs. `data_rejected` is a PostgreSQL data error;
+`conflict` and `fenced` are lost races with another writer or node,
+`conversation_ended` an end that won the race; `store_failure` (the database did
+not confirm the write) and `outcome_unknown` (the watchdog gave up on the turn, or it
+failed after its answer) mean the turn *may* have been stored.
+`eddi_turn_long_term_writes_total{outcome="failed"}` counts long-term memory
+writes that failed after their turn was stored (the next turn tries to make them
+up, which can fail again while the long-term store is unavailable);
+`outcome="discarded"` counts writes dropped with a turn that was not stored;
+`outcome="skipped_newer"` counts make-up writes left out because the stored entry is
+newer (another conversation wrote it, possibly between the make-up write's read of the
+entry and its conditional write), already holds the same value, or was removed after
+that read.
+
 ### Pipeline Metrics
 
 ```text
@@ -603,7 +773,8 @@ agent, produced no LLM latency, token or error signal at all.
 eddi_llm_request_duration_seconds           # Provider call latency (timer); tags: provider, model, outcome (success|error)
 eddi_llm_tokens_total                       # Tokens consumed; tags: provider, model, type (input|output|cache_read|cache_write|reasoning) — cache_* are subsets of input, reasoning of output
 eddi_llm_cost_usd_total                     # Priced LLM spend in USD per model phase; tags: provider, model, source (task|catalog|mixed|unpriced)
-eddi_llm_calls_unpriced_total               # Model calls with no price ($0); tags: provider, model, site (llm_task|group_system|…)
+eddi_llm_calls_unpriced_total               # Model calls with no price ($0); tags: provider, model, site (llm_task|group_system|document|…)
+eddi_llm_pricing_explicit_zero_calls_total  # Calls priced at an explicit 0 on a hosted (non-local) provider; tag: provider (a known provider type, else `other`). A partial zero counts too. Their spend is invisible to budgets
 eddi_llm_pricing_refused_total              # Calls refused by the strict unpriced policy; tags: site, reason (the policy)
 eddi_llm_price_catalog_entries              # Entries in the deployment price catalog (gauge)
 eddi_llm_price_catalog_oldest_asof_days     # Age of the oldest asOf in the catalog (gauge)
@@ -672,13 +843,14 @@ eddi_llm_cascade_step_errors_total          # Per-step failures; tags: provider,
 eddi_llm_failure_total                      # Failed model calls by failure class: each failed cascade step, and each failed single-model task (a cascade's overall failure is not counted twice); tags: class (TRANSIENT, RATE_LIMITED, QUOTA_EXHAUSTED, AUTH, ...), model (the resolved name, not a ${vars:...} template)
 eddi_llm_cascade_ceiling_exceeded_total     # Run cut short; tag: kind (cost|duration|spend — the conversation ceiling or tenant budget refused the next step)
 eddi_llm_turn_deadline_exceeded_total       # A layer stopped because the turn deadline left no room; tag: stage (attempt|sleep|attempt_timeout|cascade|tool|httpcall|httpcall_retry)
-eddi_llm_cancelled_total                    # An attempt / cascade step abandoned on timeout; tag: scope (attempt|cascade_step)
+eddi_llm_cancelled_total                    # An attempt / cascade step abandoned on timeout, or a streamed call stopped because its turn was cancelled; tag: scope (attempt|cascade_step|stream)
 eddi_llm_lazy_tools_activated_total         # Tools discover_tools loaded into the request (toolLoadingStrategy LAZY)
 eddi_llm_lazy_tools_refused_total           # Calls to a lazily-loaded tool the model had not loaded, refused NOT_EXECUTED before the gate; tag: source
 eddi_llm_cascade_tokens_total               # Tokens consumed; tag: provider
 eddi_llm_cascade_cost_total                 # Dollars spent; tag: provider
 eddi_llm_cascade_step_latency_seconds       # Per-step latency (timer); tag: provider
 eddi_llm_cascade_confidence                 # Confidence scores (distribution summary — `_count`/`_sum`/`_max`, no `_seconds`)
+eddi_llm_confidence_unusable_total          # Confidences that could not be read, so the step escalated (a task-force bid counts 0.0); tag: source (judge_unavailable|judge_failed|judge_value|structured_output|bid). Counted also when heuristic.fallbackWhenJudgeUnavailable scores the answer instead
 ```
 
 **`accepted_step` is the metric that says whether cascading is working.** Mass at
@@ -703,7 +875,8 @@ Every `state="open"` is also one ERROR log line (`LLM circuit OPEN …`) naming 
 ```text
 eddi_llm_streaming_downgraded_total         # Fell back to a single chunk; tag: reason
 eddi_llm_output_total                       # convertToObject reply parse outcome; tag: outcome (valid|repaired|invalid|empty|schema_mismatch)
-eddi_llm_answer_tool_total                  # answerMode "tool" decisions; tag: outcome (reply|text|duplicate|discarded_by_pause|no_reply|collision_dropped)
+eddi_llm_answer_tool_total                  # answerMode "tool" decisions; tag: outcome (reply|text|duplicate|discarded_by_pause|no_reply|collision_dropped|choice_downgraded|choice_downgrade_retry)
+eddi_llm_lazy_tools_unloaded_total          # Lazily loaded tools evicted to keep a request within maxToolsInContext
 eddi_llm_recovery_total                     # Recovery actions of the LLM task; tags: action, outcome, trigger
                                             #   action=fallback, outcome=served,  trigger=onError|validation   (a turn answered with the configured fallback)
                                             #   action=retry,    outcome=recovered|still_invalid|failed|skipped_budget|skipped_no_time|skipped_cost|skipped_spend|skipped_breaker,
@@ -712,9 +885,25 @@ eddi_llm_recovery_total                     # Recovery actions of the LLM task; 
                                             #   action=repair,   outcome=recovered, trigger=invalid_json       (a reply parsed only after fence stripping / extraction)
                                             #   action=circuit_skip, outcome=skipped, trigger=<class>          (a model with an open circuit was not called)
                                             # every action also writes one INFO line, "LLM recovery conversationId=... action=..." (see llm-resilience.md)
+eddi_llm_stream_text_field_total            # How a streamTextField reached the client, once per task execution that streams
+                                            #   to a client and completes postResponse (not a task count); tag: outcome (streamed|single_chunk|not_found)
+eddi_llm_stream_retracted_total             # Streamed reply text withdrawn (stream_retracted); tags: reason (retry|guardrail|fallback|replaced),
+                                            #   cause (the re-ask trigger, the guardrail type, fallback, or for replaced
+                                            #   parse|best_across_steps|rejected|failed|paused)
 eddi_llm_streaming_no_partials_total        # Provider streamed, but emitted no partial tokens
 eddi_llm_stream_timeouts_total              # EDDI abandoned a stream at its own backstop; tag: path (legacy|tool_loop)
+eddi_llm_stream_no_finish_reason_accepted_total # A lenient endpoint's stream completed without a finish reason and was accepted; tag: path
+eddi_streaming_active                       # Gauge: SSE streams open on this node; tag: kind (agent|group|openai|a2a)
+eddi_streaming_closed_total                 # Native SSE streams ended; tags: kind, reason (completed|failed|cancelled|client_gone|idle_timeout|backpressure|refused)
+eddi_streaming_refused_total                # Streams refused because the node was at eddi.streaming.max-concurrent-streams; tag: kind
+eddi_streaming_first_token_seconds          # Timer: from opening a stream to its first token; tag: kind
+eddi_streaming_disconnect_dropped_total     # Disconnect cancels whose store part was dropped because eddi.streaming.disconnect-queue-capacity was full (the turn's cancel flag was raised regardless)
+eddi_llm_stream_idle_timeouts_total         # A stream went silent for streaming.idleTimeoutSeconds after its first event; tag: path (legacy|tool_loop)
+eddi_llm_stream_incomplete_total            # A stream ended without a finish reason (a connection that closed mid-answer) and was failed; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)
+eddi_llm_tool_context_entries               # toolContext block: earlier tool calls shown per turn (distribution summary — `_count`/`_sum`/`_max`)
+eddi_llm_tool_context_tokens                # toolContext block: estimated tokens per turn (distribution summary)
+eddi_llm_tool_context_dropped               # toolContext block: earlier tool calls that did not fit the budget per turn (distribution summary)
 ```
 
 `still_over_budget` means eviction ran and the context *remains* too large — the
@@ -730,7 +919,15 @@ eddi_attachment_forwarded_total             # Attachments converted to LLM conte
 eddi_attachment_reinlined_total             # Extracted text stitched back into history
 eddi_attachment_errors_total                # Drops, cap-skips and capability gates
 eddi_attachments_quota_rejected_total       # Uploads refused by a quota; tag: scope (conversation, user)
+eddi_attachment_derived_stored_total        # Derived files (views of an upload) newly stored; a deduplicated write is not counted; tag: kind
+eddi_attachment_derived_bytes_total         # Bytes of those derived files; tag: kind
+eddi_attachment_shared_total                # Files shared from one conversation to another; tag: path (delegation, nested_group, …)
+eddi_attachment_share_refused_total         # Share requests refused; tag: reason (not_found, depth, shares_per_turn, …)
 ```
+
+The share meters are recorded by `AttachmentShareService`; the full tag lists are in [attachments-guide.md → Sharing between agents](attachments-guide.md#sharing-between-agents--the-rule).
+
+`kind` is one of `MANIFEST`, `MANIFEST_PART`, `TEXT_PART`, `IMAGE`, `TABLE`, `AUDIO`, `PDF_SLICE`, `SUMMARY`, `DESCRIPTION`, `EMBEDDED`. No file name or reference is ever a tag. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
 
 ### Outbound HTTP Metrics
 
@@ -753,6 +950,9 @@ Full guide: [hitl.md](hitl.md).
 eddi_hitl_pause_count_total                 # Turn-level pauses; tag: surface
 eddi_hitl_resume_count_total                # Turn-level resumes; tag: surface
 eddi_hitl_timeout_count_total               # Approvals that expired unanswered
+eddi_hitl_timeout_arm_failures_total        # Timeouts that could not be scheduled at pause time, or that crash recovery could not re-arm because reading the pause's timeout rows kept failing (nothing written; an armed timeout for the pause still fires, and without one the pause waits for a human); tag: surface (regular, group, group-human) — a later recovery pass re-creates them
+eddi_hitl_timeout_undecidable_total         # Timeout decisions that can never apply (the stored plan changed); tags: surface (regular), reason (plan_changed: the pause was cancelled; unbound_plan_changed: an older build's row names no pause, so it was NOT cancelled — under a finite policy recovery arms a bound timeout about an hour later, a single node at its next start; under WAIT_INDEFINITELY nothing automatic ends it, a person must cancel it)
+eddi_hitl_timeout_rearmed_spent_total       # Timeouts that fired and completed while their pause still waits, re-armed an hour later by crash recovery; tag: surface
 eddi_hitl_tool_pause_count_total            # Per-tool-call pauses
 eddi_hitl_tool_resume_count_total           # Per-tool-call resumes; tag: verdict
 eddi_hitl_tool_guard_count_total            # Guard evaluations; tag: guard
@@ -765,6 +965,7 @@ eddi_hitl_approval_context_render_total     # approvalContext blocks rendered at
 eddi_mcp_hitl_pending_listed_total          # Pending approvals listed via MCP; tag: surface
 eddi_mcp_hitl_decision_total                # Decisions via MCP; tags: surface, verdict
 eddi_mcp_hitl_cancelled_total               # Cancellations via MCP; tag: surface
+eddi_slack_hitl_notify_total                # Slack approval cards for hitlConfig.notify.slack; tag: outcome (posted, duplicate, failed, no_integration, no_channel, no_token, resolved)
 ```
 
 ```text
@@ -802,7 +1003,7 @@ eddi_autonomy_suspension_gated_total        # Calls the suspension overlay gated
 **Email notifications** ([hitl.md → Email notifications](hitl.md#email-notifications)):
 
 ```text
-eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|cc_bounced|no_output)
+eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply|self_test), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|cc_bounced|no_output|held), signed (true only for a message that left S/MIME-signed)
 eddi_email_ledger_pending                   # Email ledger rows not yet sent, failed or suppressed (gauge)
 ```
 
@@ -848,6 +1049,7 @@ eddi_email_outbound_latency_seconds         # Conversation mode: from a reply be
 eddi_email_outbound_recipients              # Conversation mode: envelope recipients of a sent reply — 1, or 1 plus its copies under replyAudience: thread (distribution summary)
 eddi_email_outbound_cc_capped_total         # Thread replies answered to the sender alone because they had more than maxReplyRecipients copies
 eddi_email_suppressions_total               # Addresses added to an integration's suppression list; tag: reason (bounce)
+eddi_email_smime_certificate_days_left      # Days until an email integration's S/MIME signing certificate expires, negative once expired (gauge, set by the daily check); tag: integration
 ```
 
 `integration` is the channel integration's resource id, never an address. `processed` means a turn was submitted;
@@ -910,7 +1112,7 @@ eddi_guardrail_judge_duration_seconds       # Timer: one `judge` guardrail evalu
 `eddi_guardrail_triggered_total` counts findings, not evaluations: a guardrail that
 passes the text records nothing. Unknown guardrail types are skipped before they are
 counted, so `type` only ever carries a registered guardrail. See
-[Input and Output Guardrails](langchain.md#input-and-output-guardrails).
+[Input and Output Guardrails](guardrails.md).
 
 ### Conversation Rating Metrics
 
@@ -929,12 +1131,12 @@ See [Conversation Ratings](conversation-ratings.md).
 ### Alert Metrics
 
 ```text
-eddi_alerts_fired_total             # Alerts recorded; tag: source (RATING|CONVERSATION_ERROR|OUTPUT_MATCH|digest)
+eddi_alerts_fired_total             # Alerts recorded; tag: source (RATING|CONVERSATION_ERROR|OUTPUT_MATCH|HEALTH|digest)
 eddi_alerts_deduplicated_total      # Alerts folded into an earlier one of the same rule, agent and conversation in the same window
 eddi_alerts_throttled_total         # Alerts held back past the rule's cap (for its digest, or the inbox only)
 eddi_alerts_deliveries_total        # Delivery attempts; tags: type (slack|webhook), outcome (success|failure|gave_up)
 eddi_alerts_digests_total           # Digests created (see eddi_alerts_deliveries_total for send outcomes)
-eddi_alerts_dropped_total           # Alert work dropped because the alert queue was full; tag: reason (queue_full)
+eddi_alerts_dropped_total           # Alert work dropped because a queue was full; tag: reason (queue_full: evaluation dropped; delivery_queue_full: first send left to the maintenance pass)
 eddi_alerts_queue_depth             # Gauge: work waiting for the alert worker
 ```
 
@@ -943,6 +1145,99 @@ No tag carries an agent id (a rule over every agent would mint a series per agen
 worker cannot keep up — see [Alerts](alerts.md#operating-alerts). A Grafana alert
 rule on `outcome="gave_up"` is in the
 [Monitoring Guide](monitoring/monitoring-guide.md#alerting-on-alert-delivery).
+
+### Slack Metrics
+
+```text
+eddi_slack_thread_replies_ignored_total   # Unmentioned thread replies dropped because the bot takes no part in the thread
+eddi_slack_late_answers_total             # Turns that outlived the wait; tag: outcome (posted|failed|expired)
+```
+
+`eddi_slack_thread_replies_ignored_total` is not an error: it is the rule "the bot answers an unmentioned
+thread reply only in a thread it already takes part in" working. A high rate means the Slack app receives a lot
+of conversation between people (`message.channels` is subscribed); none of it reaches a model. See
+[Slack Integration](slack-integration.md#when-the-bot-answers).
+
+`eddi_slack_late_answers_total` counts the turns that did not finish within `eddi.slack.request-timeout-seconds`:
+`posted` — the answer was posted to the thread when the turn completed; `failed` — the turn ended in an error and the
+thread got a failure notice; `expired` — the turn was still running after `eddi.slack.late-answer-window-seconds`
+and the thread was told to ask again. A steady `expired` rate means turns routinely run longer than both limits.
+The series of an outcome appears with its first count, so a query over an instance that has had no late answer
+finds none. An observer's turn is never deferred and is not counted here.
+See [Slack Integration](slack-integration.md#slow-answers).
+
+### Agent Health Metrics
+
+```text
+eddi_health_recorded_total          # Agent Health turn rows written
+eddi_health_dropped_total           # Turn records lost; tag: reason (queue_full|store_error|shutdown|erased|orphaned)
+eddi_health_queue_depth             # Gauge: turn records waiting for the health worker
+eddi_health_rollup_duration_seconds # Timer: one pass of the health-rollup system job
+eddi_health_rollup_days_total       # Agent days the rollup recomputed
+eddi_health_rollup_rows_total       # Daily rows the rollup wrote
+eddi_health_rollup_failures_total   # Agent days whose rollup failed (retried next pass)
+eddi_health_rollup_pending          # Gauge: agent days waiting for the rollup (read from the shared queue, cached 10 s)
+eddi_health_rollup_lag_seconds      # Gauge: age of the oldest waiting agent day (same)
+eddi_health_outcomes_sessions_total # Session outcome rows the outcome evaluation wrote (each re-evaluation counts again)
+eddi_health_outcomes_failures_total # Conversation evaluations that failed, also those the erasure guard refused while an erasure ran (the feed retries them for up to an hour, then with their next change or due time)
+eddi_health_outcomes_lag_seconds    # Gauge: how far the outcome evaluation's watermark is behind the clock (shared state, cached 10 s)
+eddi_health_events_total            # Business events of health-outcomes webhook targets; tag: outcome (accepted|duplicate|refused|matched|expired|restricted|erased)
+eddi_health_outcomes_rating_overflow_total # Rating changes the outcome hand-off queue had no room for, or whose mark the store refused; tag: result (deferred = marked once it catches up or at the node's next pass | dropped = lost — the deferred set was full, with a rate-limited WARN, or a shutdown could not keep it for the next pass | trimmed = kept by a shutdown, then removed as the oldest beyond the 50,000 kept marks, with a WARN; all should stay at zero)
+```
+
+No tag carries an agent id. `eddi_health_dropped_total` should stay at zero for its first three reasons:
+`queue_full` means the health worker cannot keep up with the turn rate (raise
+`eddi.health.queue-capacity` or look at the datastore's latency), `store_error`
+that writes fail, `shutdown` that rows were offered while the node stopped. `erased` and `orphaned` are not faults: rows withheld
+or removed because their user was erased or their conversation deleted — `erased` by the
+[erasure guarantee](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data) on the health worker, `orphaned` by
+the daily orphan sweep (rows of purged agent-test conversations, the one delete outside the guarantee). `erased` also counts
+writes the guard refused because the erasure tombstones could not be read (fail closed): a rising `erased` together with
+`eddi_gdpr_guard_writes_skipped_total{reason="check_failed"}` is a tombstone-store fault, not erasures. A dropped row is a gap in
+the health views, never a slower or failed turn. `eddi_health_rollup_lag_seconds` should stay below a few rollup
+intervals (`eddi.health.rollup-interval`, 5 minutes by default); a lag that keeps
+growing, or a rising `eddi_health_rollup_failures_total`, means the daily rows —
+and with them the health views — are falling behind the turns. Both gauges read
+the shared queue when scraped, so every node reports the same cluster-wide
+backlog. See [Agent Health](agent-health.md#daily-rollup).
+
+`eddi_health_events_total` counts what became of the business events of `health-outcomes` webhook targets:
+a steady `expired` share means events arrive for references no session set (a wrong `externalRefs`
+name, or a reference the agent never records) — it also counts events whose match the erasure guard
+refused (they stay pending until the window ends); `refused` that senders send malformed or unbound
+events, or events for deleted conversations (`conversation_unavailable`) or refused while the erasure
+tombstones could not be read (`erasure_check_unavailable`, together with
+`eddi_gdpr_guard_writes_skipped_total{reason="check_failed"}`); `restricted` events dropped for a user
+with restricted processing; and `erased` events removed right after their write (a match or an
+ingest) because an erasure or a conversation delete started meanwhile. See [Agent Health](agent-health.md#business-outcomes).
+
+### GDPR Erasure Guarantee Metrics
+
+```text
+eddi_gdpr_guard_writes_skipped_total        # Guarded async writes not stored because their user or conversation was erased; tag: reason (tombstone|check_failed)
+eddi_gdpr_guard_self_deletions_total        # Rows an async writer removed again because an erasure started while it wrote them; tag: writer
+eddi_gdpr_guard_pending_removals_total      # Pending removals of erased rows; tag: outcome (recorded|cleared|record_failed)
+eddi_gdpr_guard_drain_seconds               # Timer: how long an erasure or permanent conversation delete waited for this node's async writers (_count, _sum, _max)
+eddi_gdpr_guard_drain_timeouts_total        # Drain barriers an async writer did not pass within eddi.gdpr.drain-timeout; tag: writer
+eddi_gdpr_guard_key_mismatch_total          # The tombstone key did not match the stored check value; every guarded operation fails closed until it is restored
+eddi_gdpr_guard_pending_backlog             # Gauge: pending removals stored, for every node, as counted by this node's last maintenance pass (every 5 minutes); NaN before the first
+```
+
+`eddi_gdpr_guard_key_mismatch_total` must stay at zero: any increase means the
+tombstone key changed and erasures are failing — see
+[The tombstone key](gdpr-compliance.md#the-tombstone-key) for the operator action.
+`check_failed` and `record_failed` should stay at zero: the first means the
+tombstone store could not be read and a write was skipped to be safe, the second
+that a row of an erased user could neither be removed nor recorded for a retry (the
+erasure's own delete still reaches it). The `pending_removals_total` counters are
+removal *activity* of one process: they start at zero after a restart while the
+stored removals stay, so `recorded` minus `cleared` is not the backlog — it can read
+zero with removals outstanding, or go negative when a pass clears removals recorded
+before the restart. The backlog is `eddi_gdpr_guard_pending_backlog`, a count of what
+is actually stored; every node reports the same deployment-wide number, so chart its
+`max`. Each pending removal keeps erasures of its user or conversation failing until
+the five-minute retry clears it, and one that fails again moves to the back of the
+retry queue. A drain timeout fails the erasure or delete that waited. See [GDPR](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data).
 
 ### Agent Identity & Signing Metrics
 
@@ -989,6 +1284,7 @@ eddi_vault_delete_count_total               # Secrets deleted
 eddi_vault_errors_count_total               # Vault operation failures (store unreachable, decryption failed) — not "no such key"
 eddi_vault_reseal_failures_total            # Sealed rows a DEK rotation could not open and skipped; tag: participant
 eddi_vault_legacy_unbound_opened_count_total # Fallback attempts for values opened only through the no-AAD legacy fallback (refused ones included); cumulative, so after a rotate-dek on every tenant watch its rate, not its total: once the rate has stayed at zero over your whole observation period it is safe to set eddi.vault.accept-unbound-legacy-data=false
+eddi_vault_grant_refusals_total             # Resolutions refused under enforce because the secret's agent grant leaves out the asker or cannot be read; a missing secret is not counted
 eddi_vault_cache_hits_total                 # Resolved-secret cache hits
 eddi_vault_cache_misses_total               # Resolved-secret cache misses
 eddi_vault_resolve_errors_total             # Resolution failures seen by SecretResolver
@@ -1004,7 +1300,7 @@ eddi_mcp_discovery_total                    # Remote tool discoveries; tag: outc
 eddi_mcp_tool_schema_governed_total         # Remote tool parameter schemas changed before prompting; tag: outcome (redacted|truncated|dropped|dropped_server_cap)
 eddi_mcp_response_truncation_count_total    # Tool responses truncated to fit the context
 eddi_mcp_conversation_access_denied_total   # MCP conversation access refused; tag: tool
-eddi_openai_requests_total                  # OpenAI-compatible API requests; tags: mode, outcome
+eddi_openai_requests_total                  # OpenAI-compatible API requests; tags: mode (sync|stream), outcome (ok|paused|busy|timeout|error|client_gone)
 eddi_openai_request_duration_seconds        # Request latency (timer)
 eddi_openai_conversations_created_total     # Conversations created via the /v1 adapter
 eddi_openai_conversations_rolled_over_total # /v1 conversations ended at max-conversation-steps
@@ -1013,10 +1309,16 @@ eddi_a2a_tool_schema_governed_total         # Peer tool parameter schemas change
 eddi_a2a_requests_total                     # A2A JSON-RPC calls; tags: method (send|stream|get|cancel|..., disabled when A2A is off), dialect (1.0|0.3|legacy|none), outcome (ok|error|invalid|busy)
 eddi_a2a_tasks_total                        # A2A tasks by the state their turn settled in; tag: state
 eddi_a2a_in_flight                          # A2A turns holding an in-flight slot (gauge; cap: eddi.a2a.max-concurrent-requests)
+eddi_a2a_files_total                        # Files taken in over A2A and stored (eddi.a2a.files.inbound); tag: direction (inbound)
 eddi_caller_identity_resolution_total       # Caller-identity resolutions; tags: outcome, reference
 eddi_httpcalls_context_reference_total      # ${context:<key>} header resolutions from secret context; tag: outcome (resolved|missing|not_secret|expired|cross_origin|insecure_transport|mixed|not_configured|misplaced)
 eddi_setup_api_total                        # setup-api dry runs and re-syncs; tags: operation (api_agent|sync), outcome (dry_run|synced|unchanged|dangling_reference|unmarked)
 eddi_channel_observe_decisions_total        # Observe-mode reply decisions; tags: reason, type
+eddi_channel_config_rejected_total          # Channel integration saves refused by type validation; tags: type, reason
+eddi_channel_config_keys_dropped_total      # Undeclared platformConfig keys the router dropped from stored documents; tag: type
+eddi_channel_credential_refused_total       # Channel sends whose connection could not be resolved; tags: type, reason
+eddi_teams_requests_refused_total           # Teams requests whose Bot Connector token failed a check; tag: reason (missing|malformed|algorithm|unknown_key|signature|endorsement|issuer|audience|expired|not_yet_valid|service_url)
+eddi_teams_activities_total                 # Verified Teams activities; tag: outcome (handled|duplicate|no_integration|tenant_refused|identity_mismatch|identity_unverified|targeted_ignored|bot_removed|busy|dedup_unavailable)
 eddi_webhook_events_total                   # Inbound signed-webhook events; tag: outcome (accepted|duplicate|in_progress|refused_capacity|refused_<http status>)
 ```
 
@@ -1029,6 +1331,20 @@ a load signal, not a configuration one). `type` is the observer's
 target type — `AGENT` today, since observe mode is refused on anything else —
 not the channel platform. A rising throttle share with a flat `MATCHED` share is
 an observer whose triggers are too broad for its budget.
+
+The three `eddi_channel_config_*` / `eddi_channel_credential_*` counters cover
+connection-backed channel types, whose credential comes from an EDDI
+connection rather than `platformConfig`. `type` is a registered channel type
+id, or `other` for an unknown one. A save's `reason` is a short refusal code
+such as `platform_config` (an undeclared key), `routing_key_taken`,
+`connection_not_usable` or `application_needs_edit`, and a send's is the
+lower-cased `ConnectionException` reason (`target_not_allowed`,
+`unsupported_placement`, …). A
+non-zero dropped-key count means a document reached the store without save
+validation (a direct store write). It is counted once per document version and
+key, not on every refresh. A credential refusal means the connection changed
+after the integration was saved, for example it was switched to `PER_USER` or
+its allowlist no longer covers the platform.
 
 ### Backup, Export & Sync Metrics
 
@@ -1059,6 +1375,7 @@ eddi_backup_upgrade_resource_failure_count_total  # Resources a sync could not p
 eddi_session_checkpoint_count_total         # Conversation memory checkpoints written
 eddi_conversations_listing_owner_scan_exhausted_total  # Conversation listing gave up scanning for an owner
 eddi_conversations_listing_orphaned_descriptors_total  # Descriptors a listing skipped because their conversation memory is gone
+eddi_conversations_listing_scan_bound_exceeded_total   # Admin listings refused with 422 after rejecting 10,000 rows without filling the page
 ```
 
 ### Audit Ledger Metrics
@@ -1160,7 +1477,20 @@ eddi_ingestion_errors_total                 # Pages that failed to fetch, conver
 eddi_ingestion_files_stored_total           # Files accepted onto an upload source
 eddi_ingestion_files_rejected_total         # Files an upload source refused, with a reason
 eddi_ingestion_files_deleted_total          # Files removed from an upload source
+eddi_rag_vector_space_refused_total         # Retrievals, ingests and runs refused because the vector store holds another embedding space
 ```
+
+`eddi_rag_vector_space_refused_total` carries `reason` alone — `space` (another model's vectors),
+`dimension` (vectors of another size) or `maintenance` (the knowledge base is being re-embedded, or a
+re-embed of it did not finish) —
+never a knowledge base, whose number is unbounded. A refusal repeats on every turn of every agent that
+uses the knowledge base, so the log line for it is written once a minute per knowledge base and the
+rate is the signal. A `space` or `dimension` rate that does not fall means a knowledge base needs
+`POST /ragstore/rags/{id}/reembed`. For `maintenance`, check `GET /ragstore/rags/{id}/vector-space` first:
+`rebuilding: true` while a re-embed request is still running is the rebuild itself, so wait for its answer;
+`rebuilding: true` with no re-embed running means the last one did not finish, and it has to be started again.
+A re-embed removes the documents sent through `POST /ingest`, which EDDI keeps no copy of: send them again
+(the answer's `notReEmbedded` names them; see [Changing the embedding model](rag.md#changing-the-embedding-model)).
 
 The first two carry `knowledgeBase` (the RAG configuration's name) and `source` (the
 ingestion source's name). Unchanged pages are not counted, so a scheduled re-crawl of a
@@ -1178,15 +1508,32 @@ eddi_connection_resolve_count_total         # Connection resolutions; tags: auth
 eddi_connection_resolve_time_seconds        # Connection resolution duration (timer); tags: authType, binding
 eddi_connection_grant_missing_count_total   # Resolutions refused for a missing grant; tag: binding
 eddi_connection_oauth_authorize_count_total # Per-user OAuth link flows started; tags: outcome (issued), authType
-eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: outcome (success, bad_state, binding_mismatch, provider_error, exchange_failed), authType
-eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient)
+eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: outcome (success, bad_state, binding_mismatch, provider_error, exchange_failed, account_mismatch, account_unverified, own_mailbox), authType
+eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient, account_mismatch, credential_changed)
 eddi_connection_token_refresh_claim_count_total # Refresh lease protocol; tag: outcome (claimed, awaited, lease_released, lease_expired)
 ```
+
+### Organization Context Metrics
+
+These count how EDDI binds the organization (org) each piece of work runs for. Organizations are
+being built in phases: this release runs single mode only (`eddi.org.mode`, see
+[configuration-reference.md](configuration-reference.md#groups-tenancy--variables)).
+
+```text
+eddi_org_context_fallback_total             # Org lookups that found no binding and used the default org (single mode); tag: site (class#method). Expected to stay 0
+eddi_org_platform_scope_total               # Entries into OrgScope.platform, the audited way to cross orgs; tag: reason
+```
+
+A non-zero `eddi_org_context_fallback_total` is harmless in single mode, but the `site` it names
+has to be fixed before multi mode can be enabled. To keep the series bounded, only the first 200
+call sites and the first 100 reasons get a tag of their own. Later ones are counted under
+`(overflow)`.
 
 ### Deployed Agents
 
 ```text
 eddi_agents_deployed                        # Currently deployed agents (gauge)
+eddi_deployment_failed_total{reason}        # Failed deployments by reason code: VAULT_GRANT_MISSING, STEP_TYPE_UNKNOWN, CONFIG_INVALID, REFERENCE_MISSING, DEPLOYMENT_FAILED
 ```
 
 ### Cluster Metrics
@@ -1228,7 +1575,7 @@ eddi_cluster_events_resync_total            # Full local cache flushes after pos
 eddi_cluster_events_resync_coalesced_total  # Resync requests that joined one already queued (N nodes asking at once flush each node once more, not N times)
 eddi_cluster_events_dispatch_queue          # Received events waiting to be handled on this node, both lanes (gauge)
 eddi_cluster_events_dropped_total           # Received events a full dispatch lane could not take (each one triggers a resync)
-eddi_cluster_signing_rejected_total         # Cluster messages refused {kind=rpc|rpc-reply|event, reason=unsigned|malformed|unknown_key|bad_signature|expired|replayed}
+eddi_cluster_signing_rejected_total         # Cluster messages refused {kind=rpc|rpc-reply|event, reason=unsigned|malformed|unknown_key|bad_signature|expired|replayed|nonce_capacity}
 eddi_cluster_signing_unsigned_total         # Unsigned cluster messages accepted because eddi.cluster.signing.required=false {kind}
 eddi_cluster_payload_newer_total            # Messages of a newer payload version than this node knows {kind}
 eddi_cluster_rpc_seconds                    # Node RPCs {op, outcome} (timer)
@@ -1268,8 +1615,9 @@ worker_pool_ratio{pool_name}                               # Quarkus worker pool
 http_server_requests_seconds{method,uri,status,outcome}    # _count, _sum, _max — no _bucket
 ```
 
-`jvm_info` is exposed as `jvm_info_total` (a counter of 1); the Full dashboard's
-`$job` variable used to be sourced from `jvm_info` and found nothing.
+`jvm_info` is exposed as `jvm_total` (a counter of 1; it was `jvm_info_total` before
+Quarkus 4); the Full dashboard's `$job` variable used to be sourced from `jvm_info`
+and found nothing.
 
 `uri` is the endpoint's template (`/agentstore/agents/{id}`), so it has one value per endpoint, not per resource. Static files would otherwise get one value each, which is ~800 for the Manager's hashed chunks alone. Instead they fold into one value per directory: `/assets/{file}`, `/fonts/{file}`, `/scripts/{file}` and `/img/{file}`. Unknown paths share `NOT_FOUND`. Micrometer registers at most `quarkus.micrometer.binder.http-server.max-uri-tags` (500) values. A URI first seen after that has no request metrics, and the log says "Reached the maximum number … of URI tags" once.
 

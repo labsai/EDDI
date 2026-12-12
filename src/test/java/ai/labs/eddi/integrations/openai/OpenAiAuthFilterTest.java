@@ -158,15 +158,18 @@ class OpenAiAuthFilterTest {
     }
 
     @Test
-    void doesNotAuthenticate_whenAdapterDisabled() {
-        // The resource answers with an explicit "disabled" error; an auth failure
-        // here would misreport the reason.
+    void answersDisabled_beforeTheBodyIsRead_whenAdapterDisabled() {
+        // The explicit "disabled" error, not an auth failure, which would misreport
+        // the reason; and given by the filter, so the body is never bound.
         run(OpenAiTestFixtures.config(b -> {
             b.enabled = false;
             b.apiKey = KEY;
         }));
 
-        verify(requestContext, never()).abortWith(any());
+        Response response = abortedResponse();
+        assertEquals(404, response.getStatus());
+        Response fromResource = new OpenAiExceptionMapper().toResponse(RestOpenAiAdapter.disabledError());
+        assertEquals(fromResource.getEntity(), response.getEntity(), "the same body the resource gives");
     }
 
     // ─── api-key mode ───
@@ -337,6 +340,40 @@ class OpenAiAuthFilterTest {
 
         assertEquals(401, abortedResponse().getStatus());
         assertNull(resolvedUserId());
+    }
+
+    @Test
+    void oidcMode_refusesAPrincipalNamedLikeTheAnonymousDefaultUser() {
+        // With allow-anonymous on, "openai-anonymous" owns every unauthenticated /v1
+        // conversation. An OIDC account of exactly that name would own them all.
+        Principal principal = mock(Principal.class);
+        when(principal.getName()).thenReturn("OpenAI-Anonymous ");
+        when(identity.isAnonymous()).thenReturn(false);
+        when(identity.getPrincipal()).thenReturn(principal);
+
+        run(OpenAiTestFixtures.config(b -> {
+            b.httpPolicy = OpenAiCompatConfig.POLICY_AUTHENTICATED;
+            b.allowAnonymous = true;
+        }));
+
+        assertEquals(401, abortedResponse().getStatus());
+        assertNull(resolvedUserId());
+    }
+
+    @Test
+    void oidcMode_refusesAPrincipalNamedLikeAConfiguredDefaultUser() {
+        Principal principal = mock(Principal.class);
+        when(principal.getName()).thenReturn("shared-user");
+        when(identity.isAnonymous()).thenReturn(false);
+        when(identity.getPrincipal()).thenReturn(principal);
+
+        run(OpenAiTestFixtures.config(b -> {
+            b.httpPolicy = OpenAiCompatConfig.POLICY_AUTHENTICATED;
+            b.allowAnonymous = true;
+            b.defaultUser = "shared-user";
+        }));
+
+        assertEquals(401, abortedResponse().getStatus());
     }
 
     @Test

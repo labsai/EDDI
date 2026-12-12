@@ -17,6 +17,8 @@ import ai.labs.eddi.engine.ratings.model.RatingSummary;
 import ai.labs.eddi.engine.ratings.model.RatingSummary.TagCount;
 import ai.labs.eddi.engine.ratings.model.ReviewStatus;
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
@@ -166,8 +168,22 @@ public class ConversationRatingStore implements IConversationRatingStore {
 
     @Override
     public List<ConversationRating> readByConversation(String conversationId) {
+        return readByConversation(collection, conversationId);
+    }
+
+    /**
+     * From the primary at majority read concern: the rating was written with
+     * majority write concern before its event fired, so this read sees it, where a
+     * lagging secondary ({@code nearest}, the client default) might not.
+     */
+    @Override
+    public List<ConversationRating> readByConversationCommitted(String conversationId) {
+        return readByConversation(collection.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY), conversationId);
+    }
+
+    private List<ConversationRating> readByConversation(MongoCollection<Document> from, String conversationId) {
         List<ConversationRating> ratings = new ArrayList<>();
-        for (Document doc : collection.find(eq(CONVERSATION_ID, conversationId)).sort(Sorts.ascending(STEP_INDEX))) {
+        for (Document doc : from.find(eq(CONVERSATION_ID, conversationId)).sort(Sorts.ascending(STEP_INDEX))) {
             ratings.add(toRating(doc));
         }
         return ratings;
@@ -269,7 +285,9 @@ public class ConversationRatingStore implements IConversationRatingStore {
         if (id == null || !ObjectId.isValid(id)) {
             return Optional.empty();
         }
-        Document doc = collection.find(eq(ID, new ObjectId(id))).first();
+        // From the primary: alert work checks with this read whether a rating was
+        // erased meanwhile, and a lagging secondary would still return it.
+        Document doc = collection.withReadPreference(ReadPreference.primary()).find(eq(ID, new ObjectId(id))).first();
         return doc == null ? Optional.empty() : Optional.of(toRating(doc));
     }
 

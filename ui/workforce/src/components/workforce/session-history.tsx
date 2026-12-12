@@ -5,6 +5,7 @@ import { Badge } from "@eddi/ui";
 import { Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 import type { GroupConversationState } from "@eddi/app-kit/lib/api/groups";
+import { isUnansweredOutcome } from "@eddi/core/groups";
 
 // ─── Types ───────────────────────────────────────────────────────
 
@@ -124,7 +125,20 @@ function SessionHistory({
               conv.id === streamingId ||
               conv.state === "IN_PROGRESS" ||
               conv.state === "SYNTHESIZING";
+            // A COMPLETED session whose latest round did not answer is not a
+            // success, so it does not get the "Completed" badge.
+            const unanswered = conv.state === "COMPLETED" && isUnansweredOutcome(conv.outcome);
             const badgeConfig = STATE_BADGE[conv.state] ?? STATE_BADGE.CREATED;
+            const badgeVariant = unanswered
+              ? conv.outcome === "FAILED"
+                ? ("destructive" as const)
+                : ("secondary" as const)
+              : badgeConfig.variant;
+            const stateText = unanswered
+              ? conv.outcome === "FAILED"
+                ? t("groups.stateRoundFailed", "Round failed")
+                : t("groups.stateNoAnswer", "No answer")
+              : t(getStateI18nKey(conv.state), badgeConfig.label);
             const timestamp = conv.lastModified
               ? new Date(conv.lastModified).getTime()
               : conv.created
@@ -153,7 +167,7 @@ function SessionHistory({
                 {/* Bottom row: badge + timestamp */}
                 <div className="flex items-center gap-2 mt-1.5">
                   <Badge
-                    variant={badgeConfig.variant}
+                    variant={badgeVariant}
                     className="text-[10px] gap-1"
                     data-testid={isLive ? `session-live-${conv.id}` : undefined}
                   >
@@ -165,7 +179,7 @@ function SessionHistory({
                         where the specific label is more informative. */}
                     {conv.id === streamingId && conv.state !== "SYNTHESIZING"
                       ? t("Workforce.board.liveNow", "Live")
-                      : t(getStateI18nKey(conv.state), badgeConfig.label)}
+                      : stateText}
                   </Badge>
                   {timestamp > 0 && (
                     <span className="text-xs text-muted-foreground">

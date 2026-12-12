@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.apicalls.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.apicalls.ApiCallsConfigurationValidator;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
@@ -49,6 +50,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
  * @author ginccc
  */
 @ApplicationScoped
+@OrgBound
 public class RestApiCallsStore implements IRestApiCallsStore {
     private static final Logger LOGGER = Logger.getLogger(RestApiCallsStore.class);
 
@@ -147,6 +149,20 @@ public class RestApiCallsStore implements IRestApiCallsStore {
         return restVersionInfo.update(id, version, httpCallsConfiguration);
     }
 
+    /**
+     * Writes back content this store already held, for a failed merge import's
+     * rollback ({@code RestImportService}). Everything {@link #updateApiCalls}
+     * checks applies except {@link #validateBatchLimits}: that content passed it
+     * when it was saved, and an {@code eddi.httpcalls.batch.max-size-ceiling}
+     * lowered since then must not stop the rollback from putting it back. Not part
+     * of the REST interface, so no request reaches it; imported content goes
+     * through {@link #updateApiCalls} and its ceiling.
+     */
+    public Response restoreApiCalls(String id, Integer version, ApiCallsConfiguration previous) {
+        requireMayAuthorCallerToken(previous);
+        return restVersionInfo.update(id, version, previous);
+    }
+
     @Override
     public Response patchApiCalls(String id, Integer version, String jsonPatch) {
         // The same pre-write check updateApiCalls runs.
@@ -221,8 +237,8 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     }
 
     @Override
-    public Response deleteApiCalls(String id, Integer version, Boolean permanent) {
-        return restVersionInfo.delete(id, version, permanent);
+    public Response deleteApiCalls(String id, Integer version, Boolean permanent, Boolean force) {
+        return restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
     }
 
     @Override

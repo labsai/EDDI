@@ -14,13 +14,16 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
-import ai.labs.eddi.integrations.email.ledger.EmailLedgerGdprParticipant;
+import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
 import ai.labs.eddi.engine.mail.SystemMailer;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
+import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
+import ai.labs.eddi.engine.security.spaces.directory.IUserDirectoryStore;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.EmailLedgerGdprParticipant;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
@@ -34,9 +37,12 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +60,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -165,7 +172,9 @@ class EmailChannelPiecesTest {
                     Duration.ofDays(30));
             var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
                     "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com,outsider@elsewhere.com"));
-            Instant now = Instant.now();
+            // midday UTC, so now and now + 60s fall on the same UTC day whenever the test
+            // runs
+            Instant now = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(12));
 
             assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now));
             assertFalse(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now.plusSeconds(60)));
@@ -174,6 +183,84 @@ class EmailChannelPiecesTest {
             verify(mailer, times(2)).send(any(), anyList());
             assertEquals(2, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
             assertTrue(ledger.all().stream().allMatch(r -> "ops@contoso.com".equals(r.recipient())), "outside the sender's domain: not mailed");
+        }
+
+        @Test
+        @DisplayName("the held-mail notice reports the stored deadline of the waiting rows, not the expiry setting now in force")
+        void notifyHeldReportsStoredDeadline() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            // Held under a 1-day setting; the setting in force now is the 7-day default.
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T14:10:00Z");
+            Instant deadline = Instant.parse("2026-11-23T14:00:00Z");
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 1, now.minusSeconds(5), deadline, now));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer).send(sent.capture(), anyList());
+            String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("2026-11-23T14:00"), text);
+            assertFalse(text.contains("7 day(s)"), text);
+        }
+
+        @Test
+        @DisplayName("held mail (v3 §7.2): one notice per batch and hour, counts only - never a sender or a subject")
+        void notifyHeld() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var ledger = new InMemoryEmailMessageLedger();
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), ledger, new SimpleMeterRegistry(), Optional.empty(),
+                    Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T14:10:00Z");
+            // 14:10 notice; a mail held at 14:20 waits for a poll in the 15:00 hour.
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 3, now.minusSeconds(5), now));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 3, now.minusSeconds(5), now.plusSeconds(60)), "nothing new: nothing");
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 4, now.plusSeconds(600), now.plusSeconds(600)),
+                    "held after this hour's notice: not in the same hour");
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 4, now.plusSeconds(600), now.plusSeconds(3000)),
+                    "but on the next hour's poll, although that poll held nothing");
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 4, now.plusSeconds(600), now.plusSeconds(7000)), "announced once");
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now), "daily notices are unaffected");
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(3)).send(sent.capture(), anyList());
+            String text = new String(sent.getAllValues().get(0).mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("3 are waiting"), text);
+            assertTrue(text.contains("7 day(s)"), text);
+            assertEquals(3, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE).count());
+            assertEquals("12 hour(s)", EmailOwnerNotifier.describe(Duration.ofHours(12)));
+        }
+        @Test
+        @DisplayName("held mail: skipped hours keep the last notice's time, and one owner written in two cases is mailed once")
+        void notifyHeldWatermarkAndOwnerDedup() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "Ops@contoso.com,ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T10:10:00Z");
+            Instant held = now.minusSeconds(5);
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now.plus(Duration.ofHours(1))));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now.plus(Duration.ofHours(2))),
+                    "unchanged held mail is not announced again");
+
+            verify(mailer, times(1)).send(any(), anyList());
         }
 
         @Test
@@ -213,7 +300,12 @@ class EmailChannelPiecesTest {
             Instant now = Instant.now();
             ledger.insertIfAbsent(new LedgerEntry("r1", "deleted-since", Kind.TRIGGER, Direction.IN, "<m@x.com>", null, null, "in:1", "alice@x.com",
                     State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
-            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger);
+            IUserDirectoryStore users = mock(IUserDirectoryStore.class);
+            when(users.find(anyString())).thenReturn(Optional.empty());
+            Instance<IUserDirectoryStore> usersInstance = mock(Instance.class);
+            when(usersInstance.isResolvable()).thenReturn(true);
+            when(usersInstance.get()).thenReturn(users);
+            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, usersInstance));
 
             assertEquals(Set.of("email:current:alice@x.com", "email:deleted-since:alice@x.com"), participant.emailUserIdsOf("Alice@X.com"));
             assertEquals(4, participant.erase("alice@x.com"));
@@ -224,6 +316,40 @@ class EmailChannelPiecesTest {
 
             when(result.failedSteps()).thenReturn(List.of("conversations"));
             assertThrows(IllegalStateException.class, () -> participant.erase("alice@x.com"), "an incomplete nested erasure is reported");
+        }
+
+        @Test
+        @DisplayName("an account named after an address it is not verified for reaches none of that address's email identities")
+        @SuppressWarnings("unchecked")
+        void accountNamedAfterAnAddressIsNotExpanded() throws Exception {
+            GdprComplianceService service = mock(GdprComplianceService.class);
+            Instance<GdprComplianceService> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(service);
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var configuration = EmailInboundProcessorTest.integration(Map.of());
+            when(directory.scan()).thenReturn(
+                    List.of(new EmailIntegration("current", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+            var ledger = new InMemoryEmailMessageLedger();
+            IUserDirectoryStore users = mock(IUserDirectoryStore.class);
+            Instant now = Instant.now();
+            // mallory signed in under the username alice@x.com; the IdP verified nothing
+            when(users.find("alice@x.com"))
+                    .thenReturn(Optional.of(new DirectoryUser("alice@x.com", "sub-m", "alice@x.com", null, false, "Mallory", List.of(), now, now)));
+            // bob's account id is his address, and the IdP verified it
+            when(users.find("bob@x.com"))
+                    .thenReturn(Optional.of(new DirectoryUser("bob@x.com", "sub-b", "bob@x.com", "Bob@X.com", true, "Bob", List.of(), now, now)));
+            Instance<IUserDirectoryStore> usersInstance = mock(Instance.class);
+            when(usersInstance.isResolvable()).thenReturn(true);
+            when(usersInstance.get()).thenReturn(users);
+            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, usersInstance));
+
+            assertTrue(participant.emailUserIdsOf("alice@x.com").isEmpty());
+            assertEquals(0, participant.erase("alice@x.com"));
+            assertEquals(null, participant.export("alice@x.com"));
+            verify(service, never()).deleteUserData(anyString());
+            verify(service, never()).exportUserData(anyString());
+            assertEquals(Set.of("email:current:bob@x.com"), participant.emailUserIdsOf("bob@x.com"));
         }
 
         @Test
@@ -281,7 +407,8 @@ class EmailChannelPiecesTest {
                     "reply:b", "bob@x.com", State.SENT, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
             AuditLedgerService audit = mock(AuditLedgerService.class);
             when(audit.isEnabled()).thenReturn(true);
-            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, stores, instanceOf(purge),
+            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, null, stores),
+                    stores, instanceOf(purge),
                     instanceOf(conversationService),
                     instanceOf(audit));
 
@@ -323,8 +450,8 @@ class EmailChannelPiecesTest {
             when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(snapshot);
             ConversationPurgeService purge = mock(ConversationPurgeService.class);
             doThrow(new IResourceStore.ResourceStoreException("db down")).when(purge).purge("conv-t");
-            var identities = new EmailIdentityGdprParticipant(instance, directory, ledger, instanceOf(store), instanceOf(purge), null, null);
             var rows = new EmailLedgerGdprParticipant(ledger, null, instanceOf(store));
+            var identities = new EmailIdentityGdprParticipant(instance, directory, ledger, rows, instanceOf(store), instanceOf(purge), null, null);
 
             assertThrows(IllegalStateException.class, () -> identities.erase("alice@x.com"));
             assertThrows(IllegalStateException.class, () -> rows.erase("alice@x.com"), "the ledger step holds while the conversation is there");
@@ -336,6 +463,108 @@ class EmailChannelPiecesTest {
             verify(purge, times(2)).purge("conv-t");
             doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(store).loadConversationMemorySnapshot("conv-t");
             assertEquals(1, rows.erase("alice@x.com"), "once it is gone the rows go too");
+        }
+
+        @Test
+        @DisplayName("an erasure purges the shared thread conversations before the nested erasures, whose ledger step refuses while one exists")
+        void purgesThreadConversationsFirst() throws Exception {
+            GdprComplianceService service = mock(GdprComplianceService.class);
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            when(directory.scan()).thenReturn(List.of());
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", "alice@x.com",
+                    State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var snapshot = new ConversationMemorySnapshot();
+            snapshot.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(snapshot);
+            ConversationPurgeService purge = mock(ConversationPurgeService.class);
+            var rows = new EmailLedgerGdprParticipant(ledger, null, instanceOf(store));
+            var identities = new EmailIdentityGdprParticipant(instanceOf(service), directory, ledger, rows, instanceOf(store), instanceOf(purge),
+                    null,
+                    null);
+
+            identities.erase("alice@x.com");
+
+            var order = inOrder(purge, service);
+            order.verify(purge).purge("conv-t");
+            order.verify(service).deleteUserData("email:int1:alice@x.com");
+        }
+
+        @Test
+        @DisplayName("a directory principal reaches the thread conversations of its verified address, as the ledger step does")
+        void directoryPrincipalReachesItsAddressThreads() throws Exception {
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", "alice@x.com",
+                    State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var snapshot = new ConversationMemorySnapshot();
+            snapshot.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(snapshot);
+            IUserDirectoryStore users = mock(IUserDirectoryStore.class);
+            when(users.find("carol"))
+                    .thenReturn(Optional.of(new DirectoryUser("carol", "sub-c", "carol", "Alice@X.com", true, "Carol", List.of(), now, now)));
+            when(users.find("mallory"))
+                    .thenReturn(Optional.of(new DirectoryUser("mallory", "sub-m", "mallory", "alice@x.com", false, "M", List.of(), now, now)));
+            Instance<IUserDirectoryStore> usersInstance = instanceOf(users);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(mock(GdprComplianceService.class)), directory, ledger,
+                    new EmailLedgerGdprParticipant(ledger, usersInstance, instanceOf(store)), instanceOf(store), null, null, null);
+
+            assertEquals(Map.of("conv-t", "int1"), participant.threadConversationsOf("carol"));
+            assertTrue(participant.threadConversationsOf("mallory").isEmpty(), "an unverified directory address reaches nothing");
+        }
+
+        @Test
+        @DisplayName("export: a Cc keeps the reply after a bounce of its To, the bounced To does not, and a rewritten step is not mistaken for the reply")
+        void exportsDeliveredCopiesOnly() throws Exception {
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            Instant later = now.plus(Duration.ofDays(30));
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", "alice@x.com",
+                    State.DONE, 1, null, null, null, null, now, now, later));
+            ledger.insertIfAbsent(new LedgerEntry("in-2", "int1", Kind.TRIGGER, Direction.IN, "<m2@x.com>", "conv-t", null, "in:2", "alice@x.com",
+                    State.DONE, 1, null, null, null, null, now, now, later));
+            // Alice's To bounced, so the whole row is FAILED; the relay had accepted it for
+            // Bob.
+            ledger.insertIfAbsent(new LedgerEntry("out-1", "int1", Kind.REPLY, Direction.OUT, "<eddi.1@x.com>", "conv-t", "in-1|reply|0", "reply:1",
+                    "alice@x.com", State.FAILED, 1, null, null, null, "BOUNCED: 5.1.1", now, now, later));
+            // Sent, but the history was rewritten since: step 1 no longer holds mail m2.
+            ledger.insertIfAbsent(new LedgerEntry("out-2", "int1", Kind.REPLY, Direction.OUT, "<eddi.2@x.com>", "conv-t", "in-2|reply|1", "reply:2",
+                    "alice@x.com", State.SENT, 1, null, null, null, null, now, now, later));
+            // A reply that never went out.
+            ledger.insertIfAbsent(new LedgerEntry("out-3", "int1", Kind.REPLY, Direction.OUT, "<eddi.3@x.com>", "conv-t", "in-1|reply|0", "reply:3",
+                    "alice@x.com", State.FAILED, 1, null, null, null, "RENDER: nope", now, now, later));
+            ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", "int1", "conv-t", "alice@x.com", RecipientRole.TO, now, later),
+                    new ReplyRecipient("out-1", "int1", "conv-t", "bob@x.com", RecipientRole.CC, now, later),
+                    new ReplyRecipient("out-2", "int1", "conv-t", "bob@x.com", RecipientRole.CC, now, later),
+                    new ReplyRecipient("out-3", "int1", "conv-t", "bob@x.com", RecipientRole.CC, now, later)));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var memory = new ConversationMemorySnapshot();
+            memory.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(memory);
+            IConversationService conversationService = mock(IConversationService.class);
+            var shared = new SimpleConversationMemorySnapshot();
+            shared.getConversationOutputs().add(step("Alice asks", "<m1@x.com>", "Ships Monday."));
+            // The history was rewritten: the output at index 1 now belongs to another mail.
+            shared.getConversationOutputs().add(step("Dave asks", "<dave@x.com>", "Dave, your secret."));
+            when(conversationService.readConversation(eq("conv-t"), any(), any(), anyList())).thenReturn(shared);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(mock(GdprComplianceService.class)), directory, ledger,
+                    new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null, instanceOf(conversationService), null);
+
+            @SuppressWarnings("unchecked")
+            var bob = (Map<String, Object>) participant.export("bob@x.com");
+            String bobExport = String.valueOf(bob.get("threadConversations"));
+            assertTrue(bobExport.contains("Ships Monday."), bobExport);
+            assertFalse(bobExport.contains("secret"), "a step that no longer holds the answered mail is not exported");
+            assertEquals(1, bobExport.split("Ships Monday\\.", -1).length - 1, "only the delivered reply, once: " + bobExport);
+
+            @SuppressWarnings("unchecked")
+            var alice = (Map<String, Object>) participant.export("alice@x.com");
+            assertFalse(String.valueOf(alice.get("threadConversations")).contains("Ships Monday."), "the bounced To was never delivered it");
         }
 
         @SuppressWarnings("unchecked")

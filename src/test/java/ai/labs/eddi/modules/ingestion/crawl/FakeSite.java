@@ -31,6 +31,7 @@ public final class FakeSite implements PageFetcher {
     private final Map<String, Response> responses = new LinkedHashMap<>();
     private final List<FetchCommand> requests = new ArrayList<>();
     private final Map<String, IOException> failures = new HashMap<>();
+    private final Map<String, RuntimeException> refusals = new HashMap<>();
 
     /** Registers an HTML page. */
     public FakeSite page(String url, String html) {
@@ -94,6 +95,15 @@ public final class FakeSite implements PageFetcher {
         return this;
     }
 
+    /**
+     * Registers a redirect the crawl's scope refuses, surfaced the way
+     * {@code OutboundHttp} surfaces a refused hop: wrapped.
+     */
+    public FakeSite scopeRefusedRedirect(String url) {
+        refusals.put(url, new IllegalStateException("blocked", new RedirectOutOfScopeException("Redirect leaves the crawl's scope")));
+        return this;
+    }
+
     public FakeSite robots(String baseUrl, String content) {
         responses.put(baseUrl + "/robots.txt", new Response(200, baseUrl + "/robots.txt", "text/plain",
                 content.getBytes(StandardCharsets.UTF_8), null, null));
@@ -131,6 +141,10 @@ public final class FakeSite implements PageFetcher {
         IOException failure = failures.get(command.url());
         if (failure != null) {
             throw failure;
+        }
+        RuntimeException refusal = refusals.get(command.url());
+        if (refusal != null) {
+            throw refusal;
         }
 
         Response response = responses.get(command.url());

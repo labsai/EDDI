@@ -104,6 +104,14 @@ fi
 kubectl apply -k k8s/overlays/mongodb/
 ```
 
+The helper scripts do not print the generated vault master key unless asked
+(`--show-key` / `-ShowKey`): whether output is "redirected" cannot be told reliably
+(`tee`, `script`, `*>`, transcripts, CI ptys), so by default the key stays in the Secret
+and the scripts name it instead. Read it back from a terminal with
+`kubectl get secret eddi-secrets -n eddi -o jsonpath='{.data.application-secrets\.properties}' | base64 -d`
+(bash), or in PowerShell
+`[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((kubectl get secret eddi-secrets -n eddi -o jsonpath='{.data.application-secrets\.properties}')))`.
+
 PowerShell — **PowerShell 7 (`pwsh`)**, not the Windows PowerShell 5.1 that
 `powershell.exe` starts. The script declares `#Requires -Version 7` and refuses
 to run under 5.1, whose .NET Framework has no `RandomNumberGenerator.Fill` to
@@ -280,10 +288,14 @@ fi
 # MongoDB + Keycloak auth + Monitoring
 kubectl apply -k k8s/examples/mongodb-full/
 
-# PostgreSQL + Production hardening (PDB, NetworkPolicy, resource limits).
-# No database password is shipped: create postgres-secrets with the command in
-# k8s/overlays/postgres/postgres-secret.yaml.example first.
+# PostgreSQL + Production hardening (PDB, NetworkPolicy, resource limits,
+# SSRF protection). No database password is shipped: create postgres-secrets with
+# the command in k8s/overlays/postgres/postgres-secret.yaml.example first.
 kubectl apply -k k8s/examples/postgres-ha/
+# EDDI reads eddi-config only at container start. A re-apply that changes its SSRF
+# setting but not the pod template (the component was already in use) leaves the
+# running pods on the old value: restart them in that case.
+# kubectl rollout restart deployment/eddi -n eddi
 ```
 
 ## Architecture on Kubernetes
@@ -614,6 +626,41 @@ agent, conversation and the audit ledger. Now:
 NetworkPolicies need a CNI that enforces them (Calico, Cilium and most managed
 offerings do); authentication is what holds without one.
 
+**The unauthenticated EDDI is covered too.** `quickstart.yaml` and `k8s/base` run
+EDDI with all three `*_ALLOW_UNAUTHENTICATED` flags on, so anyone who can open a
+connection to the `eddi` Service is an administrator. Both now ship an `eddi-ingress`
+NetworkPolicy that admits only the pods of EDDI's own namespace on port 7070; the
+`ingress` component adds `eddi-ingress-controller` for an Ingress controller in
+another namespace (edit its namespace and pod labels if yours is not ingress-nginx).
+Every pod it admits is still an unauthenticated administrator, and on a CNI that
+does not enforce NetworkPolicy (kindnet, a stock minikube) it does nothing, so keep
+other workloads out of the namespace and turn authentication on
+([Authentication (Keycloak)](#authentication-keycloak)) before exposing the Service.
+The one-file quickstart MongoDB stays unauthenticated: the authenticated pattern in
+`overlays/mongodb` needs a separately created Secret, an init container and a second
+config file, which does not fit a single `kubectl apply -f`.
+
+> ⚠️ **Upgrading a Kustomize or quickstart install: check who still reaches EDDI.**
+> Re-applying `k8s/base` or `k8s/quickstart.yaml` adds `eddi-ingress` to a running
+> install. On a CNI that enforces NetworkPolicy, every client outside EDDI's own
+> namespace then loses access to port 7070 at that moment: an Ingress controller
+> (ingress-nginx included, unless the `ingress` component is applied too), a
+> Prometheus scraping `/q/metrics` from a monitoring namespace, an application or
+> MCP client in another namespace. Before you re-apply, decide how each of them gets
+> back in:
+>
+> - **ingress-nginx in the `ingress-nginx` namespace:** apply the `ingress` component,
+>   whose `eddi-ingress-controller` policy admits it.
+> - **Another Ingress controller (Traefik, HAProxy, a cloud controller):** apply the
+>   `ingress` component and edit that policy's namespace and pod labels, or add your
+>   own NetworkPolicy that selects the EDDI pods
+>   (`app.kubernetes.io/name: eddi`, `app.kubernetes.io/component: server`).
+> - **Any other client:** add your own NetworkPolicy of that shape, with a namespace
+>   and pod selector for that client and port 7070. Policies add up, so it widens
+>   `eddi-ingress` without editing it.
+>
+> Each pod admitted that way is an administrator while authentication is off.
+
 > ⚠️ **Upgrading a Kustomize install whose MongoDB ran without authentication.**
 > The mongo image creates the root user only when it initialises an **empty** data
 > directory, but it switches `--auth` on every time. So create the user in the
@@ -756,6 +803,9 @@ helm install eddi ./helm/eddi \
 | Value | Default | In cluster mode |
 |---|---|---|
 | `eddi.replicas` | `1` | Any number; omitted while `autoscaling.enabled=true` |
+| `eddi.security.ssrfProtection.enabled` | `""` | `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`. Empty follows the install: `true` when `eddi.oidc.enabled` or `ingress.enabled` is true, otherwise `false` (chart 2.15.0). Set `true`/`false` to override. One switch for every configured outbound target: httpCalls, LLM and embedding endpoints, vector-store hosts, MCP servers, A2A peers and OpenAPI spec locations. With it on, an in-cluster Service is refused unless listed below — an httpCall's API, an Ollama, the chart's PostgreSQL as a pgvector store; on images up to and including 6.7.1 (the chart's default 6.6.0 among them) an in-cluster MCP server or A2A peer is refused even when listed. **Upgrading an install with `ingress.enabled` or `eddi.oidc.enabled` turns it on**: list those hosts first, or, on one of those images, set `false` if the install uses an in-cluster MCP server or A2A peer. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `eddi.security.ssrfProtection.allowedHosts` | `["127.0.0.1:7070", "localhost:7070"]` | Internal `host` or `host:port` entries that stay reachable with protection on (a list or one comma-separated string), compared as exact host text. Honoured by httpCalls, LLM and embedding endpoints, vector-store hosts and OpenAPI spec locations, and by MCP server and A2A peer URLs on images newer than 6.7.1; images up to and including 6.7.1 (the chart's default 6.6.0 among them) ignore it for MCP and A2A. The default keeps the Platform Operator's calls to EDDI's own API (`127.0.0.1:7070`) and the shipped rule-based reference agent, whose httpCalls target `http://localhost:7070`; the cloud-metadata check still applies. The chart falls back to the same two entries when the key is absent, as after `helm upgrade --reuse-values` from a chart older than 2.15.0; `[]` allows none. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `ingress.allowPlainHttp` | `false` | With `ingress.enabled` and `eddi.oidc.enabled` the chart refuses to render an Ingress with no `ingress.tls` entry, because bearer tokens, secret values and vault master keys would cross it in cleartext. `true` acknowledges that TLS is terminated in front of the Ingress (chart 2.15.0) |
 | `autoscaling.enabled` | `false` | Renders an HPA (`minReplicas` 2, `maxReplicas` 6, CPU 70 %). `targetMemoryUtilizationPercentage` is `null` since chart 2.14.0: a JVM keeps the heap it grew to, so a memory target ratcheted the HPA up to `maxReplicas` |
 | `autoscaling.extraMetrics` / `autoscaling.behavior` | `[]` / `{}` | Further `autoscaling/v2` metrics and scaling behavior, as given. CPU is a weak signal for a node that mostly waits on LLMs; scale on in-flight turns instead — see [Clustering → Autoscaling](clustering.md#autoscaling). A target set to `null` drops that metric |
 | `eddi.updateStrategy` | `""` | Empty picks `RollingUpdate` (maxSurge 1, maxUnavailable 0); in-memory picks `Recreate`. A string, or the Deployment's own strategy object (`{type: RollingUpdate, rollingUpdate: {...}}`) |
@@ -808,8 +858,8 @@ rules loaded (`docs/monitoring/eddi-alerts.yml`, runbooks in the
 the Prometheus datasource (uid `prometheus`) and all three EDDI dashboards
 provisioned into an "EDDI" folder. The rules and dashboards come from generated
 ConfigMaps, each inside the 256 KiB limit of client-side `kubectl apply`. To stay
-under it, the Full Metrics Reference ships as two linked dashboards, "(1/2)" and
-"(2/2)"; part 1 keeps its uid `eddi-metrics-all`:
+under it, the Full Metrics Reference ships as three linked dashboards, "(1/3)" to
+"(3/3)"; part 1 keeps its uid `eddi-metrics-all`:
 
 ```bash
 # Kustomize (with MongoDB + Auth + Monitoring)

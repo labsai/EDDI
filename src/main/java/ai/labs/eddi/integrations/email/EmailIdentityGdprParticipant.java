@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.EmailLedgerGdprParticipant;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.ReplyRecipient;
@@ -50,8 +51,11 @@ import java.util.UUID;
  * {@code EmailLedgerGdprParticipant}.
  * <p>
  * Nothing is expanded for an id that already is an email identity, so the
- * nested cascades do not recurse. The one-off {@code email-anon:} ids of
- * unauthenticated senders hold no memory and are not linked to an address at
+ * nested cascades do not recurse, nor for an address-shaped id that a user
+ * account holds without being verified for that address
+ * ({@link EmailLedgerGdprParticipant#ownsUserIdAddress}): such an account may
+ * be named after somebody else's address. The one-off {@code email-anon:} ids
+ * of unauthenticated senders hold no memory and are not linked to an address at
  * all; their conversations are reached by conversation id, like any anonymous
  * conversation.
  * <p>
@@ -86,6 +90,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
     private final Instance<GdprComplianceService> gdpr;
     private final EmailIntegrationDirectory directory;
     private final IEmailMessageLedger ledger;
+    private final EmailLedgerGdprParticipant addresses;
     private final Instance<IConversationMemoryStore> conversations;
     private final Instance<ConversationPurgeService> purge;
     private final Instance<IConversationService> conversationService;
@@ -93,11 +98,12 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
 
     @Inject
     public EmailIdentityGdprParticipant(Instance<GdprComplianceService> gdpr, EmailIntegrationDirectory directory, IEmailMessageLedger ledger,
-            Instance<IConversationMemoryStore> conversations, Instance<ConversationPurgeService> purge,
+            EmailLedgerGdprParticipant addresses, Instance<IConversationMemoryStore> conversations, Instance<ConversationPurgeService> purge,
             Instance<IConversationService> conversationService, Instance<AuditLedgerService> auditLedger) {
         this.gdpr = gdpr;
         this.directory = directory;
         this.ledger = ledger;
+        this.addresses = addresses;
         this.conversations = conversations;
         this.purge = purge;
         this.conversationService = conversationService;
@@ -108,8 +114,9 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      * Without the conversation services: an address whose ledger rows name a
      * conversation cannot be erased or exported here (the step fails).
      */
-    public EmailIdentityGdprParticipant(Instance<GdprComplianceService> gdpr, EmailIntegrationDirectory directory, IEmailMessageLedger ledger) {
-        this(gdpr, directory, ledger, null, null, null, null);
+    public EmailIdentityGdprParticipant(Instance<GdprComplianceService> gdpr, EmailIntegrationDirectory directory, IEmailMessageLedger ledger,
+            EmailLedgerGdprParticipant addresses) {
+        this(gdpr, directory, ledger, addresses, null, null, null, null);
     }
 
     @Override
@@ -121,13 +128,10 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
     public long erase(String userId) {
         long removed = 0;
         int incomplete = 0;
-        for (String emailUserId : emailUserIdsOf(userId)) {
-            GdprDeletionResult result = gdpr.get().deleteUserData(emailUserId);
-            removed += result == null ? 0 : total(result);
-            if (result != null && result.failedSteps() != null && !result.failedSteps().isEmpty()) {
-                incomplete++;
-            }
-        }
+        // The shared thread conversations first: the ledger step of the nested
+        // erasures below refuses to delete an address's rows while a thread
+        // conversation they lead to still exists, so purging after them would fail
+        // every erasure of an address with a live thread once, for nothing.
         for (var conversation : threadConversationsOf(userId).entrySet()) {
             if (purge == null || !purge.isResolvable()) {
                 throw new IllegalStateException("Thread conversations of this address cannot be deleted here");
@@ -137,10 +141,18 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             } catch (IResourceStore.ResourceNotFoundException gone) {
                 continue;
             } catch (IResourceStore.ResourceStoreException e) {
+                // The ledger rows that lead here stay, so the retry finds it again.
                 throw new IllegalStateException("A thread conversation of this address could not be deleted", e);
             }
             removed++;
             auditErased(conversation.getKey(), conversation.getValue());
+        }
+        for (String emailUserId : emailUserIdsOf(userId)) {
+            GdprDeletionResult result = gdpr.get().deleteUserData(emailUserId);
+            removed += result == null ? 0 : total(result);
+            if (result != null && result.failedSteps() != null && !result.failedSteps().isEmpty()) {
+                incomplete++;
+            }
         }
         if (incomplete > 0) {
             // Surfaces as this step's failure in the outer result, so the erasure is not
@@ -156,13 +168,13 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         for (String emailUserId : emailUserIdsOf(userId)) {
             exports.put(emailUserId, gdpr.get().exportUserData(emailUserId));
         }
-        Map<String, String> threads = threadConversationsOf(userId);
-        if (!threads.isEmpty()) {
-            String address = AddressNormalizer.tryNormalize(userId).orElseThrow();
-            List<Map<String, Object>> exported = new ArrayList<>();
-            for (var conversation : threads.entrySet()) {
+        List<Map<String, Object>> exported = new ArrayList<>();
+        for (String address : ownedAddressesOf(userId)) {
+            for (var conversation : threadConversationsOf(address, userId).entrySet()) {
                 exported.add(exportOwnPart(address, conversation.getKey(), conversation.getValue()));
             }
+        }
+        if (!exported.isEmpty()) {
             exports.put("threadConversations", exported);
         }
         return exports.isEmpty() ? null : exports;
@@ -170,8 +182,9 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
 
     /**
      * The email user ids of the address {@code userId} names; empty when it is not
-     * an address, or is itself an email identity. Thread identities are never among
-     * them: they are shared ({@link #threadConversationsOf}).
+     * an address, is itself an email identity, or is an address a user account
+     * holds without being verified for it. Thread identities are never among them:
+     * they are shared ({@link #threadConversationsOf}).
      */
     Set<String> emailUserIdsOf(String userId) {
         Set<String> ids = new LinkedHashSet<>();
@@ -199,18 +212,40 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      * integration that names each.
      */
     Map<String, String> threadConversationsOf(String userId) {
-        Optional<String> address = addressOf(userId);
-        if (address.isEmpty()) {
-            return Map.of();
+        Map<String, String> found = new LinkedHashMap<>();
+        for (String address : ownedAddressesOf(userId)) {
+            found.putAll(threadConversationsOf(address, userId));
         }
-        return EmailThreadConversations.threadConversations(conversations, EmailThreadConversations.namedBy(ledger, address.get()));
+        return found;
+    }
+
+    private Map<String, String> threadConversationsOf(String address, String userId) {
+        return EmailThreadConversations.threadConversations(conversations, EmailThreadConversations.namedBy(ledger, address));
+    }
+
+    /**
+     * Every address {@code userId} is the person of, the one the ledger step
+     * resolves too: a directory principal (such as {@code carol}) reaches the
+     * thread conversations of its verified directory address, so an erasure of the
+     * principal is not refused by the ledger step for a thread this step never
+     * looked for. An email identity names nothing here; the address's own request
+     * reaches its threads.
+     */
+    private Set<String> ownedAddressesOf(String userId) {
+        if (userId == null || EmailUserIdentity.isEmailIdentity(userId) || gdpr == null || !gdpr.isResolvable() || addresses == null) {
+            return Set.of();
+        }
+        return addresses.ownedAddresses(userId);
     }
 
     private Optional<String> addressOf(String userId) {
         if (userId == null || EmailUserIdentity.isEmailIdentity(userId) || gdpr == null || !gdpr.isResolvable()) {
             return Optional.empty();
         }
-        return AddressNormalizer.tryNormalize(userId);
+        Optional<String> address = AddressNormalizer.tryNormalize(userId);
+        // An address a user account holds without being verified for it is not that
+        // address's owner.
+        return address.isPresent() && addresses != null && addresses.ownsUserIdAddress(userId) ? address : Optional.empty();
     }
 
     /**
@@ -253,7 +288,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             }
         }
         for (String rowId : replyRows) {
-            ledger.findById(rowId).filter(row -> row.state() == IEmailMessageLedger.State.SENT).ifPresent(row -> {
+            ledger.findById(rowId).filter(row -> deliveredTo(row, address)).ifPresent(row -> {
                 Map<String, Object> reply = new LinkedHashMap<>();
                 reply.put("messageId", row.messageId());
                 reply.put("role", address.equals(row.recipient()) ? "TO" : "CC");
@@ -271,16 +306,41 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
     }
 
     /**
-     * The text of a reply rebuilt from its step; null for notices or a step gone.
+     * Whether the relay accepted {@code row} for {@code address}. A reply a later
+     * permanent bounce of its {@code To} turned {@code FAILED} was still delivered
+     * to the copies the relay accepted with it; a {@code FAILED} row that never
+     * went out (rendering, retries exhausted, refused) is not exportable, and
+     * neither is the bounced {@code To} itself.
      */
-    private static String replyText(List<? extends Map<String, Object>> outputs, String sourceRef) {
+    private static boolean deliveredTo(LedgerEntry row, String address) {
+        if (row.state() == IEmailMessageLedger.State.SENT) {
+            return true;
+        }
+        return row.state() == IEmailMessageLedger.State.FAILED && row.lastError() != null && row.lastError().startsWith("BOUNCED:")
+                && !address.equals(row.recipient());
+    }
+
+    /**
+     * The text of a reply rebuilt from its step; null for notices, a step gone, or
+     * a step that no longer holds the mail the reply answered.
+     */
+    private String replyText(List<? extends Map<String, Object>> outputs, String sourceRef) {
         String[] ref = sourceRef == null ? new String[0] : sourceRef.split("\\|", 3);
         if (ref.length != 3 || !"reply".equals(ref[1])) {
             return null;
         }
         try {
             int step = Integer.parseInt(ref[2]);
-            return step >= 0 && step < outputs.size() ? EmailReplyThread.replyText(outputs, step) : null;
+            if (step < 0 || step >= outputs.size()) {
+                return null;
+            }
+            // The index is a position. History can be rewritten after a reply was sent
+            // (an undo, then new turns in the same places), so the text is exported only
+            // when the output there still carries the mail this reply answered.
+            String answeredMessageId = ledger.findById(ref[0]).map(LedgerEntry::messageId).orElse(null);
+            return answeredMessageId != null && EmailReplyThread.mailStep(outputs, answeredMessageId) == step
+                    ? EmailReplyThread.replyText(outputs, step)
+                    : null;
         } catch (NumberFormatException e) {
             return null;
         }

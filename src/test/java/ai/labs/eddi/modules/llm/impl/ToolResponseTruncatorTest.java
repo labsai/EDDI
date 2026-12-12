@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -76,9 +77,45 @@ class ToolResponseTruncatorTest {
     }
 
     @Test
+    @DisplayName("summarize does not follow a ${vars:...} provider type onto a restricted provider")
+    void summarizeRefusesAVariableResolvingToARestrictedProvider() throws Exception {
+        // LlmTask refuses a type that only reaches Bedrock through a variable
+        // (ProviderTypes); the summarizer runs on the task's type too, so it must
+        // refuse it the same way and fall back to truncation.
+        when(globalVariableResolver.resolveValue("${vars:provider}")).thenReturn("bedrock");
+        ChatModel summarizer = mock(ChatModel.class);
+        when(summarizer.chat(any(ChatRequest.class)))
+                .thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("short summary")).build());
+        when(chatModelRegistry.getOrCreate(eq("bedrock"), anyMap())).thenReturn(summarizer);
+        when(chatModelRegistry.getOrCreate(eq("${vars:provider}"), anyMap()))
+                .thenThrow(new IllegalArgumentException("unsupported type"));
+        var limits = new ToolResponseLimits();
+        limits.setDefaultMaxChars(100);
+        limits.setTruncationStrategy("summarize");
+        limits.setSummarizerModel("big-model");
+
+        String result = truncator.truncateIfNeeded("webScraper", "a".repeat(500), limits, "${vars:provider}", TASK_PARAMS);
+
+        assertFalse(result.startsWith("[SUMMARY"), result);
+        verify(chatModelRegistry, never()).getOrCreate(eq("bedrock"), anyMap());
+    }
+
+    @Test
     void truncateIfNeeded_nullLimits_returnsOriginal() {
         String result = truncator.truncateIfNeeded("myTool", "some response", null, TASK_TYPE, TASK_PARAMS);
         assertEquals("some response", result);
+    }
+
+    @Test
+    @DisplayName("no toolResponseLimits configured: a 30 MB remote result is still cut to the 50,000-char default")
+    void truncateIfNeeded_nullLimits_appliesBuiltInDefault() {
+        String huge = "A".repeat(30 * 1024 * 1024);
+
+        String result = truncator.truncateIfNeeded("remote_tool", huge, null, TASK_TYPE, TASK_PARAMS);
+
+        int defaultMax = new ToolResponseLimits().getDefaultMaxChars();
+        assertTrue(result.length() < defaultMax + 1_000, "capped near the default, was " + result.length());
+        assertTrue(result.length() < huge.length());
     }
 
     @Test

@@ -36,7 +36,8 @@ class ClientContextGuardTest {
 
     @ParameterizedTest(name = "reserved key {0} is removed")
     @ValueSource(strings = {"groupId", "groupConversationId", "groupDepth", "groupTranscript", "dynamicAgentConfig",
-            "dynamicCreatedAgentIds", "delegationDepth", "selfContinuation"})
+            "dynamicCreatedAgentIds", "delegationDepth", "selfContinuation", "delegationMaxCostUsd", "scheduleFireId",
+            "scheduleMaxCostPerFire", "turnOrigin", "attachmentShareDepth", "emailApproval", "emailReplyReview"})
     void reservedKeyIsRemoved(String key) {
         Map<String, Context> context = new HashMap<>();
         context.put(key, str("x"));
@@ -51,7 +52,7 @@ class ClientContextGuardTest {
     @Test
     @DisplayName("every reserved key is covered by the parameterized test above")
     void reservedSetIsExactlyTheDocumentedOnes() {
-        assertEquals(8, ClientContextGuard.RESERVED_KEYS.size());
+        assertEquals(15, ClientContextGuard.RESERVED_KEYS.size());
     }
 
     @Test
@@ -110,6 +111,9 @@ class ClientContextGuardTest {
         context.put("dynamicCreatedAgentIdsX", str("victim"));
         context.put("delegationDepthX", str("0"));
         context.put("groupConversationIdX", str("gc-other"));
+        // The hop limit the shared files travel under: a client that could set it
+        // could lift the limit an earlier hop set.
+        context.put("attachmentShareDepthMax", str("99"));
         context.put("language", str("en"));
 
         var stripped = ClientContextGuard.strict().strip(context);

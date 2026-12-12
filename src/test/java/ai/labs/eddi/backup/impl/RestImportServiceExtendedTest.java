@@ -16,6 +16,7 @@ import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
 import ai.labs.eddi.backup.model.SyncMapping;
 import ai.labs.eddi.backup.model.SyncRequest;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -35,12 +36,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
@@ -56,6 +60,7 @@ import static org.mockito.Mockito.*;
  * executeSync, listRemoteAgents, merge preview with workflows, snippet diffs,
  * and selected-resource filtering.
  */
+@SharedWorkingDirTmp
 class RestImportServiceExtendedTest {
 
     private IZipArchive zipArchive;
@@ -430,7 +435,7 @@ class RestImportServiceExtendedTest {
         void upgradeWithOptions() throws Exception {
             URI resultUri = URI.create("eddi://ai.labs.agent/agentstore/agents/target-1?version=2");
             when(upgradeExecutor.executeUpgrade(any(), eq("target-1"),
-                    eq(Set.of("res1", "res2")), eq(List.of("wf1", "wf2")), anyBoolean()))
+                    eq(Set.of("res1", "res2")), eq(List.of("wf1", "wf2")), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(resultUri, true, 1, 0, 0, List.of()));
 
             doAnswer(inv -> {
@@ -772,7 +777,7 @@ class RestImportServiceExtendedTest {
                 return null;
             }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
 
-            when(upgradeExecutor.executeUpgrade(any(), eq(targetAgentId), isNull(), isNull(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq(targetAgentId), isNull(), isNull(), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(resultUri, true, 1, 0, 0, List.of()));
 
             Response response = importService.importAgent(
@@ -781,7 +786,7 @@ class RestImportServiceExtendedTest {
             assertNotNull(response);
             assertEquals(201, response.getStatus());
             assertEquals(resultUri.toString(), response.getHeaderString("Location"));
-            verify(upgradeExecutor).executeUpgrade(any(), eq(targetAgentId), isNull(), isNull(), anyBoolean());
+            verify(upgradeExecutor).executeUpgrade(any(), eq(targetAgentId), isNull(), isNull(), anyBoolean(), any());
         }
 
         @Test
@@ -795,7 +800,7 @@ class RestImportServiceExtendedTest {
                 return null;
             }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
 
-            when(upgradeExecutor.executeUpgrade(any(), eq(targetAgentId), isNull(), isNull(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq(targetAgentId), isNull(), isNull(), anyBoolean(), any()))
                     .thenThrow(new RuntimeException("Upgrade explosion"));
 
             assertThrows(InternalServerErrorException.class,
@@ -1091,7 +1096,7 @@ class RestImportServiceExtendedTest {
                 return null;
             }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
 
-            when(upgradeExecutor.executeUpgrade(any(), eq("target-x"), isNull(), isNull(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("target-x"), isNull(), isNull(), anyBoolean(), any()))
                     .thenThrow(new RuntimeException("upgrade error"));
 
             assertThrows(InternalServerErrorException.class,
@@ -1181,6 +1186,39 @@ class RestImportServiceExtendedTest {
 
             assertNotNull(result);
             assertEquals("My Cool Agent", result.sourceAgentName());
+        }
+    }
+
+    // ==================== merged version without archive metadata
+    // ====================
+
+    @Nested
+    @DisplayName("updateDocumentDescriptor — archive without a descriptor file")
+    class MergeWithoutArchiveDescriptor {
+
+        /**
+         * The archive's {@code .descriptor.json} only carries a name and a description.
+         * Without it the merged version must still move the descriptor and be recorded,
+         * once, as an IMPORT.
+         */
+        @Test
+        @DisplayName("a merged version is still recorded, once, when the archive has no descriptor file")
+        void mergedVersionIsRecordedWithoutArchiveMetadata(@TempDir Path archive) throws Exception {
+            String localId = "ccdd11112222333344445555";
+            when(documentDescriptorStore.getCurrentResourceId(localId)).thenReturn(testResourceId(localId, 1));
+            var existing = new DocumentDescriptor();
+            existing.setName("Local name");
+            existing.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=1"));
+            when(documentDescriptorStore.readDescriptor(localId, 1)).thenReturn(existing);
+            Method update = RestImportService.class.getDeclaredMethod("updateDocumentDescriptor", Path.class, URI.class, URI.class);
+            update.setAccessible(true);
+
+            update.invoke(importService, archive, URI.create("eddi://ai.labs.agent/agentstore/agents/aabb11112222333344445555?version=1"),
+                    URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=2"));
+
+            verify(documentDescriptorStore).updateDescriptor(eq(localId), eq(1), same(existing), eq(ChangeKind.IMPORT));
+            assertEquals("Local name", existing.getName(), "nothing to take from the archive, so the local name stays");
+            assertEquals(URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=2"), existing.getResource());
         }
     }
 

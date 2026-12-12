@@ -43,21 +43,24 @@ Recovery always runs from cheapest to most expensive, and each step is skipped w
 ```text
 model answers
   1. local repair          fence strip, \' repair, double-escape repair, extract the object from prose,
-                           fieldAliases, shape check, then wrap (opt-in, see below)   free
+                           fieldAliases, shape check, recoverFields (broken JSON), then
+                           wrap (prose), both opt-in, see below                     free
   2. transport retry       retry: same request, provider delay honoured             transient faults only
-  3. same-model re-ask     responseValidation "retry" + corrective message          up to maxRetries (default 1)
+  3. same-model re-ask     responseValidation "retry" (or onUnwrappable "retry" under
+                           wrap) + corrective message                               up to maxRetries (default 1)
   4. escalate              next cascade step, which repeats 1-3 with its own re-asks
   5. fallback              fallbackAction / onError: fallback                       the user gets an answer
 ```
 
 ### Local rescue of near-miss JSON replies
 
-Step 1 can keep four common near-misses without any second model call. All of it is opt-in and absent by
+Step 1 can keep five common near-misses without any second model call. All of it is opt-in and absent by
 default (full reference and example in [LangChain: Rescue near-miss replies](langchain.md#rescue-near-miss-replies-without-a-second-model-call)):
 
 | Shape | Option | Outcome |
 | --- | --- | --- |
 | Plain HTML or text, no JSON | `responseValidation.onInvalidJson: "wrap"` + required `wrapField` (+ optional `wrapDefaults`, `wrapMaxChars`, default 20000); never text starting with `{` or `[` | `wrapped` |
+| Broken JSON that still holds the answer (unescaped quote inside the value, reply cut off mid-string) | `responseValidation.recoverFields: ["htmlResponseText"]`: the listed top-level **string** fields are read leniently out of a reply that starts with `{`; array fields are not recovered (give them a `wrapDefaults` default); never for text that does not start with `{`, never for a reply that parsed | `recovered` |
 | Double-escaped JSON (`{\"a\": \"b\"}`) | one-level unescape, on whenever `onInvalidJson` is `wrap` or `retry`; accepted only as an object, never tried on a reply that already parsed | `repaired` |
 | Valid JSON, wrong field name | task field `fieldAliases` (`{"htmlResponseStr": "htmlResponseText"}`); renames only into an absent target | `repaired` |
 | Valid but empty `{}` | not rescued: `nonBlankFields` + `onSchemaMismatch: "retry"` (the recommended pair, which also catches the other empty shapes) | `schema_mismatch`, then one re-ask |
@@ -66,7 +69,9 @@ A typical tool-using agent on a provider without native JSON mode combines them:
 `"onInvalidJson": "wrap"`, `"wrapField": "htmlResponseText"`, `"nonBlankFields": ["htmlResponseText"]`,
 `"onSchemaMismatch": "retry"`, plus the alias map. A wrapped reply is then checked against
 `nonBlankFields` and `responseSchema` like any parsed reply, so a rescue never lets an off-shape answer through.
-Broken JSON (it starts with `{` or `[`) is **not** wrapped: it stays `invalid` and `fallbackAction` applies.
+Broken JSON (it starts with `{` or `[`) is **not** wrapped: with `recoverFields` the listed string fields are lifted out of it (outcome `recovered`); otherwise it stays `invalid` and `fallbackAction` applies, or, with `onUnwrappable: "retry"`, the model is asked once more first (the same re-ask as every other `retry`: `maxRetries`, the turn deadline, `minAttemptMs` and the cost caps apply).
+
+The order inside step 1 is: fence strip or extraction, `\'` repair, double-escape repair, parse, `fieldAliases`, shape check, `recoverFields` (broken JSON), `wrap` (prose). Only a reply still unusable after that reaches step 3.
 
 The order is deliberate: a one-off format slip is usually fixed by the model that made it, and escalating
 first would pay a different, possibly slower or dearer model for every hiccup. A model that keeps failing the
@@ -107,6 +112,8 @@ Two rules hold at every step:
 | `responseValidation.onEmpty` / `onTruncation` / `onContentFilter` | `ignore`, `warn`, `fallback`, `error` or `retry` | `warn` |
 | `responseValidation.onInvalidJson` / `onSchemaMismatch` | As above, for a `convertToObject` reply that is not JSON / breaks the shape. `onInvalidJson` also accepts `wrap` | `ignore` |
 | `responseValidation.wrapField` / `wrapDefaults` / `wrapMaxChars` | With `onInvalidJson: "wrap"`: the top-level property a plain-text reply is wrapped into (required), an object of defaults merged next to it, and the longest text wrapped | none / none / `20000` |
+| `responseValidation.recoverFields` | Top-level string fields lifted out of broken JSON (starts with `{`, does not parse), before `wrap`; at most 10 names; needs `convertToObject` | none |
+| `responseValidation.onUnwrappable` | With `onInvalidJson: "wrap"`: `retry` re-asks once a reply that can be neither wrapped nor recovered, then `fallbackAction`; `fallback` applies `fallbackAction` at once | `fallback` |
 | `fieldAliases` | Task field: `{"alias": "target"}` renames a top-level key of the parsed reply when the target is absent | none |
 | `responseValidation.onContextTooLong` | `retry` re-sends once with the history window halved; anything else lets the failure propagate | `error` |
 | `responseValidation.onRefusal` / `onStreamingTimeout` | `retry` is **not** supported here (treated as `warn`) | `ignore` / `warn` |
@@ -133,7 +140,7 @@ Two rules hold at every step:
 | Header | Meaning |
 | --- | --- |
 | `X-EDDI-Turn-Deadline-Ms` | How long the caller will wait. With an agent `turnDeadlineMs` it can only **shorten** it; with none it enables a deadline by itself (capped at 10 minutes). A malformed or non-positive value is ignored |
-| `Idempotency-Key` (or `X-EDDI-Request-Id`; the former wins) | Makes a retried `say` safe: the same key while the turn runs waits for it, after it completed within `eddi.turns.idempotency.ttl-seconds` (default `600`, `0` = off) returns the stored answer. Keys are per conversation, 1 to 128 printable ASCII characters, else `400`. A failed turn is not remembered |
+| `Idempotency-Key` (or `X-EDDI-Request-Id`; the former wins) | Makes a retried `say` safe: the same key while the turn runs waits for it, after it completed within `eddi.turns.idempotency.ttl-seconds` (default `600`, `0` = off) returns the stored answer. Keys are per conversation, 1 to 128 printable ASCII characters, else `400` (as is a key starting with `schedule:`, reserved for the scheduler). A failed turn is not remembered |
 
 Both headers are read on `say`, the managed-conversation message and the streaming `say`; the deadline header
 also on the OpenAI-compatible `/v1` chat endpoint. A failed turn answers with a structured `error`
@@ -318,7 +325,7 @@ All counters are Micrometer meters on `/q/metrics` (names below as Prometheus re
 | `eddi_llm_recovery_total` | `action`, `outcome`, `trigger` | One count per recovery action. `action` is `repair`, `wrap`, `retry`, `escalate`, `circuit_skip` or `fallback` (`wrap` with outcome `not_wrappable` counts a reply `onInvalidJson: "wrap"` could not rescue) |
 | `eddi_llm_output_total` | `outcome` | `convertToObject` replies by parse outcome (`valid`, `repaired`, `wrapped`, `invalid`, `empty`, `schema_mismatch`) |
 | `eddi_llm_turn_deadline_exceeded_total` | `stage` | A layer stopped because the turn deadline left no room (`attempt`, `sleep`, `attempt_timeout`, `cascade`, `tool`, `httpcall`, `httpcall_retry`, `httpcall_foreach`) |
-| `eddi_llm_answer_tool_total` | `outcome` | `answerMode: "tool"` decisions: `reply`, `text` (answered in text, handed to `onInvalidJson`), `duplicate`, `discarded_by_pause`, `no_reply` (iteration budget spent), `collision_dropped` |
+| `eddi_llm_answer_tool_total` | `outcome` | `answerMode: "tool"` decisions: `reply`, `text` (answered in text, handed to `onInvalidJson`), `duplicate`, `discarded_by_pause`, `no_reply` (iteration budget spent), `collision_dropped`, `choice_downgraded` (once per run: Gemini was sent `auto` because the tool surface was over `toolChoiceGrammarBudget`), `choice_downgrade_retry` (Gemini refused a forced call with "too many states" and the request was resent with `auto`) |
 | `eddi_llm_cancelled_total` | `scope` | An attempt or cascade step abandoned on timeout |
 | `eddi_llm_circuit_total`, `eddi_llm_circuit_skipped_total`, `eddi_llm_circuit_open` | | Circuit breaker transitions, skipped turns and the gauge of open circuits |
 
@@ -359,8 +366,13 @@ rejection then applies as under `SKIP`. See [Revise with the reviewer's note](hi
 
 ## Known limits
 
-- Streaming (SSE) calls keep their own timeout and are not bounded by the turn deadline, and their retry loop
-  uses the plain backoff, not the provider's delay. A task that may re-ask is buffered rather than streamed.
+- Streaming (SSE) calls retry like every other call (same classifier, `Retry-After`, turn deadline and default
+  of three attempts), but only until the first token reached the client: a failure after that fails the turn,
+  `onError: fallback` included, because streamed text cannot be taken back — unless a task without tools sets
+  `streaming.onFailureAfterText: "keepPartial"`, which keeps the text sent so far as the answer (or the
+  timed-out partial reaches an active `responseValidation.onStreamingTimeout`) — see
+  [The streaming contract](langchain.md#the-streaming-contract). A task that may re-ask, or whose
+  `responseValidation` can replace the answer with the fallback, is buffered rather than streamed. A cascade's live final step gets one attempt, like every cascade step.
 - An HTTP `Retry-After` header is not available to the engine: only the provider's error body is read.
 - Circuit breaker state is per node.
 - A duplicate request that lands on another node (NATS coordinator) while a turn runs still meets `409` until

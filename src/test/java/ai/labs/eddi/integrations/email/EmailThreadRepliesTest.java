@@ -102,6 +102,8 @@ class EmailThreadRepliesTest {
     Map<String, List<ConversationOutput>> outputs;
     AtomicInteger counter;
     EmailReplySender replies;
+    MailTransport transport;
+    EmailIntegrationDirectory directory;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -134,7 +136,7 @@ class EmailThreadRepliesTest {
         }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(), any(ConversationResponseHandler.class));
         envelopes = new ArrayList<>();
         sentMime = new ArrayList<>();
-        MailTransport transport = new MailTransport() {
+        transport = new MailTransport() {
             @Override
             public String id() {
                 return "imap";
@@ -152,7 +154,7 @@ class EmailThreadRepliesTest {
                 return "250 ok";
             }
         };
-        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+        directory = mock(EmailIntegrationDirectory.class);
         var configuration = configuration(Map.of());
         when(directory.find(INTEGRATION))
                 .thenReturn(
@@ -370,6 +372,51 @@ class EmailThreadRepliesTest {
         assertEquals(Map.of("to", ALICE, "cc", List.of()), mailContext(2).get("audience"));
         complete(2, "Third answer.");
         assertEquals(List.of(ALICE), envelopes.get(2), "Bob would read a conversation he missed half of");
+    }
+
+    @Test
+    @DisplayName("a turn that sent no reply is a turn Bob never saw: under the default mode he is not copied on the next reply")
+    void silentTurnIsNotCopied() {
+        EmailInboundProcessor processor = processor();
+        EmailTestMail first = startThread(processor);
+        String eddiId = sentReplyId(0);
+        assertEquals(List.of(ALICE, BOB), envelopes.get(0));
+        // Alice's private mail runs a turn that produces nothing to send.
+        EmailTestMail privately = EmailTestMail.mail().to(MAILBOX).header("In-Reply-To: " + eddiId)
+                .header("References: " + first.messageId() + " " + eddiId);
+        processor.process(context(Map.of()), privately.polled(2), Instant.now());
+        complete(1, "");
+        assertEquals(1, envelopes.size(), "nothing was sent for the silent turn");
+
+        // Alice copies Bob again: he got every reply that was sent, but not the silent
+        // turn.
+        EmailTestMail again = EmailTestMail.mail().to(MAILBOX).header("Cc: " + BOB).header("In-Reply-To: " + eddiId)
+                .header("References: " + first.messageId() + " " + eddiId);
+        processor.process(context(Map.of()), again.polled(3), Instant.now());
+        assertEquals("conv-1", sayConversations.get(2));
+        assertEquals(Map.of("to", ALICE, "cc", List.of()), mailContext(2).get("audience"));
+        complete(2, "Third answer.");
+        assertEquals(List.of(ALICE), envelopes.get(1), "Bob would read an answer that draws on a turn he never got");
+    }
+
+    @Test
+    @DisplayName("a recipient removed from replyAllowedRecipients after the reply was queued is not copied on its first send")
+    void revokedBeforeTheFirstSend() throws Exception {
+        List<Runnable> queued = new ArrayList<>();
+        replies = new EmailReplySender(ledger, new InMemoryEmailSuppressionStore(), directory, conversations, transport,
+                new EmailReplyComposer(new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build())),
+                mock(EmailOwnerNotifier.class), mock(Instance.class), mock(GdprPseudonymizer.class), new SimpleMeterRegistry(), queued::add,
+                Duration.ofDays(30), 3, Duration.ofMinutes(1));
+        startThread(processor());
+        assertEquals(1, queued.size(), "the first attempt is queued, not yet run");
+
+        // An administrator narrows the allowlist before the executor gets to it.
+        var narrowed = configuration(Map.of("replyAllowedRecipients", "*@other.com"));
+        when(directory.find(INTEGRATION))
+                .thenReturn(Optional.of(new EmailIntegration(INTEGRATION, narrowed, EmailChannelSettings.from(narrowed.getPlatformConfig()))));
+        queued.forEach(Runnable::run);
+
+        assertEquals(List.of(List.of(ALICE)), envelopes, "Bob was removed from the allowlist: he is not copied");
     }
 
     @Test

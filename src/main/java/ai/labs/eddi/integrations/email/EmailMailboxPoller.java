@@ -9,6 +9,7 @@ import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.EmailOwnerNotifier.Reason;
+import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.IEmailMailboxStateStore.MailboxState;
 import ai.labs.eddi.integrations.email.ledger.LedgerRetry;
@@ -134,7 +135,7 @@ public class EmailMailboxPoller {
             return new PollReport(false, "The integration no longer exists; its poll schedule was removed.");
         }
         EmailIntegration integration = found.get();
-        List<String> errors = EmailChannelSettings.validate(integration.configuration().getPlatformConfig());
+        List<String> errors = EmailChannelSettings.validate(integration.configuration());
         EmailChannelSettings settings = integration.settings();
         if (!errors.isEmpty() || settings.mode() == null) {
             LOGGER.errorf("Email integration %s is not polled: its configuration does not validate: %s", sanitize(integrationId),
@@ -146,6 +147,11 @@ public class EmailMailboxPoller {
             return pollOnce(integration, settings, started);
         } catch (MailboxException e) {
             outcome = "error";
+            if (e.getCategory() == MailboxException.Category.NOT_CONNECTED) {
+                // Backing off cannot fix this one: an administrator has to link the
+                // mailbox. Said once a day, beside the backoff the failure still gets.
+                ownerNotifier.notifyOnce(integrationId, integration.configuration().getName(), settings, Reason.MAILBOX_NOT_LINKED, started);
+            }
             return fail(integrationId, settings, e, started);
         } catch (RuntimeException e) {
             outcome = "error";
@@ -178,7 +184,8 @@ public class EmailMailboxPoller {
                 stateStore.saveCursor(id, settings.folder(), start, since, started);
                 return new PollReport(false, "Cursor initialised; mail delivered from now on is processed.");
             }
-            int resubmitted = resubmit(context, session, settings);
+            int[] resubmission = resubmit(context, session, settings);
+            int resubmitted = resubmission[0];
             since = state.get().since();
             // Envelopes are cheap; they are listed beyond the processing cap so skipped
             // (already flagged, too old) messages do not stall the cursor.
@@ -194,6 +201,7 @@ public class EmailMailboxPoller {
             int processed = 0;
             int marked = 0;
             int deferred = 0;
+            int held = resubmission[1];
             Instant deadline = started.plus(maxDuration);
             for (Entry entry : batch.entries()) {
                 if (processed >= maxMessagesPerPoll || Instant.now().isAfter(deadline)) {
@@ -213,7 +221,19 @@ public class EmailMailboxPoller {
                         processed++;
                     }
                 }
-                if (disposition == Disposition.SETTLED) {
+                if (disposition == Disposition.HELD) {
+                    // Held for review (v3 plan §7.2): marked like processed mail, moved to the
+                    // Held folder when processed mail is moved. A held mail never pins the cursor.
+                    held++;
+                    try {
+                        var result = session.markHeld(message, settings);
+                        metrics.marked(id, settings, result.name().toLowerCase(Locale.ROOT));
+                        marked++;
+                    } catch (MailboxException e) {
+                        LOGGER.warnf("Email integration %s: could not mark a held message (%s); the ledger keeps it from running", sanitize(id),
+                                e.getCategory());
+                    }
+                } else if (disposition == Disposition.SETTLED) {
                     // Only now: the ledger row exists, so a re-poll can never re-run it.
                     try {
                         var result = session.markProcessed(message, settings);
@@ -224,7 +244,7 @@ public class EmailMailboxPoller {
                                 + "again", sanitize(id), e.getCategory());
                     }
                 }
-                if (disposition == null || disposition == Disposition.SETTLED) {
+                if (disposition == null || disposition == Disposition.SETTLED || disposition == Disposition.HELD) {
                     if (contiguous) {
                         settledUpTo = entry.settles();
                     }
@@ -242,8 +262,10 @@ public class EmailMailboxPoller {
                 settledUpTo = batch.end();
             }
             stateStore.saveCursor(id, settings.folder(), settledUpTo, since, Instant.now());
+            // One notice for the batch, not one per held mail.
+            processor.notifyHeld(context, Instant.now());
             return new PollReport(false,
-                    processed + " processed, " + marked + " marked, " + deferred + " deferred"
+                    processed + " processed, " + marked + " marked, " + deferred + " deferred" + (held > 0 ? ", " + held + " held" : "")
                             + (resubmitted > 0 ? ", " + resubmitted + " resubmitted" : ""));
         }
     }
@@ -259,13 +281,21 @@ public class EmailMailboxPoller {
      *
      * @return how many were found and processed
      */
-    int resubmit(IntegrationContext context, MailboxSession session, EmailChannelSettings settings) throws MailboxException {
+    int[] resubmit(IntegrationContext context, MailboxSession session, EmailChannelSettings settings) throws MailboxException {
         int done = 0;
+        int held = 0;
         for (var row : processor.pendingResubmissions(context.integrationId(), Instant.now())) {
             Optional<MailTransport.FoundMessage> found;
             try {
-                found = session.findByMessageId(row.messageId(), settings, settings.maxMessageBytes());
+                // A held mail an approver let through is fetched by what was approved: its
+                // hash first, then where it was seen (EmailApprovalNotes).
+                found = session.findByMessageId(row.messageId(), settings, settings.maxMessageBytes(), row.sourceRef(), row.contentHash());
             } catch (MailboxException e) {
+                if (e.getCategory() == MailboxException.Category.INCOMPLETE) {
+                    // Not proof that the mail is gone: the row stays due and is looked
+                    // for again on the next poll; the poll goes on with the next row.
+                    continue;
+                }
                 if (e.getCategory() != MailboxException.Category.TOO_LARGE) {
                     throw e;
                 }
@@ -274,14 +304,22 @@ public class EmailMailboxPoller {
                 processor.resubmissionTooLarge(context, row, Instant.now());
                 continue;
             }
-            if (found.isEmpty()) {
+            if (found.isEmpty()
+                    || EmailReviewState.isReleased(row.review()) && !found.get().sha256().equalsIgnoreCase(String.valueOf(row.contentHash()))) {
+                // A released mail runs only as the mail that was reviewed: another mail
+                // carrying its Message-ID is not it.
                 processor.resubmissionLost(context, row, Instant.now());
                 continue;
             }
-            processor.process(context, refetched(row.messageId(), found.get()), Instant.now());
+            // A handed-back mail can be held now (its sender left the allowlist since): it
+            // is counted and announced like one the cursor found. It stays where it is
+            // in the mailbox; a release finds it there by its Message-ID.
+            if (processor.process(context, refetched(row.messageId(), found.get()), Instant.now()) == Disposition.HELD) {
+                held++;
+            }
             done++;
         }
-        return done;
+        return new int[]{done, held};
     }
 
     /** A message found again, as the processor reads one. */

@@ -17,6 +17,9 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.modules.llm.impl.HttpCallToolsProvider;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,10 +29,12 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
@@ -85,6 +90,9 @@ public class ApiCallsTask implements ILifecycleTask {
         List<String> actions = latestData.getResult();
 
         for (var call : collectMatchingApiCalls(httpCallsConfig.getHttpCalls(), actions)) {
+            if (refusedByEmailGate(memory, currentStep, call)) {
+                continue;
+            }
             var httpCallResult = httpCallExecutor.execute(call, memory, templateDataObjects, httpCallsConfig.getTargetServerUrl());
             // ApiCallExecutor stores response in conversation memory via prePostUtils.
             // We also merge into templateDataObjects so subsequent calls in this loop can
@@ -104,6 +112,36 @@ public class ApiCallsTask implements ILifecycleTask {
                 templateDataObjects.putAll(httpCallResult);
             }
         }
+    }
+
+    /** Step datum listing the rule-driven calls the email approval gate refused. */
+    static final String EMAIL_GATE_REFUSED_KEY = "httpCalls:emailGateRefused";
+
+    /**
+     * The email approval gate (email plan v3 §8.1) for a rule-driven call: a mail
+     * turn whose target has an approval policy cannot pause here — there is no tool
+     * loop to resume into — so a call its {@code readOnlyTools} do not name is
+     * refused, never sent. Recorded on the step for the trace.
+     */
+    private static boolean refusedByEmailGate(IConversationMemory memory, IWritableConversationStep currentStep, ApiCall call) {
+        var request = call.getRequest();
+        // The path as the LLM loop addresses its http tools, so one readOnlyTools
+        // pattern means the same endpoint for a rule-driven call and a tool call.
+        var addresses = EmailApprovalGate.httpCallAddresses(call.getName(), request != null ? request.getMethod() : null,
+                request != null && request.getPath() != null ? HttpCallToolsProvider.normalizeEndpointPath(request.getPath()) : null);
+        if (!EmailApprovalGate.refusesRuleCall(memory, addresses)) {
+            return false;
+        }
+        LOGGER.warnf("httpCall '%s' not executed: this turn was started by a mail and its target's approvalPolicy refuses rule-driven "
+                + "calls that readOnlyTools does not name (conversation %s)", call.getName(), memory.getConversationId());
+        List<String> refused = new ArrayList<>();
+        IData<Object> previous = currentStep.getData(EMAIL_GATE_REFUSED_KEY);
+        if (previous != null && previous.getResult() instanceof List<?> list) {
+            list.forEach(entry -> refused.add(String.valueOf(entry)));
+        }
+        refused.add(call.getName() == null ? "httpcall" : call.getName());
+        currentStep.storeData(new Data<>(EMAIL_GATE_REFUSED_KEY, refused));
+        return true;
     }
 
     /**
@@ -232,13 +270,83 @@ public class ApiCallsTask implements ILifecycleTask {
                     || !request.getContentType().toLowerCase(Locale.ROOT).contains("json")) {
                 continue;
             }
-            List<String> spliced = expressionsInsideJsonStrings(request.getBody());
+            List<String> spliced = unescapedSplices(call);
             if (!spliced.isEmpty()) {
+                String rulePath = escapesArguments(call) && runsOnRuleActions(call)
+                        ? " The call also runs on rule actions, where tool-argument escaping does not apply."
+                        : "";
                 LOGGER.warnf("httpCall '%s' (uri:%s) splices %s into a JSON string literal of its body without escaping. A value "
                         + "containing a quote changes the JSON structure; write {json:serialize(...)} in place of the quoted "
-                        + "expression instead (see docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", spliced));
+                        + "expression instead (see docs/httpcalls.md).%s", call.getName(), uriObj, String.join(", ", spliced), rulePath);
+            }
+            List<String> rawAliases = rawAliasFindings(call);
+            if (!rawAliases.isEmpty()) {
+                LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s serialise a tool argument through a section variable "
+                        + "(an alias, a loop item, a {#with} scope or this), which holds the escaped copy and would send it escaped "
+                        + "twice. Every tool call of it is refused (reason raw_alias). Read the argument by its own name inside "
+                        + "json: — {json:serialize(name)}, or {json:serialize(data:name)} inside a {#with} or under an alias (see "
+                        + "docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", rawAliases));
+            }
+            List<String> checkedPerCall = toolArgumentFindings(call);
+            if (!checkedPerCall.isEmpty()) {
+                LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s. Such a value is sent only when it renders as a single "
+                        + "JSON token (a number, true, false or null); anything else refuses the call. Write the argument as a plain "
+                        + "{name} (typed by argumentSchema) or inside a JSON string (see docs/httpcalls.md).", call.getName(), uriObj,
+                        String.join("; ", checkedPerCall));
             }
         }
+    }
+
+    /**
+     * Whether the tool path escapes this call's arguments: not opted out, and a
+     * JSON content type by the escaper's own predicate.
+     */
+    private static boolean escapesArguments(ApiCall call) {
+        return call.escapesToolArguments() && ToolArgumentBodyEscaper.isJsonContentType(call.getRequest().getContentType());
+    }
+
+    /**
+     * The expressions spliced unescaped into a JSON string literal of the call's
+     * body. A declared tool argument is JSON-escaped when the model supplies it
+     * (ToolArgumentBodyEscaper), so it does not count where the escaper runs; every
+     * other expression (memory, properties, context) still does. A call that also
+     * runs on rule actions is executed there without the escaper, with whatever the
+     * template data holds under the argument's name — so there every expression
+     * counts. So does an argument's name read where an enclosing section may give
+     * it another meaning (a {@code {#with}} scope, a same-named alias): it may
+     * resolve to author data, which is not escaped.
+     */
+    static List<String> unescapedSplices(ApiCall call) {
+        List<Splice> spliced = splicesInsideJsonStrings(call.getRequest().getBody());
+        if (!escapesArguments(call) || runsOnRuleActions(call)) {
+            return spliced.stream().map(Splice::expression).toList();
+        }
+        Set<String> declared = declaredArgumentNames(call);
+        return spliced.stream()
+                .filter(splice -> splice.scoped() || !ToolArgumentBodyEscaper.isArgumentExpression(splice.expression(), declared))
+                .map(Splice::expression)
+                .toList();
+    }
+
+    /**
+     * The constructs of the call's body that read a tool argument outside a JSON
+     * string other than as a plain {@code {name}} — judged per call, and refused
+     * when the value is more than one JSON token.
+     */
+    static List<String> toolArgumentFindings(ApiCall call) {
+        return escapesArguments(call)
+                ? ToolArgumentBodyEscaper.deployTimeFindings(call.getRequest().getBody(), declaredArgumentNames(call))
+                : List.of();
+    }
+
+    /**
+     * The {@code json:} expressions of the call's body that read a tool argument
+     * through a section variable: every tool call of it is refused.
+     */
+    static List<String> rawAliasFindings(ApiCall call) {
+        return escapesArguments(call)
+                ? ToolArgumentBodyEscaper.rawAliasFindings(call.getRequest().getBody(), declaredArgumentNames(call))
+                : List.of();
     }
 
     /**
@@ -247,13 +355,45 @@ public class ApiCallsTask implements ILifecycleTask {
      * literals are tracked by their unescaped quotes.
      */
     static List<String> expressionsInsideJsonStrings(String body) {
-        var found = new ArrayList<String>();
+        return splicesInsideJsonStrings(body).stream().map(Splice::expression).toList();
+    }
+
+    /**
+     * An expression inside a JSON string literal, and whether an enclosing section
+     * may resolve its root name to something other than the template data: a
+     * {@code {#with}} scope, or an alias of that name.
+     */
+    record Splice(String expression, boolean scoped) {
+    }
+
+    static List<Splice> splicesInsideJsonStrings(String body) {
+        var found = new ArrayList<Splice>();
+        // the locals of each open section, innermost last; null for a {#with}
+        List<Set<String>> scopes = new ArrayList<>();
         boolean inString = false;
         for (int i = 0; i < body.length(); i++) {
             char c = body.charAt(i);
             if (inString && c == '\\') {
                 i++;
                 continue;
+            }
+            if (c == '{' && i + 1 < body.length() && body.charAt(i + 1) == '!') {
+                // A Qute comment renders nothing: a section tag inside it opens or closes
+                // nothing either.
+                int close = body.indexOf("!}", i + 2);
+                if (close < 0) {
+                    break;
+                }
+                i = close + 1;
+                continue;
+            }
+            if (c == '{' && i + 1 < body.length() && (body.charAt(i + 1) == '#' || body.charAt(i + 1) == '/')) {
+                int end = body.indexOf('}', i);
+                if (end > i) {
+                    trackSection(body.substring(i + 1, end), scopes);
+                    i = end;
+                    continue;
+                }
             }
             if (c == '"') {
                 inString = !inString;
@@ -265,7 +405,7 @@ public class ApiCallsTask implements ILifecycleTask {
                 if (end > i && (quote < 0 || end < quote)) {
                     String expression = body.substring(i, end + 1);
                     if (!expression.startsWith("{json:")) {
-                        found.add(expression);
+                        found.add(new Splice(expression, scoped(expression, scopes)));
                     }
                     i = end;
                 }
@@ -273,6 +413,66 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         return found;
     }
+
+    /** Opens or closes a section scope for a {@code #...} or {@code /...} tag. */
+    private static void trackSection(String tag, List<Set<String>> scopes) {
+        if (tag.startsWith("/")) {
+            if (!scopes.isEmpty()) {
+                scopes.remove(scopes.size() - 1);
+            }
+            return;
+        }
+        String content = tag.substring(1).trim();
+        String sectionName = content.split("\\s", 2)[0];
+        if (content.endsWith("/") || BLOCK_LABELS.contains(sectionName)) {
+            return;
+        }
+        scopes.add(ToolArgumentBodyEscaper.sectionLocals(content));
+    }
+
+    /**
+     * Whether an enclosing section may give the expression's root name another
+     * meaning. A {@code data:} read is the template data itself.
+     */
+    private static boolean scoped(String expression, List<Set<String>> scopes) {
+        String inner = expression.substring(1, expression.length() - 1);
+        if (inner.startsWith("data:")) {
+            return false;
+        }
+        for (Set<String> locals : scopes) {
+            if (locals == null) {
+                return true;
+            }
+            for (String local : locals) {
+                if (inner.startsWith(local) && (inner.length() == local.length() || !isNamePart(inner.charAt(local.length())))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNamePart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    /** Whether a behavior rule's action can run the call ({@code actions} set). */
+    private static boolean runsOnRuleActions(ApiCall call) {
+        return call.getActions() != null && !call.getActions().isEmpty();
+    }
+
+    private static Set<String> declaredArgumentNames(ApiCall call) {
+        Set<String> names = new HashSet<>();
+        if (call.getParameters() != null) {
+            names.addAll(call.getParameters().keySet());
+        }
+        if (call.getArgumentSchema() != null && call.getArgumentSchema().get("properties") instanceof Map<?, ?> properties) {
+            properties.keySet().forEach(key -> names.add(String.valueOf(key)));
+        }
+        return names;
+    }
+
+    private static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
 
     private static boolean isExpressionStart(char c) {
         return Character.isLetter(c) || c == '_';

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { RowActions } from "@eddi/app-kit/components/ui/row-actions";
 import { useTranslation } from "react-i18next";
 import {
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   ShieldAlert,
   Pencil,
   Hand,
+  Mail,
 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
@@ -788,6 +790,19 @@ export function ApprovalBanner({
               : t("hitlReview.lastEditDrift", "Your last edit could not be applied because the agent changed — the original answer is up for review again.")}
         </p>
       )}
+      {rulePause?.replyReview && (
+        <p
+          className="flex items-start gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs"
+          data-testid="reply-review-notice"
+        >
+          <Mail className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            <span className="font-medium">{t("hitlReview.replyReviewTitle", "Email reply waiting for review")}</span>
+            {" — "}
+            {t("hitlReview.replyReviewHint", "This is the draft of the reply {{productName}} will send. The email integration chooses the recipient, and the final email may add its template and disclosure. Approve it, edit it and approve, or reject it; a rejected or expired review sends nothing. The recipient and the subject cannot be changed.")}
+          </span>
+        </p>
+      )}
       {editableAnswer && (
         <AnswerEditor
           editable={editableAnswer}
@@ -890,7 +905,7 @@ export function ApprovalBanner({
       )}
 
       {/* Action buttons */}
-      <div className="flex items-center gap-2">
+      <RowActions className="justify-start">
         <button
           type="button"
           // `pauseDetailsError` belongs here as much as `pauseDetailsPending`:
@@ -943,7 +958,7 @@ export function ApprovalBanner({
             {t("hitl.cancel", "Cancel")}
           </button>
         )}
-      </div>
+      </RowActions>
 
       {/* Confirmation gate — no destructive HITL action fires on a single click. */}
       {confirmDialog && (

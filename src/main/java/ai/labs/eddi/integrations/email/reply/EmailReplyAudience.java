@@ -133,14 +133,33 @@ public final class EmailReplyAudience {
      * it.
      */
     public static Predicate<String> readEveryReply(IEmailMessageLedger ledger, String conversationId) {
+        return readEveryReply(ledger, conversationId, null);
+    }
+
+    /**
+     * As {@link #readEveryReply(IEmailMessageLedger, String)}, and an address must
+     * also have been sent a reply for every other mail that ran a turn in the
+     * conversation: the agent reads all of that history, so a turn that produced no
+     * reply (a private question, an answer that sent nothing) is a turn nobody but
+     * its sender saw, and a copy of a later reply could quote from it. The mail
+     * being answered, {@code currentMailId} (the ledger row id of the inbound
+     * mail), is the one turn left out: the copies are chosen for its own reply. A
+     * ledger that cannot be read admits no one.
+     */
+    public static Predicate<String> readEveryReply(IEmailMessageLedger ledger, String conversationId, String currentMailId) {
         if (conversationId == null) {
             return address -> true;
         }
         try {
             long sent = ledger.countSentReplies(conversationId);
+            Set<String> required = new LinkedHashSet<>(ledger.turnMailIds(conversationId));
+            if (currentMailId != null) {
+                required.remove(currentMailId);
+            }
             return address -> {
                 try {
-                    return sent == 0 || ledger.countSentRepliesTo(conversationId, address) == sent;
+                    return (sent == 0 || ledger.countSentRepliesTo(conversationId, address) == sent)
+                            && (required.isEmpty() || ledger.answeredMailIdsSentTo(conversationId, address).containsAll(required));
                 } catch (RuntimeException e) {
                     // The read fails later than the one above: still a drop, never a throw.
                     return false;

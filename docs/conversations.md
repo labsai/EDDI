@@ -43,7 +43,9 @@ is on every snapshot in the `ERROR` state, a plain read of the conversation as w
 - `message` is a short, redacted digest: never a stack trace, a credential or a raw provider body. It is the
   same sentence the streaming `task_failed` event carries.
 - `taskId`, `taskType` and `errorType` say which lifecycle task failed and how it was classified for metrics
-  and audit (`timeout`, `transport`, `rate_limit`, `content_filter`, `stack_overflow` or `unknown`), as the `task_failed` event does. They are omitted when the
+  and audit (`timeout`, `transport`, `rate_limit`, `content_filter`, `stack_overflow` or `unknown`). The
+  streaming `task_failed` event names the task the same way but carries the failure class (`code`'s
+  vocabulary, with `UNKNOWN` where `code` says `TURN_FAILED`) as its `errorType`. They are omitted when the
   error did not come from a task, such as a rejected idempotency key. A failed turn whose entry predates
   `code`/`retryable` reports `code: "TURN_FAILED"`, `retryable: false`. The full per-task digest stays in
   `conversationOutputs[…].taskErrors`.
@@ -65,9 +67,16 @@ or a streaming `say`, and the retry is answered instead of refused:
   answer, without running the pipeline again. The key is recorded on the turn's step in the database, so this
   works after a restart and on any node, for as long as that step is among the conversation's latest 50.
 - **A different key, or none:** an ordinary turn (with the usual `409` while another turn is running).
-- Keys are scoped to the conversation, 1 to 128 printable ASCII characters; anything else is a `400`
+- Keys are scoped to the conversation, 1 to 128 printable ASCII characters; anything else is a `400`, and so is a key starting with `schedule:`, which is reserved for the scheduler
   (`INVALID_IDEMPOTENCY_KEY`).
 - A turn that **failed** is not remembered: retrying a failed request with the same key runs it again.
+- The Manager, Workforce and the Chat UI send a key with every `say` and streaming `say`: one per submission, the
+  same on every retry of it (the Retry button, a draft sent again after a `408` or a dropped connection), a new
+  one for the next submission, and expire the key client-side after nine minutes (below the 600 s default of
+  `eddi.turns.idempotency.ttl-seconds`). They send it only to their own origin; a Chat UI embedded with an
+  `apiBaseUrl` on another origin sends none unless it opts in (`idempotencyKeys`), because the backend must allow
+  the header first: `idempotency-key` and `x-eddi-request-id` are in the default `quarkus.http.cors.headers`, and a
+  deployment that overrides that list has to keep them.
 - Waiting for a running turn works on the node that runs it; behind a multi-node (NATS) coordinator a
   duplicate that lands on another node still meets `409` until the turn completes, after which the stored
   answer is served everywhere. `0` for the TTL switches the feature off.

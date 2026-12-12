@@ -115,7 +115,7 @@ class MongoScheduleStoreBranchTest {
         // unstubbed updateOne returned null and the NPE happened to be wrapped too.
         ScheduleConfiguration config = new ScheduleConfiguration();
         doThrow(new RuntimeException("db error")).when(scheduleCollection)
-                .updateOne(any(Bson.class), any(Bson.class));
+                .updateOne(any(Bson.class), anyList());
 
         assertThrows(IResourceStore.ResourceStoreException.class,
                 () -> store.updateSchedule("s1", config));

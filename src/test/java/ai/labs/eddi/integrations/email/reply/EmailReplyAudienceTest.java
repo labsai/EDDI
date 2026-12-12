@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.integrations.email.reply.EmailReplyTestSupport.INTEGRATION;
 import static ai.labs.eddi.integrations.email.reply.EmailReplyTestSupport.MAILBOX;
@@ -160,6 +161,27 @@ class EmailReplyAudienceTest {
         when(ledger.countSentRepliesTo("half", COLLEAGUE)).thenThrow(new IllegalStateException("store down"));
         assertFalse(EmailReplyAudience.readEveryReply(ledger, "half").test(COLLEAGUE),
                 "the per-address read failing drops that copy, it does not throw");
+    }
+
+    @Test
+    @DisplayName("a turn that produced no reply is a turn only its sender saw: an address that never got a reply for it is not copied later")
+    void readEveryReplyCoversEveryTurn() {
+        IEmailMessageLedger ledger = mock(IEmailMessageLedger.class);
+        // Alice's first mail (m-1) was answered and Bob was copied; her second (m-2)
+        // ran a
+        // turn that sent nothing; her third (m-3) is the one being answered now.
+        when(ledger.countSentReplies("conv")).thenReturn(1L);
+        when(ledger.countSentRepliesTo("conv", COLLEAGUE)).thenReturn(1L);
+        when(ledger.turnMailIds("conv")).thenReturn(Set.of("m-1", "m-2", "m-3"));
+        when(ledger.answeredMailIdsSentTo("conv", COLLEAGUE)).thenReturn(Set.of("m-1"));
+
+        assertFalse(EmailReplyAudience.readEveryReply(ledger, "conv", "m-3").test(COLLEAGUE),
+                "Bob got every reply that was sent, but never the turn that sent none");
+
+        // Had the silent turn been answered to Bob too, only the mail being answered is
+        // left out.
+        when(ledger.answeredMailIdsSentTo("conv", COLLEAGUE)).thenReturn(Set.of("m-1", "m-2"));
+        assertTrue(EmailReplyAudience.readEveryReply(ledger, "conv", "m-3").test(COLLEAGUE));
     }
 
     @Test

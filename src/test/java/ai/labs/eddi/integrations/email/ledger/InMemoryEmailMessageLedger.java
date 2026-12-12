@@ -12,8 +12,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -35,7 +37,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         rows.put(r.id(), new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), r.nextAttemptAt(), r.claimToken(),
                 IEmailMessageLedger.cap(r.providerId(), MAX_PROVIDER_ID), IEmailMessageLedger.cap(r.lastError(), MAX_LAST_ERROR), r.createdAt(),
-                r.updatedAt(), r.expiresAt(), r.threadKey()));
+                r.updatedAt(), r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r));
     }
 
     @Override
@@ -69,8 +71,8 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         for (LedgerEntry r : due) {
             LedgerEntry next = new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                     r.idempotencyKey(), r.recipient(), r.state(), r.attempts() + 1, leaseUntil, UUID.randomUUID().toString(), r.providerId(),
-                    r.lastError(), r.createdAt(), now, r.expiresAt(), r.threadKey());
-            store(next);
+                    r.lastError(), r.createdAt(), now, r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r);
+            rows.put(r.id(), next);
             claimed.add(next);
         }
         return claimed;
@@ -78,13 +80,19 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public synchronized boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Instant now) {
+        return complete(id, claimToken, terminal, providerId, lastError, null, now);
+    }
+
+    @Override
+    public synchronized boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Boolean signed,
+                                         Instant now) {
         LedgerEntry r = rows.get(id);
         if (r == null || r.state() != State.PENDING || claimToken == null || !claimToken.equals(r.claimToken())) {
             return false;
         }
         store(new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), terminal, r.attempts(), r.nextAttemptAt(), null, providerId, lastError, r.createdAt(), now,
-                r.expiresAt(), r.threadKey()));
+                r.expiresAt(), r.threadKey(), signed != null ? signed : r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -96,7 +104,19 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         }
         store(new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), nextAttemptAt, null, r.providerId(), lastError, r.createdAt(), now,
-                r.expiresAt(), r.threadKey()));
+                r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean hold(String id, String claimToken, Instant nextAttemptAt, String reason, Instant now) {
+        LedgerEntry r = rows.get(id);
+        if (r == null || r.state() != State.PENDING || claimToken == null || !claimToken.equals(r.claimToken())) {
+            return false;
+        }
+        rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
+                r.idempotencyKey(), r.recipient(), r.state(), Math.max(0, r.attempts() - 1), nextAttemptAt, null, r.providerId(), reason,
+                r.createdAt(), now, r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -140,7 +160,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         store(new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(),
                 conversationId != null ? conversationId : r.conversationId(), r.sourceRef(), r.idempotencyKey(), r.recipient(), to,
                 r.attempts() + (countAttempt ? 1 : 0), nextAttemptAt, r.claimToken(), r.providerId(), lastError, r.createdAt(), now, r.expiresAt(),
-                r.threadKey()));
+                r.threadKey(), r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -155,8 +175,61 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     public synchronized List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit) {
         return rows.values().stream()
                 .filter(r -> r.integrationId().equals(integrationId) && r.state() == State.RECEIVED && r.kind() == Kind.TRIGGER
-                        && r.conversationId() != null && r.nextAttemptAt() != null && !r.nextAttemptAt().isAfter(now))
+                        && (r.conversationId() != null || EmailReviewState.isReleased(r.review())) && r.nextAttemptAt() != null
+                        && !r.nextAttemptAt().isAfter(now))
                 .sorted(Comparator.comparing(LedgerEntry::nextAttemptAt)).limit(limit).toList();
+    }
+
+    @Override
+    public synchronized boolean transitionApproval(String id, String from, String to, String contentHash, Instant now) {
+        LedgerEntry r = rows.get(id);
+        if (r == null || !Objects.equals(r.approvalState(), from)) {
+            return false;
+        }
+        rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
+                r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), r.nextAttemptAt(), r.claimToken(), r.providerId(), r.lastError(),
+                r.createdAt(), now, r.expiresAt(), r.threadKey(), to, contentHash != null ? contentHash : r.contentHash(), r.signed(),
+                r.authVerdict(), r.review(), r.heldAt()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash,
+                                                 Instant nextAttemptAt, String lastError, Instant expiresAt, Instant now) {
+        LedgerEntry r = rows.get(id);
+        if (r == null || r.state() != from) {
+            return false;
+        }
+        rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
+                r.idempotencyKey(), r.recipient(), to, r.attempts(), nextAttemptAt, r.claimToken(), r.providerId(), lastError, r.createdAt(), now,
+                expiresAt != null && expiresAt.isAfter(r.expiresAt()) ? expiresAt : r.expiresAt(), r.approvalState(),
+                contentHash != null ? contentHash : r.contentHash(), r.signed(), authVerdict != null ? authVerdict : r.authVerdict(), review,
+                to == State.HELD ? now : r.heldAt()));
+        return true;
+    }
+
+    @Override
+    public synchronized List<LedgerEntry> findHeld(String integrationId, int limit) {
+        return rows.values().stream().filter(r -> r.integrationId().equals(integrationId) && r.state() == State.HELD && r.kind() == Kind.TRIGGER)
+                .sorted(Comparator.comparing(LedgerEntry::createdAt).thenComparing(LedgerEntry::id)).limit(limit).toList();
+    }
+
+    @Override
+    public synchronized long countHeldSince(String integrationId, String senderDomain, Boolean aligned, Instant since) {
+        return rows.values().stream()
+                .filter(r -> r.integrationId().equals(integrationId) && r.kind() == Kind.TRIGGER && r.heldAt() != null && !r.heldAt().isBefore(since))
+                .filter(r -> aligned == null || aligned == EmailReviewState.alignedPass(r.authVerdict()))
+                .filter(r -> !Boolean.TRUE.equals(aligned) || senderDomain == null
+                        || r.recipient() != null && r.recipient().endsWith("@" + senderDomain))
+                .count();
+    }
+
+    @Override
+    public synchronized List<LedgerEntry> findByApprovalState(String approvalState, Instant now, int limit) {
+        return rows.values().stream()
+                .filter(r -> approvalState.equals(r.approvalState()) && r.kind() == Kind.TRIGGER
+                        && (r.nextAttemptAt() == null || !r.nextAttemptAt().isAfter(now)))
+                .sorted(Comparator.comparing(LedgerEntry::nextAttemptAt, Comparator.nullsFirst(Comparator.naturalOrder()))).limit(limit).toList();
     }
 
     @Override
@@ -204,8 +277,8 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public synchronized Set<String> turnMailIds(String conversationId) {
         Set<String> ids = new LinkedHashSet<>();
-        rows.values().stream().filter(r -> conversationId.equals(r.conversationId()) && r.kind() == Kind.TRIGGER && r.direction() == Direction.IN)
-                .forEach(r -> ids.add(r.id()));
+        rows.values().stream().filter(r -> conversationId.equals(r.conversationId()) && r.kind() == Kind.TRIGGER && r.direction() == Direction.IN
+                && (r.state() == State.TURN_SUBMITTED || r.state() == State.DONE)).forEach(r -> ids.add(r.id()));
         return ids;
     }
 
@@ -285,5 +358,29 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     /** Every row, for assertions. */
     public synchronized List<LedgerEntry> all() {
         return List.copyOf(rows.values());
+    }
+
+    /** Newest first, ties by id descending — the stores' keyset order. */
+    private static final Comparator<LedgerEntry> NEWEST_FIRST = Comparator.comparing(LedgerEntry::createdAt).thenComparing(LedgerEntry::id)
+            .reversed();
+
+    @Override
+    public synchronized LedgerPage findByIntegration(String integrationId, LedgerQuery query) {
+        Cursor after = query.after();
+        List<LedgerEntry> readAhead = rows.values().stream().filter(r -> r.integrationId().equals(integrationId)).filter(query::matches)
+                .filter(r -> after == null || r.createdAt().isBefore(after.createdAt())
+                        || (r.createdAt().equals(after.createdAt()) && r.id().compareTo(after.id()) < 0))
+                .sorted(NEWEST_FIRST).limit(query.limit() + 1L).toList();
+        return LedgerPage.of(readAhead, query.limit());
+    }
+
+    @Override
+    public synchronized Map<String, Long> countInboundByOutcome(String integrationId, Instant since, Instant until) {
+        Map<String, Long> counts = new TreeMap<>();
+        rows.values().stream()
+                .filter(r -> r.integrationId().equals(integrationId) && r.kind() == Kind.TRIGGER && !r.createdAt().isBefore(since)
+                        && r.createdAt().isBefore(until) && !MARKER_REASON.equals(r.lastError()))
+                .forEach(r -> counts.merge(IEmailMessageLedger.outcomeKey(r.state(), r.lastError()), 1L, Long::sum));
+        return counts;
     }
 }

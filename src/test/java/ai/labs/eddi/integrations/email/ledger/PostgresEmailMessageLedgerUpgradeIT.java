@@ -14,11 +14,12 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -26,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A ledger table written before {@code thread_key} existed: the store adds the
- * column and its index on first use, keeps the old rows, and counts new rows by
- * thread.
+ * column on first use, keeps the old rows, and counts new rows by thread before
+ * its index exists; the index is then built {@code CONCURRENTLY}, outside the
+ * schema setup, and ends valid.
  */
 class PostgresEmailMessageLedgerUpgradeIT extends PostgresTestBase {
 
@@ -58,7 +60,7 @@ class PostgresEmailMessageLedgerUpgradeIT extends PostgresTestBase {
             """;
 
     @Test
-    @DisplayName("a pre-upgrade table gains thread_key and its index, keeps its rows, and counts by thread")
+    @DisplayName("a pre-upgrade table gains thread_key, keeps its rows, counts by thread before its index exists, then builds the index valid")
     void upgradesInPlace() throws Exception {
         DataSource dataSource = createDataSource();
         Instant now = Instant.now();
@@ -73,17 +75,29 @@ class PostgresEmailMessageLedgerUpgradeIT extends PostgresTestBase {
         }
 
         var store = new PostgresEmailMessageLedger(createDataSourceInstance());
+        // The background build is held back: the ledger must work before the index
+        // exists, and the schema setup itself must not build it.
+        List<Runnable> launched = new ArrayList<>();
+        store.indexBuildLauncher = launched::add;
         assertTrue(store.insertIfAbsent(new LedgerEntry("new-1", "int-1", Kind.REPLY, Direction.OUT, "<new@contoso.com>", "conv-1", null, "k-new",
                 "alice@supplier.com", State.SENT, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30)), "t-1")));
 
         assertNull(store.findById("old-1").orElseThrow().threadKey(), "a row written before the column has no key");
         assertEquals("t-1", store.findById("new-1").orElseThrow().threadKey());
         assertEquals(1, store.countByThreadSince("int-1", "t-1", Kind.REPLY, now.minus(Duration.ofHours(1))));
-        try (Connection connection = dataSource.getConnection();
-                Statement statement = connection.createStatement();
-                ResultSet index = statement.executeQuery("SELECT 1 FROM pg_indexes WHERE tablename = '" + PostgresEmailMessageLedger.TABLE
-                        + "' AND indexname = 'idx_email_ledger_thread'")) {
-            assertTrue(index.next(), "the thread index is created on the upgraded table");
+        assertEquals(1, launched.size(), "the schema setup hands the late index build to the launcher once");
+        try (Connection connection = dataSource.getConnection()) {
+            assertNull(PostgresEmailMessageLedger.isIndexValid(connection, "idx_email_ledger_thread"),
+                    "the schema setup does not build the thread index itself");
         }
+
+        store.buildLateIndexes();
+
+        try (Connection connection = dataSource.getConnection()) {
+            assertEquals(Boolean.TRUE, PostgresEmailMessageLedger.isIndexValid(connection, "idx_email_ledger_thread"),
+                    "the thread index is built and valid");
+        }
+        store.buildLateIndexes(); // a second build, as on the next start, is a no-op
+        assertEquals(1, store.countByThreadSince("int-1", "t-1", Kind.REPLY, now.minus(Duration.ofHours(1))));
     }
 }
