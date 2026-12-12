@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.attachments.ClearedFiles;
 import ai.labs.eddi.engine.attachments.EgressGate;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -227,6 +229,27 @@ class A2AOutboundFilesTest {
             assertFalse(result.sent());
             assertTrue(result.text().startsWith("Error calling A2A agent"), result.text());
             verify(http, never()).send(any(), any());
+        }
+
+        @Test
+        @DisplayName("a request the facade refuses before dispatch is not reported as sent")
+        void facadeRefusalIsNotSent() throws Exception {
+            when(http.send(any(), any())).thenThrow(new OutboundBlockedException("target refused by the SSRF policy"));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertTrue(result.text().startsWith("Error calling A2A agent"), result.text());
+        }
+
+        @Test
+        @DisplayName("a failure after dispatch still counts as sent: the files may have left")
+        void failureAfterDispatchIsSent() throws Exception {
+            when(http.send(any(), any())).thenThrow(new IOException("connection reset"));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            assertTrue(manager().executeWithFiles(peer, "x", List.of(file())).sent());
         }
     }
 

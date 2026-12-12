@@ -11,6 +11,7 @@ import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
@@ -1097,9 +1098,9 @@ public class A2AToolProviderManager {
     }
 
     /**
-     * One JSON-RPC send. {@code sent[0]} becomes true the moment the request is
-     * handed to the HTTP client — after the target and the credential were checked,
-     * so a refused target sends nothing.
+     * One JSON-RPC send. {@code sent[0]} becomes true only once the facade has
+     * dispatched the request. A target the facade refuses (SSRF or redirect policy)
+     * sends nothing and leaves it false.
      */
     @SuppressWarnings("unchecked")
     private String send(RemoteEndpoint endpoint, A2AAgentConfig config, String message, List<EgressGate.ClearedFile> files, boolean[] sent)
@@ -1127,9 +1128,19 @@ public class A2AToolProviderManager {
 
         // Bounded read: the body is capped as it arrives rather than buffered whole
         // and measured afterwards. A body cut short is rejected outright.
+        // The facade can still refuse the request before dispatch (SSRF or redirect
+        // policy), and a refusal sent nothing: only a call it dispatched counts. A
+        // failure after dispatch (timeout, I/O) may have delivered the files.
+        OutboundResponse<byte[]> response;
+        try {
+            response = outbound().send(requestBuilder.build(), BodyMode.bytes(MAX_RESPONSE_SIZE_BYTES, BodyMode.OnOverflow.TRUNCATE));
+        } catch (OutboundBlockedException e) {
+            throw e;
+        } catch (Exception e) {
+            sent[0] = true;
+            throw e;
+        }
         sent[0] = true;
-        OutboundResponse<byte[]> response = outbound().send(requestBuilder.build(),
-                BodyMode.bytes(MAX_RESPONSE_SIZE_BYTES, BodyMode.OnOverflow.TRUNCATE));
 
         if (response.status() != 200) {
             return "A2A agent returned HTTP " + response.status();

@@ -32,3 +32,5 @@ Files: `engine/attachments/EgressGate.java` (new), `TeamExternalShare.java` (new
 `feat/manager-a2a-files` (Manager toggle + operator text + revision bump); WP-2a.5b's slice builder, after which parts can be sent as slices; WP-5b.1 implements `TeamExternalShare`; WP-9.6 (`httpcalls` `attachmentBody`) reuses `EgressGate`.
 
 Review follow-up: `A2AFilesConfigValidator` accepts a `maxBytesPerCall` above the operator bound while a lenient write (import, sync, copy) is active, logging a warning (clamped at use); interactive saves still refuse. A text-only A2A tool now refuses a call whose `attachments` cannot be read instead of sending the message without them.
+
+Review follow-up: the outbound `eddi.a2a.files{direction=outbound}` count and the egress record now require the request to have been dispatched. A request the facade refuses (SSRF or redirect policy) is reported as not sent; a failure after dispatch (timeout, I/O) still counts, because the files may have left.
