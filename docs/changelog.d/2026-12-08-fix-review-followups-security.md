@@ -2,8 +2,8 @@
 
 **Repo / branch:** EDDI, `fix/review-followups-security`
 
-Fixes for defects left in pull requests that were already merged (#1392, #1393, #1396, #1405, #1409, #1434, #1491). Each
-paragraph says what failed and what changed.
+Fixes for defects left in pull requests that were already merged (#1392, #1393, #1396, #1405, #1409, #1434, #1491, #1529,
+#1540). Each paragraph says what failed and what changed.
 
 ### Credentials
 
@@ -137,6 +137,21 @@ paragraph says what failed and what changed.
   implement `InitialResponseInfo` or `ToolFilter`, so a new hook must bind the org or carry a marker. `McpToolFilter` is
   `@OrgNeutral` (a fixed whitelist of tool names).
 - **The "no org" debug line of `DocumentDescriptorFilter` sanitizes the request path** (CWE-117).
+
+### Organisation hand-offs (follow-ups to #1540)
+
+- **RAG ingestion carries the org to its thread.** `RagIngestionService.ingest` started its virtual thread with
+  `Thread.startVirtualThread`, which the hand-off ratchet did not match, so the ingestion wrote the knowledge base's stores
+  with no org bound. The thread's body now runs under `OrgPropagation.wrap`; a test shows the request's org on that thread.
+- **The hand-off ratchet sees virtual threads and timeouts.** `OrgHandOffGuardTest` now also matches
+  `Thread.startVirtualThread`, `Thread.ofPlatform`, `orTimeout`, `completeOnTimeout` and `delayedExecutor`. Two classes it
+  newly sees are pinned in `NOT_YET_PROPAGATING` and not changed: `DeploymentListener` (a timeout that removes its own map
+  entry) and `TurnIdempotencyService` (a timeout-driven continuation), the second to be decided in the package that gives
+  the idempotency store an org. The other classes the wider pattern matches were already on the list.
+- **Still open, written into the test's Javadoc:** `ClusterConversationCoordinator`'s dead-letter forwarder (periodic pass,
+  reconnect callback, retry scheduler) runs `forwardLocalDeadLetters()` unbound on the NATS scheduler, while the class
+  counts as propagating for its turn path. It needs platform scope for the job and a per-entry org bind once dead letters
+  carry their org (organizations package 5b).
 
 ### Upgrade notes
 
