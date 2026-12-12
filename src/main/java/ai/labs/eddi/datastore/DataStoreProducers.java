@@ -23,6 +23,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.mongo.MongoUserMemoryStore;
 import ai.labs.eddi.datastore.mongo.GridFsAttachmentStore;
 import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
+import ai.labs.eddi.datastore.postgres.PostgresAuditCheckpointStore;
 import ai.labs.eddi.datastore.postgres.PostgresAuditStore;
 import ai.labs.eddi.datastore.postgres.PostgresBrandingStore;
 import ai.labs.eddi.datastore.postgres.PostgresAttachmentStore;
@@ -49,6 +50,8 @@ import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
 import ai.labs.eddi.engine.audit.IAuditStore;
+import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointStore;
+import ai.labs.eddi.engine.audit.checkpoint.MongoAuditCheckpointStore;
 import ai.labs.eddi.engine.health.IHealthAlertStateStore;
 import ai.labs.eddi.engine.health.IHealthDailyStore;
 import ai.labs.eddi.engine.health.IHealthDirtyDayStore;
@@ -340,6 +343,12 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IAuditStore auditStore(Instance<AuditStore> mongo, Instance<PostgresAuditStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IAuditCheckpointStore auditCheckpointStore(Instance<MongoAuditCheckpointStore> mongo, Instance<PostgresAuditCheckpointStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

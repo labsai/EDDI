@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.schedule.rest;
 
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.exception.ErrorResponses;
@@ -617,6 +618,13 @@ public class RestScheduleStore implements IRestScheduleStore {
                             .entity("This lesson consolidation schedule names no group and cannot be fired.").build();
                 }
                 resourceAccessGuard.requireAccess(groupId.toString(), AccessLevel.EDIT, "group");
+            }
+            if (AuditCheckpointSchedules.isCheckpoint(schedule != null ? schedule.getMetadata() : null) && !resourceAccessGuard.isAdmin()) {
+                // A fire runs a deployment-wide checkpoint, which POST /auditstore/checkpoints
+                // reserves to eddi-admin. With workspace restrictions off the owner and
+                // manage checks below pass for an unowned system row, so an editor would
+                // otherwise reach that operation through here.
+                return Response.status(Response.Status.FORBIDDEN).entity("Firing the audit checkpoint schedule requires eddi-admin.").build();
             }
 
             if (isHitlSchedule(schedule)) {
@@ -1232,7 +1240,8 @@ public class RestScheduleStore implements IRestScheduleStore {
      */
     private Response rejectAlertBody(ScheduleConfiguration schedule, String operation) {
         if (schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())
-                || HitlAutonomySchedules.claims(schedule) || HealthSchedules.claims(schedule))) {
+                || HitlAutonomySchedules.claims(schedule) || AuditCheckpointSchedules.claims(schedule)
+                || HealthSchedules.claims(schedule))) {
             LOGGER.warnf("Refused %s of a schedule whose body declares %s — alert schedules are minted internally only", operation,
                     AlertSchedules.METADATA_TYPE_KEY);
             return Response.status(Response.Status.BAD_REQUEST)
@@ -1284,9 +1293,17 @@ public class RestScheduleStore implements IRestScheduleStore {
         LOGGER.warnf("Refused %s of the system schedule %s", operation, sanitize(stored.getName()));
         return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(ErrorResponses.body(SYSTEM_SCHEDULE,
-                        "The " + stored.getName() + " schedule is managed by the server and cannot be changed or deleted (" + operation
-                                + "). It runs alert retries, digests and retention."))
+                        "The " + stored.getName() + " schedule is managed by the server and cannot be changed or deleted (" + operation + "). "
+                                + systemSchedulePurpose(stored)))
                 .build();
+    }
+
+    /** What a system schedule is for, as the refusal tells the caller. */
+    static String systemSchedulePurpose(ScheduleConfiguration stored) {
+        if (AuditCheckpointSchedules.isSystem(stored)) {
+            return "It writes the audit ledger's checkpoints. To stop them, set eddi.audit.checkpoints.enabled=false.";
+        }
+        return "It runs alert retries, digests and retention.";
     }
 
     /** Error code of a refused change to a system-managed schedule. */
@@ -1296,7 +1313,8 @@ public class RestScheduleStore implements IRestScheduleStore {
     public static boolean isSystemSchedule(ScheduleConfiguration schedule) {
         return schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata())
                 || AlertSchedules.SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
-                || HitlAutonomySchedules.isSystem(schedule) || HealthSchedules.isSystem(schedule));
+                || HitlAutonomySchedules.isSystem(schedule) || AuditCheckpointSchedules.isSystem(schedule)
+                || HealthSchedules.isSystem(schedule));
     }
 
     /**
@@ -1616,6 +1634,15 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (systemGuard != null) {
                 return systemGuard;
             }
+        }
+        if (AuditCheckpointSchedules.isCheckpoint(stored.getMetadata()) && !resourceAccessGuard.isAdmin()) {
+            // Recovery stays open, but to eddi-admin: enabling an enabled schedule moves
+            // its next fire to a full interval from now, so an editor could keep pushing
+            // the deployment-wide checkpoint back. With workspace restrictions off the
+            // owner and manage checks below pass for an unowned system row.
+            return Response.status(Response.Status.FORBIDDEN)
+                    .entity("Changing the audit checkpoint schedule (" + operation + ") requires eddi-admin.")
+                    .build();
         }
         Response hitlGuard = requireAdminForHitl(stored, operation);
         if (hitlGuard != null) {

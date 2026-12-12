@@ -279,6 +279,38 @@ class JwtAssertionsTest {
         }
 
         @Test
+        @DisplayName("a configured floor below 2048 does not lower it: a 1024-bit key is still refused")
+        void floorCannotBeLowered() throws Exception {
+            String small = pkcs8Pem(generate(1024));
+            var e = assertThrows(ConnectionException.class, () -> SigningKey.parse(small, "c", 1024));
+            assertTrue(e.getMessage().contains("at least 2048"), e.getMessage());
+            assertEquals(2048, SigningKey.effectiveMinRsaBits(1024));
+            assertEquals(2048, SigningKey.effectiveMinRsaBits(0));
+            assertEquals(3072, SigningKey.effectiveMinRsaBits(3072));
+        }
+
+        @Test
+        @DisplayName("eddi.connections.jwt.min-rsa-bits=3072 refuses a 2048-bit key, naming the property")
+        void raisedFloorRefusesA2048BitKey() {
+            var e = assertThrows(ConnectionException.class, () -> SigningKey.parse(pem, "c", 3072));
+            assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, e.getReason());
+            assertTrue(e.getMessage().contains("2048 bits; at least 3072"), e.getMessage());
+            assertTrue(e.getMessage().contains("eddi.connections.jwt.min-rsa-bits"), e.getMessage());
+        }
+
+        @Test
+        @DisplayName("a 2048-bit key is accepted by default and flagged below the recommended 3072 bits; a 3072-bit key is not")
+        void keySizeIsReported() throws Exception {
+            SigningKey key = SigningKey.parse(pem, "c");
+            assertEquals(2048, key.rsaBits());
+            assertTrue(key.belowRecommended());
+
+            SigningKey strong = SigningKey.parse(pkcs8Pem(generate(3072)), "c", 3072);
+            assertEquals(3072, strong.rsaBits());
+            assertFalse(strong.belowRecommended());
+        }
+
+        @Test
         @DisplayName("a non-RSA key is refused: only RS256 is supported")
         void ecKey() throws Exception {
             KeyPairGenerator ec = KeyPairGenerator.getInstance("EC");

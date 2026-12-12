@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.runtime.internal.LessonConsolidationService;
 import ai.labs.eddi.engine.runtime.internal.ScheduleFireExecutor;
 import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
@@ -1191,6 +1192,22 @@ class RestScheduleStoreTest {
         Response response = rest.updateSchedule("lc2", body);
 
         assertEquals(400, response.getStatus());
+        verify(scheduleStore, never()).updateSchedule(anyString(), any());
+    }
+
+    @Test
+    void enableSchedule_ofTheAuditCheckpointSchedule_requiresAdmin() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("cp1");
+        stored.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
+        when(scheduleStore.readSchedule("cp1")).thenReturn(stored);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(false);
+        setField(rest, "resourceAccessGuard", guard);
+
+        Response response = rest.enableSchedule("cp1");
+
+        assertEquals(403, response.getStatus());
         verify(scheduleStore, never()).updateSchedule(anyString(), any());
     }
 

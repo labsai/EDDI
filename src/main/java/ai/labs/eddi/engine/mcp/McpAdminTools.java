@@ -1496,7 +1496,7 @@ public class McpAdminTools {
             + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
             + "are refused blocked:target_not_allowed, never rerouted. mentions, addresses and allowedSenders are email-only. "
             + "Email only, next to platformConfig: emailControl "
-            + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>}} — S/MIME-signs "
+            + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>, minimumKey: \"any\" (default) | \"strong\" (RSA >= 3072 or P-384/P-521)}} — S/MIME-signs "
             + "the mail the integration sends; 'required' holds mail rather than send it unsigned; replyReview: never (default) | always | "
             + "firstContact | external, with internalDomains: ['contoso.com', '*.contoso.com'] (conversation mode, not with GROUP "
             + "targets) holds a reply for approval, edit (resume_conversation editedAnswer) or rejection. "
@@ -1512,7 +1512,7 @@ public class McpAdminTools {
             + "for a webhook "
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.smime-no-certificate, "
-            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain) when there are any.")
+            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain, email.smime-weak-key) when there are any.")
     public String createChannelIntegration(
                                            @ToolArg(description = "Full JSON configuration body (required)") String config) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_channel_integration"));

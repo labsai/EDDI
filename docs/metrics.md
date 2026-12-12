@@ -942,6 +942,16 @@ eddi_http_outbound_bytes_total              # Response body bytes read into memo
 
 Target hosts are never a tag: most targets are chosen by a user or a model, and a tag per URL would be unbounded. A rising `reason="ssrf"` rate means something keeps steering tools at internal addresses.
 
+### TLS Key Exchange Metrics
+
+Read once at startup from the JVM's default TLS parameters, which every client that leaves the named groups at the JDK default uses (see [cryptography.md → TLS key exchange](cryptography.md#tls-key-exchange)).
+
+```text
+eddi_tls_hybrid_kex_available               # 1 when the default named groups include a hybrid post-quantum group (name contains MLKEM), 0 when not (gauge, 1|0)
+```
+
+It says what EDDI **offers**, not what a peer chose: a server without the hybrid group still gets a classical one. `0` means the JDK has no hybrid group (a run outside the production image) or a `jdk.tls.namedGroups` setting dropped it; the startup log names the effective list.
+
 ### HITL Metrics
 
 Full guide: [hitl.md](hitl.md).
@@ -1019,6 +1029,7 @@ address, an agent or a conversation.
 ```text
 eddi_email_auth_total                       # Verdicts of DKIM + DMARC alignment; tag: result (aligned_pass|pass_unaligned|fail|none)
 eddi_email_dns_lookups_total                # TXT lookups for DKIM keys and DMARC records; tags: result (found|not_found|tempfail|budget_exhausted|oversize|invalid_name), cached (true|false)
+eddi_email_dkim_signatures_total            # DKIM signatures whose published key was read; tags: algorithm (rsa-sha256|ed25519-sha256), key_bits (256|<1024|1024-2047|2048-3071|3072-4095|4096+), outcome (pass|fail|testing)
 ```
 
 `eddi_email_auth_total` counts the verdicts for all mail the selected instances processed, so it shows whether your
@@ -1036,6 +1047,14 @@ address. For
 `tempfail` means TXT lookups are failing temporarily, of which an unreachable resolver (`eddi.email.dns.servers`) is
 one possible cause; `budget_exhausted` is a local limit, not a DNS failure: a message needed more DKIM key and DMARC
 record lookups than `eddi.email.dns.max-lookups-per-message` allows, and the lookups past it were not sent.
+
+`eddi_email_dkim_signatures_total` shows what your correspondents' signatures rest on: how much mail is signed with
+`ed25519-sha256` (`key_bits="256"`) or with RSA keys of 1024 to 2047 bits, the classes [Cryptography](cryptography.md)
+flags. It counts each signature whose key was read, so a key that was never found or could not be parsed is absent.
+RSA keys EDDI refuses for their size are counted too, as `outcome="fail"`: below 1024 bits in `key_bits="<1024"`, and
+above 8192 bits (or with an oversized exponent) in `key_bits="4096+"`. Filter on `outcome="pass"` to see which algorithms and key sizes the cryptographically passing signatures use (the counter says nothing about DMARC alignment: a valid signature on an unaligned domain is counted `pass` here and classified `pass_unaligned` elsewhere); the `fail` series also holds forged and tampered mail. The algorithm tag is EDDI's name for
+what it checked, never the sender's `a=` text. EDDI refuses neither `ed25519-sha256` nor RSA of 1024 bits or more: the
+counter is for deciding, not enforcing.
 
 **Email channel** ([email-integration.md](email-integration.md#metrics)):
 
@@ -1383,10 +1402,18 @@ eddi_audit_entries_dropped_total            # Audit entries dropped (compliance-
 eddi_audit_sequence_collisions_total        # Chain positions allocated by another replica
 eddi_audit_queue_depth                      # Entries waiting to be written to the audit store (gauge)
 eddi_audit_queue_capacity                   # eddi.audit.max-queue-size (gauge)
+eddi_audit_checkpoint_runs_total            # Audit checkpoint runs; tag: outcome (created|idle|lost_race|failed)
+eddi_audit_checkpoint_entries_total         # Ledger entries covered by checkpoints written on this node
+eddi_audit_checkpoint_run_duration_seconds  # Duration of a checkpoint run (timer)
+eddi_audit_checkpoint_last_created_seconds  # Signing time of the newest checkpoint this node has seen, epoch seconds (gauge; 0 until its first run)
 ```
 
 The drop counter moves only once the queue is already full. Depth against
 capacity is the warning before it — `EddiAuditQueueFilling` fires at half.
+
+The checkpoint meters exist only to be alerted on: `outcome="failed"` rising, or `eddi_audit_checkpoint_last_created_seconds`
+falling more than a few intervals behind the clock while the ledger is being written, means entries are accumulating
+without a [checkpoint](audit-ledger.md#checkpoints). A failed run never affects ledger writes.
 
 `eddi_audit_sequence_collisions_total` is non-zero only on a multi-replica deployment
 without conversation affinity, where two nodes allocate the same per-conversation chain

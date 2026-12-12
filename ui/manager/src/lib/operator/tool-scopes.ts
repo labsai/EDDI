@@ -373,6 +373,17 @@ export const READ_ENDPOINTS: readonly string[] = [
   // nothing the agent read above does not. "Who changed this agent's prompt?" is
   // the question an admin asks first after a misbehaving deploy.
   "GET /auditstore/admin-actions",
+  // Audit checkpoints (EDDI 6.8.0+, backend `IRestAuditCheckpoints`): whether
+  // they are switched on, the newest one, the public checkpoint keys, and the
+  // verification report ("is the ledger still what was signed?"). Counts,
+  // hashes, entry ids and PUBLIC keys only — no entry content, and the private
+  // half never leaves the vault. `POST /auditstore/checkpoints`, which writes
+  // one, is deliberately not granted: a read-only operator must not add to the
+  // evidence chain, and the schedule does it anyway.
+  // `verify` checks one page: `allValid` covers only that page, so the chain is
+  // verified only once calls with `from=nextFrom` have run until it is null.
+  "GET /auditstore/checkpoints/status",
+  "GET /auditstore/checkpoints/verify",
   // Conversation ratings (EDDI 6.6.0+): what the people chatting thought of an
   // agent — the list, the aggregates and the triage-queue count. "How is agent X
   // rated since version N?" is answered from the summary grouped by agentVersion.

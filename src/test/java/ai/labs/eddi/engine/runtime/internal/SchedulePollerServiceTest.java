@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import org.mockito.stubbing.Answer;
 import java.util.Map;
 import java.util.HashMap;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
@@ -709,6 +710,30 @@ class SchedulePollerServiceTest {
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
         verify(scheduleStore, never()).markCompleted(any(), any(), any());
+    }
+
+    /**
+     * A checkpoint run that ignored the watchdog interrupt never reports, and its
+     * claim lapses. For an ordinary schedule each lapse counts toward the dead
+     * letter; the checkpoint heartbeat must instead be re-armed every time, or it
+     * stops for good with entries going uncovered.
+     */
+    @Test
+    void poll_staleClaimOfTheAuditCheckpointHeartbeat_atTheRetryLimit_isReArmed_neverDeadLettered() throws Exception {
+        var schedule = makeCronSchedule("checkpoint-1", "0 9 * * *", null);
+        schedule.setName(AuditCheckpointSchedules.SCHEDULE_NAME);
+        schedule.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
+        schedule.setFireStatus(FireStatus.CLAIMED);
+        schedule.setFailCount(4); // would dead-letter an ordinary schedule
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(eq("checkpoint-1"), eq("test-instance"), any(), any(), any())).thenAnswer(claimedAsRead());
+
+        poller.pollAndAwait();
+
+        verifyNoInteractions(fireExecutor);
+        verify(scheduleStore).markSkipped(eq("checkpoint-1"), any(), any());
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
     }
 
     @Test

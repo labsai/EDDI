@@ -912,10 +912,11 @@
                          over HTTP, the image carries the flag in its own ENV, and no IT builds
                          a Jlama model in the test JVM, so adding it here would buy nothing and
                          cost the IT coverage data. -->
-                    <!-- Kill the forked test process if it hasn't completed in 15 minutes.
+                    <!-- Kill the forked test process if it hasn't completed in 20 minutes
+                         (the suite itself needs about 15, and grows with every IT).
                          Prevents CI from hanging indefinitely when Docker image builds
                          or container startup fails to propagate errors. -->
-                    <forkedProcessTimeoutInSeconds>900</forkedProcessTimeoutInSeconds>
+                    <forkedProcessTimeoutInSeconds>1200</forkedProcessTimeoutInSeconds>
                     <!-- Retry container-startup failures once. Testcontainers ITs
                          can flake on CI runners due to Docker networking timing.
                          This gives one automatic retry before failing the build. -->

@@ -108,6 +108,43 @@ class EmailControlTest {
         }
 
         @Test
+        void minimumKeyIsAnyOrStrongAndAbsentByDefault() throws Exception {
+            var strong = new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert", EmailControl.MinimumKey.STRONG));
+            assertEquals("{\"smime\":{\"sign\":true,\"connection\":\"cert\",\"minimumKey\":\"strong\"}}", MAPPER.writeValueAsString(strong));
+            assertEquals(EmailControl.MinimumKey.STRONG,
+                    MAPPER.readValue("{\"smime\":{\"minimumKey\":\"Strong\"}}", EmailControl.class).getSmime().getMinimumKey());
+            assertEquals(EmailControl.MinimumKey.ANY,
+                    MAPPER.readValue("{\"smime\":{\"minimumKey\":\"any\"}}", EmailControl.class).getSmime().getMinimumKey());
+            assertNull(MAPPER.readValue("{\"smime\":{\"sign\":true}}", EmailControl.class).getSmime().getMinimumKey());
+            assertEquals(EmailControl.MinimumKey.ANY,
+                    EmailChannelSettings.from(trigger(), smime(EmailControl.SignMode.TRUE, "cert")).smimeMinimumKey(),
+                    "absent reads as any: everything accepted before the field existed");
+            assertEquals(EmailControl.MinimumKey.STRONG, EmailChannelSettings.from(trigger(), strong).smimeMinimumKey());
+        }
+
+        @Test
+        void anUnknownMinimumKeyKeepsTheFloorFromTheStoreAndIsARestBadRequest() throws Exception {
+            assertEquals(EmailControl.MinimumKey.STRONG,
+                    MAPPER.readValue("{\"smime\":{\"minimumKey\":\"p384\"}}", EmailControl.class).getSmime().getMinimumKey());
+            assertEquals(EmailControl.MinimumKey.STRONG, MAPPER.readValue("{\"smime\":{\"minimumKey\":3072}}", EmailControl.class).getSmime()
+                    .getMinimumKey());
+            var parser = new StrictConfigurationParser(MAPPER);
+            assertThrows(BadRequestException.class,
+                    () -> parser.parse("{\"name\":\"m\",\"channelType\":\"email\",\"emailControl\":{\"smime\":{\"minimumKey\":\"weak\"}}}",
+                            ChannelIntegrationConfiguration.class));
+        }
+
+        @Test
+        void copyKeepsTheMinimumKey() {
+            var original = new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert", EmailControl.MinimumKey.STRONG));
+            var copy = original.copy();
+            assertEquals(EmailControl.MinimumKey.STRONG, copy.getSmime().getMinimumKey());
+            assertEquals(original, copy);
+            assertFalse(original.equals(new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert"))),
+                    "the minimum is part of equality");
+        }
+
+        @Test
         void copyIsDeep() {
             var original = new EmailControl(new EmailControl.Smime(EmailControl.SignMode.REQUIRED, "cert"));
             var copy = original.copy();

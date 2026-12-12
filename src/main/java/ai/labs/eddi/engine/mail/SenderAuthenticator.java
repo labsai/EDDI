@@ -77,7 +77,10 @@ import java.util.function.Predicate;
  * block of {@link MailLimits#DEFAULT_MAX_HEADER_BYTES}, the body hashed at most
  * twice. Never throws: hostile or broken input is a {@code FAIL} or
  * {@code NONE} with a reason. Each verdict is counted as
- * {@code eddi.email.auth{result}}.
+ * {@code eddi.email.auth{result}}, and each signature whose published key was
+ * read as {@code eddi.email.dkim.signatures{algorithm, key_bits, outcome}}: how
+ * much mail rests on {@code ed25519-sha256} or on short RSA keys. Counted,
+ * never refused (see {@code docs/cryptography.md}).
  * <p>
  * Thread-safe.
  */
@@ -87,6 +90,7 @@ public class SenderAuthenticator {
     private static final Logger LOGGER = Logger.getLogger(SenderAuthenticator.class);
 
     static final String METER_AUTH = "eddi.email.auth";
+    static final String METER_DKIM_SIGNATURES = "eddi.email.dkim.signatures";
 
     private static final Set<MailAnomaly> AMBIGUOUS_FROM = Set.of(MailAnomaly.MULTIPLE_FROM, MailAnomaly.MISSING_FROM);
 
@@ -229,6 +233,7 @@ public class SenderAuthenticator {
             result = new MailAuthentication(Verdict.FAIL, null, "internal error during verification", false, List.of());
         }
         count(result.verdict());
+        countSignatures(result.signatures());
         return result;
     }
 
@@ -566,5 +571,46 @@ public class SenderAuthenticator {
         if (meterRegistry != null) {
             meterRegistry.counter(METER_AUTH, "result", verdict.name().toLowerCase(Locale.ROOT)).increment();
         }
+    }
+
+    /**
+     * One count per signature whose key was read. Every tag value comes from a
+     * fixed set — the algorithm is EDDI's name for it, never the sender's
+     * {@code a=} text — so a sender cannot grow the series.
+     */
+    private void countSignatures(List<DkimResult> signatures) {
+        if (meterRegistry == null || signatures == null) {
+            return;
+        }
+        for (DkimResult signature : signatures) {
+            if (signature.keyAlgorithm() == null || signature.keyBits() == null) {
+                continue;
+            }
+            meterRegistry.counter(METER_DKIM_SIGNATURES, "algorithm", signature.keyAlgorithm(), "key_bits",
+                    keyBitsBucket(signature.keyAlgorithm(), signature.keyBits()), "outcome", signature.outcome().name().toLowerCase(Locale.ROOT))
+                    .increment();
+        }
+    }
+
+    /**
+     * {@code 256} for Ed25519; for RSA {@code <1024} (refused, but counted),
+     * {@code 1024-2047}, {@code 2048-3071}, {@code 3072-4095} or {@code 4096+}
+     * (which includes the oversized keys that are refused). A fixed set, whatever
+     * the key.
+     */
+    static String keyBitsBucket(String keyAlgorithm, int bits) {
+        if (!"rsa-sha256".equals(keyAlgorithm)) {
+            return "256";
+        }
+        if (bits < DkimVerifier.MIN_RSA_BITS) {
+            return "<1024";
+        }
+        if (bits < 2048) {
+            return "1024-2047";
+        }
+        if (bits < 3072) {
+            return "2048-3071";
+        }
+        return bits < 4096 ? "3072-4095" : "4096+";
     }
 }

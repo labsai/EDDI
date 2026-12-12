@@ -141,7 +141,7 @@ public class EmailControl {
 
     /** A deep copy: changing the copy never changes this object. */
     public EmailControl copy() {
-        return new EmailControl(smime == null ? null : new Smime(smime.getSign(), smime.getConnection()),
+        return new EmailControl(smime == null ? null : new Smime(smime.getSign(), smime.getConnection(), smime.getMinimumKey()),
                 onRefused == null ? null : new OnRefused(onRefused.getNotAllowlisted(), onRefused.getUnauthenticated(), onRefused.getNotAddressed()),
                 review == null
                         ? null
@@ -406,13 +406,19 @@ public class EmailControl {
 
         private SignMode sign;
         private String connection;
+        private MinimumKey minimumKey;
 
         public Smime() {
         }
 
         public Smime(SignMode sign, String connection) {
+            this(sign, connection, null);
+        }
+
+        public Smime(SignMode sign, String connection, MinimumKey minimumKey) {
             this.sign = sign;
             this.connection = connection;
+            this.minimumKey = minimumKey;
         }
 
         /**
@@ -439,14 +445,84 @@ public class EmailControl {
             this.connection = connection;
         }
 
+        /**
+         * The weakest signing key accepted: {@code "any"} (the default when absent:
+         * every key accepted before this field existed) or {@code "strong"} (RSA of at
+         * least 3072 bits, or an elliptic curve of at least 384 bits — P-384, P-521). A
+         * certificate below it counts as unusable, like an expired one: under
+         * {@code sign: true} the mail goes out unsigned, under {@code required} it is
+         * held. See {@link MinimumKey}.
+         */
+        public MinimumKey getMinimumKey() {
+            return minimumKey;
+        }
+
+        public void setMinimumKey(MinimumKey minimumKey) {
+            this.minimumKey = minimumKey;
+        }
+
         @Override
         public boolean equals(Object o) {
-            return o instanceof Smime other && sign == other.sign && Objects.equals(connection, other.connection);
+            return o instanceof Smime other && sign == other.sign && Objects.equals(connection, other.connection)
+                    && minimumKey == other.minimumKey;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(sign, connection);
+            return Objects.hash(sign, connection, minimumKey);
+        }
+    }
+
+    /**
+     * {@code emailControl.smime.minimumKey}: the weakest key the signing
+     * certificate may have. On the wire {@code "any"} or {@code "strong"}
+     * (case-insensitive).
+     * <p>
+     * <b>Strict on write, lenient on read</b>, like {@link SignMode}: a REST or MCP
+     * write with any other value is a 400, while a stored document holding one
+     * still loads and reads it as {@link #STRONG}, with a warning. A floor that
+     * cannot be read is kept, not dropped: the worst case is mail that goes out
+     * unsigned (or is held under {@code sign: required}) until the integration is
+     * saved again, never a signature the owner asked to refuse.
+     */
+    @JsonDeserialize(using = MinimumKeyDeserializer.class)
+    public enum MinimumKey {
+        /**
+         * Every RSA or EC key accepted before this setting existed. The default. P-256
+         * and RSA below 3072 bits still raise the save warning
+         * {@code email.smime-weak-key}.
+         */
+        ANY,
+        /**
+         * RSA of at least 3072 bits, or an elliptic curve of at least 384 bits (P-384,
+         * P-521). A weaker certificate cannot sign.
+         */
+        STRONG;
+
+        /** The JSON value: {@code "any"} or {@code "strong"}. */
+        @JsonValue
+        public String jsonValue() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+
+        /**
+         * Reads {@code "any"} or {@code "strong"} (case-insensitive).
+         *
+         * @throws IllegalArgumentException
+         *             for anything else, naming the accepted values
+         */
+        public static MinimumKey fromJson(Object value) {
+            if (value instanceof String text) {
+                switch (text.trim().toLowerCase(Locale.ROOT)) {
+                    case "any" :
+                        return ANY;
+                    case "strong" :
+                        return STRONG;
+                    default :
+                        break;
+                }
+            }
+            throw new IllegalArgumentException("emailControl.smime.minimumKey must be \"any\" or \"strong\".");
         }
     }
 
@@ -519,6 +595,38 @@ public class EmailControl {
                 }
             }
             throw new IllegalArgumentException("emailControl.smime.sign must be true, false or \"required\".");
+        }
+    }
+
+    /**
+     * Reads {@link MinimumKey}: an unknown value fails on the strict mapper (400)
+     * and reads as {@link MinimumKey#STRONG}, logged, on every other.
+     */
+    static final class MinimumKeyDeserializer extends StdDeserializer<MinimumKey> {
+
+        private static final Logger LOGGER = Logger.getLogger(MinimumKeyDeserializer.class);
+
+        MinimumKeyDeserializer() {
+            super(MinimumKey.class);
+        }
+
+        @Override
+        public MinimumKey deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            boolean string = parser.currentToken() == JsonToken.VALUE_STRING;
+            String value = parser.getText();
+            if (!string) {
+                parser.skipChildren();
+            }
+            try {
+                return MinimumKey.fromJson(string ? value : null);
+            } catch (IllegalArgumentException e) {
+                if (context.isEnabled(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)) {
+                    throw InvalidFormatException.from(parser, e.getMessage(), value, MinimumKey.class);
+                }
+                LOGGER.warnf("emailControl.smime.minimumKey holds an unknown value; reading it as \"strong\". "
+                        + "Save the integration again to correct it.");
+                return MinimumKey.STRONG;
+            }
         }
     }
 

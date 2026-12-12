@@ -13348,6 +13348,54 @@
           "description": "TXT lookups of sender authentication by result; cached=true was answered from the cache. Sustained tempfail: TXT lookups are failing temporarily; an unreachable resolver (eddi.email.dns.servers) is one possible cause. budget_exhausted is a local limit, not a DNS failure: a message needed more DKIM key and DMARC record lookups than eddi.email.dns.max-lookups-per-message allows, and the lookups past it were not sent."
         },
         {
+          "id": 500,
+          "type": "timeseries",
+          "title": "DKIM signatures by algorithm and key size",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 60
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum by (algorithm, key_bits) (rate(eddi_email_dkim_signatures_total{job=~\"$job\", outcome=\"pass\"}[$__rate_interval]))",
+              "legendFormat": "{{algorithm}} {{key_bits}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "description": "Passing DKIM signatures on inbound mail by the algorithm EDDI checked and the published key's size (bucketed; 256 is Ed25519). Shows how much mail with a cryptographically passing signature rests on ed25519-sha256 or on RSA keys of 1024-2047 bits, the classes docs/cryptography.md flags. Counted, never refused."
+        },
+        {
           "id": 280,
           "type": "timeseries",
           "title": "Inbound email by outcome",
@@ -13359,7 +13407,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 60
+            "y": 67
           },
           "targets": [
             {
@@ -13407,7 +13455,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 60
+            "y": 67
           },
           "targets": [
             {
@@ -13455,7 +13503,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 67
+            "y": 74
           },
           "targets": [
             {
@@ -13503,7 +13551,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 67
+            "y": 74
           },
           "targets": [
             {
@@ -13551,7 +13599,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 74
+            "y": 81
           },
           "targets": [
             {
@@ -13599,7 +13647,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 74
+            "y": 81
           },
           "targets": [
             {
@@ -13647,7 +13695,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 81
+            "y": 88
           },
           "targets": [
             {
@@ -13695,7 +13743,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 81
+            "y": 88
           },
           "targets": [
             {
@@ -13770,7 +13818,7 @@
             "h": 7,
             "w": 24,
             "x": 0,
-            "y": 88
+            "y": 95
           },
           "targets": [
             {
@@ -16922,6 +16970,180 @@
               "sort": "none"
             }
           }
+        },
+        {
+          "id": 498,
+          "type": "timeseries",
+          "title": "Audit checkpoint runs and entries covered",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_audit_checkpoint_runs_total{outcome}` (created, idle, lost_race, failed) and `eddi_audit_checkpoint_entries_total` — post-quantum signed checkpoints over the audit ledger (`eddi.audit.checkpoints.enabled`, off by default). A rising `failed` rate means the ledger is no longer being checkpointed; `lost_race` is normal when several replicas run the schedule. See audit-ledger.md#checkpoints.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 96
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_audit_checkpoint_runs_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_audit_checkpoint_entries_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "entries covered"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 499,
+          "type": "timeseries",
+          "title": "Audit checkpoint age and run duration",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "Seconds since the newest checkpoint any replica has seen (`time() - max(eddi_audit_checkpoint_last_created_seconds)`), and the mean `eddi_audit_checkpoint_run_duration_seconds`. With checkpoints enabled the age should stay below `eddi.audit.checkpoints.interval` plus the settle delay; the gauge is 0 until a node's first run, so the age reads as very large until then.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 96
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "time() - max(eddi_audit_checkpoint_last_created_seconds{job=~\"$job\"} > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "age of newest checkpoint"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_audit_checkpoint_run_duration_seconds_sum{job=~\"$job\"}[$__rate_interval])) / sum(rate(eddi_audit_checkpoint_run_duration_seconds_count{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "mean run duration"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
         }
       ]
     },
@@ -18729,6 +18951,71 @@
               "mode": "multi",
               "sort": "desc"
             }
+          }
+        },
+        {
+          "id": 497,
+          "type": "stat",
+          "title": "Hybrid post-quantum TLS key exchange offered",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_tls_hybrid_kex_available`: 1 when the JVM's default TLS named groups include a hybrid post-quantum group (a name containing MLKEM, such as X25519MLKEM768), 0 when not. It says what EDDI offers, not what a peer negotiated. min, so one replica on a JDK without the group reads 0. See docs/cryptography.md, TLS key exchange.",
+          "gridPos": {
+            "h": 6,
+            "w": 6,
+            "x": 0,
+            "y": 41
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min(eddi_tls_hybrid_kex_available{job=~\"$job\"}) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "textMode": "auto",
+            "orientation": "auto"
           }
         }
       ]
@@ -20841,7 +21128,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_slack_thread_replies_ignored_total` \u2014 unmentioned thread replies dropped because the bot takes no part in the thread (`message.channels` is subscribed, so Slack sends every message of the channel). Not an error: it is the rule working. `eddi_slack_late_answers_total` by `outcome` \u2014 turns that outlived the wait for an answer: `posted` is the answer delivered to the thread afterwards, `failed` a turn that ended in an error, `expired` one still running after `eddi.slack.late-answer-window-seconds`. See the Slack integration page.",
+          "description": "`eddi_slack_thread_replies_ignored_total` — unmentioned thread replies dropped because the bot takes no part in the thread (`message.channels` is subscribed, so Slack sends every message of the channel). Not an error: it is the rule working. `eddi_slack_late_answers_total` by `outcome` — turns that outlived the wait for an answer: `posted` is the answer delivered to the thread afterwards, `failed` a turn that ended in an error, `expired` one still running after `eddi.slack.late-answer-window-seconds`. See the Slack integration page.",
           "gridPos": {
             "h": 7,
             "w": 12,

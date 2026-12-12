@@ -1266,7 +1266,8 @@ Integrations row.
 
 Mail the integration sends through **its own SMTP relay** — replies, pause notices and the [self-test](#sending-health-self-test)
 — is S/MIME-signed by default once a signing certificate is configured: a clear-signed `multipart/signed` message
-(detached `application/pkcs7-signature`, SHA-256; RSA PKCS#1 v1.5 or ECDSA by the key's type). The recipient's mail
+(detached `application/pkcs7-signature`; RSA PKCS#1 v1.5 or ECDSA by the key's type). The digest follows the key:
+SHA-256 for RSA and P-256, SHA-384 for P-384, SHA-512 for P-521, named in the `micalg` parameter. The recipient's mail
 client shows it as signed by the mailbox, the signature survives forwarding, and a client without S/MIME still shows the
 text. It is signed immediately before SMTP submission, after the body is final. Owner notices, digests and HITL
 notifications go through the deployment's system mailer and are **not** signed.
@@ -1295,6 +1296,7 @@ client encrypts.
 |---|---|---|
 | `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned and the save warns `email.smime-no-certificate`, so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `true`, with a WARN, so the integration still loads |
 | `emailControl.smime.connection` | *(none)* | Name of a connection of auth type [`SMIME_SIGNING`](connections.md#an-smime-signing-certificate) holding the certificate and key |
+| `emailControl.smime.minimumKey` | `"any"` | The weakest key the certificate may have. `"any"` accepts every RSA or EC key, as before this setting existed. `"strong"` requires RSA of at least 3072 bits or an elliptic curve of at least 384 bits (P-384, P-521): a weaker certificate is unusable (problem `key-strength`), so under `true` mail goes out unsigned and under `"required"` it is held and the save is refused. Any other value is refused on a REST or MCP write; in a stored document it reads as `"strong"`, with a WARN, so a floor that cannot be read is kept rather than dropped |
 
 Under `true`, a configured certificate that cannot sign (expired, say) does not stop mail: it goes out unsigned, the
 save warns `email.smime-certificate-unusable` and the daily check tells the owners.
@@ -1308,6 +1310,10 @@ checked when the integration is saved and again every day (`eddi.email.smime.che
   extended key usage, when present, includes `emailProtection`;
 - it is valid now. Within 30 days of expiry the save warns `email.smime-certificate-expiring`, the owners get the notice
   `certificate_expiring` once a day, and `eddi_email_smime_certificate_days_left{integration}` shows the days left;
+- its key. It must be RSA or EC: an RSASSA-PSS or Ed25519 certificate cannot sign and is refused (`key-type`). Under
+  `minimumKey: "strong"` a P-256 or RSA-2048 key is refused (`key-strength`). Whatever the setting, a
+  usable certificate on P-256 or on RSA below 3072 bits saves with the warning `email.smime-weak-key` — see
+  [Cryptography](cryptography.md) for why;
 - its chain is sound. Best, it builds to a root in the JDK trust store. A bundle that builds from the leaf through
   its intermediate(s) to a root that is **not** in the JDK trust store — shipped with the bundle, or absent from it, as
   in the usual `.p12` of an S/MIME-only CA (leaf and intermediate, no root) — still signs, with the warning

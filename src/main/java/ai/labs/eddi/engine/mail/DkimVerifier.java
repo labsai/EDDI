@@ -163,14 +163,22 @@ public class DkimVerifier {
     }
 
     private enum Algorithm {
-        RSA_SHA256("rsa"), ED25519_SHA256("ed25519");
+        RSA_SHA256("rsa", "rsa-sha256"), ED25519_SHA256("ed25519", "ed25519-sha256");
 
         final String keyType;
+        /**
+         * The {@code a=} value, as EDDI reports it ({@link DkimResult#keyAlgorithm()}).
+         */
+        final String tag;
 
-        Algorithm(String keyType) {
+        Algorithm(String keyType, String tag) {
             this.keyType = keyType;
+            this.tag = tag;
         }
     }
+
+    /** The size an Ed25519 public key is reported with. */
+    static final int ED25519_KEY_BITS = 256;
 
     private enum Canon {
         SIMPLE, RELAXED
@@ -476,13 +484,17 @@ public class DkimVerifier {
         } catch (GeneralSecurityException | IllegalArgumentException e) {
             return sig.fail("the published key cannot be read");
         }
+        int sizeInBits = ED25519_KEY_BITS;
         if (publicKey instanceof RSAPublicKey rsa) {
             int bits = rsa.getModulus().bitLength();
+            sizeInBits = bits;
+            // Refused, with the key's size kept: the shortest keys are exactly what the
+            // eddi.email.dkim.signatures counter exists to show.
             if (bits < MIN_RSA_BITS) {
-                return sig.fail("the RSA key is shorter than 1024 bits");
+                return sig.fail("the RSA key is shorter than 1024 bits", algorithm.tag, bits);
             }
             if (bits > MAX_RSA_BITS || rsa.getPublicExponent().bitLength() > MAX_RSA_EXPONENT_BITS) {
-                return sig.fail("the RSA key is outside the accepted size");
+                return sig.fail("the RSA key is outside the accepted size", algorithm.tag, bits);
             }
         }
 
@@ -494,14 +506,16 @@ public class DkimVerifier {
             verified = false;
         }
         if (!verified) {
-            return sig.fail("the signature does not verify (a signed header was changed)");
+            return new DkimResult(domain, selector, algorithmText, Outcome.FAIL, "the signature does not verify (a signed header was changed)",
+                    List.of(), null, null, algorithm.tag, sizeInBits);
         }
         if (key.testing) {
-            return new DkimResult(domain, selector, algorithmText, Outcome.TESTING, "the key is in testing mode (t=y)");
+            return new DkimResult(domain, selector, algorithmText, Outcome.TESTING, "the key is in testing mode (t=y)", List.of(), null, null,
+                    algorithm.tag, sizeInBits);
         }
         String t = tags.value("t");
         return new DkimResult(domain, selector, algorithmText, Outcome.PASS, "verified", signedHeaders, t == null ? null : timestamp(t),
-                signatureDigest(domain, signature));
+                signatureDigest(domain, signature), algorithm.tag, sizeInBits);
     }
 
     /**
@@ -522,6 +536,13 @@ public class DkimVerifier {
     private record Sig(String domain, String selector, String algorithm) {
         DkimResult fail(String reason) {
             return new DkimResult(domain, selector, algorithm, Outcome.FAIL, reason);
+        }
+
+        /**
+         * A failure after the published key was read: its algorithm and size are kept.
+         */
+        DkimResult fail(String reason, String keyAlgorithm, int keyBits) {
+            return new DkimResult(domain, selector, algorithm, Outcome.FAIL, reason, List.of(), null, null, keyAlgorithm, keyBits);
         }
 
         DkimResult temperror(String reason) {

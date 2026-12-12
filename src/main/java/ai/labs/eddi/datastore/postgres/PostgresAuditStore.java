@@ -8,6 +8,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditKeyring;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.audit.model.AuditEntryRef;
 import io.quarkus.arc.DefaultBean;
 
 import jakarta.enterprise.context.ApplicationScoped;
@@ -660,6 +661,60 @@ public class PostgresAuditStore implements IAuditStore {
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to pseudonymize audit entries for userId", e);
+        }
+    }
+
+    // === Checkpoints ===
+
+    /** A range on {@code idx_audit_ts}, read in index order. */
+    @Override
+    public List<AuditEntryRef> getEntryRefsByTimeRange(Instant fromInclusive, Instant toExclusive, int limit) {
+        ensureSchema();
+        String sql = "SELECT id, conversation_id, sequence, created_at, hmac, agent_signature FROM audit_ledger"
+                + " WHERE created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(fromInclusive));
+            ps.setTimestamp(2, Timestamp.from(toExclusive));
+            ps.setInt(3, Math.max(1, limit));
+            List<AuditEntryRef> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new AuditEntryRef(rs.getString("id"), rs.getString("conversation_id"), rs.getLong("sequence"),
+                            rs.getTimestamp("created_at").toInstant(), rs.getString("hmac"), rs.getString("agent_signature")));
+                }
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read audit entries by time", e);
+        }
+    }
+
+    /**
+     * By primary key. An id that is not a UUID cannot be stored here, so it is left
+     * out of the query instead of failing the cast for the whole batch.
+     */
+    @Override
+    public List<AuditEntry> getEntriesByIds(Collection<String> ids) {
+        List<UUID> uuids = new ArrayList<>();
+        if (ids != null) {
+            for (String id : ids) {
+                try {
+                    uuids.add(UUID.fromString(id));
+                } catch (RuntimeException notAUuid) {
+                    // cannot be a row of this table
+                }
+            }
+        }
+        if (uuids.isEmpty()) {
+            return new ArrayList<>();
+        }
+        ensureSchema();
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE id = ANY(?)";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setArray(1, conn.createArrayOf("uuid", uuids.toArray()));
+            return readEntries(ps);
+        } catch (SQLException | IOException e) {
+            throw new RuntimeException("Failed to read audit entries by id", e);
         }
     }
 }
