@@ -251,6 +251,25 @@ class ContextSuppliedOutputTemplatingTest {
         memory.getCurrentStep().storeData(new Data<>(key, new Context(Context.ContextType.object, value)));
     }
 
+    @Test
+    @DisplayName("two output-set entries of one action are both templated: the first bubble is not left raw")
+    void everyEntryOfAnActionIsTemplated() throws Exception {
+        var generation = new OutputGeneration(null);
+        generation.addOutputEntry(new OutputEntry("greet", 0, List.of(new OutputValue(List.of(new TextOutputItem("Hi {vars.apiKey}")))),
+                List.of()));
+        generation.addOutputEntry(new OutputEntry("greet", 0, List.of(new OutputValue(List.of(new TextOutputItem("Bye {vars.apiKey}")))),
+                List.of()));
+        memory.getCurrentStep().storeData(new Data<>("actions", List.of("greet")));
+
+        runOutputAndTemplating(generation);
+
+        // Authored output is a template (vars here stands for any template data).
+        String delivered = String.valueOf(memory.getCurrentStep().getConversationOutput().get("output"));
+        assertTrue(delivered.contains("Hi " + SECRET), "the first bubble must be rendered: " + delivered);
+        assertTrue(delivered.contains("Bye " + SECRET), "the second bubble must be rendered: " + delivered);
+        assertFalse(delivered.contains("{vars.apiKey}"), "no bubble may stay raw: " + delivered);
+    }
+
     private void runOutputAndTemplating(OutputGeneration outputGeneration) throws Exception {
         outputGenerationTask.execute(memory, outputGeneration);
         outputTemplateTask.execute(memory, null);

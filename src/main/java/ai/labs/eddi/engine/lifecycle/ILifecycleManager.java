@@ -17,6 +17,16 @@ import java.util.List;
  * @author ginccc
  */
 public interface ILifecycleManager {
+    /**
+     * The key of a {@code taskErrors} entry naming the workflow of the failed task.
+     */
+    String KEY_FAILED_WORKFLOW_ID = "workflowId";
+    /**
+     * The key of a {@code taskErrors} entry giving the failed task's absolute
+     * index.
+     */
+    String KEY_FAILED_TASK_INDEX = "taskIndex";
+
     void executeLifecycle(final IConversationMemory conversationMemory, List<String> lifecycleTaskTypes)
             throws LifecycleException, ConversationStopException, ConversationPauseException;
 
@@ -34,6 +44,17 @@ public interface ILifecycleManager {
     }
 
     void executeLifecycleFromIndex(IConversationMemory conversationMemory, int startFromAbsoluteIndex)
+            throws LifecycleException, ConversationStopException, ConversationPauseException;
+
+    /**
+     * Reruns a failed turn: from the task at {@code failedTaskIndex} (an absolute
+     * index, as the step's {@code taskErrors} record it) if it is still of
+     * {@code failedTaskType}, or from the first task matching
+     * {@code lifecycleTaskTypes} if that comes earlier. The tasks before the start
+     * do not run again.
+     */
+    void rerunFromFailedTask(IConversationMemory conversationMemory, int failedTaskIndex, String failedTaskType,
+                             List<String> lifecycleTaskTypes)
             throws LifecycleException, ConversationStopException, ConversationPauseException;
 
     void addLifecycleTask(ILifecycleTask lifecycleTask);

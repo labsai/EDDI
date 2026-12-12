@@ -6,7 +6,9 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
@@ -274,11 +276,23 @@ public class PostgresScheduleStore implements IScheduleStore {
      * from, so the honest response is to make the residue visible and let an
      * operator decide (attribute them, or delete them wholesale).
      */
+    /**
+     * Schedules without an owner, less the deployment's own maintenance schedules
+     * ({@code alerts-maintenance}, {@code hitl-autonomy-maintenance}): they belong
+     * to no user by design, so counting them warned on every restart of every
+     * deployment about rows nobody has to attribute. Recognised by the metadata
+     * marker that only the server can set (a client schedule claiming it is
+     * refused).
+     */
+    static final String UNATTRIBUTABLE_SCHEDULES_QUERY = "SELECT COUNT(*) FROM eddi_schedules WHERE user_id IS NULL"
+            + " AND (metadata IS NULL OR (metadata->>'" + AlertSchedules.METADATA_TYPE_KEY + "' IS NULL AND metadata->>'"
+            + HitlAutonomySchedules.METADATA_TYPE_KEY + "' IS NULL))";
+
     private static void warnAboutUnattributableSchedules(Statement stmt) {
         // Purely diagnostic: schema initialisation must never fail because a count
         // could not be taken. (A real driver never returns a null ResultSet from
         // executeQuery, but this runs on the startup path, so it stays defensive.)
-        try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM eddi_schedules WHERE user_id IS NULL")) {
+        try (var rs = stmt.executeQuery(UNATTRIBUTABLE_SCHEDULES_QUERY)) {
             if (rs != null && rs.next()) {
                 long legacy = rs.getLong(1);
                 if (legacy > 0) {
@@ -672,10 +686,24 @@ public class PostgresScheduleStore implements IScheduleStore {
         // Re-enabling always clears the failure state. Doing it only when a nextFire
         // was supplied left a one-shot schedule enabled but stuck in FAILED/
         // DEAD_LETTERED with a non-zero failCount, so it could never be claimed again.
+        //
+        // A row a fire holds right now (CLAIMED) keeps its fire state: putting it back
+        // to PENDING makes it claimable while the fire is still running, and the
+        // second fire's new fire_id then shuts the first one out of its own
+        // markCompleted. The running fire settles the row when it ends; a claim whose
+        // holder died is taken over by the poller once its lease is up. The occurrence
+        // ids are part of that fire state: the running fire's retries still need them.
+        // Every SET expression reads the row as it was before the statement.
+        String unlessClaimed = "CASE WHEN fire_status='" + FireStatus.CLAIMED.name() + "' THEN ";
+        String resetFireState = "fire_status=" + unlessClaimed + "fire_status ELSE ? END, fail_count=" + unlessClaimed
+                + "fail_count ELSE 0 END, next_retry_at=" + unlessClaimed + "next_retry_at ELSE NULL END, occurrence_run_id="
+                + unlessClaimed + "occurrence_run_id ELSE NULL END, occurrence_conversation_id=" + unlessClaimed
+                + "occurrence_conversation_id ELSE NULL END";
         String sql = enabled
                 ? (nextFire != null
-                        ? "UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?"
-                        : "UPDATE eddi_schedules SET enabled=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?")
+                        ? "UPDATE eddi_schedules SET enabled=?, next_fire=" + unlessClaimed + "next_fire ELSE ? END, " + resetFireState
+                                + ", disabled_reason=NULL, updated_at=? WHERE id=?"
+                        : "UPDATE eddi_schedules SET enabled=?, " + resetFireState + ", disabled_reason=NULL, updated_at=? WHERE id=?")
                 : "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=?";
         if (turnOrigin != null) {
             sql = sql.replace(" WHERE id=?", originClause(turnOrigin) + " WHERE id=?");
@@ -1080,7 +1108,15 @@ public class PostgresScheduleStore implements IScheduleStore {
 
     @Override
     public List<ScheduleConfiguration> readSchedulesByAgentId(String agentId) throws IResourceStore.ResourceStoreException {
-        return readSchedulesByAgentId(agentId, 500, 0, false);
+        // Every row, not a page: see the interface.
+        ensureSchema();
+        String sql = "SELECT * FROM eddi_schedules WHERE agent_id = ? ORDER BY created_at DESC NULLS LAST, id DESC";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, agentId);
+            return readScheduleList(ps);
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to read schedules for agent " + agentId, e);
+        }
     }
 
     @Override

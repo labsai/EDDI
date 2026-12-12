@@ -581,9 +581,18 @@ class MongoScheduleStoreTest {
 
         store.setScheduleEnabled("sched-1", true, null);
 
+        // Two writes: the reset, which leaves out a row a fire holds (the container
+        // test shows a claim surviving), and then the switch itself — in that order,
+        // so a stop between them cannot leave an enabled row nothing can claim.
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
+        verify(scheduleCollection, times(2)).updateOne(filter.capture(), update.capture());
+        String switched = update.getAllValues().get(1).toString();
+        assertTrue(switched.contains("enabled"), "the switch must be the second write: " + switched);
+        assertFalse(switched.contains("fireStatus"), "the unconditional write must not reset a running fire's claim: " + switched);
+        String resetFilter = filter.getAllValues().get(0).toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertTrue(resetFilter.contains("CLAIMED") && resetFilter.contains("$ne"), resetFilter);
+        String rendered = update.getAllValues().get(0).toString();
         assertTrue(rendered.contains("fireStatus"));
         assertTrue(rendered.contains("PENDING"));
         assertTrue(rendered.contains("failCount"));

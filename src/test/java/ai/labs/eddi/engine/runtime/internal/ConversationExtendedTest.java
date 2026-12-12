@@ -17,7 +17,9 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.*;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import org.junit.jupiter.api.BeforeEach;
@@ -250,6 +252,78 @@ class ConversationExtendedTest {
             // clearing "langchain" would add a spurious entry to every rerun's output.
             verify(currentStep, never()).resetConversationOutput("langchain");
             verify(currentStep, never()).removeData("langchain");
+        }
+
+        @Test
+        @DisplayName("rerun of a turn whose httpcall failed restarts at that task and drops the failure record")
+        void rerunOfAFailedTurnRestartsAtTheFailedTask() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.ERROR);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            var output = new ConversationOutput();
+            output.put("taskErrors", new ArrayList<>(List.of(Map.of("type", "errorDigest", "taskId", "HTTP_CALLS", "taskType",
+                    "ai.labs.httpcalls", "workflowId", "wf-test", "taskIndex", 3L, "text", "Task 'HTTP_CALLS' failed"))));
+            when(currentStep.getConversationOutput()).thenReturn(output);
+            IData<List<String>> actions = new Data<>("actions", List.of("fetch_weather", "task_failed_HTTP_CALLS"));
+            when(currentStep.getLatestData(MemoryKeys.ACTIONS)).thenReturn(actions);
+
+            var conv = createConversation();
+            conv.rerun(Map.of());
+
+            // The position, not the type: a type would also restart at an earlier task
+            // of the same type. Read as any number (a store may decode it as a long).
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> types = ArgumentCaptor.forClass(List.class);
+            verify(lifecycleManager).rerunFromFailedTask(eq(memory), eq(3), eq("ai.labs.httpcalls"), types.capture());
+            verify(lifecycleManager, never()).executeLifecycle(any(), any());
+            assertFalse(types.getValue().contains("ai.labs.httpcalls"), "the type must not pick the restart point: " + types.getValue());
+            assertFalse(output.containsKey("taskErrors"), "the failure record must be gone, not left as an empty list");
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            ArgumentCaptor<IData> stored = ArgumentCaptor.forClass(IData.class);
+            verify(currentStep, atLeastOnce()).storeData(stored.capture());
+            assertTrue(stored.getAllValues().stream().anyMatch(d -> "actions".equals(d.getKey())
+                    && List.of("fetch_weather").equals(d.getResult())), "the failure action must be gone");
+        }
+
+        @Test
+        @DisplayName("rerun of a failure recorded without a position restarts where every rerun does and keeps the record")
+        void rerunOfAFailureWithoutPositionKeepsTheOrdinaryRestart() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.ERROR);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            var output = new ConversationOutput();
+            output.put("taskErrors", new ArrayList<>(List.of(Map.of("type", "errorDigest", "taskId", "HTTP_CALLS", "taskType",
+                    "ai.labs.httpcalls", "text", "Task 'HTTP_CALLS' failed"))));
+            when(currentStep.getConversationOutput()).thenReturn(output);
+
+            var conv = createConversation();
+            conv.rerun(Map.of());
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> types = ArgumentCaptor.forClass(List.class);
+            verify(lifecycleManager).executeLifecycle(eq(memory), types.capture());
+            verify(lifecycleManager, never()).rerunFromFailedTask(any(), anyInt(), any(), any());
+            assertFalse(types.getValue().contains("ai.labs.httpcalls"), types.getValue().toString());
+            assertTrue(output.containsKey("taskErrors"), "nothing reran the failed task, so its failure stays recorded");
+        }
+
+        @Test
+        @DisplayName("rerun after an interrupted turn is refused: that turn stored nothing, the current step is the turn before")
+        void rerunAfterInterruptionIsRefused() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+
+            var conv = createConversation();
+            assertThrows(IConversation.ConversationNotReadyException.class, () -> conv.rerun(Map.of()));
+
+            verify(lifecycleManager, never()).executeLifecycle(any(), any());
+        }
+
+        @Test
+        @DisplayName("a new message after an interrupted turn is still accepted")
+        void sayAfterInterruptionStillRecovers() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+
+            var conv = createConversation();
+            assertDoesNotThrow(() -> conv.say("hello again", Map.of()));
         }
     }
 

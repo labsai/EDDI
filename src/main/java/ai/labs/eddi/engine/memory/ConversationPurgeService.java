@@ -253,8 +253,13 @@ public class ConversationPurgeService {
         // cancellation audit, and invalidates the cached AWAITING_HUMAN state
         // (which getConversationState would otherwise keep serving for a
         // nonexistent conversation until TTL).
+        // Every conversation that is not ended yet goes through endConversation, not
+        // only a paused one: it is what signals a turn still running (on this node or
+        // the one holding the lease), so that turn stops instead of carrying on after
+        // the delete.
         try {
-            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.AWAITING_HUMAN) {
+            ConversationState state = conversationMemoryStore.getConversationState(conversationId);
+            if (state != null && state != ConversationState.ENDED) {
                 // G4: attribute the pause-terminating end (no request principal here,
                 // and this also runs from scheduled cleanup).
                 conversationService.endConversation(conversationId, "system:admin-end");
@@ -329,6 +334,11 @@ public class ConversationPurgeService {
         }
         conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
+        // Once more, after the snapshot: a turn signalled above stops before its next
+        // tool, but one that had just passed that check may still have written a
+        // checkpoint after the first delete. Best effort — nothing is left to retry
+        // the delete by.
+        deleteCheckpoints(conversationId);
         if (!guarded) {
             // A guarded delete erased them through the erasure guard already
             // (HealthErasureWriter); an agent-test conversation's are deleted here.

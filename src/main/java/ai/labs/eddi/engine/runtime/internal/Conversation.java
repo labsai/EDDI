@@ -563,10 +563,108 @@ public class Conversation implements IConversation {
      */
     private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME);
 
+    /**
+     * Where the turn being rerun failed, per workflow id: the absolute index and
+     * type of the earliest failed task, from the step's {@code taskErrors}. Set for
+     * the duration of {@link #rerun} only; empty otherwise.
+     */
+    private Map<String, FailedTask> rerunFailedTasks = Map.of();
+
+    /**
+     * A failed task's position in its workflow, as {@code taskErrors} records it.
+     */
+    record FailedTask(int index, String type) {
+    }
+
     @Override
     public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
-        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+        // The turn being rerun failed in a task before the restart point (an httpcall,
+        // an MCP call, a property setter): restart at that task too. Restarting at the
+        // model alone answered without the data the failed task should have fetched,
+        // reported the turn READY, and left its failure record on the step.
+        // Nothing is read or cleared for a rerun that runStep refuses anyway.
+        if (getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+            throw new ConversationNotReadyException(
+                    "The last turn was interrupted: a rerun would repeat the turn before it, so send the message again");
+        }
+        // Only a turn that failed (ERROR): a turn that continued past a failed task and
+        // completed keeps the ordinary restart point. Checked before anything is
+        // cleared, so a refused rerun changes nothing.
+        checkIfConversationInProgress();
+        // The failed task is located by its position, not by its type: a workflow
+        // with two tasks of one type (two httpcalls steps) must not run the first
+        // again when the second failed. A failure recorded without a position (before
+        // taskErrors carried one) restarts where every rerun does.
+        Map<String, FailedTask> failedTasks = getConversationState() == ConversationState.ERROR ? failedTasksOfCurrentStep() : Map.of();
+        if (failedTasks.isEmpty()) {
+            runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+            return;
+        }
+        clearFailureRecord();
+        rerunFailedTasks = failedTasks;
+        try {
+            runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+        } finally {
+            rerunFailedTasks = Map.of();
+        }
     }
+
+    /**
+     * The earliest failed task per workflow that the current step records
+     * ({@code taskErrors}, written by the lifecycle for every failed task). An
+     * entry without a position is left out. The index is read as any number: the
+     * stores hand back what their JSON mapping decoded.
+     */
+    private Map<String, FailedTask> failedTasksOfCurrentStep() {
+        IWritableConversationStep step = conversationMemory.getCurrentStep();
+        ConversationOutput output = step == null ? null : step.getConversationOutput();
+        Object errors = output == null ? null : output.get(MemoryKeys.TASK_ERRORS);
+        if (!(errors instanceof List<?> list)) {
+            return Map.of();
+        }
+        Map<String, FailedTask> failed = new HashMap<>();
+        for (Object error : list) {
+            if (error instanceof Map<?, ?> digest && digest.get(ILifecycleManager.KEY_FAILED_WORKFLOW_ID) instanceof String workflowId
+                    && digest.get(ILifecycleManager.KEY_FAILED_TASK_INDEX) instanceof Number index && digest.get("taskType") instanceof String type
+                    && !type.isBlank() && index.intValue() >= 0) {
+                failed.merge(workflowId, new FailedTask(index.intValue(), type), (a, b) -> a.index() <= b.index() ? a : b);
+            }
+        }
+        return failed;
+    }
+
+    /**
+     * Removes the failure the rerun is about to retry: the {@code taskErrors}
+     * output and, under strict write, the {@code task_failed_<id>} actions. Left in
+     * place they kept saying the turn failed after it succeeded, and the next
+     * turn's rules still saw the failure actions.
+     */
+    private void clearFailureRecord() {
+        IWritableConversationStep step = conversationMemory.getCurrentStep();
+        // Removed, not reset: a reset leaves an empty list, which still reads as
+        // "this turn reported task errors" to a client that checks for the key.
+        ConversationOutput output = step.getConversationOutput();
+        if (output != null) {
+            output.remove(MemoryKeys.TASK_ERRORS);
+        }
+        IData<List<String>> actions = step.getLatestData(MemoryKeys.ACTIONS);
+        if (actions != null && actions.getResult() != null && actions.getResult().stream().anyMatch(Conversation::isFailureAction)) {
+            List<String> kept = actions.getResult().stream().filter(action -> !isFailureAction(action)).toList();
+            var replaced = new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(kept));
+            replaced.setPublic(actions.isPublic());
+            step.storeData(replaced);
+        }
+    }
+
+    private static boolean isFailureAction(String action) {
+        return action != null && action.startsWith(TASK_FAILED_ACTION_PREFIX);
+    }
+
+    /**
+     * The prefix of the action the lifecycle adds for a failed task under strict
+     * write.
+     */
+    static final String TASK_FAILED_ACTION_PREFIX = "task_failed_";
 
     @Override
     public void say(final String message, final Map<String, Context> contexts) throws LifecycleException, ConversationNotReadyException {
@@ -586,6 +684,14 @@ public class Conversation implements IConversation {
                          List<String> clearedResultTypes, List<String> clearedStepKeys, List<String> restartTaskTypes)
             throws ConversationNotReadyException, LifecycleException {
 
+        // No rerun after an interruption: an interrupted turn usually stored no step,
+        // so the current one is the turn before it.
+        // Refused at admission too (ConversationService); this is the backstop for a
+        // state that changed while the rerun was queued.
+        if (!startNewStep && getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+            throw new ConversationNotReadyException(
+                    "The last turn was interrupted: a rerun would repeat the turn before it, so send the message again");
+        }
         // Auto-recover from transient interrupted state
         if (getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
             LOGGER.infof("Auto-recovering conversation %s from EXECUTION_INTERRUPTED",
@@ -1804,7 +1910,13 @@ public class Conversation implements IConversation {
             }
             first = false;
             ILifecycleManager lifecycleManager = executableWorkflow.getLifecycleManager();
-            lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
+            String workflowId = executableWorkflow.getWorkflowId();
+            FailedTask failed = workflowId == null ? null : rerunFailedTasks.get(workflowId);
+            if (failed != null) {
+                lifecycleManager.rerunFromFailedTask(conversationMemory, failed.index(), failed.type(), lifecycleTaskTypes);
+            } else {
+                lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
+            }
         }
         pauseForReplyReviewIfAsked();
     }

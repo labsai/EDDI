@@ -317,7 +317,7 @@ Unknown task IDs, tasks not awaiting approval, and unknown decision values (anyt
 
 ### Config drift protection
 
-Pauses can last days. On resume, the bookmarked phase (index + name) is verified against the **current** group config; if phases were added, removed, or reordered in between, the resume is aborted and the **pause is restored** (state back to `AWAITING_APPROVAL`, timeout schedule re-armed, `group_error` emitted with the mismatch details) — fix the config and approve again, or cancel. Transient failures before the resumed execution starts restore the pause the same way instead of failing the discussion terminally.
+Pauses can last days. On resume, the bookmarked phase (index + name) is verified against the **current** group config; if phases were added, removed, or reordered in between, the resume is aborted and the **pause is restored** (state back to `AWAITING_APPROVAL`, timeout schedule re-armed, `group_error` emitted with the mismatch details) — fix the config and approve again, or cancel. When the decision that hit the drift was the timeout policy's own (`system:timeout`), the restored pause waits for a human instead: its timeout policy becomes `WAIT_INDEFINITELY` and no timeout is armed, because the timer would decide again, meet the same changed config, and repeat that every few minutes. Transient failures before the resumed execution starts restore the pause the same way instead of failing the discussion terminally.
 
 ### No-progress protection (TASK granularity)
 

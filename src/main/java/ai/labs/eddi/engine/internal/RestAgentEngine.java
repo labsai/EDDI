@@ -665,8 +665,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             LOGGER.warnf("Turn refused for conversation %s: %s", sanitize(conversationId), e.getMessage());
             response.resume(Response.status(INSUFFICIENT_STORAGE).type(MediaType.APPLICATION_JSON)
                     .entity(errorBody(TurnNotStored.conversationFull())).build());
-        } catch (ConversationAwaitingApprovalException e) {
-            // docs/hitl.md: say() into a paused conversation is REJECTED — promptly
+        } catch (ConversationAwaitingApprovalException | NothingToRerunException e) {
+            // docs/hitl.md: say() into a paused conversation is REJECTED — promptly.
+            // A rerun with no stored turn of its own to re-execute is refused the same way.
             response.resume(Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(e.getMessage()).build());
         } catch (ProcessingRestrictedException e) {
             LOGGER.warnf("GDPR processing restricted: %s", e.getMessage());

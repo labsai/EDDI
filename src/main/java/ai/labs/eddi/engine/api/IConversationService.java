@@ -900,6 +900,21 @@ public interface IConversationService {
     }
 
     /**
+     * A rerun of a conversation that is {@code EXECUTION_INTERRUPTED}. A turn that
+     * was cancelled, disconnected or timed out stores no step (nor does a cancelled
+     * approval run its held-back step), so the last stored step is usually the turn
+     * before the interrupted one, and re-running it would repeat an answer nobody
+     * asked to retry. The state alone cannot tell that apart from the rarer
+     * interrupt that did store its step, so a rerun is refused in this state. Maps
+     * to HTTP 409; the message has to be sent again.
+     */
+    class NothingToRerunException extends IllegalStateException {
+        public NothingToRerunException(String message) {
+            super(message);
+        }
+    }
+
+    /**
      * A decision named a pause ({@code HitlDecision.pauseId}) that is no longer the
      * conversation's current one — it was resumed and has paused again on a
      * different request. The decision is refused rather than applied to a request

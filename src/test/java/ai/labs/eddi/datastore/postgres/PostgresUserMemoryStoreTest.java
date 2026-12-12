@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Properties;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -233,6 +234,19 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
             assertEquals("blue", found.get().value());
             assertEquals("preference", found.get().category());
             assertEquals(Visibility.self, found.get().visibility());
+        }
+
+        @Test
+        @DisplayName("a float longTerm property is stored as the decimal it was written as, and reads back equal to what undo compares")
+        void floatPropertyRoundTrip() throws IResourceStore.ResourceStoreException {
+            var property = new Property("score", 4.2f, Property.Scope.longTerm);
+            var entry = UserMemoryEntry.fromProperty(property, "user1", "agent1", "conv-1", Visibility.self);
+
+            store.upsert(entry);
+
+            Object stored = store.getByKey("user1", "score").orElseThrow().value();
+            assertEquals(4.2d, stored);
+            assertEquals(UserMemoryEntry.fromProperty(property, "user1", "agent1", null, Visibility.self).value(), stored);
         }
 
         @Test

@@ -160,9 +160,46 @@ class ConversationPurgeServiceTest {
 
         withCheckpoints.purge(CONVERSATION_ID);
 
-        verify(checkpoints).deleteByConversationId(CONVERSATION_ID);
+        verify(checkpoints, atLeastOnce()).deleteByConversationId(CONVERSATION_ID);
         verify(journal).deleteByConversationId(CONVERSATION_ID);
         verify(memoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+    }
+
+    /**
+     * A turn still running when its conversation is deleted. Ended only in the
+     * store, it was never told: it went on calling tools and wrote a checkpoint
+     * before each, after the delete had answered success.
+     */
+    @Test
+    @DisplayName("a conversation with a turn in flight is ended through the service, which signals that turn, and its checkpoints are deleted once more at the end")
+    @SuppressWarnings("unchecked")
+    void inFlightTurnIsSignalledAndLateCheckpointsDeleted() throws Exception {
+        when(memoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.IN_PROGRESS);
+        IConversationCheckpointStore checkpoints = mock(IConversationCheckpointStore.class);
+        Instance<IConversationCheckpointStore> checkpointInstance = mock(Instance.class);
+        when(checkpointInstance.isResolvable()).thenReturn(true);
+        when(checkpointInstance.get()).thenReturn(checkpoints);
+        var withCheckpoints = new ConversationPurgeService(memoryStore, descriptorStore, conversationService, mock(Instance.class),
+                mock(Instance.class), checkpointInstance, mock(Instance.class));
+        withCheckpoints.useErasureGuard(TestErasureGuards.withoutWriters());
+
+        withCheckpoints.purge(CONVERSATION_ID);
+
+        verify(conversationService).endConversation(CONVERSATION_ID, "system:admin-end");
+        InOrder order = inOrder(memoryStore, checkpoints);
+        order.verify(checkpoints).deleteByConversationId(CONVERSATION_ID);
+        order.verify(memoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+        order.verify(checkpoints).deleteByConversationId(CONVERSATION_ID);
+    }
+
+    @Test
+    @DisplayName("an already ended conversation is not ended a second time")
+    void endedConversationIsNotEndedAgain() throws Exception {
+        when(memoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.ENDED);
+
+        service.purge(CONVERSATION_ID);
+
+        verify(conversationService, never()).endConversation(anyString(), anyString());
     }
 
     @Test

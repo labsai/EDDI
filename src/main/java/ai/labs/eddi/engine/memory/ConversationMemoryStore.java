@@ -171,8 +171,15 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Inject
     public ConversationMemoryStore(MongoDatabase database) {
-        this.conversationCollectionDocument = database.getCollection(CONVERSATION_COLLECTION, Document.class);
-        this.conversationCollectionObject = database.getCollection(CONVERSATION_COLLECTION, ConversationMemorySnapshot.class);
+        // Read from the primary. The client reads from the nearest member, and every
+        // turn loads the conversation it is about to write: a load from a lagging
+        // secondary missed the turn just before it, so a conversation just created
+        // was "not found", or a turn ran on a snapshot without the previous turn and
+        // its write then put back the properties that turn had changed. Writes go to
+        // the primary anyway; this makes the reads that decide them see what it holds.
+        MongoDatabase primary = database.withReadPreference(ReadPreference.primary());
+        this.conversationCollectionDocument = primary.getCollection(CONVERSATION_COLLECTION, Document.class);
+        this.conversationCollectionObject = primary.getCollection(CONVERSATION_COLLECTION, ConversationMemorySnapshot.class);
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_CONVERSATION_STATE));
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_AGENT_ID));
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_AGENT_VERSION));

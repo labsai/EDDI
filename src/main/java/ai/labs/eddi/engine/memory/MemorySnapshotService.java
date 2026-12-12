@@ -69,7 +69,8 @@ public class MemorySnapshotService {
      *            human-readable description of what triggered the snapshot
      * @param triggeredByClass
      *            the class name of the component that triggered it
-     * @return the created checkpoint
+     * @return the created checkpoint, or {@code null} when the conversation has no
+     *         id yet (its first turn runs before the first store creates one)
      */
     public MemoryCheckpoint createCheckpoint(IConversationMemory memory, String triggeredBy, String triggeredByClass) {
         return createCheckpoint(memory, triggeredBy, triggeredByClass, DEFAULT_MAX_CHECKPOINTS);
@@ -85,10 +86,19 @@ public class MemorySnapshotService {
      *            so the agent-level setting is honoured. Values {@code <= 0} fall
      *            back to {@link #DEFAULT_MAX_CHECKPOINTS} rather than pruning
      *            everything.
-     * @return the created checkpoint
+     * @return the created checkpoint, or {@code null} when the conversation has no
+     *         id yet (its first turn runs before the first store creates one)
      */
     public MemoryCheckpoint createCheckpoint(IConversationMemory memory, String triggeredBy, String triggeredByClass, int maxCheckpoints) {
         String conversationId = memory.getConversationId();
+        if (conversationId == null) {
+            // The CONVERSATION_START turn runs before the first store gives the
+            // conversation its id. A checkpoint taken then would belong to no
+            // conversation: there is nothing to restore it into, and deletion and
+            // erasure find checkpoints by their conversation id.
+            LOGGER.debugf("No checkpoint '%s': the conversation has no id yet (its first turn)", sanitize(triggeredBy));
+            return null;
+        }
         int stepIndex = memory.size() - 1; // 0-based step index
         Map<String, Property> properties = withoutSecretContextValues(memory, extractProperties(memory));
 

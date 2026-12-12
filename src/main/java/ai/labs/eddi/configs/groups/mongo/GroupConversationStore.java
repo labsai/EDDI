@@ -137,7 +137,10 @@ public class GroupConversationStore implements IGroupConversationStore {
                 filterList.add(new IResourceFilter.QueryFilter("userId", "^" + escapeRegex(ownerUserId) + "$"));
             }
             var filter = new IResourceFilter.QueryFilters(filterList);
-            var resourceIds = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, "lastModified", index, limit);
+            // index is a page number, and findResources skips rows: page 1 starts at row
+            // `limit`, not at row 1 (which overlapped every page with the one before).
+            int skip = (int) Math.min(Integer.MAX_VALUE, (long) Math.max(0, index) * Math.max(0, limit));
+            var resourceIds = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, "lastModified", skip, limit);
             for (var resourceId : resourceIds) {
                 try {
                     var resource = storage.read(resourceId.getId(), SINGLE_VERSION);

@@ -121,6 +121,16 @@ class AgentTestRunStoreTest {
     }
 
     @Test
+    @DisplayName("listing treats index as a page number: page 3 of size 20 skips 60 rows, not 3")
+    void listByAgentPagesByPageNumber() throws Exception {
+        when(storage.findResources(any(), eq("startedAt"), anyInt(), anyInt())).thenReturn(List.of());
+
+        store.listByAgent(AGENT_ID, 3, 20);
+
+        verify(storage).findResources(any(), eq("startedAt"), eq(60), eq(20));
+    }
+
+    @Test
     void listForMalformedAgentIdIsEmpty() throws Exception {
         assertTrue(store.listByAgent("(.*)", 0, 20).isEmpty());
         verify(storage, never()).findResources(any(), any(), anyInt(), anyInt());

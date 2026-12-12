@@ -2347,6 +2347,33 @@ class ConversationStepRunner {
     }
 
     /**
+     * Writes a start-turn pause a second time, now that its plan hash covers the
+     * conversation id (see {@code HitlPlanHash.commit(memory, conversationId)}).
+     * <p>
+     * The id is set on the snapshot explicitly: it is the one the first store
+     * created, whatever the live memory carries. A conditional write, on the paused
+     * state and on the revision the first store created, so it replaces exactly the
+     * document that store wrote.
+     *
+     * @return false when the document is no longer the paused one just stored
+     */
+    boolean storeStartPause(String conversationId, IConversationMemory conversationMemory, Environment environment)
+            throws ResourceStoreException {
+        var memorySnapshot = convertConversationMemory(conversationMemory);
+        memorySnapshot.setEnvironment(environment);
+        memorySnapshot.setId(conversationId);
+        // The first store passed the size guard; the re-committed hash adds nothing
+        // that matters to the size, but every write goes through the same guard.
+        requireWithinDocumentLimit(memorySnapshot);
+        boolean stored = conversationMemoryStore.storeConversationMemorySnapshotIfState(memorySnapshot, ConversationState.AWAITING_HUMAN);
+        if (stored) {
+            conversationMemory.setRevision(memorySnapshot.getRevision());
+            conversationMemory.setPersistedStepCount(memorySnapshot.getPersistedStepCount());
+        }
+        return stored;
+    }
+
+    /**
      * The size guard (A2): refuses a write whose document would exceed
      * {@code eddi.conversations.max-document-bytes}, before it reaches the database
      * — on both backends, so a conversation behaves the same on MongoDB (whose own

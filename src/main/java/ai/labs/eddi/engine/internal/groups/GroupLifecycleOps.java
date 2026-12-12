@@ -436,6 +436,17 @@ public class GroupLifecycleOps {
                 try {
                     response = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS);
                 } catch (TimeoutException e) {
+                    // Stop the member's turn, as a timed-out phase turn is stopped
+                    // (MemberTurnExecutor.stopTimedOutAttempt). Left running, it kept
+                    // calling the model, and its spend and the agents it created landed
+                    // on this follow-up's copy of the discussion after that copy was
+                    // stored for the last time, so they never reached the stored one.
+                    try {
+                        conversationService.cancelConversation(privateConvId, ControlSignal.CANCEL_GRACEFUL, "system:group");
+                    } catch (Exception cancelFailure) {
+                        LOGGER.debugf("Could not cancel the timed-out follow-up turn of %s: %s", LogSanitizer.sanitize(resolvedAgentId),
+                                LogSanitizer.sanitize(cancelFailure.getMessage()));
+                    }
                     throw new GroupTimeoutException("Follow-up timed out for agent '%s'".formatted(resolvedAgentId), e);
                 } catch (ExecutionException | InterruptedException e) {
                     if (e instanceof InterruptedException) {

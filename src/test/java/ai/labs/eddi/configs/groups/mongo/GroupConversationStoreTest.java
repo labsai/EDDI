@@ -184,6 +184,19 @@ class GroupConversationStoreTest {
     }
 
     @Test
+    @DisplayName("listByGroupId — index is a page number: page 3 of size 20 skips 60 rows, not 3")
+    void listByGroupIdPagesByPageNumber() throws Exception {
+        when(storage.findResources(any(IResourceFilter.QueryFilters[].class), anyString(), anyInt(), anyInt()))
+                .thenReturn(List.of());
+
+        store.listByGroupId("group-1", 3, 20);
+        store.listByGroupId("group-1", 0, 20);
+
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(60), eq(20));
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(0), eq(20));
+    }
+
+    @Test
     @DisplayName("listByGroupId(owner) — the owner is part of the QUERY, escaped and re-checked exactly")
     void listByGroupId_ownerRestrictedInTheQuery() throws Exception {
         IResourceStore.IResourceId ownId = mock(IResourceStore.IResourceId.class);
@@ -203,7 +216,8 @@ class GroupConversationStoreTest {
         when(storage.read("gc-own", 1)).thenReturn(ownResource);
         when(storage.read("gc-foreign", 1)).thenReturn(foreignResource);
 
-        List<GroupConversation> result = store.listByGroupId("group-1", "bob.smith", 20, 10);
+        // Page 2 of size 10 starts at row 20, which is what the stub above answers.
+        List<GroupConversation> result = store.listByGroupId("group-1", "bob.smith", 2, 10);
 
         assertEquals(List.of(own), result, "a regex over-match never reaches the caller");
         var queryFilters = filters.getValue()[0].getQueryFilters();

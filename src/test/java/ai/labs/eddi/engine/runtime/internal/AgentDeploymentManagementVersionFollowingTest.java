@@ -147,7 +147,13 @@ class AgentDeploymentManagementVersionFollowingTest {
         IResourceStore.IResourceId latest = mock(IResourceStore.IResourceId.class);
         when(latest.getVersion()).thenReturn(6);
         when(agentStore.getCurrentResourceId(AGENT)).thenReturn(latest);
-        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(old));
+        // Version 6 is deployed too: only then is version 5 an old one to retire.
+        var newer = new DeploymentInfo();
+        newer.setAgentId(AGENT);
+        newer.setAgentVersion(6);
+        newer.setEnvironment(ENV);
+        newer.setDeploymentStatus(DeploymentInfo.DeploymentStatus.deployed);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(old, newer));
         when(conversationMemoryStore.getActiveConversationCount(AGENT, 5)).thenReturn(3L);
         version(5, 2);
         readyOfGeneration(2, 6);

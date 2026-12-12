@@ -805,7 +805,11 @@ message and stores nothing. Content is additionally capped at 256 KB per
 artifact, and `maxArtifactsPerDiscussion` at 1000 (a larger value is refused on save). A `JSON_SCHEMA` spec must be self-contained: a `$ref` may point inside
 the schema (`#/$defs/...`) or at a bundled JSON Schema meta-schema, never at an
 `http(s):`, `file:` or other external location — such a spec is refused at save
-time, and nothing is fetched or read.
+time, and nothing is fetched or read. The spec is JSON Schema 2020-12: a
+`$schema` naming another dialect, or a `$schema` below the top, is refused, and so
+is a pointer that percent-encodes a `/` or `~` (`#/$defs/a%2Fb`) — write a key's
+`/` as `~1` and `~` as `~0` (`#/$defs/a~1b`). Both are where the save-time cost
+check and the validator could read the same reference differently.
 
 Off by default with the same absence discipline as the task tools: no opt-in
 means the tools are never assembled. The member agent's own

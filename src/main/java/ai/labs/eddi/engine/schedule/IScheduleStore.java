@@ -103,6 +103,11 @@ public interface IScheduleStore {
      * a {@code nextFire} is supplied. Gating that reset on a non-null nextFire left
      * a re-enabled schedule stuck in FAILED/DEAD_LETTERED and therefore
      * unclaimable.
+     * <p>
+     * The one exception is a row a fire holds at that moment (CLAIMED): its fire
+     * state, {@code nextFire} and the occurrence ids included, is left to that
+     * fire. Resetting it would let a second fire start while the first is still
+     * running.
      *
      * @param scheduleId
      *            the schedule to update
@@ -479,6 +484,13 @@ public interface IScheduleStore {
     List<ScheduleConfiguration> readAllSchedules(int limit, int offset, boolean excludeHitlTimeouts, ScheduleOwnerScope ownerScope)
             throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Every schedule row of the agent, however many there are. The callers act on
+     * the whole set (the deploy and undeploy hooks, export, import), and spent
+     * one-shot rows are kept, so a busy agent has more rows than any fixed page: a
+     * capped read left the rows beyond it enabled after an undeploy and out of an
+     * export. For a listing, use the paged variant.
+     */
     List<ScheduleConfiguration> readSchedulesByAgentId(String agentId) throws IResourceStore.ResourceStoreException;
 
     /**

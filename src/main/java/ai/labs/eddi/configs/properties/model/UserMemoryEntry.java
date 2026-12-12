@@ -229,9 +229,24 @@ public record UserMemoryEntry(String id, String userId, String key, Object value
      * group ids, so one stored with none — which is what every {@code longTerm}
      * property got — could be read by nobody, the writing agent included.
      */
+    /**
+     * A {@code Float} as the {@code Double} its decimal text names; anything else
+     * unchanged.
+     * <p>
+     * Both stores read a stored number back as a {@code Double}, but they wrote a
+     * {@code Float} differently: the MongoDB driver widens it bit for bit (4.2f
+     * became 4.199999809265137) while PostgreSQL writes Jackson's decimal text
+     * ("4.2"). So later conversations rendered another number on MongoDB than on
+     * PostgreSQL, and neither equalled the value the turn had set. Converting
+     * through the text stores what the author wrote, the same on both.
+     */
+    public static Object storableNumber(Object value) {
+        return value instanceof Float f && Float.isFinite(f) ? Double.valueOf(f.toString()) : value;
+    }
+
     public static UserMemoryEntry fromProperty(Property property, String userId, String agentId, String conversationId, Visibility visibility,
                                                List<String> groupIds) {
-        Object value = PropertyValues.valueOf(property);
+        Object value = storableNumber(PropertyValues.valueOf(property));
 
         Visibility vis = visibility != null ? visibility : Visibility.self;
 

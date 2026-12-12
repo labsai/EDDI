@@ -776,22 +776,27 @@ public class ScheduleFireExecutor {
      * ({@code creatorTeams}, {@code creatorAdmin}) so a share with one of their
      * teams still counts — asking about the bare principal, as
      * {@code principalMayUse(id, principal)} does, would disable every schedule on
-     * a team-shared agent. Team cadences, ingestion and HITL timeouts are governed
-     * by their group, knowledge base and conversation instead and never reach here;
-     * a schedule with no recorded creator or no access snapshot (older rows,
-     * internally minted ones) is left alone, as there is nobody to re-check. With
-     * workspaces off, everything is admitted, as everywhere else.
+     * a team-shared agent. A team cadence is checked the same way against its group
+     * (the resource id is the group from its metadata), since it runs the group's
+     * discussion as its creator. Ingestion and HITL timeouts are governed by their
+     * knowledge base and conversation instead and never reach here; a schedule with
+     * no recorded creator or no access snapshot (older rows, internally minted
+     * ones) is left alone, as there is nobody to re-check. With workspaces off,
+     * everything is admitted, as everywhere else.
      *
      * @return null when the check does not apply; otherwise ALLOWED, DENIED, or
      *         UNKNOWN when the descriptor store could not answer
      */
     ResourceAccessGuard.UseCheck creatorUseCheck(ScheduleConfiguration schedule) {
-        if (resourceAccessGuard == null || RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())
-                || TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())) {
+        if (resourceAccessGuard == null || RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())) {
             return null;
         }
         String creator = schedule.getCreatedBy();
-        String agentId = schedule.getAgentId();
+        // A team cadence runs its group's discussion as its creator, so it is checked
+        // against the group, as other schedules are checked against their agent.
+        String agentId = TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())
+                ? cadenceGroupId(schedule)
+                : schedule.getAgentId();
         if (ScheduleOwnerScope.isShared(creator) || agentId == null || agentId.isBlank()) {
             return null;
         }
@@ -850,8 +855,17 @@ public class ScheduleFireExecutor {
     }
 
     private static String revokedReason(ScheduleConfiguration schedule) {
-        return "The schedule's creator can no longer use agent " + schedule.getAgentId()
+        String target = TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())
+                ? "group " + cadenceGroupId(schedule)
+                : "agent " + schedule.getAgentId();
+        return "The schedule's creator can no longer use " + target
                 + " (access was revoked or unshared) — the schedule was disabled; re-enable it once access is restored";
+    }
+
+    /** The group a team cadence schedule belongs to, from its metadata. */
+    private static String cadenceGroupId(ScheduleConfiguration schedule) {
+        Object groupId = schedule.getMetadata() == null ? null : schedule.getMetadata().get(TeamCadenceService.METADATA_GROUP_ID_KEY);
+        return groupId == null ? null : String.valueOf(groupId);
     }
 
     /**
@@ -2146,13 +2160,6 @@ public class ScheduleFireExecutor {
     }
 
     private static Environment resolveEnvironment(String envStr) {
-        if (envStr == null || envStr.isBlank()) {
-            return Environment.production;
-        }
-        try {
-            return Environment.valueOf(envStr.toLowerCase());
-        } catch (IllegalArgumentException e) {
-            return Environment.production;
-        }
+        return ScheduleConfiguration.resolveEnvironment(envStr);
     }
 }

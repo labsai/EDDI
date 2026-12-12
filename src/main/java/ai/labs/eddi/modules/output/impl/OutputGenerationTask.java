@@ -109,10 +109,16 @@ public class OutputGenerationTask implements ILifecycleTask {
                 List<IOutputFilter> outputFilters = createOutputFilters(memory, actions);
 
                 Map<String, List<OutputEntry>> outputs = outputGeneration.getOutputs(outputFilters);
-                outputs.forEach((action, outputEntries) -> outputEntries.forEach(outputEntry -> {
-                    List<OutputValue> outputValues = outputEntry.getOutputs();
-                    selectAndStoreOutput(currentStep, action, outputValues, false, true);
-                    storeQuickReplies(currentStep, outputEntry.getQuickReplies(), outputEntry.getAction(), false);
+                outputs.forEach((action, outputEntries) -> IntStream.range(0, outputEntries.size()).forEach(entryIndex -> {
+                    OutputEntry outputEntry = outputEntries.get(entryIndex);
+                    // Several entries of one action are separate bubbles, so each gets
+                    // its own data keys. Under the same key, storeData kept only the last
+                    // entry's: the earlier bubbles were never templated and their quick
+                    // replies never reached the next turn's parser. The first entry keeps
+                    // the plain key, so a single entry is stored as it always was.
+                    String keyPart = entryKeyPart(action, entryIndex);
+                    selectAndStoreOutput(currentStep, keyPart, outputEntry.getOutputs(), false, true);
+                    storeQuickReplies(currentStep, outputEntry.getQuickReplies(), keyPart, false);
                 }));
             }
         }
@@ -309,6 +315,15 @@ public class OutputGenerationTask implements ILifecycleTask {
             String message = "Error while fetching OutputConfigurationSet!\n" + e.getLocalizedMessage();
             throw new WorkflowConfigurationException(message, e);
         }
+    }
+
+    /**
+     * The action part of an entry's data keys: the action for the first entry,
+     * {@code <action>#<n>} for the n-th further one. {@code #} keeps it apart from
+     * the {@code :<index>} a multi-value entry appends.
+     */
+    static String entryKeyPart(String action, int entryIndex) {
+        return entryIndex == 0 ? action : action + "#" + entryIndex;
     }
 
     private String createOutputKey(String action, List<OutputValue> outputValues, String outputType, int idx) {

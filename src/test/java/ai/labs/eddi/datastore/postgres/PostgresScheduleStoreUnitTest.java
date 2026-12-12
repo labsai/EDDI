@@ -462,9 +462,10 @@ class PostgresScheduleStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
-        assertTrue(sql.getValue().contains("fire_status=?"));
-        assertTrue(sql.getValue().contains("fail_count=0"));
-        assertTrue(sql.getValue().contains("next_retry_at=NULL"));
+        // Reset for every row but one a fire holds; the container test shows both.
+        assertTrue(sql.getValue().contains("fire_status=CASE WHEN fire_status='CLAIMED' THEN fire_status ELSE ? END"));
+        assertTrue(sql.getValue().contains("fail_count=CASE WHEN fire_status='CLAIMED' THEN fail_count ELSE 0 END"));
+        assertTrue(sql.getValue().contains("next_retry_at=CASE WHEN fire_status='CLAIMED' THEN next_retry_at ELSE NULL END"));
         verify(preparedStatement).setString(2, FireStatus.PENDING.name());
     }
 
@@ -1940,7 +1941,11 @@ class PostgresScheduleStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
-        assertTrue(sql.getValue().startsWith("UPDATE eddi_schedules SET enabled=?, next_fire=?"), sql.getValue());
+        // A row a running fire holds keeps its nextFire (the CLAIMED guard of
+        // writeEnabled).
+        assertTrue(
+                sql.getValue().startsWith("UPDATE eddi_schedules SET enabled=?, next_fire=CASE WHEN fire_status='CLAIMED' THEN next_fire ELSE ? END"),
+                sql.getValue());
         assertTrue(sql.getValue().contains("WHERE id=? AND (trigger_type IS NOT DISTINCT FROM ?"), sql.getValue());
         verify(preparedStatement).setString(5, "sched-1");
         verify(preparedStatement).setString(11, "2099-01-01T00:00:00Z");

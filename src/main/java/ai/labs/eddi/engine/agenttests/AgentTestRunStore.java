@@ -112,7 +112,9 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     @Override
     public List<AgentTestRun> listByAgent(String agentId, int index, int limit) throws IResourceStore.ResourceStoreException {
         var results = new ArrayList<AgentTestRun>();
-        for (var id : idsByAgent(agentId, index, limit)) {
+        // index is a page number; idsByAgent takes the number of rows to skip.
+        int skip = (int) Math.min(Integer.MAX_VALUE, (long) Math.max(0, index) * Math.max(0, limit));
+        for (var id : idsByAgent(agentId, skip, limit)) {
             try {
                 var resource = storage.read(id.getId(), SINGLE_VERSION);
                 if (resource != null) {
