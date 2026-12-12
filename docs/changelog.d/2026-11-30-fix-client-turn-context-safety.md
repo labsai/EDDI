@@ -72,7 +72,7 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
 
 **More untrusted-input findings of the 2026-11-30 review (2026-12-01).**
 
-- **llm-prompt-guardrails-1: client context no longer stands in for engine names.**
+- **Client context no longer stands in for engine names.**
   `MemoryItemConverter` copied every context entry to the top level of the template data and
   then added `vars` / `snippets` only if absent, so a client entry named `vars` replaced the
   deployment's global variables for the turn (reproduced: `Call {vars.hotline}` answered 666
@@ -84,7 +84,7 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   reverses the deliberate "context wins" rule (`MemoryItemConverterNamespacesTest` pinned it):
   a config that read client data as `{vars.x}` must read `{context.vars.x}`.
 
-- **m09-1: /v1 content parts cannot flood the log.** `OpenAiMessageMapper` counted only parts
+- **/v1 content parts cannot flood the log.** `OpenAiMessageMapper` counted only parts
   that produced an attachment against `eddi.attachments.max-per-turn`, and wrote one WARN for
   every unusable part (a `file` part without `file_data`, a `data:` URI without its payload):
   about a million per 25 MB request, enough to overwrite the admin log ring buffer. Every image,
@@ -92,7 +92,7 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   line for its unusable parts; client file names and ids are quoted sanitized and cut at 80
   characters.
 
-- **injection-1: generated prompts stay literal.** EDDI stores a prompt it does not trust (the
+- **Generated prompts stay literal.** EDDI stores a prompt it does not trust (the
   one a model writes through `create_sub_agent`, an OpenAPI operation summary) inside one Qute
   unparsed section. On every turn `LlmTask.escapeConfigReferenceMentions` wrapped each
   `{vars:..}` / `{vault:..}` / `{connection:..}` / `{caller:..}` mention in a section of its own,
@@ -101,14 +101,14 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   existing section through untouched. `CreateSubAgentToolPromptEscapingTest` renders the stored
   prompt after the rewrite, which the old test skipped.
 
-- **files-import-attachments-1: an .xlsx cannot parse one sheet 500 times.** The Excel extractor
+- **An .xlsx cannot parse one sheet 500 times.** The Excel extractor
   keyed sheets by name, so a workbook index could point 500 names at one worksheet of empty rows,
   which never reaches the row or character caps and was parsed to its end each time, with no time
   limit (the upload probe's 10 s applied to PDFs only). Each worksheet part is now read once, and
   sheet and shared-string parsing checks the extraction deadline every 4,096 XML events. Word and
   PowerPoint still have no deadline of their own (bounded by the 64 MB decompression budget).
 
-- **ssrf-outbound-2: a MongoDB Atlas knowledge base cannot borrow the host's identity.** The
+- **A MongoDB Atlas knowledge base cannot borrow the host's identity.** The
   factory checked only the hosts of `storeParameters.connectionString` and handed the rest to the
   driver, so `authMechanism=MONGODB-OIDC` (with `ENVIRONMENT:azure|gcp|k8s`), `MONGODB-AWS`,
   `GSSAPI` or `MONGODB-X509` would present the EDDI host's own workload identity to a server the
@@ -116,7 +116,7 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   `authMechanismProperties` is refused. Checked when the store is built (the saved string is
   usually a vault reference, so a save-time check could not see it).
 
-- **o30-1: an email integration may name only a connection its editor may use.** Email is not a
+- **An email integration may name only a connection its editor may use.** Email is not a
   connection-backed channel type, so the save-time USE check that type gets
   (`ChannelConnectionCredentials`) never ran for it: an editor could point an integration at an
   administrator's mail connection. `RestChannelIntegrationStore` now runs
@@ -125,7 +125,7 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   in as its own user name, the same connection on the same host is now the same mailbox too. OAuth
   connections keep the address rule (one app may serve several mailboxes).
 
-- **inbound-channels-2: a Slack integration's declared workspace must be its bot token's.**
+- **A Slack integration's declared workspace must be its bot token's.**
   The workspace part of a Slack user's id (`slack:<team>:<user>`) came only from
   `platformConfig.teamId`, free text typed by whoever saved the integration, who also chose its
   signing secret, so an editor could declare another integration's workspace and run turns (and
@@ -136,7 +136,7 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   `T[A-Z0-9]+`. Checked per event rather than on save, so a save does not depend on reaching
   slack.com and a rotated token is re-checked.
 
-- **o31-1: a store error at pause time no longer loses the HITL emails.** `HitlEmailNotifier` read
+- **A store error at pause time no longer loses the HITL emails.** `HitlEmailNotifier` read
   the paused conversation before it wrote any ledger row, and the sweep only retries rows, so a
   transient MongoDB/PostgreSQL error at that moment lost the approval email for good. It now
   writes one placeholder row (recipient `*`, never mailed) that the sweep expands into the
@@ -157,53 +157,48 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   context *key* came back on 2026-12-12. The size of a whole conversation is governed by the
   conversation-level limit of PR #1478; the entry cap above bounds one request.
 
-- **o24~2-4: quote stripping keeps a sender's own From / To / Date lines.** The plain-text Outlook
+- **Quote stripping keeps a sender's own From / To / Date lines.** The plain-text Outlook
   detector took any unquoted `From:` line as the start of history when a Sent/Date label and a To
   *or* Subject label followed within six lines, so "From: Vienna / To: Berlin / Date: 12 December"
   (and its German and French forms) was deleted with everything after it, under the default
   `stripQuotedHistory: true`. `QuoteStripper.outlookHeaderStart` now requires Sent/Date, To and
   Subject, as every Outlook header block has them. (Open PRs #1394 and #1496 touch the file only to
   add constants.)
-- **Not done here: o31~2-2** (one throttled sender with more than 1,000 waiting mails stalls the
-  mailbox for every other sender, `EmailMailboxPoller`). Open PR #1526 (held mail) rewrites the same
-  listing loop, and #1476, #1514 and #1519 also change the poller, so the fix belongs on #1526's
-  branch or after the email series lands: when a pass listed a full window and a deferred mail pins
-  the cursor, list the next page after `batch.end()` (bounded) without moving the stored cursor.
 
-**Review of the branch before its push (2026-12-02).** A review on the stronger model found
+**Review of the branch before its push (2026-12-02).** A second review found
 the fixes above partly open in four places and four smaller gaps:
 
-- **B-d2 (Slack):** the workspace check trusted `auth.test` with the integration's bot token, but
+- **Slack:** the workspace check trusted `auth.test` with the integration's bot token, but
   the token is a vault reference the editor writes, so naming another integration's reference
   made Slack vouch for its workspace. `RestChannelIntegrationStore` now refuses a Slack save
   that declares a `teamId`, or uses a `botToken` vault reference, that another Slack integration
   already declares or uses, unless the caller may edit that integration (an admin always may,
   and one team's channel integrations of one app are all editable by it). A workspace no
   integration has declared yet can still be claimed first; an administrator resolves that.
-- **B-d4 (HITL email):** the placeholder insert is retried with a bounded backoff (2 s, 10 s,
+- **HITL email:** the placeholder insert is retried with a bounded backoff (2 s, 10 s,
   30 s) and an ERROR names a notification lost when all attempts fail; the sweep keeps the
   placeholder until every recipient has a row; a recipient row that fails on the first pass now
   leaves a placeholder too. An outage longer than about 40 seconds at pause time, or a crash
   before the async observer runs, can still lose the mail; the pause stays on the approvals page.
-- **B-d1 (growth):** a list element or map entry now counts 16 characters (`ELEMENT_WEIGHT`, about
+- **Growth:** a list element or map entry now counts 16 characters (`ELEMENT_WEIGHT`, about
   what storing one costs) instead of one, so a value of empty containers can no longer weigh
   far more stored than it counts. These limits bound one request; the size of a whole
   conversation is governed by the conversation-level limit of PR #1478, which should be merged
   with or before this branch and tested together on both databases.
-- **B-d3 (NUL):** PR #1477 replaces U+0000 at the PostgreSQL conversation-memory, audit, log
+- **NUL:** PR #1477 replaces U+0000 at the PostgreSQL conversation-memory, audit, log
   and resource stores (and most others) for every source; the 400 for a NUL in input or in a
   context value was only an early refusal, and was removed once #1477 had landed (see below).
   A NUL in a context key is refused again since 2026-12-12 (see the last section).
-- **B-d5 (Atlas):** `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` lets an administrator
+- **Atlas:** `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` lets an administrator
   allow `MONGODB-AWS`, `MONGODB-X509` and the others again. **Upgrade note:** an existing
   `mongodb-atlas` knowledge base whose connection string uses any mechanism but SCRAM or PLAIN
   stops working until it uses a password or the mechanism is listed there.
-- **B-d6:** the BASIC same-mailbox rule now compares the folder too; two integrations polling
+- The BASIC same-mailbox rule now compares the folder too; two integrations polling
   different folders of one account are allowed again.
-- **B-d7:** the upload probes of one request share a 60-second budget; the files left when it is
+- The upload probes of one request share a 60-second budget; the files left when it is
   spent are refused unread, to be sent again.
-- **B-d8:** the HTML Outlook header pattern now needs From, Sent/Date, To and Subject as well.
-- **B-d9:** documented (passing-context-information.md) that a trigger's `initialContext`
+- The HTML Outlook header pattern now needs From, Sent/Date, To and Subject as well.
+- Documented (passing-context-information.md) that a trigger's `initialContext`
   follows the client rules; not changed, because the managed endpoint starts conversations
   through the client entry point on purpose.
 
