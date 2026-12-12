@@ -170,7 +170,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         }
         List<Map<String, Object>> exported = new ArrayList<>();
         for (String address : ownedAddressesOf(userId)) {
-            for (var conversation : threadConversationsOf(address).entrySet()) {
+            for (var conversation : threadConversationsAt(address).entrySet()) {
                 exported.add(exportOwnPart(address, conversation.getKey(), conversation.getValue()));
             }
         }
@@ -214,12 +214,12 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
     Map<String, String> threadConversationsOf(String userId) {
         Map<String, String> found = new LinkedHashMap<>();
         for (String address : ownedAddressesOf(userId)) {
-            found.putAll(threadConversationsOf(address, userId));
+            found.putAll(threadConversationsAt(address));
         }
         return found;
     }
 
-    private Map<String, String> threadConversationsOf(String address) {
+    private Map<String, String> threadConversationsAt(String address) {
         return EmailThreadConversations.threadConversations(conversations, EmailThreadConversations.namedBy(ledger, address));
     }
 
