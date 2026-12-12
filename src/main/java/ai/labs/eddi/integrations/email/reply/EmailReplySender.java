@@ -1516,14 +1516,18 @@ public class EmailReplySender {
 
     /**
      * What a retry sends to: the copies the row was queued with, narrowed to what
-     * {@code decision} (made under the current settings) allows. Copies it leaves
-     * out are removed from the record.
+     * {@code decision} (made under the current settings) allows. A copy it leaves
+     * out is kept as a {@link RecipientRole#BOUNCED} entry, not deleted: an earlier
+     * submission may have reached it (the SMTP accept can precede the crash that
+     * left this row PENDING), and only that entry lets an erasure or export find
+     * the thread. It stops counting as a participant, which only makes the check
+     * stricter.
      */
     private List<String> retryCopies(LedgerEntry row, EmailReplyRecipients.Decision decision) {
         List<String> stored = storedCopies(row);
         List<String> cc = EmailReplyAudience.narrow(stored, decision.cc());
         if (cc.size() != stored.size()) {
-            ledger.removeReplyRecipients(row.id(), stored.stream().filter(address -> !cc.contains(address)).toList());
+            stored.stream().filter(address -> !cc.contains(address)).forEach(address -> ledger.markReplyRecipientBounced(row.id(), address));
         }
         return cc;
     }

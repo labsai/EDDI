@@ -253,7 +253,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     public synchronized boolean hasSentReply(String conversationId, String recipient) {
         return rows.values().stream()
                 .anyMatch(r -> conversationId.equals(r.conversationId()) && r.kind() == Kind.REPLY && r.direction() == Direction.OUT
-                        && r.state() == State.SENT && (recipient.equals(r.recipient()) || recipients.values().stream()
+                        && r.state() == State.SENT && !isPauseNotice(r) && (recipient.equals(r.recipient()) || recipients.values().stream()
                                 .anyMatch(c -> c.rowId().equals(r.id()) && c.role() == RecipientRole.CC && recipient.equals(c.address()))));
     }
 
@@ -261,7 +261,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     public synchronized long countSentReplies(String conversationId) {
         return rows.values().stream()
                 .filter(r -> conversationId.equals(r.conversationId()) && r.kind() == Kind.REPLY && r.direction() == Direction.OUT
-                        && r.state() == State.SENT)
+                        && r.state() == State.SENT && !isPauseNotice(r))
                 .count();
     }
 
@@ -269,7 +269,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     public synchronized long countSentRepliesTo(String conversationId, String recipient) {
         return rows.values().stream()
                 .filter(r -> conversationId.equals(r.conversationId()) && r.kind() == Kind.REPLY && r.direction() == Direction.OUT
-                        && r.state() == State.SENT && (recipient.equals(r.recipient()) || recipients.values().stream()
+                        && r.state() == State.SENT && !isPauseNotice(r) && (recipient.equals(r.recipient()) || recipients.values().stream()
                                 .anyMatch(c -> c.rowId().equals(r.id()) && c.role() == RecipientRole.CC && recipient.equals(c.address()))))
                 .count();
     }
@@ -287,7 +287,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         Set<String> ids = new LinkedHashSet<>();
         rows.values().stream()
                 .filter(r -> conversationId.equals(r.conversationId()) && r.kind() == Kind.REPLY && r.direction() == Direction.OUT
-                        && r.state() == State.SENT && (recipient.equals(r.recipient()) || recipients.values().stream()
+                        && r.state() == State.SENT && !isPauseNotice(r) && (recipient.equals(r.recipient()) || recipients.values().stream()
                                 .anyMatch(c -> c.rowId().equals(r.id()) && c.role() == RecipientRole.CC && recipient.equals(c.address()))))
                 .forEach(r -> ids.add(IEmailMessageLedger.inboundIdOf(r.sourceRef())));
         return ids;
@@ -394,5 +394,11 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
                         && r.createdAt().isBefore(until) && !MARKER_REASON.equals(r.lastError()))
                 .forEach(r -> counts.merge(IEmailMessageLedger.outcomeKey(r.state(), r.lastError()), 1L, Long::sum));
         return counts;
+    }
+
+    /** A pause notice: its source reference names the {@code pause} kind. */
+    private static boolean isPauseNotice(LedgerEntry r) {
+        String[] ref = r.sourceRef() == null ? new String[0] : r.sourceRef().split("\\|", 3);
+        return ref.length == 3 && "pause".equals(ref[1]);
     }
 }

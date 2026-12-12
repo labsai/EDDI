@@ -620,6 +620,31 @@ interface EmailMessageLedgerContract {
     }
 
     @Test
+    @DisplayName("participants: a SENT pause notice authorizes nobody, not its To and not a Cc; a row without a source reference still counts")
+    default void pauseNoticeIsNoParticipation() {
+        LedgerEntry notice = reply("int-1", "conv-7", "reply:n1", "alice@example.com", State.SENT, NOW);
+        notice = new LedgerEntry(notice.id(), notice.integrationId(), notice.kind(), notice.direction(), notice.messageId(), notice.conversationId(),
+                "row-1|pause|p-1", notice.idempotencyKey(), notice.recipient(), notice.state(), notice.attempts(), notice.nextAttemptAt(), null,
+                null, null, notice.createdAt(), notice.updatedAt(), notice.expiresAt());
+        LedgerEntry continuation = reply("int-1", "conv-7", "reply:n2", "alice@example.com", State.SENT, NOW);
+        continuation = new LedgerEntry(continuation.id(), continuation.integrationId(), continuation.kind(), continuation.direction(),
+                continuation.messageId(), continuation.conversationId(), "row-1|resume|d-1", continuation.idempotencyKey(),
+                continuation.recipient(), continuation.state(), continuation.attempts(), continuation.nextAttemptAt(), null, null, null,
+                continuation.createdAt(), continuation.updatedAt(), continuation.expiresAt());
+        ledger().insertIfAbsent(notice);
+        ledger().insertIfAbsent(continuation);
+        ledger().addReplyRecipients(recipientsOf(notice, "alice@example.com", "bob@example.com"));
+        ledger().addReplyRecipients(recipientsOf(continuation, "alice@example.com"));
+
+        assertTrue(ledger().hasSentReply("conv-7", "alice@example.com"), "the continuation reached its To");
+        assertFalse(ledger().hasSentReply("conv-7", "bob@example.com"), "a Cc of the notice only was never sent the continuation");
+        assertEquals(1, ledger().countSentReplies("conv-7"), "the notice is not a reply that carried content");
+        assertEquals(0, ledger().countSentRepliesTo("conv-7", "bob@example.com"));
+        assertEquals(Set.of("row-1"), ledger().answeredMailIdsSentTo("conv-7", "alice@example.com"));
+        assertTrue(ledger().answeredMailIdsSentTo("conv-7", "bob@example.com").isEmpty());
+    }
+
+    @Test
     @DisplayName("participants: the sent replies of a conversation, counted in all and per address (To or Cc)")
     default void sentReplyCounts() {
         LedgerEntry first = reply("int-1", "conv-3", "reply:c1", "alice@example.com", State.SENT, NOW);

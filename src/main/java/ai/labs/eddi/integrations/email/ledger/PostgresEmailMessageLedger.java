@@ -677,7 +677,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public boolean hasSentReply(String conversationId, String recipient) {
         String sql = "SELECT 1 FROM " + TABLE + " l WHERE l.conversation_id = ? AND l.kind = 'REPLY' AND l.direction = 'OUT' "
-                + "AND l.state = 'SENT' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM " + RECIPIENTS_TABLE
+                + "AND l.state = 'SENT' AND COALESCE(l.source_ref, '') !~ '^[^|]*[|]pause[|]' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM "
+                + RECIPIENTS_TABLE
                 + " r WHERE r.row_id = l.id AND r.address = ? AND r.role = 'CC')) LIMIT 1";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, conversationId);
@@ -693,14 +694,16 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public long countSentReplies(String conversationId) {
-        return count("SELECT COUNT(*) FROM " + TABLE + " WHERE conversation_id = ? AND kind = 'REPLY' AND direction = 'OUT' AND state = 'SENT'",
+        return count("SELECT COUNT(*) FROM " + TABLE + " WHERE conversation_id = ? AND kind = 'REPLY' AND direction = 'OUT' AND state = 'SENT' "
+                + "AND COALESCE(source_ref, '') !~ '^[^|]*[|]pause[|]'",
                 conversationId);
     }
 
     @Override
     public long countSentRepliesTo(String conversationId, String recipient) {
         return count("SELECT COUNT(*) FROM " + TABLE + " l WHERE l.conversation_id = ? AND l.kind = 'REPLY' AND l.direction = 'OUT' "
-                + "AND l.state = 'SENT' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM " + RECIPIENTS_TABLE
+                + "AND l.state = 'SENT' AND COALESCE(l.source_ref, '') !~ '^[^|]*[|]pause[|]' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM "
+                + RECIPIENTS_TABLE
                 + " r WHERE r.row_id = l.id AND r.address = ? AND r.role = 'CC'))", conversationId, recipient, recipient);
     }
 
@@ -713,7 +716,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public Set<String> answeredMailIdsSentTo(String conversationId, String recipient) {
         return strings("SELECT l.source_ref FROM " + TABLE + " l WHERE l.conversation_id = ? AND l.kind = 'REPLY' AND l.direction = 'OUT' "
-                + "AND l.state = 'SENT' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM " + RECIPIENTS_TABLE
+                + "AND l.state = 'SENT' AND COALESCE(l.source_ref, '') !~ '^[^|]*[|]pause[|]' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM "
+                + RECIPIENTS_TABLE
                 + " r WHERE r.row_id = l.id AND r.address = ? AND r.role = 'CC'))", true, conversationId, recipient, recipient);
     }
 

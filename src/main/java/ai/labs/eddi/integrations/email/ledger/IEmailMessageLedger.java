@@ -657,7 +657,11 @@ public interface IEmailMessageLedger {
      * {@code To}, or as a {@code Cc} the child store still holds for it. The test
      * of who may continue a thread ({@code anyAuthenticatedParticipant}, and every
      * participant under {@code replyAudience: thread}). A recipient of a reply that
-     * was never sent, or a {@code Cc} an attempt dropped, does not count.
+     * was never sent, or a {@code Cc} an attempt dropped, does not count — nor does
+     * a pause notice (a row whose {@code sourceRef} names the {@code pause} kind):
+     * it says the turn waits, it does not carry what a continuation exposes. This
+     * holds for {@link #countSentReplies}, {@link #countSentRepliesTo} and
+     * {@link #answeredMailIdsSentTo} too.
      */
     boolean hasSentReply(String conversationId, String recipient);
 

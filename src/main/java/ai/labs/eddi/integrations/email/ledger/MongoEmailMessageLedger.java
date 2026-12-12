@@ -502,7 +502,9 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     private static Bson sentReplies(String conversationId) {
         return Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(F_KIND, Kind.REPLY.name()),
-                Filters.eq(F_DIRECTION, Direction.OUT.name()), Filters.eq(F_STATE, State.SENT.name()));
+                Filters.eq(F_DIRECTION, Direction.OUT.name()), Filters.eq(F_STATE, State.SENT.name()),
+                // A pause notice is a status notice, not the content a continuation exposes.
+                Filters.not(Filters.regex(F_SOURCE, "^[^|]*\\|pause\\|")));
     }
 
     /**
