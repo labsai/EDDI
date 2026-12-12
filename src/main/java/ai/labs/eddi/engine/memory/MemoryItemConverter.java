@@ -114,6 +114,12 @@ public class MemoryItemConverter implements IMemoryItemConverter {
     static final Set<String> SHARED_NAMES = Set.of(KEY_USER_INFO, KEY_CONVERSATION_INFO);
 
     /**
+     * The fields of {@link #SHARED_NAMES} only the engine fills, never taken from a
+     * client's copy, whether or not the engine has a value for them this turn.
+     */
+    static final Set<String> ENGINE_IDS = Set.of(KEY_USER_ID, KEY_CONVERSATION_ID, KEY_AGENT_ID, KEY_AGENT_VERSION);
+
+    /**
      * Context names already reported as no longer shadowing an engine name, so the
      * warning is emitted once per process rather than once per turn. Bounded by
      * construction: it can only hold {@link #ENGINE_NAMES}.
@@ -132,8 +138,12 @@ public class MemoryItemConverter implements IMemoryItemConverter {
             if (SHARED_NAMES.contains(key)) {
                 if (value instanceof Map<?, ?> map) {
                     // A copy: the engine writes its ids into it, and the original is the
-                    // context value stored with the turn.
-                    conversationDataObjects.put(key, new LinkedHashMap<Object, Object>(map));
+                    // context value stored with the turn. The ids are removed first: the
+                    // engine writes one only when it has it, so with no user id (or no
+                    // conversation id) the client's would otherwise render in its place.
+                    var copy = new LinkedHashMap<Object, Object>(map);
+                    copy.keySet().removeAll(ENGINE_IDS);
+                    conversationDataObjects.put(key, copy);
                 }
                 return;
             }
