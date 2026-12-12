@@ -11,6 +11,7 @@ import {
   teamsMessagingEndpointUrl,
   webhookEndpointUrl,
 } from "@/lib/api/channels";
+import { DiscordPlatformFields, DiscordSetup } from "@/components/channels/discord-settings";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import { TeamsPlatformFields } from "@/components/channels/teams-settings";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
@@ -508,8 +509,12 @@ export function ChannelDetailPage() {
     }
   }, [config, id, version, resolvedVersion, pendingSenderVersion]);
 
-  const isWebhook = draft?.channelType === "webhook";
-  const isEmail = draft?.channelType === "email";
+  // The server matches channel types case-insensitively and stores what it was
+  // given, so a REST-created "DISCORD" must still pick the Discord settings.
+  const draftType = draft?.channelType?.toLowerCase();
+  const isWebhook = draftType === "webhook";
+  const isEmail = draftType === "email";
+  const isDiscord = draftType === "discord";
   // The mail log belongs to the saved version: an unsaved switch to email has
   // no log yet (and a switch away still has one).
   // Case-insensitive, as the server's own check is.
@@ -530,7 +535,7 @@ export function ChannelDetailPage() {
         ? config?.channelType
         : latestConfig.data?.channelType;
   const savedIsEmail = currentType?.toLowerCase() === "email";
-  const isTeams = draft?.channelType === "teams";
+  const isTeams = draftType === "teams";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
     : isTeams
@@ -703,7 +708,7 @@ export function ChannelDetailPage() {
         observeMode: false,
         observeConfig: null,
         // Mail is untrusted input: a new email target's tool calls wait for approval.
-        ...(prev.channelType === "email" ? { approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : {}),
+        ...(prev.channelType?.toLowerCase() === "email" ? { approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : {}),
       };
       return { ...prev, targets: [...prev.targets, newTarget] };
     });
@@ -829,9 +834,9 @@ export function ChannelDetailPage() {
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-type`} className="text-xs font-medium">{t("channelDetail.type", "Channel Type")}</label>
-            <select id={`${uid}-type`} data-testid="channel-type-select" className="flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm" value={draft.channelType} onChange={(e) => {
+            <select id={`${uid}-type`} data-testid="channel-type-select" className="flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm" value={draftType} onChange={(e) => {
               const channelType = e.target.value;
-              if (channelType === draft.channelType) return;
+              if (channelType === draftType) return;
               // Keys of the old type must not reach the new type's save: the
               // email backend refuses unknown keys outright.
               // Approval fields and emailControl belong to email only; the backend refuses them elsewhere.
@@ -858,7 +863,7 @@ export function ChannelDetailPage() {
             platformConfig={draft.platformConfig}
             onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)}
             senderLists={
-              id && config?.channelType === "email" ? (
+              id && config?.channelType?.toLowerCase() === "email" ? (
                 // A sender-list change is a new version: moving the URL to it
                 // reseeds the draft, so a later save cannot write the old lists back.
                 <EmailSenderListsEditor
@@ -889,6 +894,8 @@ export function ChannelDetailPage() {
         )}
         {isEmail ? null : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
+        ) : isDiscord ? (
+          <DiscordPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : isTeams ? (
           <TeamsPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : (
@@ -964,6 +971,19 @@ export function ChannelDetailPage() {
         </section>
       )}
 
+      {isDiscord && (
+        <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="discord-setup-section">
+          <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("discordChannel.setupTitle", "Discord setup")}</h2>
+          <DiscordSetup
+            integrationId={id}
+            platformConfig={draft.platformConfig}
+            dirty={isDirty}
+            version={version}
+            onOpenVersion={(current) => setSearchParams({ version: String(current) })}
+          />
+        </section>
+      )}
+
       {/* Email: the mail log — why a mail was or was not acted on. The owner digest links here (#mail-log). */}
       {savedIsEmail && id && (
         <section id="mail-log" className="rounded-xl border border-border bg-card p-5 space-y-3 scroll-mt-4" data-testid="email-mail-log-section">
@@ -986,7 +1006,7 @@ export function ChannelDetailPage() {
       )}
 
       {/* Webhook URL */}
-      {!isEmail && (
+      {!isEmail && !isDiscord && (
       <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
         <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("channelDetail.webhookUrl", "Webhook URL")}</h2>
         <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : isTeams ? t("teamsChannel.endpointHint", "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>
@@ -1020,7 +1040,7 @@ export function ChannelDetailPage() {
               size="sm"
               variant="outline"
               data-testid="teams-app-package-download"
-              disabled={!id || config?.channelType !== "teams" || !packageVersionValid}
+              disabled={!id || config?.channelType?.toLowerCase() !== "teams" || !packageVersionValid}
               onClick={() => {
                 if (!id) return;
                 downloadTeamsAppPackage(id, version, packageVersion.trim()).catch((err) =>
@@ -1034,7 +1054,7 @@ export function ChannelDetailPage() {
             >
               {t("teamsChannel.downloadAppPackage", "Download app package")}
             </Button>
-            {config?.channelType !== "teams" && (
+            {config?.channelType?.toLowerCase() !== "teams" && (
               <p data-testid="teams-app-package-save-first">
                 {t("teamsChannel.saveBeforeDownload", "Save the channel as a Teams integration to download its app package.")}
               </p>

@@ -1,0 +1,121 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.discord;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Splits a reply into Discord messages of at most {@link #MAX_LENGTH}
+ * characters (UTF-16 code units, which is what Discord counts).
+ * <p>
+ * Splits at the last line break that fits, else at the last space, else hard —
+ * never inside a surrogate pair. A chunk that ends inside a fenced code block
+ * ({@code ```}) is closed with a fence and the next chunk reopens it with the
+ * same info string, so every message renders on its own.
+ *
+ * @since 6.7.0
+ */
+public final class DiscordMessageChunker {
+
+    /** Discord's limit on a message's {@code content}. */
+    public static final int MAX_LENGTH = 2000;
+
+    /** Room kept free for a closing fence ({@code "\n```"}). */
+    private static final String FENCE = "```";
+    private static final int CLOSE_RESERVE = FENCE.length() + 1;
+
+    /** The longest info string (language tag) a reopened fence repeats. */
+    private static final int MAX_INFO_LENGTH = 20;
+
+    private DiscordMessageChunker() {
+    }
+
+    /** The chunks of {@code text}; empty for null or blank text. */
+    public static List<String> chunk(String text) {
+        return chunk(text, MAX_LENGTH);
+    }
+
+    static List<String> chunk(String text, int maxLength) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        if (maxLength < 64) {
+            throw new IllegalArgumentException("maxLength too small: " + maxLength);
+        }
+        List<String> chunks = new ArrayList<>();
+        String rest = text;
+        String reopen = null;
+        while (!rest.isEmpty()) {
+            String prefix = reopen == null ? "" : FENCE + reopen + "\n";
+            int budget = maxLength - prefix.length();
+            if (rest.length() <= budget) {
+                chunks.add(prefix + rest);
+                break;
+            }
+            int cut = cutPoint(rest, budget - CLOSE_RESERVE);
+            String body = rest.substring(0, cut);
+            String piece = prefix + body;
+            String openInfo = openFenceAtEnd(piece);
+            if (openInfo != null) {
+                piece = stripTrailingNewline(piece) + "\n" + FENCE;
+                reopen = openInfo;
+            } else {
+                reopen = null;
+            }
+            chunks.add(piece);
+            rest = rest.substring(cut);
+            if (rest.startsWith("\n")) {
+                rest = rest.substring(1);
+            }
+        }
+        return chunks;
+    }
+
+    /**
+     * Where to cut {@code text} so the first part is at most {@code limit} long.
+     */
+    static int cutPoint(String text, int limit) {
+        int newline = text.lastIndexOf('\n', limit);
+        if (newline > 0) {
+            return newline;
+        }
+        int space = text.lastIndexOf(' ', limit);
+        if (space > 0) {
+            return space;
+        }
+        int cut = limit;
+        if (Character.isLowSurrogate(text.charAt(cut)) && Character.isHighSurrogate(text.charAt(cut - 1))) {
+            cut--;
+        }
+        return cut;
+    }
+
+    /**
+     * The info string of a code fence that is still open at the end of {@code text}
+     * ({@code ""} for a bare fence), or {@code null} when every fence is closed.
+     */
+    static String openFenceAtEnd(String text) {
+        String open = null;
+        for (String line : text.split("\n", -1)) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith(FENCE)) {
+                continue;
+            }
+            if (open == null) {
+                String info = trimmed.substring(FENCE.length()).trim();
+                // A language tag; anything longer is not one and is not repeated.
+                open = info.length() <= MAX_INFO_LENGTH && !info.contains("`") ? info : "";
+            } else if (trimmed.equals(FENCE)) {
+                open = null;
+            }
+        }
+        return open;
+    }
+
+    private static String stripTrailingNewline(String text) {
+        return text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
+    }
+}

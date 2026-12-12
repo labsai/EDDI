@@ -22,6 +22,14 @@ public interface IGroupConversationStore {
     GroupConversation read(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #read} from the authoritative copy, so a state another node just
+     * stored is never missed. For a decision that must not act on a stale replica.
+     */
+    default GroupConversation readFromPrimary(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id);
+    }
+
+    /**
      * Replaces an existing document. <strong>Never creates one</strong>: a document
      * that no longer exists raises {@link GroupConversationGoneException}. The
      * write used to be an upsert, so a discussion still running when its document

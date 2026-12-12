@@ -4,11 +4,9 @@
  */
 package ai.labs.eddi.integrations.slack.hitl;
 
-import ai.labs.eddi.integrations.channels.HmacSignatures;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 
-import java.security.SecureRandom;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.List;
 
 /**
@@ -60,13 +58,22 @@ public interface ISlackApprovalRecordStore {
      * see {@link SlackApprovalRecord#matchesPause} — so a card whose pause is not
      * known is posted without buttons and not recorded at all.
      */
-    String UNKNOWN_PAUSE = "";
+    String UNKNOWN_PAUSE = ChatHitlNotices.UNKNOWN_PAUSE;
+
+    /**
+     * Prefix of the {@code integrationName} under which a Teams integration's cards
+     * are recorded. The store is shared by the chat adapters; integration names are
+     * unique only per channel type, and no integration name may contain {@code |},
+     * so {@code teams|<name>} can never be a Slack integration's name.
+     */
+    String TEAMS_INTEGRATION_PREFIX = "teams|";
 
     /**
      * One posted approval card.
      *
      * @param integrationName
-     *            the Slack integration that posted the card
+     *            the integration that posted the card: a Slack integration's name,
+     *            or {@link #TEAMS_INTEGRATION_PREFIX} and a Teams integration's
      * @param subject
      *            the conversation id, or {@code group:<groupConversationId>}
      * @param pauseEpoch
@@ -88,7 +95,7 @@ public interface ISlackApprovalRecordStore {
      *            {@code null} otherwise
      */
     record SlackApprovalRecord(String integrationName, String subject, String pauseEpoch, String cardId,
-            String approvalChannelId, Instant createdAt, Instant expiresAt, String messageTs) {
+            String approvalChannelId, Instant createdAt, Instant expiresAt, String messageTs) implements ChatHitlNotices.ApprovalCard {
 
         /** A record whose card is not tracked for a resolution update. */
         public SlackApprovalRecord(String integrationName, String subject, String pauseEpoch, String cardId,
@@ -101,11 +108,9 @@ public interface ISlackApprovalRecordStore {
          * card. Constant-time; a missing id on either side never matches, so neither a
          * legacy button nor a record without an id can resolve anything.
          */
+        @Override
         public boolean matchesCard(String presentedCardId) {
-            if (cardId == null || cardId.isEmpty() || presentedCardId == null || presentedCardId.isEmpty()) {
-                return false;
-            }
-            return HmacSignatures.constantTimeEquals(cardId, presentedCardId);
+            return ChatHitlNotices.ApprovalCard.cardIdsMatch(cardId, presentedCardId);
         }
 
         /**
@@ -117,17 +122,15 @@ public interface ISlackApprovalRecordStore {
          * card delayed past a resume and a new pause could approve that newer pause
          * without its approver ever having seen it.
          */
+        @Override
         public boolean matchesPause(Instant pausedAt) {
-            if (pausedAt == null) {
-                return false;
-            }
-            return String.valueOf(pausedAt.toEpochMilli()).equals(pauseEpoch);
+            return ChatHitlNotices.ApprovalCard.pauseEpochMatches(pauseEpoch, pausedAt);
         }
     }
 
     /** Pause identity for a pause timestamp — {@link #UNKNOWN_PAUSE} when null. */
     static String pauseEpochOf(Instant pausedAt) {
-        return pausedAt != null ? String.valueOf(pausedAt.toEpochMilli()) : UNKNOWN_PAUSE;
+        return ChatHitlNotices.pauseEpochOf(pausedAt);
     }
 
     /**
@@ -135,17 +138,7 @@ public interface ISlackApprovalRecordStore {
      * characters, never {@code |}), so it can end a button value.
      */
     static String newCardId() {
-        byte[] bytes = new byte[16];
-        CardIds.RANDOM.nextBytes(bytes);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    /** Holds the shared generator (an interface cannot have private fields). */
-    final class CardIds {
-        private static final SecureRandom RANDOM = new SecureRandom();
-
-        private CardIds() {
-        }
+        return ChatHitlNotices.newCardId();
     }
 
     /**
@@ -179,6 +172,16 @@ public interface ISlackApprovalRecordStore {
      * again rather than being suppressed until the record expires.
      */
     void delete(String integrationName, String subject, String pauseEpoch);
+
+    /**
+     * As {@link #delete}, but only while the stored record is the card
+     * {@code cardId}'s: one atomic conditional delete, so a record another card
+     * replaced it with (a later card for the same pause) is never removed by the
+     * refusal of the earlier one.
+     *
+     * @return {@code true} if a record was removed
+     */
+    boolean deleteCard(String integrationName, String subject, String pauseEpoch, String cardId);
 
     /**
      * Remember the Slack {@code ts} of the card posted for this record, so the card

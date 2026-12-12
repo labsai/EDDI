@@ -20,6 +20,7 @@ import jakarta.ws.rs.ForbiddenException;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -70,9 +71,21 @@ public class ChannelConnectionCredentials {
     private final IConnectionStore connectionStore;
     private final ResourceAccessGuard accessGuard;
 
-    @Inject
+    /**
+     * The live ownership proofs ({@link ChannelApplicationProof}); {@code null}
+     * outside CDI.
+     */
+    private final Instance<ChannelApplicationProof> applicationProofs;
+
     public ChannelConnectionCredentials(Instance<ConnectionResolver> connectionResolver, ChannelTypeRegistry channelTypes,
             IConnectionStore connectionStore, ResourceAccessGuard accessGuard) {
+        this(connectionResolver, channelTypes, connectionStore, accessGuard, null);
+    }
+
+    @Inject
+    public ChannelConnectionCredentials(Instance<ConnectionResolver> connectionResolver, ChannelTypeRegistry channelTypes,
+            IConnectionStore connectionStore, ResourceAccessGuard accessGuard, Instance<ChannelApplicationProof> applicationProofs) {
+        this.applicationProofs = applicationProofs;
         this.connectionResolver = connectionResolver;
         this.channelTypes = channelTypes != null ? channelTypes : ChannelTypeRegistry.builtIns();
         this.connectionStore = connectionStore;
@@ -186,7 +199,38 @@ public class ChannelConnectionCredentials {
                 return reject(descriptor, "identity_not_proven", "platformConfig.connection: " + e.getMessage());
             }
         }
-        return List.of();
+        return proveApplication(descriptor, platformConfig, resolver, reference);
+    }
+
+    /**
+     * The errors of every {@link ChannelApplicationProof} registered for the type,
+     * each given the connection's credential per target. A proof that throws is a
+     * refusal, not a pass.
+     */
+    private List<String> proveApplication(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig, ConnectionResolver resolver,
+                                          String reference) {
+        if (applicationProofs == null) {
+            return List.of();
+        }
+        List<String> errors = new ArrayList<>();
+        for (ChannelApplicationProof proof : applicationProofs) {
+            if (!descriptor.id().equals(proof.channelType())) {
+                continue;
+            }
+            try {
+                errors.addAll(proof.prove(platformConfig,
+                        target -> resolver.resolveService(reference, target, descriptor.acceptedConnectionAuthTypes())));
+            } catch (ConnectionException e) {
+                errors.add("platformConfig.connection: " + e.getMessage());
+            } catch (RuntimeException e) {
+                LOGGER.warnf("The %s application proof failed: %s", descriptor.id(), e.getMessage());
+                errors.add("The " + descriptor.id() + " application could not be verified right now. Please retry.");
+            }
+        }
+        if (!errors.isEmpty()) {
+            channelTypes.recordRejected(descriptor.id(), "application_not_proven");
+        }
+        return errors;
     }
 
     /**

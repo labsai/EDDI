@@ -165,6 +165,24 @@ public class PostgresSlackApprovalRecordStore implements ISlackApprovalRecordSto
     }
 
     @Override
+    public boolean deleteCard(String integrationName, String subject, String pauseEpoch, String cardId) {
+        if (cardId == null) {
+            return false;
+        }
+        createSchema();
+        String sql = "DELETE FROM slack_hitl_approval_records WHERE integration_name = ? AND subject = ? AND pause_epoch = ? AND card_id = ?";
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationName);
+            statement.setString(2, subject);
+            statement.setString(3, pauseEpoch);
+            statement.setString(4, cardId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to delete a Slack HITL approval record", e);
+        }
+    }
+
+    @Override
     public void markPosted(String integrationName, String subject, String pauseEpoch, String messageTs) {
         createSchema();
         String sql = "UPDATE slack_hitl_approval_records SET message_ts = ? WHERE integration_name = ? AND subject = ? AND pause_epoch = ?";

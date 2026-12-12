@@ -80,6 +80,7 @@
 - [Webhook Triggers (CloudEvents)](webhook-triggers.md)
 - [Email Integration](email-integration.md)
   - [Email Providers](email-providers.md)
+- [Discord](discord.md)
 - [Microsoft 365 Setup (Entra ID)](microsoft-365.md)
 - [Microsoft Teams Integration](teams-integration.md)
 - [OpenAI-Compatible API (Open WebUI)](open-webui-integration.md)

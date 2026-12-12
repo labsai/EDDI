@@ -67,6 +67,19 @@ public class InMemorySlackApprovalRecordStore implements ISlackApprovalRecordSto
     }
 
     @Override
+    public boolean deleteCard(String integrationName, String subject, String pauseEpoch, String cardId) {
+        boolean[] removed = {false};
+        records.computeIfPresent(key(integrationName, subject, pauseEpoch), (k, r) -> {
+            if (r.matchesCard(cardId)) {
+                removed[0] = true;
+                return null;
+            }
+            return r;
+        });
+        return removed[0];
+    }
+
+    @Override
     public void markPosted(String integrationName, String subject, String pauseEpoch, String messageTs) {
         records.computeIfPresent(key(integrationName, subject, pauseEpoch),
                 (k, r) -> new SlackApprovalRecord(r.integrationName(), r.subject(), r.pauseEpoch(), r.cardId(), r.approvalChannelId(),

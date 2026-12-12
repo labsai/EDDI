@@ -122,6 +122,18 @@ public class MongoSlackApprovalRecordStore implements ISlackApprovalRecordStore 
     }
 
     @Override
+    public boolean deleteCard(String integrationName, String subject, String pauseEpoch, String cardId) {
+        if (cardId == null) {
+            return false;
+        }
+        return records.deleteOne(Filters.and(
+                Filters.eq(FIELD_INTEGRATION, integrationName),
+                Filters.eq(FIELD_SUBJECT, subject),
+                Filters.eq(FIELD_PAUSE, pauseEpoch),
+                Filters.eq(FIELD_CARD, cardId))).getDeletedCount() > 0;
+    }
+
+    @Override
     public void markPosted(String integrationName, String subject, String pauseEpoch, String messageTs) {
         records.updateOne(Filters.and(
                 Filters.eq(FIELD_INTEGRATION, integrationName),

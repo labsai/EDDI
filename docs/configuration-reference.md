@@ -748,6 +748,18 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead (one budget per message, shared with the replacement of a conversation that turned out to have ended); the agent may still finish the turn, but that answer is not posted, and a turn still queued at that moment does not run |
 | `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the handler is done (the answer or the timeout notice is posted). An agent turn that runs on after the timeout no longer holds a slot, so this does not cap agent turns; `eddi.conversation.max-in-flight-turns` is the node's turn ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed, unless in cluster mode the shared cache could not be reached to release its de-duplication key (see [teams-integration.md](teams-integration.md#how-a-message-is-handled)) |
 
+### Discord
+
+Full guide: [discord.md](discord.md).
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `eddi.discord.max-body-bytes` | `262144` | Largest body, in bytes, `POST /integrations/discord/interactions/{applicationId}` and `/events/{applicationId}` read before answering 413, applied before the Ed25519 signature is checked |
+| `eddi.discord.request-timeout-seconds` | `300` | How long one Discord turn may run before EDDI stops waiting and posts a timeout notice in the thread |
+| `eddi.discord.group-completion-timeout-seconds` | `900` | How long a Discord thread running a group discussion waits for it to complete, pause or fail before posting that it is still running; the discussion itself is not stopped |
+| `eddi.discord.max-concurrent-turns` | `32` | Discord commands waited on at once on a node; a further command gets a private "try again" answer instead of a background task. A turn that outlives `request-timeout-seconds` keeps running without a slot, so it bounds the waits, not the engine turns |
+| `eddi.discord.erase-on-deauthorize` | `false` | Erase the EDDI data of `discord:<userId>` when Discord sends `APPLICATION_DEAUTHORIZED` for that user, after Discord confirms the signing key. Off by default: the identity is shared by every Discord application of the deployment |
+
 ### Email
 
 These settings govern the **system mailer** — the deployment's one SMTP sender, used for

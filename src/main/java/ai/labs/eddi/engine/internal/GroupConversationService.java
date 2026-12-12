@@ -2241,6 +2241,12 @@ public class GroupConversationService implements IGroupConversationService, User
         return gc;
     }
 
+    @Override
+    public GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return lifecycleOps().readGroupConversationFromPrimary(groupConversationId);
+    }
+
     /**
      * I17: attaches the discussion's shared artifacts as a read-time derived field,
      * here in the service so REST's status payload and MCP's

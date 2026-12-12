@@ -69,9 +69,58 @@ def serialise(data: dict) -> bytes:
     return (json.dumps(data, indent=0, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _dense(value, out: list) -> None:
+    """Write `value` one JSON token per line, except an object of scalars, which stays on one line.
+
+    A `gridPos` or a `datasource` is a leaf: nobody edits half of one, so git loses
+    nothing by seeing it as one line, and it spares the annotation a line break
+    (two escaped bytes) per member.
+    """
+    if isinstance(value, dict) and not value:
+        out.append("{}")
+    elif isinstance(value, list) and not value:
+        out.append("[]")
+    elif isinstance(value, dict) and all(not isinstance(v, (dict, list)) for v in value.values()):
+        out.append(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+    elif isinstance(value, dict):
+        out.append("{\n")
+        for n, (k, v) in enumerate(value.items()):
+            out.append(("," if n else "") + json.dumps(k, ensure_ascii=False) + ":")
+            _dense(v, out)
+            out.append("\n")
+        out.append("}")
+    elif isinstance(value, list):
+        out.append("[\n")
+        for n, v in enumerate(value):
+            if n:
+                out.append(",")
+            _dense(v, out)
+            out.append("\n")
+        out.append("]")
+    else:
+        out.append(json.dumps(value, ensure_ascii=False))
+
+
+def serialise_dense(data: dict) -> bytes:
+    """`serialise`, with every object of scalars on one line.
+
+    Only the parts of the split dashboard use it: with the Discord row the two
+    parts no longer fit the last-applied annotation otherwise
+    (DeploymentManifestsTest, 245,000 escaped bytes). Still line-per-token for
+    everything a person edits: a query, a title, a threshold.
+    """
+    out: list = []
+    _dense(data, out)
+    return ("".join(out) + "\n").encode("utf-8")
+
+
 def compact_size(data: dict) -> int:
-    """Minified size, used only to place the split, so the cut ignores line format."""
-    return len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    """JSON-escaped size of the copy as written: what the last-applied annotation stores.
+
+    Used to place the split, so the parts are balanced on the quantity the
+    245,000-byte test limit is on, not on the raw file size.
+    """
+    return len(json.dumps(serialise_dense(data).decode("utf-8"), ensure_ascii=False).encode("utf-8"))
 
 
 def copied(path: Path) -> bytes:
@@ -129,7 +178,7 @@ def targets() -> dict:
         wanted[K8S / "dashboards" / name] = copied(SOURCE / name)
     source = json.loads((SOURCE / SPLIT_DASHBOARD).read_text(encoding="utf-8"))
     for index, part in enumerate(split_dashboard(source), start=1):
-        wanted[K8S / "dashboards" / part_name(index)] = serialise(part)
+        wanted[K8S / "dashboards" / part_name(index)] = serialise_dense(part)
     return wanted
 
 

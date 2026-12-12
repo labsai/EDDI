@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.runtime.BoundedLogStore;
+import ai.labs.eddi.integrations.discord.DiscordUserIdentity;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.openai.OpenAiUserIdentity;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
@@ -53,6 +54,8 @@ public final class ReservedPrincipals {
             OpenAiUserIdentity.PREFIX,
             // Slack users of a channel integration: slack:<team>:<user>
             SlackUserIdentity.PREFIX,
+            // Discord users of a channel integration: discord:<userId>
+            DiscordUserIdentity.PREFIX,
             // Microsoft Teams users of a channel integration: teams:<tenant>:<aadObjectId>
             TeamsUserIdentity.PREFIX,
             // Signed inbound webhook channel events (PR #1059): webhook:<integrationId>

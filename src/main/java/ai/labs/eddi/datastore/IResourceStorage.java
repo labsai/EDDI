@@ -94,6 +94,15 @@ public interface IResourceStorage<T> {
     IResource<T> read(String id, Integer version);
 
     /**
+     * {@link #read} from the authoritative copy: a storage that reads from replicas
+     * answers from the primary, so a change another node just stored is not missed.
+     * Defaults to {@link #read} for a storage that has no replicas to lag.
+     */
+    default IResource<T> readFromPrimary(String id, Integer version) {
+        return read(id, version);
+    }
+
+    /**
      * Batch counterpart of {@link #read(String, Integer)}.
      * <p>
      * Exists so listing code does not have to issue one round trip per id. The

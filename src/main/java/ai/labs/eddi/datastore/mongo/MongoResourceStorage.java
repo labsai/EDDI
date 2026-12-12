@@ -583,6 +583,18 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
+    public IResource<T> readFromPrimary(String id, Integer version) {
+        if (!isStorableId(id)) {
+            return null;
+        }
+        Document query = new Document(ID_FIELD, new ObjectId(id));
+        query.put(VERSION_FIELD, version);
+
+        Document document = currentCollection.withReadPreference(ReadPreference.primary()).find(query).first();
+        return document == null ? null : new Resource(document);
+    }
+
+    @Override
     public List<IResource<T>> readMany(List<IResourceStore.IResourceId> ids) {
         if (ids.isEmpty()) {
             return List.of();
