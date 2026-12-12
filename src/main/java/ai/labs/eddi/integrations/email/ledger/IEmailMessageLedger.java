@@ -110,7 +110,13 @@ public interface IEmailMessageLedger {
 
     /** How an address received a reply. */
     enum RecipientRole {
-        TO, CC
+        TO, CC,
+        /**
+         * A {@code Cc} whose copy bounced for good: never sent to again and not a
+         * participant, but kept so an erasure or export of the address still finds the
+         * thread its address sits in.
+         */
+        BOUNCED
     }
 
     /**
@@ -719,6 +725,15 @@ public interface IEmailMessageLedger {
      * @return how many were removed
      */
     long removeReplyRecipients(String rowId, Collection<String> addresses);
+
+    /**
+     * Turns the {@code Cc} entry of {@code address} on {@code rowId} into a
+     * {@link RecipientRole#BOUNCED} one: it stops counting as a participant and is
+     * never copied again, yet stays findable by address.
+     *
+     * @return how many entries changed
+     */
+    long markReplyRecipientBounced(String rowId, String address);
 
     /**
      * Every reply recipient entry of {@code address} (normalised), for GDPR export.

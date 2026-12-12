@@ -85,7 +85,8 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
         for (String address : addresses) {
             if (!EmailThreadConversations.threadConversations(conversations, EmailThreadConversations.namedBy(ledger, address)).isEmpty()) {
                 throw new IllegalStateException("Thread conversations of this address are still stored; its email ledger rows are kept for the "
-                        + "retry that erases them");
+                        + "retry that erases them. A thread is shared with the other people in it, so only a request for "
+                        + "the address itself, or for the principal that owns it, purges it - not one for a per-sender identity");
             }
         }
         long removed = 0;
@@ -101,7 +102,7 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
         for (String address : addressesOf(userId)) {
             // A reply the address was copied on (email v2 plan §9.5): which reply, when.
             for (var copy : ledger.findReplyRecipientsByAddress(address)) {
-                if (copy.role() != IEmailMessageLedger.RecipientRole.CC) {
+                if (copy.role() == IEmailMessageLedger.RecipientRole.TO) {
                     continue;
                 }
                 Map<String, Object> row = new LinkedHashMap<>();

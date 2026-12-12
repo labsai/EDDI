@@ -584,6 +584,21 @@ interface EmailMessageLedgerContract {
     }
 
     @Test
+    @DisplayName("a bounced Cc is no participant and is not copied again, yet stays findable by address")
+    default void bouncedCopyStaysFindable() {
+        LedgerEntry sent = reply("int-1", "conv-9", "reply:b1", "alice@example.com", State.SENT, NOW);
+        ledger().insertIfAbsent(sent);
+        ledger().addReplyRecipients(recipientsOf(sent, "alice@example.com", "bob@example.com"));
+        assertEquals(1, ledger().markReplyRecipientBounced(sent.id(), "bob@example.com"));
+        assertEquals(0, ledger().markReplyRecipientBounced(sent.id(), "bob@example.com"), "only a Cc turns");
+        assertFalse(ledger().hasSentReply("conv-9", "bob@example.com"));
+        assertEquals(0, ledger().countSentRepliesTo("conv-9", "bob@example.com"));
+        List<ReplyRecipient> kept = ledger().findReplyRecipientsByAddress("bob@example.com");
+        assertEquals(1, kept.size());
+        assertEquals(RecipientRole.BOUNCED, kept.get(0).role());
+    }
+
+    @Test
     @DisplayName("participants: a Cc of a SENT reply is one; of an unsent reply, or a Cc an attempt dropped, is not")
     default void ccParticipants() {
         LedgerEntry sent = reply("int-1", "conv-8", "reply:p1", "alice@example.com", State.SENT, NOW);

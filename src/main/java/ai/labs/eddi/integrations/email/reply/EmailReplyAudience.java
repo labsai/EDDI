@@ -184,6 +184,11 @@ public final class EmailReplyAudience {
         }
         List<String> dropped = new ArrayList<>();
         Set<String> cc = new LinkedHashSet<>();
+        // Each check reads the ledger, and an attacker-sized address list must not turn
+        // one mail into thousands of reads: past the budget a candidate is treated as a
+        // late joiner, which only narrows the audience.
+        int ledgerChecks = 0;
+        int ledgerBudget = (int) Math.min(Integer.MAX_VALUE, 4L * Math.max(1, settings.maxReplyRecipients()) + 16);
         for (String key : List.of("to", "cc")) {
             if (!(stepMail.get(key) instanceof List<?> addresses)) {
                 continue;
@@ -201,7 +206,7 @@ public final class EmailReplyAudience {
                     dropped.add(LIST);
                 } else if (!SenderPatterns.matchesAny(address, settings.replyAllowedRecipients())) {
                     dropped.add(NOT_ALLOWED);
-                } else if (!readEveryReply.test(address)) {
+                } else if (++ledgerChecks > ledgerBudget || !readEveryReply.test(address)) {
                     dropped.add(LATE_JOINER);
                 } else {
                     cc.add(address);

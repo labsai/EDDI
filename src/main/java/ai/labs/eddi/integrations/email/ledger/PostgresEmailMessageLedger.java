@@ -800,6 +800,18 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public long markReplyRecipientBounced(String rowId, String address) {
+        String sql = "UPDATE " + RECIPIENTS_TABLE + " SET role = 'BOUNCED' WHERE row_id = ? AND address = ? AND role = 'CC'";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, rowId);
+            statement.setString(2, address);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to mark a recipient of an email reply as bounced", e);
+        }
+    }
+
+    @Override
     public List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
         return queryRecipients("SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at FROM " + RECIPIENTS_TABLE
                 + " WHERE address = ? ORDER BY created_at, row_id", address);

@@ -1846,7 +1846,10 @@ public class EmailReplySender {
 
     /**
      * A permanent failure for one {@code Cc} of {@code row}: that address is
-     * suppressed and leaves the record, the reply itself stays {@code SENT}.
+     * suppressed and no longer counts as a participant, the reply itself stays
+     * {@code SENT}. Its entry is kept as {@code BOUNCED}, not deleted: the thread
+     * still holds the address, and only that entry lets an erasure or export find
+     * the thread.
      */
     private boolean copyBounced(String integrationId, LedgerEntry row, String address, DeliveryReport.Recipient block, Instant now) {
         String status = block.status() == null ? "?" : block.status().strip();
@@ -1858,7 +1861,7 @@ public class EmailReplySender {
             LOGGER.infof("Email integration %s: Cc address %s of reply %s suppressed after a permanent bounce (%s)", sanitize(integrationId),
                     recipientPseudonym(address), row.id(), sanitize(status));
         }
-        ledger.removeReplyRecipients(row.id(), List.of(address));
+        ledger.markReplyRecipientBounced(row.id(), address);
         return true;
     }
 

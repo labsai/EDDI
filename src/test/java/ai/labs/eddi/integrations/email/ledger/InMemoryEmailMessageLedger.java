@@ -315,6 +315,18 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized long markReplyRecipientBounced(String rowId, String address) {
+        String key = rowId + "\n" + address;
+        ReplyRecipient found = recipients.get(key);
+        if (found == null || found.role() != RecipientRole.CC) {
+            return 0;
+        }
+        recipients.put(key, new ReplyRecipient(found.rowId(), found.integrationId(), found.conversationId(), found.address(),
+                RecipientRole.BOUNCED, found.createdAt(), found.expiresAt()));
+        return 1;
+    }
+
+    @Override
     public synchronized List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
         return recipients.values().stream().filter(r -> address.equals(r.address())).toList();
     }

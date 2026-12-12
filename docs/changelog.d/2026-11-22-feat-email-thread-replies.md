@@ -30,3 +30,11 @@
 | 2026-11-22 | GDPR erasure of an address erases the thread conversations it took part in whole, per conversation id named by its ledger rows, never through the shared identity; export gives only its own mails and replies (provisional, pending the owner's answer to v2 §13 Q4) | v3 plan §13 cascade over the conversations the address's ledger rows name; Art. 15(4) | Redacting only that address's turns; erasing or exporting the shared `email-thread:` identity |
 | 2026-11-22 | Under `replyAudience: thread` a sender continues a conversation only as its first sender (`originalSenderOnly`) or having been sent every reply so far (`anyAuthenticatedParticipant`) | A participant reads the history through the agent; copied once must not reach later private follow-ups | Any address a reply was ever sent to |
 ```
+
+## Email thread replies: review round (2026-12-12)
+
+Repo: EDDI, branch `feat/email-thread-replies`.
+
+- A bounced `Cc` copy is no longer deleted from the reply-recipient record: `IEmailMessageLedger.markReplyRecipientBounced` turns it into a `BOUNCED` entry. It stops counting as a participant and is never copied again, but erasure and export of the address still find the thread conversation. The export lists no reply for a bounced copy.
+- `EmailReplyAudience.compute` caps the ledger reads for one mail (4 x `maxReplyRecipients` + 16); further candidates are dropped as late joiners, so a header with thousands of allowed addresses cannot cause thousands of queries.
+- The ledger erasure refusal now says that only the address's own request (or its owning principal's) purges a shared thread, not a per-sender identity. The export's reply text is documented as a rebuilt view that a rerun can change.

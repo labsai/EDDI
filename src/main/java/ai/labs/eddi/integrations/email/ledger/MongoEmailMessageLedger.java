@@ -564,6 +564,14 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public long markReplyRecipientBounced(String rowId, String address) {
+        return recipients
+                .updateOne(Filters.and(Filters.eq(R_ROW, rowId), Filters.eq(R_ADDRESS, address), Filters.eq(R_ROLE, RecipientRole.CC.name())),
+                        Updates.set(R_ROLE, RecipientRole.BOUNCED.name()))
+                .getModifiedCount();
+    }
+
+    @Override
     public List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
         List<ReplyRecipient> result = new ArrayList<>();
         for (Document document : recipients.find(Filters.eq(R_ADDRESS, address))) {

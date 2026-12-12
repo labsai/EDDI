@@ -11,6 +11,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -136,6 +137,23 @@ class EmailReplyAudienceTest {
                 address -> !address.equals("late@supplier.com"));
         assertEquals(List.of(COLLEAGUE), audience.cc());
         assertEquals(List.of(EmailReplyAudience.OWN, EmailReplyAudience.LATE_JOINER), audience.dropped());
+    }
+
+    @Test
+    @DisplayName("a mail that names thousands of allowed addresses causes a bounded number of ledger reads, and none of them is copied")
+    void ledgerReadsAreBounded() {
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 2000; i++) {
+            many.add("p" + i + "@supplier.com");
+        }
+        int[] reads = {0};
+        var audience = EmailReplyAudience.compute(INTEGRATION, thread(Map.of("maxReplyRecipients", "2")), mailTo(List.of(MAILBOX), many), SENDER,
+                THREAD, address -> {
+                    reads[0]++;
+                    return false;
+                });
+        assertEquals(List.of(), audience.cc());
+        assertTrue(reads[0] <= 4 * 2 + 16, "reads: " + reads[0]);
     }
 
     @Test

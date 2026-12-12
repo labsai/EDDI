@@ -170,7 +170,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         }
         List<Map<String, Object>> exported = new ArrayList<>();
         for (String address : ownedAddressesOf(userId)) {
-            for (var conversation : threadConversationsOf(address, userId).entrySet()) {
+            for (var conversation : threadConversationsOf(address).entrySet()) {
                 exported.add(exportOwnPart(address, conversation.getKey(), conversation.getValue()));
             }
         }
@@ -219,7 +219,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         return found;
     }
 
-    private Map<String, String> threadConversationsOf(String address, String userId) {
+    private Map<String, String> threadConversationsOf(String address) {
         return EmailThreadConversations.threadConversations(conversations, EmailThreadConversations.namedBy(ledger, address));
     }
 
@@ -283,7 +283,9 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             }
         }
         for (ReplyRecipient copy : ledger.findReplyRecipientsByAddress(address)) {
-            if (conversationId.equals(copy.conversationId())) {
+            // A bounced copy was never delivered: it links the thread, it is not a reply
+            // the address received.
+            if (conversationId.equals(copy.conversationId()) && copy.role() != IEmailMessageLedger.RecipientRole.BOUNCED) {
                 replyRows.add(copy.rowId());
             }
         }
@@ -325,6 +327,10 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      * a step that no longer holds the mail the reply answered.
      */
     private String replyText(List<? extends Map<String, Object>> outputs, String sourceRef) {
+        // A rebuilt view, not a stored copy of what was sent: a rerun of the step
+        // regenerates its output and keeps the mail, so the text shown can differ from
+        // the text sent. The ledger keeps no sent text; the reply's Message-ID, time
+        // and role above are what the ledger itself proves.
         String[] ref = sourceRef == null ? new String[0] : sourceRef.split("\\|", 3);
         if (ref.length != 3 || !"reply".equals(ref[1])) {
             return null;

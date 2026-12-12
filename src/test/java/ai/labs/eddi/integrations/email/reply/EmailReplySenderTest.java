@@ -26,6 +26,7 @@ import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.RecipientRole;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailSuppressionStore;
@@ -595,6 +596,14 @@ class EmailReplySenderTest {
             assertFalse(suppressions.isSuppressed(INTEGRATION, SENDER));
             assertFalse(ledger.hasSentReply(CONVERSATION, COLLEAGUE), "a copy that bounced never received the reply");
             assertTrue(ledger.hasSentReply(CONVERSATION, OTHER));
+            // The thread still holds the address: its entry stays findable for erasure and
+            // export.
+            var kept = ledger.findReplyRecipientsByAddress(COLLEAGUE);
+            assertEquals(1, kept.size());
+            assertEquals(RecipientRole.BOUNCED, kept.get(0).role());
+            assertEquals(CONVERSATION, kept.get(0).conversationId());
+            assertFalse(ledger.findReplyRecipients(row.id()).stream().anyMatch(r -> r.role() == RecipientRole.CC
+                    && r.address().equals(COLLEAGUE)), "never copied again");
             assertFalse(sender.applyDeliveryReport(INTEGRATION, new DeliveryReport("delivery-status", null, row.messageId(),
                     List.of(new DeliveryReport.Recipient("eve@external.com", "failed", "5.1.1", null))), NOW), "not one of its recipients");
             assertFalse(suppressions.isSuppressed(INTEGRATION, "eve@external.com"));
