@@ -153,6 +153,11 @@ final class McpToolTiers {
         put(tiers, McpRoles.OVERSIGHT, "summarize_approvals", "list_autonomy_recommendations", "get_autonomy_state",
                 "count_pending_audit_samples");
 
+        // Held email (McpAdminTools): the held-mail endpoints of the channel store.
+        // Whether this caller reviews this integration is checked by the REST resource
+        // after this gate
+        put(tiers, McpRoles.HELD_MAIL, "list_held_email", "decide_held_email");
+
         // Team budget reads (McpTeamBudgetTools)
         put(tiers, McpRoles.BUDGET_READ, "read_team_budget", "list_team_budgets");
 

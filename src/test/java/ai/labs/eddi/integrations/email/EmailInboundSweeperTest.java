@@ -30,8 +30,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -353,6 +355,36 @@ class EmailInboundSweeperTest {
     }
 
     @Test
+    @DisplayName("conversation mode: a recovered turn is noted as its own callback would have, so firstContact reads it the same")
+    void recoveredNotesInConversationMode() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+        Map<String, ConversationState> states = Map.of("silent", ConversationState.READY, "answered", ConversationState.READY, "failed",
+                ConversationState.ERROR, "paused", ConversationState.AWAITING_HUMAN);
+        for (var entry : states.entrySet()) {
+            String id = entry.getKey();
+            submitted(id, "c-" + id, now.minusSeconds(1));
+            when(conversations.getConversationState("c-" + id)).thenReturn(entry.getValue());
+            when(conversations.readConversation("c-" + id, true, false, List.of())).thenReturn(conversation("<" + id + "@x.com>"));
+        }
+        when(replies.answered(any(), any(), any())).thenAnswer(invocation -> "answered".equals(((LedgerEntry) invocation.getArgument(0)).id()));
+
+        sweeper.resolveStranded(now);
+
+        assertEquals(EmailApprovalNotes.NO_REPLY, ledger.findById("silent").orElseThrow().lastError(), "ran without a reply: no contact");
+        assertEquals("recovered:done", ledger.findById("answered").orElseThrow().lastError(), "its reply is on its way: a contact");
+        assertEquals("turn_failed", ledger.findById("failed").orElseThrow().lastError());
+        assertEquals("awaiting_human", ledger.findById("paused").orElseThrow().lastError(), "the note an approved reply clears");
+        for (String id : List.of("silent", "failed", "paused")) {
+            assertTrue(EmailApprovalNotes.NOT_A_CONTACT.contains(ledger.findById(id).orElseThrow().lastError()), id);
+        }
+    }
+
+    @Test
     @DisplayName("trigger mode: no reply is ever rebuilt")
     void triggerModeRebuildsNothing() throws Exception {
         submitted("answered", "c-answered", now.minusSeconds(1));
@@ -368,6 +400,147 @@ class EmailInboundSweeperTest {
 
         verify(replies, never()).ensureFor(any(), any(), any(), any());
         assertEquals(State.DONE, ledger.findById("answered").orElseThrow().state());
+    }
+
+    /** A mail whose reply waits for review (its row closed awaiting_human). */
+    private LedgerEntry inReview(String id, String conversationId, Instant due) {
+        var row = new LedgerEntry(id, "int-1", Kind.TRIGGER, Direction.IN, "<" + id + "@x.com>", conversationId, "imap:INBOX:1:1", "in:" + id,
+                "a@x.com", State.DONE, 1, due, null, null, "awaiting_human", now, now, now.plus(Duration.ofDays(30)),
+                EmailApprovalNotes.AWAITING_REVIEW, (String) null);
+        ledger.put(row);
+        return row;
+    }
+
+    @Test
+    @DisplayName("reply review: a decided review the observer missed is settled from its conversation by the sweep")
+    void settlesDecidedReview() throws Exception {
+        inReview("decided", "c-decided", null);
+        when(conversations.getConversationState("c-decided")).thenReturn(ConversationState.READY);
+        var snapshot = conversation("<decided@x.com>");
+        when(conversations.readConversation("c-decided", true, false, List.of())).thenReturn(snapshot);
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.settleReview(any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+
+        assertEquals(1, sweeper.resolveStranded(now), "the sweep runs the review settlement");
+
+        verify(replies).settleReview(any(), eq(snapshot), eq(now));
+    }
+
+    @Test
+    @DisplayName("reply review: one still waiting is looked at again after stranded-after; a gone conversation ends it")
+    void waitingOrGoneReview() throws Exception {
+        inReview("waiting", "c-waiting", null);
+        inReview("running", "c-running", null);
+        inReview("gone", "c-gone", null);
+        when(conversations.getConversationState("c-waiting")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-waiting", true, false, List.of())).thenReturn(conversation("<waiting@x.com>"));
+        when(conversations.getConversationState("c-running")).thenReturn(ConversationState.IN_PROGRESS);
+        when(conversations.getConversationState("c-gone")).thenThrow(new IConversationService.ConversationNotFoundException("gone"));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        sweeper.replies = replies;
+
+        assertEquals(1, sweeper.settleReviews(now));
+
+        assertEquals(now.plus(Duration.ofMinutes(30)), ledger.findById("waiting").orElseThrow().nextAttemptAt());
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, ledger.findById("waiting").orElseThrow().approvalState());
+        assertEquals(now.plus(Duration.ofMinutes(30)), ledger.findById("running").orElseThrow().nextAttemptAt());
+        verify(replies, never()).settleReview(argThat(row -> row != null && "running".equals(row.id())), any(), any());
+        assertEquals(EmailApprovalNotes.REVIEW_SETTLED, ledger.findById("gone").orElseThrow().approvalState());
+        assertEquals("awaiting_human", ledger.findById("gone").orElseThrow().lastError(), "no contact");
+    }
+
+    @Test
+    @DisplayName("reply review: postponing a waiting review keeps a note cleared meanwhile by an approval")
+    void postponeDoesNotRestoreAClearedNote() throws Exception {
+        var row = inReview("answered", "c-answered", null);
+        when(conversations.getConversationState("c-answered")).thenReturn(ConversationState.READY);
+        when(conversations.readConversation("c-answered", true, false, List.of())).thenReturn(conversation("<answered@x.com>"));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.settleReview(any(), any(), any())).thenAnswer(invocation -> {
+            // An approval queued the reply and cleared the note while the sweep held its
+            // snapshot.
+            ledger.transition(row.id(), State.DONE, State.DONE, null, null, null, false, now);
+            return false;
+        });
+        sweeper.replies = replies;
+
+        sweeper.settleReviews(now);
+
+        assertNull(ledger.findById("answered").orElseThrow().lastError(), "the contact note stays cleared");
+    }
+
+    @Test
+    @DisplayName("reply review: a refused row is retired from the review sweep, so it cannot fill the batch")
+    void refusedRowIsRetiredFromReviewSweep() {
+        var row = inReview("refused", "c-refused", null);
+        ledger.put(new LedgerEntry(row.id(), row.integrationId(), row.kind(), row.direction(), row.messageId(), row.conversationId(),
+                row.sourceRef(), row.idempotencyKey(), row.recipient(), State.REFUSED, 1, null, null, null, "stranded", now, now,
+                row.expiresAt(), EmailApprovalNotes.AWAITING_REVIEW, (String) null));
+
+        sweeper.replies = mock(EmailReplySender.class);
+        assertEquals(0, sweeper.settleReviews(now));
+
+        assertEquals(EmailApprovalNotes.REVIEW_SETTLED, ledger.findById("refused").orElseThrow().approvalState());
+    }
+
+    @Test
+    @DisplayName("reply review: a review that fails on every attempt is postponed, so it does not fill the batch ahead of the others")
+    void failingReviewIsPostponed() throws Exception {
+        inReview("broken", "c-broken", null);
+        when(conversations.getConversationState("c-broken")).thenThrow(new IllegalStateException("store down"));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        sweeper.replies = replies;
+
+        assertEquals(0, sweeper.settleReviews(now));
+
+        var after = ledger.findById("broken").orElseThrow();
+        assertEquals(now.plus(Duration.ofMinutes(30)), after.nextAttemptAt(), "retried after stranded-after, not on the next sweep");
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, after.approvalState(), "still awaiting its review");
+        assertEquals("awaiting_human", after.lastError());
+    }
+
+    @Test
+    @DisplayName("a paused mail closed awaiting_human whose reply was queued by an approval meanwhile is made a contact")
+    void lateApprovalClearsTheAwaitingHumanNote() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+        submitted("paused", "c-paused", now.minusSeconds(1));
+        when(conversations.getConversationState("c-paused")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-paused", true, false, List.of())).thenReturn(conversation("<paused@x.com>"));
+        // Not answered when the sweep chooses the note, answered once the row is
+        // closed:
+        // the approval queued its reply in between and found no closed row to clear.
+        when(replies.answered(any(), any(), any())).thenReturn(false, true);
+
+        sweeper.resolveStranded(now);
+
+        var closed = ledger.findById("paused").orElseThrow();
+        assertEquals(State.DONE, closed.state());
+        assertEquals(null, closed.lastError(), "an answered mail is a contact: nothing marks it as unanswered");
+    }
+
+    @Test
+    @DisplayName("a paused mail whose reply never appears keeps its awaiting_human note")
+    void unansweredPausedMailKeepsItsNote() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        when(replies.answered(any(), any(), any())).thenReturn(false);
+        sweeper.replies = replies;
+        submitted("paused", "c-paused", now.minusSeconds(1));
+        when(conversations.getConversationState("c-paused")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-paused", true, false, List.of())).thenReturn(conversation("<paused@x.com>"));
+
+        sweeper.resolveStranded(now);
+
+        assertEquals("awaiting_human", ledger.findById("paused").orElseThrow().lastError());
     }
 
     /** A mail the email approval gate held before its conversation started. */
@@ -472,5 +645,28 @@ class EmailInboundSweeperTest {
         sweeper.replies = replies;
 
         assertEquals(1, sweeper.settleHeldStarts(now));
+    }
+
+    @Test
+    @DisplayName("held mail nobody decided is dropped as review_expired once its review expires, and not before (v3 §7.1)")
+    void expiresHeldMail() {
+        Instant now = Instant.now();
+        LedgerEntry fresh = new LedgerEntry("held-fresh", "int-1", Kind.TRIGGER, Direction.IN, "<f@x.com>", null, "imap:INBOX:1:1", "in:f",
+                "a@x.com", State.HELD, 0, now.plusSeconds(3600), null, null, "held:not_allowlisted", now, now, now.plus(Duration.ofDays(30)), null,
+                "h", null, "aligned-pass", "held:not_allowlisted");
+        LedgerEntry old = new LedgerEntry("held-old", "int-1", Kind.TRIGGER, Direction.IN, "<o@x.com>", null, "imap:INBOX:1:2", "in:o", "b@x.com",
+                State.HELD, 0, now.minusSeconds(1), null, null, "held:not_allowlisted+unauthenticated", now, now, now.plus(Duration.ofDays(30)), null,
+                "h", null, "fail", "held:not_allowlisted+unauthenticated");
+        ledger.put(fresh);
+        ledger.put(old);
+
+        assertEquals(1, sweeper.expireHeld(now));
+
+        LedgerEntry expired = ledger.findById("held-old").orElseThrow();
+        assertEquals(State.REFUSED, expired.state());
+        assertEquals("review_expired", expired.lastError());
+        assertEquals("expired:not_allowlisted+unauthenticated", expired.review());
+        assertEquals(State.HELD, ledger.findById("held-fresh").orElseThrow().state());
+        assertEquals(0, sweeper.expireHeld(now), "settled once");
     }
 }
