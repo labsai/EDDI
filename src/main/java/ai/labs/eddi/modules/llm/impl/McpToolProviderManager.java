@@ -2108,9 +2108,11 @@ public class McpToolProviderManager {
         // refusal throws out of the request, unsent.
         // streamingBackpressure(true) keeps what the transport's own JDK backend sets.
         //
-        // maxMessageSize(Integer.MAX_VALUE - 5): the 5 leaves room for the "data:" length
+        // maxMessageSize(Integer.MAX_VALUE - 5): the 5 leaves room for the "data:"
+        // length
         // that langchain4j adds (as an int) in its SSE size check; Integer.MAX_VALUE
-        // itself would wrap negative and reject every SSE reply. langchain4j 1.24 added its own 20 MiB
+        // itself would wrap negative and reject every SSE reply. langchain4j 1.24 added
+        // its own 20 MiB
         // per-message limit, which sits below the default eddi.llm.max-response-bytes
         // (32 MB) and would silently override whatever an operator configures there.
         // The bounded backend above already caps every response, so the transport's
