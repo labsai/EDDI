@@ -1304,12 +1304,15 @@ public class EmailReplySender {
         if (capped) {
             metrics.ccCapped();
         }
-        // After the row: a crash in between leaves a reply whose copies are not
-        // recorded, which only ever makes the participant check stricter.
-        ledger.addReplyRecipients(recipientsOf(row, cc));
+        // Cached before the recipient write, which can throw: the sweep's retry of a
+        // GROUP reply rebuilds it from this request, and without it the row would
+        // fail permanently. The entry is invalidated when the row completes.
         if (request.kind() == ReplyKind.GROUP) {
             groupReplies.put(row.id(), request);
         }
+        // After the row: a crash in between leaves a reply whose copies are not
+        // recorded, which only ever makes the participant check stricter.
+        ledger.addReplyRecipients(recipientsOf(row, cc));
         try {
             executor.execute(() -> {
                 Prepared first;

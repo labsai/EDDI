@@ -27,6 +27,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.RecipientRole;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.ReplyRecipient;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailSuppressionStore;
@@ -77,6 +78,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -94,6 +96,7 @@ class EmailReplySenderTest {
     static final String PSEUDONYM = "gdpr-erased:k1:alice";
 
     InMemoryEmailMessageLedger ledger;
+    boolean failNextRecipientWrite;
     InMemoryEmailSuppressionStore suppressions;
     EmailIntegrationDirectory directory;
     IConversationService conversations;
@@ -158,7 +161,17 @@ class EmailReplySenderTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
-        ledger = new InMemoryEmailMessageLedger();
+        failNextRecipientWrite = false;
+        ledger = new InMemoryEmailMessageLedger() {
+            @Override
+            public synchronized void addReplyRecipients(List<ReplyRecipient> entries) {
+                if (failNextRecipientWrite) {
+                    failNextRecipientWrite = false;
+                    throw new IllegalStateException("recipient write down");
+                }
+                super.addReplyRecipients(entries);
+            }
+        };
         suppressions = new InMemoryEmailSuppressionStore();
         directory = mock(EmailIntegrationDirectory.class);
         integration(Map.of());
@@ -1055,6 +1068,26 @@ class EmailReplySenderTest {
             assertEquals(row.messageId(), sent.getMessageID());
             assertTrue(sent.getContent().toString().contains("The panel recommends B."));
             assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a failed recipient write keeps the request: the sweep still rebuilds and sends the group reply")
+        void recipientWriteFailureKeepsTheRequest() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            String user = EmailUserIdentity.perSender(INTEGRATION, SENDER);
+            failNextRecipientWrite = true;
+
+            assertThrows(IllegalStateException.class,
+                    () -> sender.onGroupCompleted(INTEGRATION, settings(), inbound, "gc-1", user, mail(), "The panel recommends B.", NOW));
+            LedgerEntry row = replies().get(0);
+            assertEquals(State.PENDING, row.state());
+            assertTrue(sender.holdsGroupReply(row.id()), "cached before the fallible write");
+
+            sender.sweep(row.nextAttemptAt().plusSeconds(1));
+
+            assertEquals(List.of(SENDER), transport.recipients);
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+            assertFalse(sender.holdsGroupReply(row.id()), "invalidated once sent");
         }
     }
 }
