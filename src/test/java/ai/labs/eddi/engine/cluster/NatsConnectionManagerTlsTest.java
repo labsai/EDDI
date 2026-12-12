@@ -90,12 +90,16 @@ class NatsConnectionManagerTlsTest {
     @Test
     void hostNameVerificationDialsTheHostName() throws Exception {
         assertEquals(Options.HostnameResolveMode.HappyEyeballs, optionsFor("tls://nats.example:4222").hostnameResolveMode());
+        assertTrue(optionsFor("tls://nats.example:4222").isTlsVerifyHostname());
 
         ClusterConfig unverified = ClusterConfig.defaults().withNatsUrl("tls://nats.example:4222");
         unverified.natsTlsVerifyHostname = false;
         NatsConnectionManager manager = new NatsConnectionManager(unverified, new NodeIdentity("node-a", "boot0001"), new SimpleMeterRegistry());
         try {
             assertNotEquals(Options.HostnameResolveMode.HappyEyeballs, manager.buildOptions().hostnameResolveMode());
+            // jnats 2.27 checks the host name itself by default: the opt-out must reach it
+            // too.
+            assertFalse(manager.buildOptions().isTlsVerifyHostname(), "verify-hostname=false must switch off jnats' own check");
             for (TrustManager trustManager : manager.trustManagers()) {
                 assertFalse(trustManager instanceof ServerNameTrustManager, "verify-hostname=false must not check names");
             }
