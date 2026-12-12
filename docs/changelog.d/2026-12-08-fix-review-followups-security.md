@@ -27,10 +27,13 @@ Fixes for defects left in pull requests that were already merged (#1392, #1393, 
   third-party spec imported by URL could name `http://127.0.0.1:8500/…` or `http://10.0.0.12/…` in a `$ref`, and EDDI
   fetched it and inlined it into the generated tool definitions. A reference that a document on another origin names must
   now be a public address, an `allowed-hosts` entry or this deployment, whatever the switch says
-  (`OutboundTargetPolicy.validatePublisherChosenUrl`); one on the same origin as its document keeps the deployment's
-  policy, so a multi-file spec on an internal host still resolves. A reference that was redirected is judged again at the
-  URL its content was read from, before anything of it is used. Not changed: the redirect hops in between and the spec's
-  own URL follow the deployment's policy as before.
+  (`OutboundTargetPolicy.validatePublisherChosenUrl`). One on the same origin as its document keeps the deployment's
+  policy only when that document is itself on an internal address, so a multi-file spec on an internal host still
+  resolves; a public document's same-origin reference is checked like any other, since the origin is compared by host
+  name and that name can resolve to a private address by the time the reference is fetched. Every reference is judged
+  again after its fetch, redirected or not, at the URL its content was read from, before anything of it is used. The
+  spec's own URL and the redirect hops in between follow the deployment's policy: set
+  `eddi.security.ssrf-protection.enabled=true` to hold them to public addresses as well.
 
 ### HITL
 
@@ -97,8 +100,8 @@ Fixes for defects left in pull requests that were already merged (#1392, #1393, 
   compliance entry under the person's pseudonym. When `gdpr_erased_subjects` has no row for an identity, the ledger is
   searched under the pseudonyms an erasure can have used (`AuditLedgerService.lastRecordedErasure`) and the time found is
   recorded, so the first approval-analytics backfill or rebuild after an upgrade no longer stores the raw id of a decider
-  erased earlier. That the ledger has no entry is remembered per node for ten minutes. Not found: an entry written under
-  an audit signing key the deployment no longer holds.
+  erased earlier. That the ledger has no entry is remembered per node for ten minutes. Keep a rotated audit signing key
+  in `eddi.audit.hmac-previous-keys` until the first approval-analytics backfill or rebuild after upgrading has run.
 - **A tie-break decider's name is masked in the export.** `No decision from <name> …` and the prefix of
   `Tie broken by <name>: …` were exported verbatim with the speaker masked beside them. Both texts are now built and
   masked from one definition (`HumanTieBreakNotes`); the choice and the rationale are what the person wrote and stay. An

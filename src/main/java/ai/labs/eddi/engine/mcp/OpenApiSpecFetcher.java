@@ -159,8 +159,12 @@ public class OpenApiSpecFetcher {
      * it is public, allow-listed or this deployment
      * ({@link OutboundTargetPolicy#validatePublisherChosenUrl}) — whatever the
      * deployment's SSRF switch says. A document referenced from the same origin as
-     * the one naming it passes as {@link #fetchSpec} would pass it, so a multi-file
-     * spec on an internal host still resolves.
+     * the one naming it passes as {@link #fetchSpec} would pass it only when the
+     * naming document is itself internal (it fails the publisher rule), so a
+     * multi-file spec on an internal host still resolves. A public document's
+     * same-origin target is held to the rule like any other: the origin is compared
+     * by host name, and a public name can resolve to a private address by the time
+     * the target is fetched.
      * <p>
      * With protection off (the shipped default), {@link #fetchSpec} only refuses
      * the metadata service, and a third-party spec could make EDDI fetch and inline
@@ -176,10 +180,22 @@ public class OpenApiSpecFetcher {
      */
     public void requireReferenceAllowed(String location, String referrerLocation) {
         URI target = UrlValidationUtils.validateUrlSyntax(location.trim());
-        if (referrerLocation != null && sameOrigin(target, URI.create(referrerLocation))) {
+        if (referrerLocation != null && sameOrigin(target, URI.create(referrerLocation)) && isInternal(referrerLocation)) {
             return;
         }
         targetPolicy.validatePublisherChosenUrl(target.toString());
+    }
+
+    /**
+     * Whether the publisher rule refuses {@code location}: an internal document.
+     */
+    private boolean isInternal(String location) {
+        try {
+            targetPolicy.validatePublisherChosenUrl(location);
+            return false;
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
     }
 
     private static boolean sameOrigin(URI a, URI b) {

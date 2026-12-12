@@ -14,6 +14,10 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * A {@code $ref} is written by the document's publisher, not by the editor: a
@@ -52,6 +56,30 @@ class OpenApiSpecFetcherReferenceTest {
         assertDoesNotThrow(() -> off.requireReferenceAllowed("http://10.0.0.12/defs.json", "http://10.0.0.12/openapi.json"));
         var allowListed = fetcher(new OutboundTargetPolicy(false, null, InetAddress::getAllByName, Set.of("10.0.0.12")));
         assertDoesNotThrow(() -> allowListed.requireReferenceAllowed("http://10.0.0.12/internal.json", PUBLISHER));
+    }
+
+    @Test
+    @DisplayName("an internal document's same-origin target keeps the exemption: a multi-file spec on an internal host resolves")
+    void internalReferrerSameOriginTargetIsExempt() {
+        OutboundTargetPolicy policy = mock(OutboundTargetPolicy.class);
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(policy)
+                .validatePublisherChosenUrl(anyString());
+
+        assertDoesNotThrow(() -> fetcher(policy).requireReferenceAllowed("http://specs.internal/defs.json", "http://specs.internal/openapi.json"));
+        verify(policy).validatePublisherChosenUrl("http://specs.internal/openapi.json");
+    }
+
+    @Test
+    @DisplayName("a public document's same-origin target is validated like any other: its name can resolve to a private address by now")
+    void publicReferrerSameOriginTargetIsValidated() {
+        OutboundTargetPolicy policy = mock(OutboundTargetPolicy.class);
+        // The referring document passes the rule (public); its same-origin target no
+        // longer does.
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(policy)
+                .validatePublisherChosenUrl("https://publisher.example/defs.json");
+
+        assertThrows(IllegalArgumentException.class, () -> fetcher(policy).requireReferenceAllowed("https://publisher.example/defs.json", PUBLISHER));
+        verify(policy).validatePublisherChosenUrl(PUBLISHER);
     }
 
     @Test

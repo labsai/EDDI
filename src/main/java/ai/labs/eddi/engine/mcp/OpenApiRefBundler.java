@@ -1093,12 +1093,12 @@ final class OpenApiRefBundler {
             String referrerUrl = referrer == null ? null : referrer.url();
             fetcher.requireReferenceAllowed(docUrl, referrerUrl);
             fetched = fetcher.fetchSpec(docUrl);
-            // And again for where it was finally read from: a public reference that
-            // redirects to a loopback or private address would otherwise have its
-            // content inlined all the same.
-            if (!docUrl.equals(fetched.location())) {
-                fetcher.requireReferenceAllowed(fetched.location(), referrerUrl);
-            }
+            // And again, after the fetch, for where it was finally read from: a public
+            // reference that redirects to a loopback or private address would otherwise
+            // have its content inlined all the same. Unconditional, unredirected reads
+            // included: a host name judged public before the fetch can resolve to a
+            // private address by the time it is read.
+            fetcher.requireReferenceAllowed(fetched.location(), referrerUrl);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "OpenAPI spec $ref " + OpenApiSpecFetcher.forMessage(target) + " refused: " + e.getMessage(), e);

@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -161,6 +162,22 @@ class OpenApiRefBundlerTest {
                 () -> McpApiToolBuilder.parseSpec(specReferencing("https://publisher.example/defs.json#/Pet"), fetcher));
 
         assertTrue(e.getMessage().contains("refused: Access to local addresses"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("a $ref read from the URL it was asked for is judged again after the fetch: its name can resolve elsewhere by then")
+    void unredirectedReferenceIsJudgedAgainAfterTheFetch() {
+        String defs = "https://publisher.example/defs.json";
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of(defs, "{\"Pet\":{\"type\":\"object\",\"description\":\"internal\"}}"));
+        // Public when first asked, private once read (a rebound DNS name).
+        doNothing().doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq(defs), any());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.parseSpec(specReferencing(defs + "#/Pet"), fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+        verify(fetcher, times(1)).fetchSpec(defs);
     }
 
     @Test
