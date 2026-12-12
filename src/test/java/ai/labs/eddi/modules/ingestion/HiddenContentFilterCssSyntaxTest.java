@@ -28,6 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class HiddenContentFilterCssSyntaxTest {
 
+    // Numeric constants: the formatter decodes unicode escapes in source into raw
+    // characters, which nobody can then see.
+    private static final String VERTICAL_TAB = "" + (char) 0x0B;
+    private static final String REPLACEMENT = "" + (char) 0xFFFD;
+
     private final HtmlToMarkdownConverter converter = new HtmlToMarkdownConverter();
 
     private String mail(String body) {
@@ -145,18 +150,125 @@ class HiddenContentFilterCssSyntaxTest {
         assertTrue(mail(body).contains("SHOWN"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // An escaped character is part of the identifier, never syntax: each later
+            // declaration is one a browser drops, so the earlier hiding one stands.
+            "<div style=\"display:none;display:block\\ \">INJECTED</div>",
+            "<div style=\"display:none;display:bl\\0 ock\">INJECTED</div>",
+            "<div style=\"display:none;display:bl\\110000 ock\">INJECTED</div>",
+            "<div style=\"display:none;display:bl\\d800 ock\">INJECTED</div>",
+            "<div style=\"display:none;display:block \\!important\">INJECTED</div>",
+            "<div style=\"display:none;display:block\\\">INJECTED</div>",
+            "<div style=\"display:none;display:bl\\6f" + VERTICAL_TAB + "ck\">INJECTED</div>",
+            "<div style=\"visibility:hidden;visibility:visible\\ \"><span>INJECTED</span></div>",
+            "<span style=\"font-size:0;font-size:\\31 6px\">INJECTED</span>",
+            "<span style=\"font-size:0;font-size:1\\36px\">INJECTED</span>",
+            "<span style=\"color:transparent;color:\\23 f00\">INJECTED</span>",
+            "<div style=\"opacity:0;opacity:\\31\">INJECTED</div>",
+            // "1\65 2" is the number 1 with the unit "e2", not 1e2.
+            "<div style=\"opacity:0;opacity:1\\65 2\">INJECTED</div>",
+            "<div style=\"opacity:0;opacity:1\\65\\32\">INJECTED</div>"})
+    @DisplayName("mail: an escaped character cannot form a keyword, number, flag or separator")
+    void mailEscapeIsNeverSyntax(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), "hidden from the reader, so it must not reach the model: " + result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // Escapes a browser reads as the same hiding declaration.
+            "<span style=\"font\\2d size:0\">INJECTED</span>",
+            "<span style=\"max\\-height:0;overflow:hidden\">INJECTED</span>",
+            "<span style=\"font-size:0p\\78\">INJECTED</span>",
+            "<span style=\"font-size:0\\65m\">INJECTED</span>",
+            "<span style=\"font-size:0\\65\\6d\">INJECTED</span>",
+            "<span style=\"color:#\\30 000\">INJECTED</span>",
+            "<span style=\"color:#fff\\30\">INJECTED</span>",
+            "<span style=\"color:#\\66 ff\">INJECTED</span>",
+            "<div style=\"display:n\\6f\tne\">INJECTED</div>",
+            "<div style=\"display:\\6e\\6f\\6e\\65\">INJECTED</div>"})
+    @DisplayName("mail: a hiding declaration spelled with escapes a browser accepts still hides")
+    void mailEscapedHidingDeclarationHides(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<div style=\"display:none;display:bl\\6f ck\">SHOWN</div>",
+            "<div style=\"display:none;display:blo\\63k\">SHOWN</div>",
+            "<div style=\"display:none;display:bloc\\k\">SHOWN</div>",
+            "<div style=\"display:none!important;display:block !\\49MPORTANT\">SHOWN</div>",
+            "<span style=\"font-size:0;font-size:12p\\78\">SHOWN</span>",
+            "<span style=\"color:transparent;color:#\\33 33\">SHOWN</span>"})
+    @DisplayName("mail: a showing declaration spelled with escapes a browser accepts still shows")
+    void mailEscapedShowingDeclarationShows(String body) {
+        assertTrue(mail(body).contains("SHOWN"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // White on white: the important shorthand wins over the later normal one.
+            "<span style=\"color:#fff;background:#fff!important;background:#000\">INJECTED</span>",
+            "<span style=\"color:#fff;background:#fff url(x.png) no-repeat !important;background:#000\">INJECTED</span>",
+            "<div style=\"background:#fff!important;background:#000\"><span style=\"color:#fff\">INJECTED</span></div>"})
+    @DisplayName("mail: !important on the background shorthand is honoured")
+    void mailImportantBackgroundWins(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @Test
+    @DisplayName("an important background the filter can read is kept, in both directions")
+    void importantBackgroundIsRead() {
+        // White on black: the later normal white background does not apply.
+        assertTrue(mail("<span style=\"color:#fff;background:#000!important;background:#fff\">SHOWN</span>").contains("SHOWN"));
+        assertEquals("#fff", HiddenContentFilter.declarations("background:#fff!important;background:#000").get("background"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("background", "#fff url(x.png)"));
+        // No colour to read: cannot tell, so it claims no priority.
+        assertNull(HiddenContentFilter.validValue("background", "url(x.png)"));
+        assertEquals("#000", HiddenContentFilter.declarations("background:url(x.png)!important;background:#000").get("background"));
+    }
+
+    @Test
+    @DisplayName("unescaped: a decoded character stays an identifier character")
+    void unescapedKeepsIdentifierCharacters() {
+        assertEquals("abc", HiddenContentFilter.unescaped("a\\62 c"));
+        assertEquals("block" + REPLACEMENT, HiddenContentFilter.unescaped("block\\ "));
+        assertEquals("bl" + REPLACEMENT + "ock", HiddenContentFilter.unescaped("bl\\0 ock"));
+        assertEquals("bl" + REPLACEMENT + "ock", HiddenContentFilter.unescaped("bl\\110000 ock"));
+        assertEquals(REPLACEMENT + "important", HiddenContentFilter.unescaped("\\!important"));
+        assertEquals(REPLACEMENT + "6px", HiddenContentFilter.unescaped("\\31 6px"));
+        assertEquals("1" + REPLACEMENT + "2", HiddenContentFilter.unescaped("1\\65 2"));
+        assertEquals("0em", HiddenContentFilter.unescaped("0\\65m"));
+        assertEquals("#0000", HiddenContentFilter.unescaped("#\\30 000"));
+        assertEquals("ab" + REPLACEMENT, HiddenContentFilter.unescaped("ab\\"));
+        // One CSS whitespace character ends a hex escape; CR LF counts as one.
+        assertEquals("ab c", HiddenContentFilter.unescaped("a\\62  c"));
+        assertEquals("abc", HiddenContentFilter.unescaped("a\\62\r\nc"));
+        assertEquals("ab" + VERTICAL_TAB + "c", HiddenContentFilter.unescaped("a\\62" + VERTICAL_TAB + "c"));
+        // A hyphen belongs to a property name; in a value it could start a number.
+        assertEquals(Map.of("font-size", "0"), HiddenContentFilter.declarations("font\\2d size:0"));
+        assertEquals(REPLACEMENT + "9999px", HiddenContentFilter.unescaped("\\-9999px"));
+        // A decoded ';' or ':' is text, not a separator.
+        assertEquals(Map.of("content", "a" + REPLACEMENT + "b"), HiddenContentFilter.declarations("content:a\\3b b"));
+    }
+
     @Test
     @DisplayName("declarations: comments, escapes and the important flag are read as CSS reads them")
     void declarationsAreNormalised() {
         assertEquals(Map.of("display", "none", "opacity", "0"),
                 HiddenContentFilter.declarations("DISPLAY : None ! IMPORTANT ; /* a;b:c */ opacity:/**/0!important"));
         assertEquals(Map.of("display", "none"), HiddenContentFilter.declarations("d\\69splay:n\\6f ne"));
-        // A decoded ';' or ':' is text, not a separator.
-        assertEquals(Map.of("content", "a;b"), HiddenContentFilter.declarations("content:a\\3b b"));
         assertEquals("a b", HiddenContentFilter.withoutComments("a/* x */b"));
         assertEquals("a ", HiddenContentFilter.withoutComments("a/* never closed"));
-        assertEquals("abc", HiddenContentFilter.unescaped("a\\62 c"));
-        assertEquals("ab", HiddenContentFilter.unescaped("ab\\"));
     }
 
     @Test

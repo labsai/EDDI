@@ -353,6 +353,11 @@ public final class HiddenContentFilter {
         if (value == null || isTransparent(value)) {
             return null;
         }
+        return shorthandColour(value);
+    }
+
+    /** The colour of a {@code background} or {@code background-color} value. */
+    private static Rgb shorthandColour(String value) {
         Rgb parsed = colour(value);
         if (parsed != null) {
             return parsed;
@@ -419,7 +424,7 @@ public final class HiddenContentFilter {
                 continue;
             }
             // Escapes after the split: a decoded ';' or ':' is not a separator.
-            String property = unescaped(declaration.substring(0, colon)).strip().toLowerCase(Locale.ROOT);
+            String property = unescaped(declaration.substring(0, colon), true).strip().toLowerCase(Locale.ROOT);
             String raw = unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT);
             String value = withoutImportant(raw);
             boolean isImportant = value.length() != raw.length();
@@ -589,6 +594,10 @@ public final class HiddenContentFilter {
             case "height", "max-height", "width", "max-width", "text-indent", "left", "top", "right", "bottom" ->
                 isLength(value) || SIZE_KEYWORDS.contains(value);
             case "color", "background-color" -> validColour(value);
+            // The shorthand: valid when it names a colour this filter reads, so that
+            // background:#fff!important holds against a later background:#000. Without
+            // one (an image, a gradient) the filter cannot tell.
+            case "background" -> isTransparent(value) || shorthandColour(value) != null ? Boolean.TRUE : null;
             case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
             case "position" -> POSITION_KEYWORDS.contains(value);
             case "mso-hide" -> value.equals("all") || value.equals("none");
@@ -661,16 +670,52 @@ public final class HiddenContentFilter {
     private static final Set<String> POSITION_KEYWORDS = Set.of("static", "relative", "absolute", "fixed", "sticky");
 
     /**
-     * {@code text} with CSS escapes decoded: a backslash and up to six hex digits
-     * (and one following whitespace character) is that code point, a backslash and
-     * any other character is that character.
+     * What stands for an escaped character this filter does not keep: U+FFFD, which
+     * no keyword, number, unit or flag contains. Written as a number because the
+     * formatter turns a unicode escape in source into the raw character.
      */
+    private static final char REPLACEMENT = (char) 0xFFFD;
+
+    /** How many hex digits a colour has at most, so how far back a {@code #} is. */
+    private static final int MAX_HEX_COLOUR_DIGITS = 8;
+
+    /** A declaration's value with its CSS escapes decoded. */
     static String unescaped(String text) {
-        int backslash = text.indexOf('\\');
-        if (backslash < 0) {
+        return unescaped(text, false);
+    }
+
+    /**
+     * {@code text} with CSS escapes decoded: a backslash and up to six hex digits
+     * (and one following CSS whitespace character) is that code point, a backslash
+     * and any other character is that character.
+     * <p>
+     * To CSS an escaped character is always part of an identifier, never syntax:
+     * {@code block\ } is the identifier "block ", not the keyword, {@code \31 6px}
+     * is an identifier, not a length, and {@code \!important} is no flag. The
+     * callers match the decoded text as if it were source, so only what leaves the
+     * meaning unchanged is decoded to itself:
+     * <ul>
+     * <li>an ASCII letter - {@code n\6fne} is {@code none}, {@code 0p\78} is
+     * {@code 0px} - except an {@code e} that would read as an exponent
+     * ({@code 1\65 2} is the number 1 with the unit "e2");</li>
+     * <li>a digit inside a hash, {@code #\30 000};</li>
+     * <li>a hyphen in a property name ({@code font\2d size}); in a value it could
+     * open a number, and no value the hiding checks read needs one.</li>
+     * </ul>
+     * Everything else - whitespace, digits, punctuation, code point 0, a surrogate,
+     * a value past U+10FFFF, a backslash at the very end - becomes U+FFFD, as two
+     * of them do in CSS itself, and the declaration matches nothing. That can keep
+     * an earlier hiding declaration where a browser takes a later one spelled with
+     * an escaped hyphen ({@code inline\-block}); it cannot show the model text a
+     * browser hides.
+     */
+    private static String unescaped(String text, boolean propertyName) {
+        if (text.indexOf('\\') < 0) {
             return text;
         }
         StringBuilder out = new StringBuilder(text.length());
+        // Where a decoded 'e' stands, to look at what follows it once that is decoded.
+        List<Integer> decodedE = new ArrayList<>();
         int i = 0;
         while (i < text.length()) {
             char c = text.charAt(i);
@@ -681,24 +726,93 @@ public final class HiddenContentFilter {
             }
             int hexStart = i + 1;
             int hexEnd = hexStart;
-            while (hexEnd < text.length() && hexEnd - hexStart < 6 && Character.digit(text.charAt(hexEnd), 16) >= 0) {
+            while (hexEnd < text.length() && hexEnd - hexStart < 6 && isHexDigit(text.charAt(hexEnd))) {
                 hexEnd++;
             }
+            int decoded;
             if (hexEnd > hexStart) {
-                int codePoint = Integer.parseInt(text.substring(hexStart, hexEnd), 16);
-                if (Character.isValidCodePoint(codePoint) && codePoint != 0) {
-                    out.appendCodePoint(codePoint);
+                decoded = Integer.parseInt(text.substring(hexStart, hexEnd), 16);
+                i = hexEnd;
+                // One whitespace character ends the escape; CR LF is one line break.
+                if (i + 1 < text.length() && text.charAt(i) == '\r' && text.charAt(i + 1) == '\n') {
+                    i += 2;
+                } else if (i < text.length() && isCssWhitespace(text.charAt(i))) {
+                    i++;
                 }
-                i = hexEnd < text.length() && Character.isWhitespace(text.charAt(hexEnd)) ? hexEnd + 1 : hexEnd;
             } else if (hexStart < text.length()) {
-                out.append(text.charAt(hexStart));
-                i = hexStart + 1;
+                decoded = text.codePointAt(hexStart);
+                i = hexStart + Character.charCount(decoded);
             } else {
-                // A lone backslash at the end escapes nothing.
+                // A backslash at the very end: U+FFFD in CSS.
+                decoded = REPLACEMENT;
                 i = hexStart;
+            }
+            if ((decoded == 'e' || decoded == 'E') && !insideHash(out)) {
+                decodedE.add(out.length());
+            }
+            out.append(decodedCharacter(decoded, out, propertyName));
+        }
+        for (int at : decodedE) {
+            if (opensExponent(out, at)) {
+                out.setCharAt(at, REPLACEMENT);
             }
         }
         return out.toString();
+    }
+
+    private static char decodedCharacter(int decoded, StringBuilder before, boolean propertyName) {
+        if ((decoded >= 'a' && decoded <= 'z') || (decoded >= 'A' && decoded <= 'Z')) {
+            return (char) decoded;
+        }
+        if (decoded == '-' && propertyName) {
+            return '-';
+        }
+        if (decoded >= '0' && decoded <= '9' && insideHash(before)) {
+            return (char) decoded;
+        }
+        return REPLACEMENT;
+    }
+
+    /**
+     * Whether {@code before} ends inside a hash such as {@code #fff}. Looks back no
+     * further than a colour is long, so a run of escapes stays linear.
+     */
+    private static boolean insideHash(StringBuilder before) {
+        int i = before.length() - 1;
+        int floor = Math.max(0, before.length() - MAX_HEX_COLOUR_DIGITS);
+        while (i >= floor && isHexDigit(before.charAt(i))) {
+            i--;
+        }
+        return i >= floor && before.charAt(i) == '#';
+    }
+
+    /**
+     * Whether the {@code e} at {@code at} follows a digit and is followed by a
+     * digit or a signed digit: read as source it would be a number's exponent.
+     */
+    private static boolean opensExponent(CharSequence text, int at) {
+        if (at == 0 || !isDigit(text.charAt(at - 1)) || at + 1 >= text.length()) {
+            return false;
+        }
+        char next = text.charAt(at + 1);
+        if (isDigit(next)) {
+            return true;
+        }
+        return (next == '+' || next == '-') && at + 2 < text.length() && isDigit(text.charAt(at + 2));
+    }
+
+    private static boolean isDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    /** ASCII only: {@code Character.digit} also takes full-width digits. */
+    private static boolean isHexDigit(char c) {
+        return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    /** The whitespace of CSS: space, tab, line feed, carriage return, form feed. */
+    private static boolean isCssWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
     }
 
     /**
