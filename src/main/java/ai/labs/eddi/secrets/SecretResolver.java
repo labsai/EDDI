@@ -740,7 +740,7 @@ public class SecretResolver {
             // Fail closed: a grant that cannot be read is not a grant that admits.
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
                     sanitize(e.getMessage()));
-            refuse(ref, access, null, "its grant could not be read");
+            refuse(ref, access, null, "its grant could not be read", true);
             return fullMatch; // not reached under enforce, the only mode that comes here
         }
         if (!cached.bound() || !Objects.equals(cached.revision(), grant.revision())) {
@@ -853,7 +853,7 @@ public class SecretResolver {
         if (!recordSeen && grantEnforcement == VaultGrantGate.Mode.ENFORCE && access.checksGrant()) {
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
                     sanitize(cause.getMessage()));
-            refuse(ref, access, null, "its grant could not be read");
+            refuse(ref, access, null, "its grant could not be read", true);
         }
         LOGGER.errorf("Failed to resolve vault reference: %s — %s", SecretReference.describe(fullMatch), sanitize(cause.getMessage()));
         return fullMatch;
