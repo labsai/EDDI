@@ -43,7 +43,9 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   shorthand's colour, overflow, position, clip, transform, mso-hide). It expands no shorthand
   beyond `background` over `background-color`, computes no `calc()` or `var()`, does not judge a
   function's arguments beyond colour, clip and transform functions, converts only hex, `rgb()` and
-  21 named colours to RGB (any other valid colour is "unknown", never compared), takes viewport
+  21 named colours to RGB (any other valid colour is "unknown" as a text colour and never compared;
+  as a background it is not read at all, so the inherited background stays - white in mail, where
+  white text on `background:royalblue` is still dropped), takes viewport
   units as 10px and `ex`/`ch` as half an em, and knows nothing of properties it does not check.
   `HiddenContentFilter.declarations`
   removes comments before splitting and decodes CSS escapes, so `display:/**/none`, a comment
