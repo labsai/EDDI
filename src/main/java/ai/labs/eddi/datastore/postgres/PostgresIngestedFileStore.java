@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.modules.ingestion.ContentHashes;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileIds;
+import ai.labs.eddi.utils.LogSanitizer;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -344,7 +345,7 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
                 } catch (SQLException e) {
                     // The connection is closed next; a pooled one that kept the lock is
                     // retired by the pool's validation.
-                    LOGGER.debugf(e, "Could not release the upload admission of source %s", sourceKey);
+                    LOGGER.debugf(e, "Could not release the upload admission of source %s", LogSanitizer.sanitize(sourceKey));
                 }
             }
         } catch (SQLException e) {

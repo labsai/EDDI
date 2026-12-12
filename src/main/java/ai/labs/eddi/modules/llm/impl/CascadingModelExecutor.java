@@ -488,7 +488,7 @@ class CascadingModelExecutor {
         // The turn's deadline caps the cascade's own duration ceiling: time spent by
         // earlier tasks (a slow HTTP call, a previous LLM task) is already gone from
         // what remains, so the cascade is shrunk by it without being told.
-        final TurnDeadline turnDeadline = memory.getTurnDeadline();
+        final TurnDeadline turnDeadline = memory != null ? memory.getTurnDeadline() : null;
         if (turnDeadline != null) {
             long left = Math.max(0L, turnDeadline.remainingAfterReserveMs());
             if (left < 500L) {
@@ -1534,24 +1534,30 @@ class CascadingModelExecutor {
         // OpenTelemetry context is carried for the same reason: without it every
         // model call and tool span of the step became a new root trace instead of a
         // child of the eddi.pipeline.task span (ToolExecutionService does the same).
+        // The org binding is carried too (OrgPropagation), so a vault or grant lookup
+        // inside the step sees the turn's org rather than failing closed.
         var started = new AtomicBoolean();
         var unwound = new CountDownLatch(1);
-        Future<StepResult> future = TIMEOUT_EXECUTOR.submit(Context.current().wrap(callerIdentityContext.propagate(RetryObserver.propagate(() -> {
-            started.set(true);
-            try {
-                if (useAgentMode) {
-                    return executeAgentModeStep(chatModel, messages, systemMessage, evaluationStrategy, task, memory, agentOrchestrator, judgeModel,
-                            heuristicConfig, jsonPolicy, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carriedToolExchange, stepExchange,
-                            recovery);
-                } else {
-                    return executeLegacyModeStep(chatModel, streamingModel, stepModel, eventSink, messages, systemMessage, evaluationStrategy, task,
-                            judgeModel,
-                            heuristicConfig, jsonPolicy, recovery, memory != null ? memory.getTurnDeadline() : null, memory);
-                }
-            } finally {
-                unwound.countDown();
-            }
-        }))));
+        Future<StepResult> future = TIMEOUT_EXECUTOR
+                .submit(OrgPropagation.wrap(Context.current().wrap(callerIdentityContext.propagate(RetryObserver.propagate(() -> {
+                    started.set(true);
+                    try {
+                        if (useAgentMode) {
+                            return executeAgentModeStep(chatModel, messages, systemMessage, evaluationStrategy, task, memory, agentOrchestrator,
+                                    judgeModel,
+                                    heuristicConfig, jsonPolicy, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carriedToolExchange,
+                                    stepExchange,
+                                    recovery);
+                        } else {
+                            return executeLegacyModeStep(chatModel, streamingModel, stepModel, eventSink, messages, systemMessage, evaluationStrategy,
+                                    task,
+                                    judgeModel,
+                                    heuristicConfig, jsonPolicy, recovery, memory != null ? memory.getTurnDeadline() : null, memory);
+                        }
+                    } finally {
+                        unwound.countDown();
+                    }
+                })))));
 
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);

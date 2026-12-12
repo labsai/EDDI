@@ -131,3 +131,4 @@ Merged `main` again (one conflict, the `EDDI_TABLES` list: `rag_ingestion_pendin
 - **A claim whose start fails after its row was inserted is closed** (`MongoIngestionStateStore.startRun`), so an immediate retry is not blocked until the reaper runs.
 
 - CI follow-up: the cascade judge lookup keeps the restricted-provider refusal message when it runs under the cascade budget; the RAG ingestion worker and startup cleanup thread carry the org (`OrgPropagation`); `eddi.rag.ingestion.cleanup-sweep-interval` is documented.
+- Review follow-up: the cascade step task carries the org binding (`OrgPropagation`), the cascade's turn-deadline read is null-safe for a missing memory, and the upload-admission unlock log line sanitizes the source key.
