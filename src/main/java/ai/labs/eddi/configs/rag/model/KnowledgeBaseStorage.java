@@ -472,7 +472,11 @@ public final class KnowledgeBaseStorage {
             // one server, and compared as two a removal owed at one would run while a
             // source of the other spelling wrote to the same table (#1179). A trailing
             // dot (the root label) names the same host too.
-            String lower = value.toLowerCase(Locale.ROOT);
+            // Only for the address, which compares destinations: the vector-space location
+            // keys the stored model and size records, which a deployment wrote with the
+            // host
+            // as spelled, and folding it there would orphan them on upgrade.
+            String lower = forAddress ? value.toLowerCase(Locale.ROOT) : value;
             if (forAddress && lower.length() > 2 && lower.startsWith("[") && lower.endsWith("]")) {
                 // The brackets of an IPv6 literal are optional here: the JDBC URL built
                 // from either spelling is the same one.

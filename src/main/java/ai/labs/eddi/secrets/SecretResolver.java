@@ -1399,7 +1399,7 @@ public class SecretResolver {
             // Fail closed: a grant that cannot be read is not a grant that admits.
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
                     sanitize(e.getMessage()));
-            return refuse(ref, access, usedFor, "its grant could not be read");
+            return refuse(ref, access, usedFor, "its grant could not be read", true);
         }
         if (access.permits(grant)) {
             return true;
@@ -1409,6 +1409,17 @@ public class SecretResolver {
 
     /** Refuses under {@code enforce}; logs once and admits under {@code warn}. */
     private boolean refuse(SecretReference ref, SecretAccess access, String usedFor, String why) {
+        return refuse(ref, access, usedFor, why, false);
+    }
+
+    /**
+     * @param unavailable
+     *            the grant could not be read at all (a provider outage), which says
+     *            nothing about what it allows: still refused, but as a temporary
+     *            condition ({@link SecretChangingException}: 503, not counted as a
+     *            refusal, retried by background work instead of dead-lettered)
+     */
+    private boolean refuse(SecretReference ref, SecretAccess access, String usedFor, String why, boolean unavailable) {
         String message = "Vault secret " + ref.toReferenceString() + " is not resolved for " + access.describe()
                 + (usedFor != null ? " (" + usedFor + ")" : "") + ": " + why + ". The grant is checked whenever a secret is resolved, "
                 + "not only when an agent is deployed. " + fixFor(ref, access);
@@ -1418,6 +1429,10 @@ public class SecretResolver {
                 LOGGER.warn(sanitize(message) + " Resolved anyway (eddi.vault.grant-enforcement=warn); set it to 'enforce' to refuse.");
             }
             return true;
+        }
+        if (unavailable) {
+            LOGGER.warn(sanitize(message));
+            throw new SecretChangingException(message + " This is temporary: retry shortly.");
         }
         grantRefusalCounter.increment();
         LOGGER.warn(sanitize(message));

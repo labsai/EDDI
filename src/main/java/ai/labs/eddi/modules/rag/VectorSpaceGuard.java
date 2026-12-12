@@ -601,6 +601,25 @@ public class VectorSpaceGuard {
      *         configuration
      */
     public String markRebuilding(String ragConfigId, RagConfiguration config) {
+        return mark(ragConfigId, config, null);
+    }
+
+    /**
+     * {@link #markRebuilding} for a re-embed that holds the knowledge base's claim:
+     * the mark is committed only while {@code claim} is still the re-embed claim,
+     * in the state store's own write. A re-embed whose claim was reaped and taken
+     * over while it waited — on a grant lookup, a slow store — cannot leave a
+     * completed knowledge base marked as being rebuilt after its successor cleared
+     * the mark.
+     *
+     * @throws IllegalStateException
+     *             when the claim is no longer held; nothing was written
+     */
+    public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+        return mark(ragConfigId, config, claim);
+    }
+
+    private String mark(String ragConfigId, RagConfiguration config, String claim) {
         Identity identity = identityOf(variables, ragConfigId, config);
         if (identity == null) {
             return null;
@@ -612,7 +631,15 @@ public class VectorSpaceGuard {
         String held = previous == null ? "" : previous;
         // A re-embed that did not finish: what it saw before is still the truth.
         String before = isRebuilding(held) ? held.substring(REBUILDING_PREFIX.length()) : held;
-        write(identity.modelKey(), REBUILDING_PREFIX + before);
+        String marked = REBUILDING_PREFIX + before;
+        if (claim == null) {
+            write(identity.modelKey(), marked);
+        } else {
+            if (!stateStore.recordStoreFingerprintUnderClaim(identity.modelKey(), marked, reembedClaimKey(ragConfigId), claim)) {
+                throw new IllegalStateException("the re-embed claim expired and another re-embed took the knowledge base over");
+            }
+            recorded.put(identity.modelKey(), marked);
+        }
         return held;
     }
 

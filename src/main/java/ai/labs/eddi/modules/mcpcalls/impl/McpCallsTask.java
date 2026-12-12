@@ -347,10 +347,7 @@ public class McpCallsTask implements ILifecycleTask {
             // The turn may have been cancelled while discovery waited: that is an
             // interruption, not a failed call, and nothing the failure path does (a
             // preRequest's vault write included) may start for a stopped turn.
-            if (memory.isCancelled()) {
-                throw new LifecycleException.LifecycleInterruptedException(
-                        "MCP call '" + sanitize(String.valueOf(mcpCall.getName())) + "' cancelled after tool discovery");
-            }
+            requireTurnRunning(memory, mcpCall);
             if (baseTemplateData == null) {
                 baseTemplateData = memoryItemConverter.convert(memory);
             }
@@ -394,8 +391,28 @@ public class McpCallsTask implements ILifecycleTask {
                         baseTemplateData = null;
                     }
                 }
+                // Again: the preRequest ran between the first check and the hook.
+                requireTurnRunning(memory, mcpCall);
                 handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
+                // The hook's postResponse works on this map, and one that failed partway
+                // (a vault write refused) leaves it unscrubbed: with continueOnError the next
+                // call would render the captured plaintext. Every call converts memory afresh.
+                baseTemplateData = null;
             }
+        }
+    }
+
+    /**
+     * Stops the failure path for a turn that is over: cancelled, past its deadline
+     * (whose watchdog interrupts the worker without setting the cancel flag), or
+     * interrupted. Nothing the path does — a preRequest's vault write included —
+     * may start for such a turn.
+     */
+    private static void requireTurnRunning(IConversationMemory memory, McpCall mcpCall) throws LifecycleException {
+        var deadline = memory.getTurnDeadline();
+        if (memory.isCancelled() || Thread.currentThread().isInterrupted() || (deadline != null && deadline.isExpired())) {
+            throw new LifecycleException.LifecycleInterruptedException(
+                    "MCP call '" + sanitize(String.valueOf(mcpCall.getName())) + "' cancelled after tool discovery");
         }
     }
 

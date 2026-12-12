@@ -20,6 +20,7 @@ import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.MongoWriteException;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -113,6 +114,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
      * without a token but does stamp that.
      */
     private static final String FIELD_REVISION = "rev";
+    /**
+     * The run that holds the source's claim, stamped on the per-source row by every
+     * successful claim. It is what lets a write to the row be fenced in the row's
+     * own filter: a run that was reaped finds the replacement's id there.
+     */
+    private static final String FIELD_OWNER_RUN = "ownerRun";
     private static final String FIELD_DOCUMENT_ID = "documentId";
     private static final String FIELD_CONTENT_HASH = "contentHash";
     private static final String FIELD_ETAG = "etag";
@@ -367,6 +374,26 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId) {
+        return translating("record a source's store fingerprint", () -> {
+            // Read from the primary right before the write: the claim lives in another
+            // collection, which the write cannot be conditioned on.
+            if (runs.withReadPreference(ReadPreference.primary()).find(Filters.and(Filters.eq(FIELD_RUN_ID, claimId),
+                    Filters.eq(FIELD_SOURCE_ID, claimSourceId), Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first() == null) {
+                return false;
+            }
+            sources.updateOne(
+                    Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Updates.combine(
+                            Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                            Updates.set(FIELD_REVISION, newToken()),
+                            Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                    new UpdateOptions().upsert(true));
+            return true;
+        });
+    }
+
+    @Override
     public Optional<StateGeneration> stateGeneration(String sourceId) {
         return translating("read a source's state generation", () -> {
             Document found = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
@@ -387,6 +414,42 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_REVISION, newToken()),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
+    }
+
+    /**
+     * Fenced in the row's own filter: the write matches only a row whose owner is
+     * this run (or that no claim has stamped yet), and every successful claim
+     * stamps its run id on the row, creating it when it is absent. A reaped run
+     * therefore matches nothing and its upsert is refused by the unique index on
+     * the source id. The claim is read first so a run that is already over does not
+     * touch the row at all.
+     */
+    @Override
+    public boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId) {
+        return translating("record a source's state generation", () -> {
+            if (runningClaim(sourceId, runId) == null) {
+                return false;
+            }
+            try {
+                sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.eq(FIELD_OWNER_RUN, runId), Filters.exists(FIELD_OWNER_RUN, false))),
+                        Updates.combine(
+                                Updates.set(FIELD_STATE_GENERATION, generation.generation()),
+                                Updates.set(FIELD_STATE_DESTINATION, generation.destination()),
+                                Updates.set(FIELD_OWNER_RUN, runId),
+                                Updates.set(FIELD_REVISION, newToken()),
+                                Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                        new UpdateOptions().upsert(true));
+                return true;
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    // The row exists under another owner: this run lost its claim.
+                    return false;
+                }
+                throw e;
+            }
+        });
     }
 
     /**
@@ -448,6 +511,26 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     Filters.eq(FIELD_UPDATED_AT, updatedAt))).getDeletedCount();
             return deleted == 0 && row != null ? PurgeOutcome.CLAIM_LOST : PurgeOutcome.PURGED;
         });
+    }
+
+    /**
+     * Stamps the claim's run id on the per-source row, creating the row when the
+     * source has none yet (a row with only an owner and a token reads as no
+     * fingerprint and no generation). The unique index can reject a concurrent
+     * upsert once; the retry then updates.
+     */
+    protected void stampOwner(String sourceId, String runId) {
+        Bson update = Updates.combine(Updates.set(FIELD_REVISION, newToken()), Updates.set(FIELD_OWNER_RUN, runId));
+        for (int attempt = 0;; attempt++) {
+            try {
+                sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId), update, new UpdateOptions().upsert(true));
+                return;
+            } catch (MongoWriteException e) {
+                if (attempt > 0 || e.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+            }
+        }
     }
 
     private static String newToken() {
@@ -638,11 +721,27 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 // falls through to translating, which names it as what it is.
                 throw e;
             }
-            takeOwnership(sourceId, runId, generation);
-            // Every successful claim re-stamps the source row (never creating one), so a
-            // purge under an earlier claim that has not yet deleted the row finds it
-            // changed — also when the new run keeps the generation and records nothing.
-            sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId), Updates.set(FIELD_REVISION, newToken()));
+            try {
+                takeOwnership(sourceId, runId, generation);
+                // Every successful claim stamps its run id and a fresh token on the source
+                // row (creating it when absent), so a purge under an earlier claim that has
+                // not yet deleted the row finds it changed — also when the new run keeps the
+                // generation and records nothing — and a write under an earlier claim finds
+                // another owner.
+                stampOwner(sourceId, runId);
+            } catch (RuntimeException e) {
+                // The run's row is inserted and nobody will work on it: the caller gets the
+                // failure, not the run id, so it is closed here or the source stays claimed
+                // until the reaper takes it. If that fails too, the original failure stands.
+                try {
+                    runs.updateOne(Filters.and(Filters.eq(FIELD_RUN_ID, runId), Filters.eq(FIELD_SOURCE_ID, sourceId)),
+                            Updates.set(FIELD_STATUS, IngestionRun.Status.FAILED.name()));
+                } catch (RuntimeException closing) {
+                    LOGGER.warnf(closing, "Could not close the claim %s of source '%s' after its start failed; it expires on its own",
+                            LogSanitizer.sanitize(runId), LogSanitizer.sanitize(sourceId));
+                }
+                throw e;
+            }
             return Optional.of(runId);
         });
     }

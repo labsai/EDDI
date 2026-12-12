@@ -1086,6 +1086,12 @@ operator removes them from the vector store by hand.
   of trusting hashes and validators written for the old store.
 - **The startup sweep** handles up to 500 records per boot, least recently attempted first, so
   records that stay refused do not block the rest.
+- **The recurring sweep** repeats that pass every `eddi.rag.ingestion.cleanup-sweep-interval`
+  (default 15 minutes), so a record beyond the first 500, or one whose grant was restored after boot,
+  is reached without a restart. Each retry takes the source's claim, so every node may run it.
+- **A run that meets an owed removal is refused, not made to wait.** A crawl replacing an upload of
+  the same id (or the reverse) at the same store is answered `409` at once while the removal is owed;
+  the removal is retried in the background, and the run can be started again once it has settled.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on

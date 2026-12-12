@@ -121,6 +121,36 @@ class IngestedFileServiceTest {
         return IngestedFileService.IncomingFile.of(name, "x".repeat(bytes).getBytes(StandardCharsets.UTF_8));
     }
 
+    @Test
+    @DisplayName("two service instances over one store cannot both fill the last slot: the store's admission serialises the check and the store")
+    void twoInstancesCannotBothTakeTheLastSlot() throws Exception {
+        // Two services share one store and have no lock in common: only the store's
+        // admission stands between their listings and their writes.
+        var other = new IngestedFileService(fileStore, extractors(), pipeline, stateStore, meterRegistry);
+        var source = source(1, 1024L, 1_000_000L);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var go = new CountDownLatch(1);
+            Future<IngestedFileService.UploadOutcome> a = pool.submit(() -> {
+                go.await();
+                return service.upload(KB_ID, source, List.of(file("a.txt", 10)));
+            });
+            Future<IngestedFileService.UploadOutcome> b = pool.submit(() -> {
+                go.await();
+                return other.upload(KB_ID, source, List.of(file("b.txt", 10)));
+            });
+            go.countDown();
+            var outcomes = List.of(a.get(30, TimeUnit.SECONDS), b.get(30, TimeUnit.SECONDS));
+
+            assertEquals(1, outcomes.stream().mapToInt(o -> o.accepted().size()).sum(), "exactly one file is admitted");
+            assertEquals(1, fileStore.list(IngestionPipeline.stateKey(KB_ID, source)).size());
+            var refusal = outcomes.stream().flatMap(o -> o.rejected().stream()).findFirst().orElseThrow().reason();
+            assertTrue(refusal.contains("maximum of 1 files"), "refused at the check, not taken back afterwards: " + refusal);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Nested
     @DisplayName("accepting a batch")
     class AcceptingABatch {

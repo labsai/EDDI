@@ -282,6 +282,19 @@ public interface IIngestionStateStore {
     void recordStoreFingerprint(String sourceId, String fingerprint);
 
     /**
+     * {@link #recordStoreFingerprint} for a record another claim guards: written
+     * only while {@code claimId} still holds the claim on {@code claimSourceId} (a
+     * knowledge base's re-embed claim, for the record it marks as being rebuilt).
+     * PostgreSQL makes the claim part of the write itself, so a claim reaped and
+     * taken over cannot land a stale mark; MongoDB cannot condition a write on a
+     * row of another collection and reads the claim immediately before the write.
+     *
+     * @return {@code true} when written; {@code false} when the claim is no longer
+     *         held, with nothing written
+     */
+    boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId);
+
+    /**
      * The generation of this source's ingestion state and the vector destination it
      * was written against, as last recorded by {@link #recordStateGeneration}.
      *
@@ -306,6 +319,19 @@ public interface IIngestionStateStore {
      * claimed the source, after it has invalidated whatever it could not trust.
      */
     void recordStateGeneration(String sourceId, StateGeneration generation);
+
+    /**
+     * Records the generation this source's state is now written under, only while
+     * {@code runId} still holds the source's claim — one conditional write in the
+     * store, ordered against the reaper and against a replacement run's claim.
+     * Without the fence a run reaped after its claim check could overwrite the
+     * generation a replacement run recorded, and the owed removal that remembers
+     * the replacement's generation would then purge the wrong state.
+     *
+     * @return {@code true} when the generation was written; {@code false} when the
+     *         claim is no longer held (nothing is written)
+     */
+    boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId);
 
     /**
      * Forgets a source's state — documents, runs and its per-source record — but

@@ -56,6 +56,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -119,6 +120,8 @@ class RagSourceIngestionServiceTest {
         });
         heartbeats = new ManualHeartbeat();
         service.useHeartbeat(heartbeats);
+        // A retry asked for by a run's admission runs inline unless a test holds it.
+        service.useCleanupDispatcher(Runnable::run);
     }
 
     private static final Duration CLAIM_LEASE = Duration.ofMinutes(25);
@@ -1480,7 +1483,7 @@ class RagSourceIngestionServiceTest {
             fileStore = new FailsOnceOnDeleteVersion();
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
-            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
+            doReturn(true).when(pipeline).forgetSource(eq(KB_ID), any(), any());
 
             service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
             assertTrue(owed().vectorsRemoved());
@@ -2182,6 +2185,131 @@ class RagSourceIngestionServiceTest {
             assertTrue(service.runAsync(KB_ID, current, crawl).isPresent());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
             assertTrue(fileStore.list(keyOf(upload)).isEmpty(), "the old upload source's files went with it");
+        }
+
+        @Test
+        @DisplayName("a run's admission does not wait for the vector store: the removal is dispatched and the run is refused promptly")
+        void anOwedRemovalIsDispatchedNotRunInline() throws Exception {
+            var upload = uploadSource("src-x");
+            refusedOnce();
+            var crawl = crawlSource("src-x");
+            var current = knowledgeBase(crawl);
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
+            currentIs(current);
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+            var held = new ArrayList<Runnable>();
+            service.useCleanupDispatcher(held::add);
+
+            assertThrows(SourceCleanupPendingException.class, () -> service.runAsync(KB_ID, current, crawl));
+            assertThrows(SourceCleanupPendingException.class, () -> service.runAsync(KB_ID, current, crawl));
+
+            assertEquals(1, held.size(), "one retry in flight per owed removal");
+            verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            // The dispatched retry settles it; the next request is admitted.
+            held.get(0).run();
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(service.runAsync(KB_ID, current, crawl).isPresent());
+        }
+
+        @Test
+        @DisplayName("a run's cleanup reads the configuration after the retry, so a source the retry handed over is not discarded")
+        void aRunCleanupReadsTheConfigurationAfterTheRetry() throws Exception {
+            var removed = crawlSource("src-web");
+            var running = uploadSource("src-files");
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(removed, running), knowledgeBase(running));
+            var retried = new AtomicBoolean();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
+                retried.set(true);
+                return true;
+            });
+            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
+            // Without the running source until the retry has happened, with it after.
+            when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(9));
+            when(ragStore.read(eq(KB_ID), eq(9))).thenAnswer(invocation -> retried.get() ? knowledgeBase(running) : knowledgeBase());
+
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(running), running);
+
+            assertTrue(retried.get(), "the owed removal was retried");
+            verify(pipeline, never()).forgetSource(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())));
+        }
+
+        @Test
+        @DisplayName("a second removal under the same key keeps the first one's upload payload, so its files are still deleted")
+        void aSecondRemovalKeepsTheOwedFileWork() throws Exception {
+            var upload = uploadSource("src-x");
+            fileStore.store(keyOf(upload), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            var crawl = crawlSource("src-x");
+            // The upload is replaced by a crawl: the upload's removal is refused and owed.
+            // Then
+            // the crawl is removed: refused too, at the same key.
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), knowledgeBase(crawl));
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "one record per key");
+            assertTrue(JSON.deserialize(owed().source(), IngestionSource.class).isUpload(), "the file obligation was not replaced by a crawl's");
+            currentIsGone();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+
+            service.retryAllPendingCleanups();
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(fileStore.list(keyOf(upload)).isEmpty(), "the upload's files went with it");
+        }
+
+        @Test
+        @DisplayName("a checkpoint that cannot be written leaves the files and the record alone; the next retry acknowledges and deletes")
+        void aFailedCheckpointIsNotReportedAsDurable() throws Exception {
+            var flaky = new InMemoryIngestionStateStore() {
+                volatile boolean failMark = true;
+
+                @Override
+                public synchronized boolean markPendingCleanupVectorsRemoved(IIngestionStateStore.PendingCleanup cleanup) {
+                    if (failMark) {
+                        throw new IngestionStateStoreException("checkpoint failed", new RuntimeException("down"));
+                    }
+                    return super.markPendingCleanupVectorsRemoved(cleanup);
+                }
+            };
+            stateStore = flaky;
+            service = new RagSourceIngestionService(pipeline, flaky, scheduleStore, ragStore, fileStore, JSON);
+            service.useHeartbeat(heartbeats);
+            service.useCleanupDispatcher(Runnable::run);
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            service.removeSchedules(KB_ID, knowledgeBase(source));
+            currentIsGone();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+
+            service.retryAllPendingCleanups();
+
+            assertFalse(owed().vectorsRemoved(), "nothing durable was acknowledged");
+            assertEquals(1, fileStore.list(keyOf(source)).size(), "the files wait for the checkpoint");
+
+            flaky.failMark = false;
+            service.retryAllPendingCleanups();
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(fileStore.list(keyOf(source)).isEmpty());
+        }
+
+        @Test
+        @DisplayName("the recurring sweep retries what the startup sweep did not reach")
+        void theRecurringSweepRetriesOwedRemovals() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            service.removeSchedules(KB_ID, knowledgeBase(source));
+            currentIsGone();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+
+            service.sweepPendingCleanups();
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(fileStore.list(keyOf(source)).isEmpty());
         }
 
         @Test

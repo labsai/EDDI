@@ -437,6 +437,26 @@ class ClassifierGuardrailTest {
     }
 
     @Test
+    @DisplayName("a model lookup slower than timeoutMs counts against it: the guardrail is undecided and the provider is never called")
+    void aSlowModelLookupCountsAgainstTheTimeout() throws Exception {
+        StubModel model = StubModel.answering("No");
+        when(registry.getOrCreate(eq("ollama"), any(), any())).thenAnswer(invocation -> {
+            // The vault's grant metadata read, slower than the guardrail's whole budget.
+            Thread.sleep(2_000);
+            return model;
+        });
+        long start = System.nanoTime();
+
+        var ex = assertThrows(GuardrailUndecidedException.class, () -> classifier.evaluate("x", input(params("timeoutMs", "100"))));
+
+        long tookMs = (System.nanoTime() - start) / 1_000_000;
+        assertEquals(ClassifierGuardrail.REASON_UNAVAILABLE, ex.reason());
+        assertTrue(tookMs < 1_500, "the caller was not held for the lookup: " + tookMs + "ms");
+        Thread.sleep(2_200);
+        assertTrue(model.requests.isEmpty(), "a lookup that completes late starts no provider request");
+    }
+
+    @Test
     @DisplayName("the turn deadline wins when it is tighter than timeoutMs; an expired turn is not called at all")
     void turnDeadline() throws Exception {
         StubModel model = install(StubModel.answering("No"));

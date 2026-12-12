@@ -534,7 +534,14 @@ public class IngestionPipeline {
                     LogSanitizer.sanitize(knowledgeBaseId));
             stateStore.invalidateContent(sourceKey);
         }
-        stateStore.recordStateGeneration(sourceKey, new StateGeneration(UUID.randomUUID().toString(), destination));
+        // Fenced by the run's claim: a run reaped since its admission must not
+        // overwrite
+        // the generation a replacement run recorded.
+        if (!stateStore.recordStateGeneration(sourceKey, new StateGeneration(UUID.randomUUID().toString(), destination),
+                collector.runId)) {
+            throw new IllegalStateException("The ingestion run no longer holds its source's claim; it stops before it "
+                    + "records the state generation");
+        }
     }
 
     /**
@@ -1589,6 +1596,12 @@ public class IngestionPipeline {
         private int discardedSegments;
         private int tombstoned;
         private boolean replaceUnsupported;
+        /**
+         * Set by {@code embed} when the superseded chunks could not be removed because
+         * ownership could not be verified: the vectors were added and counted, the
+         * content version stays cleared so the next run finishes the replacement.
+         */
+        private boolean replacementIncomplete;
         private boolean tombstoningSkipped;
         private boolean budgetExhausted;
         /**
@@ -2214,8 +2227,13 @@ public class IngestionPipeline {
 
             // Only now, with the vectors safely stored. Recording before this — or
             // while deciding whether to ingest, as the draft did — means one
-            // provider timeout marks a page done forever.
-            stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId);
+            // provider timeout marks a page done forever. Not when the superseded chunks
+            // could not be removed: the row stays cleared and the next run replaces them.
+            if (replacementIncomplete) {
+                replacementIncomplete = false;
+            } else {
+                stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId);
+            }
 
             if (segments + discardedSegments >= source.settings().maxSegmentsPerRunOrDefault()) {
                 budgetExhausted = true;
@@ -2480,6 +2498,10 @@ public class IngestionPipeline {
                     // run), so it is skipped; the cleared row has the next run embed again.
                     if (!stillOwnsRun(true)) {
                         ownershipUnverified(documentId, true);
+                        // The new chunks are in and the superseded ones are not removed:
+                        // the caller must not record the new hash, or the next unchanged
+                        // run would skip the replacement and leave both versions retrievable.
+                        replacementIncomplete = known;
                         return textSegments.size();
                     }
                     embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)

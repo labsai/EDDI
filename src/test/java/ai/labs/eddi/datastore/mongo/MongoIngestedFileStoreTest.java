@@ -40,7 +40,8 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
 
     @BeforeEach
     void setUp() {
-        dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq", "rag_ingestion_runs");
+        dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq", "rag_ingested_files.admission",
+                "rag_ingestion_runs");
         // Rebuilt per test: the constructor creates the index the queries rely on,
         // and dropping the collections drops it with them.
         store = new MongoIngestedFileStore(getDatabase());
@@ -233,6 +234,41 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
             assertEquals("slow".length(), gated.find(SOURCE, slow.get().fileId()).orElseThrow().sizeBytes(),
                     "the upload that reported success must still be there (publishes before removal: " + publishesBeforeRemoval + ")");
         }
+    }
+
+    @Test
+    @DisplayName("a copy stays invisible until one write gives it its number and publishes it")
+    void aCopyIsPublishedWithItsNumberInOneWrite() {
+        var seenWhileUploaded = new AtomicReference<Integer>();
+        var seenAfterPublished = new AtomicReference<IIngestedFileStore.StoredFile>();
+        var observing = new MongoIngestedFileStore(getDatabase()) {
+            @Override
+            protected void afterStep(String step, ObjectId copy) {
+                if (STEP_UPLOADED.equals(step)) {
+                    seenWhileUploaded.set(list(SOURCE).size());
+                } else if (STEP_PUBLISHED.equals(step)) {
+                    seenAfterPublished.set(list(SOURCE).get(0));
+                }
+            }
+        };
+
+        var stored = observing.store(SOURCE, "handbook.pdf", "application/pdf", "one".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(0, seenWhileUploaded.get(), "not listable before it is published");
+        assertTrue(seenAfterPublished.get().version().contains(":"), "listable only with its number");
+        assertEquals(stored.version(), seenAfterPublished.get().version());
+    }
+
+    @Test
+    @DisplayName("an expired upload admission is taken over; a released one leaves no lease behind")
+    void anExpiredAdmissionIsTakenOver() {
+        var admissions = getDatabase().getCollection("rag_ingested_files.admission");
+        admissions.insertOne(new Document("_id", SOURCE).append("holder", "dead")
+                .append("until", new Date(System.currentTimeMillis() - 1_000L)));
+
+        assertEquals("ran", store.withUploadAdmission(SOURCE, () -> "ran"));
+
+        assertEquals(0, admissions.countDocuments(Filters.eq("_id", SOURCE)), "released by its holder");
     }
 
     @Test

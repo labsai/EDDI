@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -25,6 +26,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -142,6 +144,24 @@ public class RagSourceIngestionService {
     private MaintenanceClaimLease.Heartbeat heartbeat = MaintenanceClaimLease.SCHEDULED;
 
     private final Clock clock = Clock.systemUTC();
+
+    /**
+     * Starts an owed removal's retry off the caller's thread. A run's admission
+     * asks for the retry; the vector store's delete can be slow and must not hold
+     * the request, or the scheduled fire, that asked.
+     */
+    private volatile Consumer<Runnable> cleanupDispatcher = task -> Thread.ofVirtual().name("rag-pending-cleanup").start(task);
+
+    /**
+     * The cleanups with a dispatched retry in flight, so a hammered endpoint starts
+     * one each.
+     */
+    private final Set<String> dispatchedCleanups = ConcurrentHashMap.newKeySet();
+
+    /** Replaces the dispatch of a retry — for tests, which run it inline. */
+    void useCleanupDispatcher(Consumer<Runnable> dispatcher) {
+        this.cleanupDispatcher = dispatcher;
+    }
 
     /**
      * Replaces the scheduler of the claims' heartbeats — for tests, which drive the
@@ -334,6 +354,11 @@ public class RagSourceIngestionService {
      * and cannot add more.
      */
     void cleanUpAfterRun(String ragConfigId, RagConfiguration ranWith, IngestionSource source) {
+        // A run is one of the moments a refused cleanup gets another try. Before the
+        // configuration is read: a retry can hand a re-added source's files and
+        // vectors over to it, and a decision made on a configuration read before that
+        // would then discard what it just handed over.
+        retryPendingCleanups(ragConfigId);
         RagConfiguration current;
         try {
             current = currentKnowledgeBase(ragConfigId).orElse(null);
@@ -343,8 +368,6 @@ public class RagSourceIngestionService {
                     LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(source.getName()));
             return;
         }
-        // A run is one of the moments a refused cleanup gets another try.
-        retryPendingCleanups(ragConfigId);
         IngestionSource now = current == null ? null : current.findSource(sourceIdOf(source));
         if (now == null || now.isUpload() != source.isUpload()) {
             LOGGER.warnf("Source '%s' of knowledge base %s was removed while it was running; removing what the "
@@ -821,6 +844,23 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * The recurring form of the startup sweep: a record beyond the first page, or
+     * one whose grant came back after the sweep, is reached by a later pass instead
+     * of waiting for the next boot. Quarkus' scheduler like the other maintenance
+     * sweeps; every node may run it, since each retry takes the source's
+     * maintenance claim and a node that finds it taken skips the record.
+     */
+    @Scheduled(every = "${eddi.rag.ingestion.cleanup-sweep-interval:15m}", delayed = "10m", identity = "rag-pending-cleanup-sweep",
+               concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void sweepPendingCleanups() {
+        try {
+            retryAllPendingCleanups();
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not retry the owed cleanups of removed ingestion sources; the next sweep tries again");
+        }
+    }
+
+    /**
      * Retries owed cleanups of every knowledge base — what reaches one whose
      * knowledge base was deleted, which sees no later update or run.
      *
@@ -1250,10 +1290,31 @@ public class RagSourceIngestionService {
                             .filter(state -> IngestionPipeline.compareDestinations(state.destination(),
                                     owedAt) == IngestionPipeline.DestinationMatch.SAME)
                             .map(IIngestionStateStore.StateGeneration::generation).orElse(null);
-            stateStore.recordPendingCleanup(new PendingCleanup(pendingCleanupKey(ragConfigId, knowledgeBase, source, destination),
+            String key = pendingCleanupKey(ragConfigId, knowledgeBase, source, destination);
+            // A removal already owed under this key keeps what it owes: the record is an
+            // upsert, and a second removal of the same id at the same store (an upload
+            // replaced by a crawl, then the crawl removed) would otherwise replace the
+            // upload's payload and its file obligation with a crawl that lists none.
+            IngestionSource identity = sourceIdentity(source);
+            boolean remaining = vectorsRemoved;
+            String owedGeneration = generation;
+            Optional<PendingCleanup> earlier = stateStore.pendingCleanup(key);
+            if (earlier.isPresent()) {
+                IngestionSource earlierSource = readSource(earlier.get());
+                if (earlierSource != null && earlierSource.isUpload() && !source.isUpload()
+                        && sourceIdOf(earlierSource).equals(sourceIdOf(source))) {
+                    identity = sourceIdentity(earlierSource);
+                }
+                // Vectors are owed again unless both removals have taken theirs out.
+                remaining = vectorsRemoved && earlier.get().vectorsRemoved();
+                if (owedGeneration == null && !remaining) {
+                    owedGeneration = earlier.get().stateGeneration();
+                }
+            }
+            stateStore.recordPendingCleanup(new PendingCleanup(key,
                     ragConfigId, jsonSerialization.serialize(deletionTarget(knowledgeBase)),
-                    jsonSerialization.serialize(sourceIdentity(source)), Instant.now(), destination, 0, null, vectorsRemoved,
-                    UUID.randomUUID().toString(), generation));
+                    jsonSerialization.serialize(identity), Instant.now(), destination, 0, null, remaining,
+                    UUID.randomUUID().toString(), owedGeneration));
             return true;
         } catch (IOException | RuntimeException e) {
             LOGGER.errorf(e, "Could not record the refused removal of source %s of knowledge base %s for a retry",
@@ -1679,9 +1740,14 @@ public class RagSourceIngestionService {
                 return null;
             }
         } catch (RuntimeException e) {
-            // Carried on: the next retry removes the vectors again, which is harmless.
-            LOGGER.warnf(e, "Could not note that the owed removal %s has removed its vectors",
+            // Not durable, so the files are not touched and the in-memory "vectors removed"
+            // is not returned: a later retry would load the unacknowledged record and
+            // check the vector grant again, and a files-only result that no store holds
+            // would only hide that. The next retry removes the vectors again, which is
+            // harmless, and then acknowledges.
+            LOGGER.warnf(e, "Could not note that the owed removal %s has removed its vectors; the files wait for the next retry",
                     LogSanitizer.sanitize(owed.cleanupKey()));
+            return cleanup;
         }
         if (!deleteFiles(ragConfigId, source, files, lease.claimId())) {
             return owed;
@@ -1822,8 +1888,12 @@ public class RagSourceIngestionService {
         if (conflicting.isEmpty()) {
             return;
         }
+        // Dispatched, not run here: a slow vector-store delete would hold the manual
+        // request or the scheduled fire open. The worker's own destination check
+        // (requireNoConflictAt) still stops a run from writing before the removal has
+        // settled, so a run that is refused now is simply asked again.
         for (PendingCleanup cleanup : conflicting) {
-            retryPendingCleanup(cleanup);
+            dispatchRetry(cleanup);
         }
         if (!conflictingRemovals(ragConfigId, knowledgeBase, source).isEmpty()) {
             throw new SourceCleanupPendingException("Source '" + source.getName() + "' cannot run yet: the content of an "
@@ -1831,6 +1901,27 @@ public class RagSourceIngestionService {
                     + "that has not finished. It is retried on every update and run; common causes are a vault grant that does "
                     + "not yet allow knowledge-base work on the vector store key, or another run still holding the source. Once "
                     + "the removal has run, so can this source; or give this source another id.");
+        }
+    }
+
+    private void dispatchRetry(PendingCleanup cleanup) {
+        String key = cleanup.cleanupKey();
+        if (key == null || !dispatchedCleanups.add(key)) {
+            return;
+        }
+        try {
+            cleanupDispatcher.accept(OrgPropagation.wrap(() -> {
+                try {
+                    retryPendingCleanup(cleanup);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not retry the owed cleanup %s", LogSanitizer.sanitize(key));
+                } finally {
+                    dispatchedCleanups.remove(key);
+                }
+            }));
+        } catch (RuntimeException e) {
+            dispatchedCleanups.remove(key);
+            LOGGER.warnf(e, "Could not start the retry of the owed cleanup %s", LogSanitizer.sanitize(key));
         }
     }
 

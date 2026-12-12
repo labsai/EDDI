@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.files;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The files an upload source holds, kept so every run can re-read them.
@@ -101,6 +102,27 @@ public interface IIngestedFileStore {
      *             was deleted (on MongoDB, nothing after the point it was noticed)
      */
     boolean deleteVersionUnderClaim(String sourceKey, StoredFile listed, String claimId);
+
+    /**
+     * Runs {@code action} while holding the source's upload admission across every
+     * instance that shares this store, so that reading what the source holds,
+     * measuring a new file against its limits and storing it are one step: two
+     * uploads can no longer both see the same headroom. PostgreSQL holds a
+     * session-level advisory lock on a dedicated connection; MongoDB a short lease
+     * document that expires on its own, so an instance that dies inside the action
+     * does not block the source.
+     *
+     * <p>
+     * The default runs the action unguarded, for a store that is used by one
+     * process.
+     *
+     * @throws IngestedFileStoreException
+     *             when the admission could not be taken in time; {@code action} did
+     *             not run
+     */
+    default <T> T withUploadAdmission(String sourceKey, Supplier<T> action) {
+        return action.get();
+    }
 
     /** Removes every file of a source. */
     long deleteAll(String sourceKey);

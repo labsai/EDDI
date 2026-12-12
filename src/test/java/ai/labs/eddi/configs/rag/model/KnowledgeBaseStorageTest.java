@@ -209,8 +209,8 @@ class KnowledgeBaseStorageTest {
     }
 
     @Test
-    @DisplayName("DB.example.test and db.example.test are one pgvector server: one vector-space location and one address; another database is not")
-    void hostNameCaseIsNotPartOfTheLocation() {
+    @DisplayName("DB.example.test and db.example.test are one pgvector server: one address, while the stored-record location keeps the host as spelled; another database is not")
+    void hostNameCaseIsNotPartOfTheAddress() {
         var upper = kb("a", "pgvector", "id");
         upper.setStoreParameters(Map.of("table", "shared", "host", "DB.example.test"));
         var lower = kb("b", "pgvector", "id");
@@ -218,7 +218,8 @@ class KnowledgeBaseStorageTest {
         var otherDatabase = kb("c", "pgvector", "id");
         otherDatabase.setStoreParameters(Map.of("table", "shared", "host", "db.example.test", "database", "other"));
 
-        assertEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, upper), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, lower));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, upper), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, lower),
+                "stored size records keep the host as it was written");
         assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, upper), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, lower));
         assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, lower), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherDatabase));
     }

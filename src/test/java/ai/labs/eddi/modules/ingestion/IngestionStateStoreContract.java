@@ -1265,6 +1265,55 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a record another claim guards is written only while that claim is held")
+    default void aGuardedRecordIsWrittenOnlyUnderItsClaim() {
+        String claimKey = "kb-1:reembed";
+        String record = "kb-1:model";
+        String first = store().startRun(claimKey).orElseThrow();
+        assertTrue(store().recordStoreFingerprintUnderClaim(record, "marked", claimKey, first));
+        assertEquals(Optional.of("marked"), store().storeFingerprint(record));
+
+        assertEquals(1, store().reapStaleRuns(claimKey, Instant.now().plusSeconds(60)));
+        String second = store().startRun(claimKey).orElseThrow();
+        assertFalse(store().recordStoreFingerprintUnderClaim(record, "stale", claimKey, first), "a reaped claim writes nothing");
+        assertEquals(Optional.of("marked"), store().storeFingerprint(record));
+        assertFalse(store().recordStoreFingerprintUnderClaim(record, "other", "another-key", second), "the claim must be on its own key");
+        assertTrue(store().recordStoreFingerprintUnderClaim(record, "fresh", claimKey, second));
+        assertEquals(Optional.of("fresh"), store().storeFingerprint(record));
+    }
+
+    @Test
+    @DisplayName("a generation is recorded only while the run still holds the claim")
+    default void aGenerationWriteIsFencedByTheClaim() {
+        String first = openRun(SOURCE);
+        assertTrue(store().recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"), first));
+        assertEquals("gen-1", store().stateGeneration(SOURCE).orElseThrow().generation());
+
+        // Reaped, then replaced by another run that records its own generation.
+        assertEquals(1, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)));
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-late", "sha256:z"), first),
+                "a reaped claim writes nothing");
+        String second = openRun(SOURCE);
+        assertTrue(store().recordStateGeneration(SOURCE, new StateGeneration("gen-2", "sha256:b"), second));
+
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-stale", "sha256:z"), first),
+                "the reaped run cannot overwrite the replacement's generation");
+        assertEquals(new StateGeneration("gen-2", "sha256:b"), store().stateGeneration(SOURCE).orElseThrow());
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-x", "sha256:x"), "no-such-run"));
+    }
+
+    @Test
+    @DisplayName("a run reaped on a source that had no row cannot create the row after its replacement claimed")
+    default void aReapedRunCannotCreateTheRowAfterAReplacementClaimed() {
+        String first = openRun(SOURCE);
+        assertEquals(1, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)));
+        String second = openRun(SOURCE);
+        assertFalse(store().recordStateGeneration(SOURCE, new StateGeneration("gen-late", "sha256:z"), first));
+        assertTrue(store().stateGeneration(SOURCE).isEmpty());
+        assertTrue(store().recordStateGeneration(SOURCE, new StateGeneration("gen-2", "sha256:b"), second));
+    }
+
+    @Test
     @DisplayName("purging a generation under the claim forgets that state and keeps the claim")
     default void purgingTheCurrentGenerationForgetsIt() {
         String run = openRun(SOURCE);

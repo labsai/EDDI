@@ -14,7 +14,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import java.util.function.Supplier;
 
 /**
  * An {@link IIngestedFileStore} that keeps everything in a map.
@@ -29,7 +31,20 @@ public class InMemoryIngestedFileStore implements IIngestedFileStore {
 
     private final Map<String, Map<String, Entry>> bySourceKey = new ConcurrentHashMap<>();
 
+    private final Map<String, ReentrantLock> admissions = new ConcurrentHashMap<>();
+
     private record Entry(StoredFile metadata, byte[] content) {
+    }
+
+    @Override
+    public <T> T withUploadAdmission(String sourceKey, Supplier<T> action) {
+        ReentrantLock lock = admissions.computeIfAbsent(sourceKey, key -> new ReentrantLock());
+        lock.lock();
+        try {
+            return action.get();
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override

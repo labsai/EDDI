@@ -199,49 +199,52 @@ public class IngestedFileService {
     private RejectedFile storeWithinLimits(String sourceKey, IngestionSource source, String fileName, String fileId,
                                            String mimeType, byte[] content,
                                            List<IIngestedFileStore.StoredFile> accepted) {
-        IngestionSource.UploadSource limits = source.upload();
         synchronized (sourceLocks[Math.floorMod(sourceKey.hashCode(), LOCK_STRIPES)]) {
-            // What each name already occupies, so replacing a 10 MB file with a 1 MB
-            // one frees space rather than counting both against the source's total.
-            // One listing, not a listing plus a usage query: the totals are the
-            // listing summed, and two reads can disagree with each other.
-            Map<String, Long> sizeByFileId = sizesOf(sourceKey);
-            Long replacedBytes = sizeByFileId.get(fileId);
-            boolean isReplacement = replacedBytes != null;
-            long usedBytes = sizeByFileId.values().stream().mapToLong(Long::longValue).sum();
-            long otherBytes = usedBytes - (isReplacement ? replacedBytes : 0L);
-
-            String refusal = refuse(content, limits, sizeByFileId.size(), isReplacement, otherBytes);
-            if (refusal != null) {
-                return new RejectedFile(fileName, refusal);
-            }
-            IIngestedFileStore.StoredFile stored = fileStore.store(sourceKey, fileName, mimeType, content);
-
-            if (!isReplacement) {
-                // Another instance may have stored in the same window. A new file that
-                // took the source past a limit is taken back out; nothing was replaced,
-                // so nothing is lost by it.
-                //
-                // Only the version written here, in one conditional delete: another
-                // instance uploading the same name in the same window saw a
-                // replacement, skipped this check and told its caller "stored" — its
-                // file must not be deleted by this one, identical bytes or not. (Two instances
-                // adding
-                // different files to a source with one slot left can both see it full
-                // and both take theirs back; the uploader then retries. Liveness, not
-                // safety, and only across instances.)
-                Map<String, Long> after = sizesOf(sourceKey);
-                long total = after.values().stream().mapToLong(Long::longValue).sum();
-                if ((after.size() > limits.maxFilesOrDefault() || total > limits.maxTotalBytesOrDefault())
-                        && fileStore.deleteVersion(sourceKey, stored)) {
-                    return new RejectedFile(fileName, "Other files were uploaded to this source at the same "
-                            + "time and it is now full. Delete some files, or raise the limit in the source's "
-                            + "settings.");
-                }
-            }
-            accepted.add(stored);
-            return null;
+            // The store's own admission on top of this instance's lock: it holds across
+            // instances, so the listing below, the limit check and the store are one step
+            // for the source and two instances cannot both fill the same headroom.
+            return fileStore.withUploadAdmission(sourceKey,
+                    () -> admitAndStore(sourceKey, source, fileName, fileId, mimeType, content, accepted));
         }
+    }
+
+    private RejectedFile admitAndStore(String sourceKey, IngestionSource source, String fileName, String fileId,
+                                       String mimeType, byte[] content, List<IIngestedFileStore.StoredFile> accepted) {
+        IngestionSource.UploadSource limits = source.upload();
+        // What each name already occupies, so replacing a 10 MB file with a 1 MB
+        // one frees space rather than counting both against the source's total.
+        // One listing, not a listing plus a usage query: the totals are the
+        // listing summed, and two reads can disagree with each other.
+        Map<String, Long> sizeByFileId = sizesOf(sourceKey);
+        Long replacedBytes = sizeByFileId.get(fileId);
+        boolean isReplacement = replacedBytes != null;
+        long usedBytes = sizeByFileId.values().stream().mapToLong(Long::longValue).sum();
+        long otherBytes = usedBytes - (isReplacement ? replacedBytes : 0L);
+
+        String refusal = refuse(content, limits, sizeByFileId.size(), isReplacement, otherBytes);
+        if (refusal != null) {
+            return new RejectedFile(fileName, refusal);
+        }
+        IIngestedFileStore.StoredFile stored = fileStore.store(sourceKey, fileName, mimeType, content);
+
+        if (!isReplacement) {
+            // The admission above makes the check and the store one step across
+            // instances; this re-listing is the backstop for an admission that expired
+            // under a stalled holder (the MongoDB lease) or a store without one. A new
+            // file that took the source past a limit is taken back out, in one
+            // conditional delete of the version written here: nothing was replaced, so
+            // nothing is lost by it.
+            Map<String, Long> after = sizesOf(sourceKey);
+            long total = after.values().stream().mapToLong(Long::longValue).sum();
+            if ((after.size() > limits.maxFilesOrDefault() || total > limits.maxTotalBytesOrDefault())
+                    && fileStore.deleteVersion(sourceKey, stored)) {
+                return new RejectedFile(fileName, "Other files were uploaded to this source at the same "
+                        + "time and it is now full. Delete some files, or raise the limit in the source's "
+                        + "settings.");
+            }
+        }
+        accepted.add(stored);
+        return null;
     }
 
     private Map<String, Long> sizesOf(String sourceKey) {

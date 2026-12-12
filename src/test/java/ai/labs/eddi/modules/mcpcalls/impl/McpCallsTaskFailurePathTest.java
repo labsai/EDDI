@@ -261,6 +261,20 @@ class McpCallsTaskFailurePathTest {
         }
 
         @Test
+        @DisplayName("a turn past its deadline, or whose worker was interrupted by the watchdog, starts no failure hook either")
+        void expiredTurnStartsNoFailureHooks() throws Exception {
+            discoveryFails();
+            when(memory.getTurnDeadline()).thenReturn(TurnDeadline.of(Clock.systemUTC(), System.currentTimeMillis() - 10_000L, 2_000L, 0L));
+            var config = configWithOneCall(true, 3);
+            config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+            assertThrows(LifecycleException.LifecycleInterruptedException.class, () -> task.execute(memory, config));
+
+            verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
         @DisplayName("a mail turn's refused call runs no discovery-failure hook: DENIED entry only, no preRequest, no postResponse")
         void emailGateRefusesBeforeTheFailureHook() throws Exception {
             discoveryFails();

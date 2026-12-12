@@ -340,7 +340,7 @@ public class KnowledgeBaseReembedService {
             // search and ingest from here, and a re-embed that dies below leaves the mark
             // behind — the knowledge base is refused until it is re-embedded again,
             // never answered from half its vectors.
-            recordBefore = vectorSpaceGuard.markRebuilding(ragConfigId, knowledgeBase);
+            recordBefore = vectorSpaceGuard.markRebuildingUnderClaim(ragConfigId, knowledgeBase, knowledgeBaseClaim);
             marked = true;
             // Durable too: from here every run — scheduled, manual, or the next one after
             // a crash — embeds everything again, whatever happens below. Without it,

@@ -248,6 +248,17 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     private final Map<String, StateGeneration> stateGenerations = new HashMap<>();
 
     @Override
+    public synchronized boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId,
+                                                                 String claimId) {
+        IngestionRun claim = runs.get(claimId);
+        if (claim == null || !claim.sourceId().equals(claimSourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        storeFingerprints.put(sourceId, fingerprint);
+        return true;
+    }
+
+    @Override
     public synchronized Optional<StateGeneration> stateGeneration(String sourceId) {
         return Optional.ofNullable(stateGenerations.get(sourceId));
     }
@@ -255,6 +266,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void recordStateGeneration(String sourceId, StateGeneration generation) {
         stateGenerations.put(sourceId, generation);
+    }
+
+    @Override
+    public synchronized boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId) {
+        IngestionRun claim = runs.get(runId);
+        if (claim == null || !claim.sourceId().equals(sourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        stateGenerations.put(sourceId, generation);
+        return true;
     }
 
     @Override

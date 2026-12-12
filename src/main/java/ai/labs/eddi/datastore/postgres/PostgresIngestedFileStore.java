@@ -11,6 +11,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * PostgreSQL implementation of {@link IIngestedFileStore}.
@@ -37,6 +39,8 @@ import java.util.UUID;
 @ApplicationScoped
 @DefaultBean
 public class PostgresIngestedFileStore implements IIngestedFileStore {
+
+    private static final Logger LOGGER = Logger.getLogger(PostgresIngestedFileStore.class);
 
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS rag_ingested_files (
@@ -301,6 +305,59 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
                 statement.setString(3, listed.contentHash());
             }
             return statement.executeUpdate() > 0;
+        }
+    }
+
+    /** How long an upload waits for the source's admission before it gives up. */
+    private static final long ADMISSION_WAIT_MILLIS = 30_000L;
+
+    /**
+     * A session-level advisory lock on the source key, held on a connection of its
+     * own for the duration of the action (the action's reads and writes use other
+     * connections). Session-level, so a pooled connection is unlocked explicitly in
+     * {@code finally}; a connection that dies releases it by itself. Polled with
+     * {@code pg_try_advisory_lock} so a stuck holder costs a bounded wait, not a
+     * thread.
+     */
+    @Override
+    public <T> T withUploadAdmission(String sourceKey, Supplier<T> action) {
+        long lockKey = ("rag_ingested_files:" + sourceKey).hashCode();
+        try (Connection lockConnection = connection()) {
+            long giveUp = System.nanoTime() + ADMISSION_WAIT_MILLIS * 1_000_000L;
+            while (!tryAdvisoryLock(lockConnection, lockKey)) {
+                if (System.nanoTime() > giveUp) {
+                    throw new IngestedFileStoreException("Another upload to source " + sourceKey + " did not finish in time");
+                }
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IngestedFileStoreException("Interrupted while waiting to upload to source " + sourceKey, e);
+                }
+            }
+            try {
+                return action.get();
+            } finally {
+                try (PreparedStatement unlock = lockConnection.prepareStatement("SELECT pg_advisory_unlock(?)")) {
+                    unlock.setLong(1, lockKey);
+                    unlock.execute();
+                } catch (SQLException e) {
+                    // The connection is closed next; a pooled one that kept the lock is
+                    // retired by the pool's validation.
+                    LOGGER.debugf(e, "Could not release the upload admission of source %s", sourceKey);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IngestedFileStoreException("Could not take the upload admission of source " + sourceKey, e);
+        }
+    }
+
+    private static boolean tryAdvisoryLock(Connection connection, long lockKey) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_try_advisory_lock(?)")) {
+            statement.setLong(1, lockKey);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() && resultSet.getBoolean(1);
+            }
         }
     }
 

@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -49,6 +50,28 @@ class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionSta
                 Filters.and(Filters.eq("sourceId", sourceId), Filters.eq("documentId", documentId)),
                 Updates.set("fencingRunId", runId));
     }
+    @Test
+    @DisplayName("a claim whose source-row stamp fails is closed before the failure is thrown, so the next start is not blocked")
+    void aFailedClaimStartReleasesItsReservation() {
+        var failing = new MongoIngestionStateStore(getDatabase()) {
+            private boolean failed;
+
+            @Override
+            protected void stampOwner(String sourceId, String runId) {
+                if (!failed) {
+                    failed = true;
+                    throw new IllegalStateException("the source row write failed");
+                }
+                super.stampOwner(sourceId, runId);
+            }
+        };
+
+        assertThrows(IllegalStateException.class, () -> failing.startRun(SOURCE));
+
+        assertTrue(failing.activeRun(SOURCE).isEmpty(), "the orphaned claim is closed");
+        assertTrue(failing.startRun(SOURCE).isPresent(), "an immediate retry can claim the source");
+    }
+
     @Test
     @DisplayName("a generation purge takes run rows written before runs were numbered, and keeps the claim")
     void aGenerationPurgeTakesUnnumberedRunRows() {

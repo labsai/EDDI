@@ -473,6 +473,27 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId) {
+        String sql = """
+                INSERT INTO rag_ingestion_sources (source_id, store_fingerprint, updated_at)
+                SELECT ?::text, ?::text, ?::timestamp FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE
+                ON CONFLICT (source_id) DO UPDATE SET
+                    store_fingerprint = EXCLUDED.store_fingerprint,
+                    updated_at = EXCLUDED.updated_at
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, fingerprint);
+            statement.setTimestamp(3, Timestamp.from(Instant.now()));
+            statement.setString(4, claimId);
+            statement.setString(5, claimSourceId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a source's store fingerprint", e);
+        }
+    }
+
+    @Override
     public Optional<StateGeneration> stateGeneration(String sourceId) {
         String sql = "SELECT state_generation, state_destination FROM rag_ingestion_sources WHERE source_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -504,6 +525,35 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setString(3, generation.destination());
             statement.setTimestamp(4, Timestamp.from(Instant.now()));
             statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a source's state generation", e);
+        }
+    }
+
+    /**
+     * One statement: the row is written from a {@code SELECT} of the claim's
+     * {@code RUNNING} run row taken {@code FOR SHARE}, so the reaper's equally
+     * conditional {@code UPDATE} of that row waits for this write and a reaped
+     * claim writes nothing.
+     */
+    @Override
+    public boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId) {
+        String sql = """
+                INSERT INTO rag_ingestion_sources (source_id, state_generation, state_destination, updated_at)
+                SELECT ?::text, ?::text, ?::text, ?::timestamp FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE
+                ON CONFLICT (source_id) DO UPDATE SET
+                    state_generation = EXCLUDED.state_generation,
+                    state_destination = EXCLUDED.state_destination,
+                    updated_at = EXCLUDED.updated_at
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, generation.generation());
+            statement.setString(3, generation.destination());
+            statement.setTimestamp(4, Timestamp.from(Instant.now()));
+            statement.setString(5, runId);
+            statement.setString(6, sourceId);
+            return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a source's state generation", e);
         }

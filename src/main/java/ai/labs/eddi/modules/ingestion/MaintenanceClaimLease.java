@@ -12,9 +12,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -61,6 +61,9 @@ final class MaintenanceClaimLease implements AutoCloseable {
      */
     static final Duration SAFETY_MARGIN = Duration.ofMinutes(2);
 
+    /** Threads the heartbeats of this process share. */
+    private static final int HEARTBEAT_THREADS = 4;
+
     /** Schedules the heartbeat. A seam, so tests drive the ticks themselves. */
     @FunctionalInterface
     interface Heartbeat {
@@ -72,9 +75,8 @@ final class MaintenanceClaimLease implements AutoCloseable {
     }
 
     /**
-     * One daemon thread for every heartbeat of this process: a tick is one short
-     * write, and a stuck one only delays the others' renewals, which each lease
-     * tolerates for most of its length.
+     * A few daemon threads for every heartbeat of this process: a tick is one short
+     * write, and a stuck one holds one thread while the others keep renewing.
      */
     static final Heartbeat SCHEDULED = new Heartbeat() {
 
@@ -91,11 +93,15 @@ final class MaintenanceClaimLease implements AutoCloseable {
                 synchronized (this) {
                     current = executor;
                     if (current == null) {
-                        current = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                        // A few threads, not one: a renewal that waits on a locked run row must
+                        // not hold up the other claims' renewals.
+                        var pool = new ScheduledThreadPoolExecutor(HEARTBEAT_THREADS, runnable -> {
                             Thread thread = new Thread(runnable, "eddi-ingestion-claim-heartbeat");
                             thread.setDaemon(true);
                             return thread;
                         });
+                        pool.setRemoveOnCancelPolicy(true);
+                        current = pool;
                         executor = current;
                     }
                 }

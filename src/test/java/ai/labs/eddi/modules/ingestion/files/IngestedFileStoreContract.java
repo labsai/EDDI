@@ -9,12 +9,19 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -49,6 +56,48 @@ public interface IngestedFileStoreContract {
         assertEquals("application/pdf", stored.mimeType());
         assertEquals(5, stored.sizeBytes());
         assertArrayEquals(bytes("hello"), store().load(SOURCE, stored.fileId()).orElseThrow());
+    }
+
+    @Test
+    @DisplayName("an upload admission is exclusive per source, is released after a failure, and does not hold other sources")
+    default void anUploadAdmissionIsExclusivePerSource() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            CountDownLatch holding = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicBoolean secondRan = new AtomicBoolean();
+            Future<Boolean> first = pool.submit(() -> store().withUploadAdmission(SOURCE, () -> {
+                holding.countDown();
+                try {
+                    return release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }));
+            assertTrue(holding.await(30, TimeUnit.SECONDS));
+            Future<Boolean> second = pool.submit(() -> store().withUploadAdmission(SOURCE, () -> {
+                secondRan.set(true);
+                return true;
+            }));
+            // Another source is not held back by it.
+            assertTrue(pool.submit(() -> store().withUploadAdmission(OTHER_SOURCE, () -> true)).get(30, TimeUnit.SECONDS));
+            Thread.sleep(300);
+            assertFalse(secondRan.get(), "the second upload waits for the first");
+
+            release.countDown();
+            assertTrue(first.get(30, TimeUnit.SECONDS));
+            assertTrue(second.get(30, TimeUnit.SECONDS));
+            assertTrue(secondRan.get());
+
+            assertThrows(IllegalStateException.class, () -> store().withUploadAdmission(SOURCE, () -> {
+                throw new IllegalStateException("boom");
+            }));
+            assertTrue(pool.submit(() -> store().withUploadAdmission(SOURCE, () -> true)).get(30, TimeUnit.SECONDS),
+                    "a failed action releases the admission");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
