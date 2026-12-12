@@ -499,6 +499,15 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
+        @DisplayName("Discord's active-thread limit (160006) is reported as the limit, not as missing permissions")
+        void activeThreadLimit() throws Exception {
+            DiscordResponse limit = new DiscordResponse(400, mapper.createObjectNode(), 160006);
+            when(api.startThreadFromMessage(any(), anyString(), anyString(), anyString())).thenReturn(limit);
+            handler.handle(accepted(command("hello")));
+            verify(api).editOriginal(eq(integration), any(), eq("agent says hi" + DiscordInteractionHandler.THREAD_LIMIT_REACHED));
+        }
+
+        @Test
         @DisplayName("Discord failing on every thread request, with the permissions present, is not blamed on permissions")
         void aTransientFailureIsNotAPermissionProblem() throws Exception {
             DiscordResponse down = new DiscordResponse(500, mapper.createObjectNode(), 0);
@@ -529,6 +538,17 @@ class DiscordInteractionHandlerTest {
             order.verify(api).createMessage(integration, ORIGINAL, "agent says hi");
             order.verify(api).unarchiveThread(integration, ORIGINAL);
             order.verify(api).createMessage(integration, ORIGINAL, "agent says hi");
+            verify(api, never()).createMessage(eq(integration), eq(CHANNEL), anyString());
+        }
+
+        @Test
+        @DisplayName("a retried message whose answer was lost is not posted again in the parent channel")
+        void lostRetryIsNotReposted() throws Exception {
+            DiscordResponse archived = new DiscordResponse(400, mapper.createObjectNode(), 50083);
+            DiscordResponse ok = new DiscordResponse(200, mapper.createObjectNode(), 0);
+            when(api.createMessage(integration, ORIGINAL, "agent says hi")).thenReturn(archived).thenThrow(new DiscordDeliveryException("lost"));
+            when(api.unarchiveThread(integration, ORIGINAL)).thenReturn(ok);
+            handler.handle(accepted(command("hello")));
             verify(api, never()).createMessage(eq(integration), eq(CHANNEL), anyString());
         }
 
@@ -946,6 +966,18 @@ class DiscordInteractionHandlerTest {
         verify(api).editOriginal(eq(integration), any(), eq(a));
         verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq(b));
         verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq(c));
+    }
+
+    @Test
+    @DisplayName("a first edit Discord answers with 10008 (deferral not stored yet) sends the answer with the bot token")
+    void unknownDeferredMessageFallsBackToTheBot() throws Exception {
+        Accepted accepted = triage(command("hello")).accepted();
+        var reply = new DiscordInteractionHandler.Reply(accepted,
+                new DiscordApiClient.InteractionRef(APP, INTERACTION, "interaction-token"), null, false, "");
+        when(api.createMessage(any(), anyString(), anyString())).thenReturn(new DiscordResponse(200, mapper.createObjectNode(), 0));
+        when(api.editOriginal(any(), any(), anyString())).thenReturn(new DiscordResponse(404, mapper.createObjectNode(), 10008));
+        handler.send(reply, "the answer");
+        verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq("the answer"));
     }
 
     @Test

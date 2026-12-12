@@ -227,6 +227,27 @@ class DiscordRestTransportTest {
         }
 
         @Test
+        @DisplayName("an older overlapping answer with remaining capacity does not reopen an exhausted bucket")
+        void overlappingAnswerKeepsTheExhaustion() throws Exception {
+            int[] sent = {0};
+            when(http.<String>send(any(), any())).thenAnswer(invocation -> {
+                if (sent[0]++ == 0) {
+                    // while this call is in flight, a second one on the same bucket finishes
+                    // first and exhausts it
+                    when(http.<String>send(any(), any())).thenReturn(
+                            response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "2")),
+                            response(200, "{}", Map.of()));
+                    transport.send(call("i", "bucket-a"), BOT);
+                    return response(200, "{}", Map.of("X-RateLimit-Remaining", "1", "X-RateLimit-Reset-After", "2"));
+                }
+                return response(200, "{}", Map.of());
+            });
+            transport.send(call("i", "bucket-a"), BOT);
+            transport.send(call("i", "bucket-a"), BOT);
+            assertEquals(List.of(Duration.ofSeconds(2)), sleeps);
+        }
+
+        @Test
         void anotherBucketDoesNotWait() throws Exception {
             when(http.<String>send(any(), any())).thenReturn(
                     response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "2")),

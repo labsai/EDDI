@@ -371,6 +371,13 @@ public class DiscordRestTransport {
             Bucket current = buckets.get(bucketKey);
             // a Retry-After deadline already held is never shortened by a later answer
             Instant held = current == null ? Instant.EPOCH : current.blockedUntil();
+            Instant now = clock.instant();
+            if (current != null && current.remaining() <= 0 && current.resetAt().isAfter(now) && remaining > 0) {
+                // An older answer that overlapped the one which exhausted the bucket: the
+                // window
+                // has not reset, so the exhaustion stands until its own deadline.
+                return;
+            }
             buckets.put(bucketKey, new Bucket(remaining, resetAt, held));
         }
     }

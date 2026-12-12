@@ -110,6 +110,8 @@ public class DiscordInteractionHandler {
     static final String POINTER_TEXT = "Answering in the thread <#%s>.";
     static final String MISSING_THREAD_PERMISSIONS = "\n\n-# I could not open a thread: the bot needs the Create Public Threads and "
             + "Send Messages in Threads permissions in this channel.";
+    static final String THREAD_LIMIT_REACHED = "\n\n-# I could not open a thread: this server has reached Discord's limit of active threads. "
+            + "Archive a thread that is no longer needed, or try again later.";
     static final String THREAD_UNAVAILABLE = "\n\n-# I could not open a thread: Discord did not answer the request. Please try again.";
     static final String GROUP_THREAD_UNAVAILABLE = "A group discussion runs in a thread of its own, and I could not open one just now: "
             + "Discord did not answer the request. Please try again.";
@@ -447,6 +449,9 @@ public class DiscordInteractionHandler {
         // rather than being refused: the permissions are in the payload, so a failure
         // with them present must not tell the user to change them.
         boolean[] transientFailure = {false};
+        // Discord's 160006: the server's active-thread limit, which has nothing to do
+        // with the bot's permissions.
+        boolean[] threadLimit = {false};
         String name = DiscordApiClient.threadName(interaction.text());
         String originalId = null;
         try {
@@ -455,6 +460,7 @@ public class DiscordInteractionHandler {
                 originalId = original.get();
                 DiscordResponse started = api.startThreadFromMessage(integration, interaction.channelId(), original.get(), name);
                 transientFailure[0] |= transientFailure(started);
+                threadLimit[0] |= started.errorCode() == 160006;
                 if (started.ok() || started.errorCode() == 160004) {
                     // 160004: a thread already exists for this message — its id is the
                     // message id.
@@ -483,6 +489,7 @@ public class DiscordInteractionHandler {
                 if (DiscordChannelType.isSnowflake(ownId)) {
                     DiscordResponse started = api.startThreadFromMessage(integration, interaction.channelId(), ownId, name);
                     transientFailure[0] |= transientFailure(started);
+                    threadLimit[0] |= started.errorCode() == 160006;
                     if (started.ok() || started.errorCode() == 160004) {
                         threadId = ownId;
                         metrics.threadCreated("own_message");
@@ -495,7 +502,8 @@ public class DiscordInteractionHandler {
         }
         if (threadId == null) {
             metrics.threadCreated("failed");
-            return new Reply(accepted, ref, null, false, transientFailure[0] ? THREAD_UNAVAILABLE : MISSING_THREAD_PERMISSIONS);
+            String notice = transientFailure[0] ? THREAD_UNAVAILABLE : threadLimit[0] ? THREAD_LIMIT_REACHED : MISSING_THREAD_PERMISSIONS;
+            return new Reply(accepted, ref, null, false, notice);
         }
         pointTo(integration, ref, threadId);
         return new Reply(accepted, ref, threadId, false, "");
@@ -888,9 +896,11 @@ public class DiscordInteractionHandler {
                     ? api.editOriginal(integration, reply.ref(), chunk)
                     : api.followup(integration, reply.ref(), chunk, false);
             if (!response.ok()) {
-                if (interactionRouteGone(response)) {
+                if (interactionRouteGone(response) || first && response.errorCode() == UNKNOWN_MESSAGE) {
                     // Discord says the interaction webhook no longer exists: the bot route is a
-                    // separate one and may still work, so the rest goes out there.
+                    // separate one and may still work, so the rest goes out there. The same holds
+                    // for a first edit Discord answers with 10008 (unknown message): the deferral
+                    // is not stored yet, and the answer must not wait for it.
                     break;
                 }
                 throw new DiscordDeliveryException("Discord refused the interaction reply (HTTP " + response.status() + ")");
@@ -917,6 +927,8 @@ public class DiscordInteractionHandler {
      * webhook (10015), unknown interaction (10062) or invalid webhook token
      * (50027).
      */
+    private static final int UNKNOWN_MESSAGE = 10008;
+
     private static boolean interactionRouteGone(DiscordResponse response) {
         int code = response.errorCode();
         return code == 10015 || code == 10062 || code == 50027;
@@ -938,8 +950,18 @@ public class DiscordInteractionHandler {
         if (response.errorCode() == 50083 && !threadOrChannel.equals(parentChannel)) {
             try {
                 DiscordResponse unarchived = api.unarchiveThread(integration, threadOrChannel);
-                if (unarchived.ok() && api.createMessage(integration, threadOrChannel, chunk).ok()) {
-                    return;
+                if (unarchived.ok()) {
+                    try {
+                        if (api.createMessage(integration, threadOrChannel, chunk).ok()) {
+                            return;
+                        }
+                    } catch (DiscordDeliveryException e) {
+                        // The retry's outcome is unknown: Discord may have stored the message and
+                        // lost the answer. Posting it to the parent as well could show it twice.
+                        LOGGER.warnf("[DISCORD] Could not confirm the retried message in thread %s: %s", sanitize(threadOrChannel),
+                                e.getMessage());
+                        return;
+                    }
                 }
             } catch (DiscordDeliveryException e) {
                 // A 5xx or a network failure reopening the thread is a failed recovery, not
