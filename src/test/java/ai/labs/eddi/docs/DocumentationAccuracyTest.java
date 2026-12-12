@@ -372,7 +372,7 @@ class DocumentationAccuracyTest {
     @DisplayName("a2a-protocol.md documents every field of an A2A peer's files block and the approval it needs")
     void a2aFilesFieldsAreDocumented() {
         String model = read("src/main/java/ai/labs/eddi/modules/llm/model/LlmConfiguration.java");
-        String doc = section(read("docs/a2a-protocol.md"), "### Sending files to a peer", "\\n### ");
+        String doc = section(read("docs/a2a-protocol.md"), "### Sending files to a peer", "\n### ");
         assertTrue(model.contains("private A2AFilesConfig files"), "A2AAgentConfig no longer declares files");
         for (String field : List.of("allow", "mimeTypes", "maxBytesPerCall")) {
             assertTrue(

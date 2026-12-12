@@ -182,11 +182,25 @@ class A2AOutboundFilesTest {
         }
 
         @Test
+        @DisplayName("files are never sent to a plain http:// peer unless the operator allows it")
+        void cleartextPeerRefused() throws Exception {
+            var peer = new PeerBinding(new RemoteEndpoint("http://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertTrue(result.text().contains("https"), result.text());
+            verify(http, never()).send(any(), any());
+        }
+
+        @Test
         @DisplayName("a target the SSRF check refuses: nothing is sent, and the result says so")
         void refusedTargetSendsNothing() throws Exception {
             var peer = new PeerBinding(new RemoteEndpoint("http://169.254.169.254/latest", RemoteDialect.V1_0), new A2AAgentConfig());
+            var manager = manager();
+            manager.allowCleartextFiles = true;
 
-            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+            A2AToolProviderManager.FileCallResult result = manager.executeWithFiles(peer, "x", List.of(file()));
 
             assertFalse(result.sent());
             assertTrue(result.text().startsWith("Error calling A2A agent"), result.text());

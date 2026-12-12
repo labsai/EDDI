@@ -191,6 +191,15 @@ public class A2AToolProviderManager {
     long outboundMaxBytesPerCall = DEFAULT_OUTBOUND_MAX_BYTES_PER_CALL;
 
     /**
+     * {@code eddi.a2a.files.outbound.allow-cleartext}: whether files and the peer's
+     * credential may go to a peer over plain {@code http://}. Off by default: a
+     * call carrying files to an {@code http://} peer is refused before anything is
+     * sent, so file bytes and the credential never cross the network unencrypted.
+     */
+    @ConfigProperty(name = "eddi.a2a.files.outbound.allow-cleartext", defaultValue = "false")
+    boolean allowCleartextFiles;
+
+    /**
      * {@code eddi.attachments.max-per-turn}: the most files one call to a peer may
      * carry — the same cap a turn takes in.
      */
@@ -1026,6 +1035,10 @@ public class A2AToolProviderManager {
         return new EgressGate.Policy(files != null && files.allowed(), mimeTypes, maxFiles, maxBytes);
     }
 
+    private static boolean isHttps(String url) {
+        return url != null && url.regionMatches(true, 0, "https://", 0, 8);
+    }
+
     /** Counts files that left over A2A. */
     void countOutboundFiles(int files) {
         if (meterRegistry != null && files > 0) {
@@ -1054,6 +1067,10 @@ public class A2AToolProviderManager {
         if (peer.endpoint().dialect() == RemoteDialect.LEGACY) {
             return new FileCallResult("Error calling A2A agent: this agent speaks the pre-0.2 A2A protocol, to which this deployment "
                     + "sends no files. Send the message without attachments.", false);
+        }
+        if (!files.isEmpty() && !allowCleartextFiles && !isHttps(peer.endpoint().url())) {
+            return new FileCallResult("Error calling A2A agent: this agent is not reached over https, and files are not sent in the "
+                    + "clear. Send the message without attachments.", false);
         }
         boolean[] sent = new boolean[1];
         try {
