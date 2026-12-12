@@ -31,11 +31,14 @@ import { plaintextSecretFields, redactPlaintextSecrets } from "@/lib/channel-sec
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
-import { useChannel, useChannelCurrentVersion, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
+import { useChannel, useChannelCurrentVersion, useUpdateChannel, useDeleteChannel, useChannelDescriptors } from "@/hooks/use-channels";
+import { accessForDetail } from "@/lib/access";
+import { useSpaces } from "@/hooks/use-spaces";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
 import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { EmailSenderRolesEditor } from "@/components/channels/email-sender-roles";
 import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
 import {
   EMAIL_TARGET_RULE_FIELDS,
@@ -46,6 +49,8 @@ import {
   withEmailFixedKeys,
   withoutEmailTargetRules,
 } from "@/lib/email-channel";
+import { EmailReplyReviewSection } from "@/components/channels/email-reply-review";
+import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
 import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
@@ -398,6 +403,10 @@ export function ChannelDetailPage() {
   const version = resolvedVersion ?? 1;
 
   const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
+  // Edit access, for the targeted edits (sender roles) that need it: the backend
+  // refuses them anyway, this only keeps a viewer from being offered them.
+  const { data: channelDescriptors } = useChannelDescriptors(50, 0, config?.name ?? "", resolvedVersion !== undefined && config !== undefined);
+  const access = accessForDetail(channelDescriptors, id, useSpaces().enforcement);
   const updateMutation = useUpdateChannel();
   const deleteMutation = useDeleteChannel();
 
@@ -414,6 +423,8 @@ export function ChannelDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   // The Save that would empty the email sender allowlist, waiting for confirmation.
   const [confirmOpenSave, setConfirmOpenSave] = useState(false);
+  // The reply-review domain field holds text that is not a valid domain yet.
+  const [replyReviewPendingInvalid, setReplyReviewPendingInvalid] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [packageVersion, setPackageVersion] = useState("1.0.0");
@@ -435,6 +446,9 @@ export function ChannelDetailPage() {
   // Sender entries added or removed but not applied, per channel like the above.
   // Held here because a save or a type switch unmounts their editor, and kept
   // apart from `isDirty`, which disables that editor.
+  // Role edits typed into the roles editor but not applied: a channel Save would
+  // unmount that editor while the page re-seeds, and they would be lost.
+  const [rolesUnapplied, setRolesUnapplied] = useState(false);
   const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
   const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
   const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
@@ -538,6 +552,10 @@ export function ChannelDetailPage() {
 
   const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
+    if (rolesUnapplied) {
+      toast.error(t("emailRoles.unappliedBlocksSave", "Apply or discard your changes to the sender roles first: saving the channel would lose them."));
+      return;
+    }
     // Bot token and signing secret are references only. A plaintext value is
     // returned verbatim by GET /channelstore/channels/{id} to anyone who can
     // read the channel and travels into every export; the backend only logs a
@@ -561,12 +579,26 @@ export function ChannelDetailPage() {
         toast.error(emailProblemMessage(problems[0]!, t));
         return;
       }
+      // A domain typed but not valid never reached the draft: saving now would drop it
+      // and, with no internal domain left, send every reply to review.
+      if (replyReviewPendingInvalid) {
+        toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
+        return;
+      }
       const controlProblems = emailControlProblems(draft.emailControl);
       if (controlProblems.length > 0) {
         toast.error(emailControlProblemMessage(controlProblems[0]!, t));
         return;
       }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
+      // Trigger mode never replies: the backend refuses a reply review there, so a
+      // mode left over from conversation mode is dropped rather than saved.
+      if (emailMode(toSave.platformConfig) !== "conversation" && toSave.emailControl?.replyReview) {
+        const emailControl = { ...toSave.emailControl };
+        delete emailControl.replyReview;
+        toSave = { ...toSave, emailControl: Object.keys(emailControl).length > 0 ? emailControl : undefined };
+        if (!toSave.emailControl) delete toSave.emailControl;
+      }
       // Emptying a non-empty allowlist opens the integration to every sender: the
       // backend refuses that save unless it is confirmed, so ask first.
       if (!confirmOpen && emptiesSenderAllowlist(config?.platformConfig, toSave.platformConfig)) {
@@ -821,8 +853,8 @@ export function ChannelDetailPage() {
                 ...draft,
                 channelType,
                 platformConfig: platformConfigForType(channelType, draft.channelType, draft.platformConfig),
-                ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
                 emailControl: channelType === "email" ? draft.emailControl : undefined,
+                ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
               });
             }}>
               {CHANNEL_TYPES.map((ct) => (<option key={ct} value={ct}>{ct.charAt(0).toUpperCase() + ct.slice(1)}</option>))}
@@ -843,26 +875,48 @@ export function ChannelDetailPage() {
               id && config?.channelType === "email" ? (
                 // A sender-list change is a new version: moving the URL to it
                 // reseeds the draft, so a later save cannot write the old lists back.
-                <EmailSenderListsEditor
-                  key={id}
-                  integrationId={id}
-                  disabled={isDirty}
-                  pending={senderEdits}
-                  onPendingChange={updateSenderEdits}
-                  onChanged={(newVersion) => {
-                    // This closure is from when Apply was pressed; the page may show something else now.
-                    // The generation also catches a trip to another version and back.
-                    if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
-                    setPendingSender({ id, version: newVersion });
-                    setSearchParams({ version: String(newVersion) }, { replace: true });
-                  }}
-                />
+                <>
+                  <EmailSenderListsEditor
+                    key={id}
+                    integrationId={id}
+                    disabled={isDirty}
+                    pending={senderEdits}
+                    onPendingChange={updateSenderEdits}
+                    onChanged={(newVersion) => {
+                      // This closure is from when Apply was pressed; the page may show something else now.
+                      // The generation also catches a trip to another version and back.
+                      if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                      setPendingSender({ id, version: newVersion });
+                      setSearchParams({ version: String(newVersion) }, { replace: true });
+                    }}
+                  />
+                  {/* Sender roles are a new version too, adopted the same way. */}
+                  <EmailSenderRolesEditor
+                    key={`${id}-roles`}
+                    integrationId={id}
+                    canEdit={access.canEdit}
+                    disabled={isDirty}
+                    onUnappliedChange={setRolesUnapplied}
+                    onChanged={(newVersion) => {
+                      if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                      setPendingSender({ id, version: newVersion });
+                      setSearchParams({ version: String(newVersion) }, { replace: true });
+                    }}
+                  />
+                </>
               ) : undefined
             }
             emailControl={draft.emailControl}
             onEmailControlChange={(emailControl) => setDraft((prev) => prev ? { ...prev, emailControl } : prev)}
           />
-        ) : isWebhook ? (
+        ) : null}
+        {isEmail && (
+          <EmailHeldMailFields
+            emailControl={draft.emailControl}
+            onChange={(emailControl) => setDraft((prev) => (prev ? { ...prev, emailControl } : prev))}
+          />
+        )}
+        {isEmail ? null : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : isTeams ? (
           <TeamsPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
@@ -916,6 +970,20 @@ export function ChannelDetailPage() {
         </div>
         )}
       </section>
+
+      {isEmail && (
+        <EmailReplyReviewSection
+          emailControl={draft.emailControl}
+          conversation={emailMode(draft.platformConfig ?? {}) === "conversation"}
+          onPendingInvalidChange={setReplyReviewPendingInvalid}
+          onChange={(emailControl) => setDraft((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, emailControl };
+            if (emailControl === undefined) delete next.emailControl;
+            return next;
+          })}
+        />
+      )}
 
       {/* Email: no endpoint to show — EDDI polls the mailbox. */}
       {isEmail && (

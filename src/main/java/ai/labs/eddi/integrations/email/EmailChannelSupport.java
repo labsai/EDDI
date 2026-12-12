@@ -27,9 +27,11 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -93,6 +95,13 @@ public class EmailChannelSupport {
     /** The sending-health self-test (v3 plan §6.5). */
     @Inject
     Instance<EmailSelfTest> selfTest;
+
+    /**
+     * The ledger retention: held mail cannot wait longer than its row lives
+     * ({@code emailControl.review.expiry}, plan §7.1).
+     */
+    @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d")
+    Duration ledgerRetention = Duration.ofDays(30);
 
     @Inject
     public EmailChannelSupport(SafeSocketConnector connector, Instance<ConnectionResolver> connectionResolver, EmailIntegrationDirectory directory,
@@ -168,6 +177,7 @@ public class EmailChannelSupport {
             }
         }
         validateSmime(settings, errors);
+        validateReviewExpiry(configuration, errors);
         List<EmailIntegration> others;
         try {
             others = directory.scan();
@@ -329,6 +339,22 @@ public class EmailChannelSupport {
         }
     }
 
+    /**
+     * {@code emailControl.review.expiry} at most the ledger retention minus one
+     * day: a held row must outlive its review.
+     */
+    void validateReviewExpiry(ChannelIntegrationConfiguration configuration, List<String> errors) {
+        var control = configuration.getEmailControl();
+        if (control == null || control.getReview() == null || control.getReview().getExpiry() == null) {
+            return;
+        }
+        Duration max = ledgerRetention == null ? Duration.ofDays(29) : ledgerRetention.minusDays(1);
+        if (EmailChannelSettings.from(configuration).reviewExpiry().compareTo(max) > 0) {
+            errors.add("emailControl.review.expiry must be at most the ledger retention (eddi.email.ledger-retention) minus one day: "
+                    + max + ".");
+        }
+    }
+
     /** A certificate check, or why there is no certificate to check. */
     record SmimeOutcome(SmimeCertificateCheck.Result result, String unavailable) {
     }
@@ -390,6 +416,17 @@ public class EmailChannelSupport {
             throw new ServiceUnavailableException("The email self-test is not available on this node.");
         }
         return selfTest.get();
+    }
+
+    /**
+     * Records a change of the integration's sender roles in the audit ledger
+     * ({@link EmailSenderListAudit#rolesChanged}). Never throws.
+     */
+    public void auditSenderRolesChange(String integrationId, Integer previousVersion, Integer newVersion, List<String> changes,
+                                       String reason) {
+        if (senderListAudit != null && senderListAudit.isResolvable()) {
+            senderListAudit.get().rolesChanged(integrationId, previousVersion, newVersion, changes, reason);
+        }
     }
 
     /** Stable warning codes for a saved email integration (never a refusal). */

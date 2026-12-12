@@ -583,8 +583,18 @@ class ConversationStepRunner {
         // discarded. Rebuild the turn over the current document instead.
         IConversationMemory conversationMemory = submittedMemory;
         Callable<Void> executeConversation = submittedExecution;
-        IConversationMemory reloaded = reloadIfSuperseded(conversationId, submittedMemory, loggingContext,
-                persisted != null ? persisted.revision() : null, persisted != null);
+        IConversationMemory reloaded;
+        try {
+            reloaded = reloadIfSuperseded(conversationId, submittedMemory, loggingContext, persisted != null ? persisted.revision() : null,
+                    persisted != null);
+        } catch (CeilingRefreshFailedException e) {
+            LOGGER.warnf("Turn of conversation %s not run: %s — reporting it as busy; the input was not consumed", sanitize(conversationId),
+                    e.getMessage());
+            if (processingTurn != null) {
+                processingTurn.markCeilingRefreshFailed();
+            }
+            return skipAsBusy(submittedMemory, loggingContext, skipNotifier);
+        }
         if (reloaded != null && rebuildTurn == null) {
             conversationService.contextLogger.setLoggingContext(loggingContext);
             LOGGER.infof("Skipping queued rerun of conversation %s: another turn committed while it was queued, so the step "
@@ -2219,22 +2229,54 @@ class ConversationStepRunner {
                                            Long knownRevision, boolean revisionKnown) {
         try {
             Long storedRevision = revisionKnown ? knownRevision : conversationMemoryStore.getRevision(conversationId);
-            if (storedRevision == null || storedRevision == memory.getRevision()) {
+            if (storedRevision == null) {
+                // Unknown is not "current": under a tool ceiling a turn queued ahead may
+                // have narrowed it, so an unreadable revision must not let this turn run
+                // on the stale (wider) ceiling.
+                failClosedUnderCeiling(memory, "its stored revision could not be read");
+                return null;
+            }
+            if (storedRevision == memory.getRevision()) {
                 return null;
             }
             IConversationMemory reloaded = loadConversationMemory(conversationId);
             if (reloaded == null) {
-                return null;
+                // A newer revision WAS seen: whatever ceiling the snapshot carries (none
+                // included), a turn queued ahead may have set or narrowed it.
+                throw new CeilingRefreshFailedException("the current conversation could not be loaded");
             }
             conversationService.contextLogger.setLoggingContext(loggingContext);
             LOGGER.debugf("Queued turn of conversation %s was loaded at revision %d; the conversation is now at %d — "
                     + "running it on the current document", sanitize(conversationId), memory.getRevision(), reloaded.getRevision());
             return reloaded;
+        } catch (CeilingRefreshFailedException e) {
+            throw e;
         } catch (Exception e) {
-            conversationService.contextLogger.setLoggingContext(loggingContext);
-            LOGGER.warnf("Could not check whether the queued turn of conversation %s is current (%s) — running it on the "
-                    + "memory it was submitted with", sanitize(conversationId), e.getMessage());
-            return null;
+            // A FAILED read (an exception) is not an absent revision: a turn queued ahead
+            // may have set a sticky ceiling, so the turn is refused whatever its own
+            // snapshot carries. Only a revision the store reports as absent (null) may
+            // still run a snapshot without a ceiling.
+            throw new CeilingRefreshFailedException("whether it is current could not be checked: " + e.getMessage());
+        }
+    }
+
+    /**
+     * A turn under a tool ceiling runs with the ceiling its submitted snapshot
+     * carried; a turn queued ahead may have narrowed it since. When the current
+     * document cannot be read, such a turn does not run on the stale (wider)
+     * ceiling: it is reported busy and retried.
+     */
+    private static void failClosedUnderCeiling(IConversationMemory memory, String why) {
+        // Any ceiling, an empty one included: its staleness could widen access.
+        if (memory.getToolCeiling() != null) {
+            throw new CeilingRefreshFailedException(why);
+        }
+    }
+
+    /** The refresh of a turn's tool ceiling failed; the turn must not run. */
+    static final class CeilingRefreshFailedException extends RuntimeException {
+        CeilingRefreshFailedException(String message) {
+            super(message);
         }
     }
 

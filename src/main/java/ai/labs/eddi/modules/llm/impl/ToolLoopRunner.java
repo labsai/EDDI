@@ -707,10 +707,14 @@ class ToolLoopRunner {
                                                     toolSources, setup.toolEndpoints(), admitted),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
-                    // A mandatory call this conversation cannot pause for is refused here,
-                    // never executed: a mandatory approval does not degrade to "allowed".
-                    var gateResult = refuseUnpausableMandatoryCalls(screened.gateResult(), effectiveToolApprovals, memory, currentMessages,
-                            aiMessage, trace, exchangeRecorder);
+                    // A released, unauthenticated mail may use only readOnlyTools: what
+                    // either gate gated is refused here, never paused (v3 plan §7.3).
+                    // Then a mandatory call this conversation cannot pause for is
+                    // refused, never executed: a mandatory approval does not degrade to
+                    // "allowed".
+                    var gateResult = refuseUnpausableMandatoryCalls(
+                            refuseReadOnlyOnly(emailGate, screened.gateResult(), currentMessages, aiMessage, trace, exchangeRecorder),
+                            effectiveToolApprovals, memory, currentMessages, aiMessage, trace, exchangeRecorder);
                     // The pin step below reuses what the screening already resolved.
                     var pinResolvers = screened.resolvers();
 
@@ -1337,6 +1341,32 @@ class ToolLoopRunner {
             trace.add(step);
         }
         return stillGated.size() == gateResult.gated().size() ? gateResult : gateResult.withGated(stillGated);
+    }
+
+    /**
+     * Under an email gate that allows only {@code readOnlyTools}
+     * ({@link EmailApprovalGate.Policy#readOnlyOnly()}), refuses every gated call
+     * with a DENIED result instead of pausing for an approver: no approval may
+     * widen what a released, unauthenticated mail can do.
+     */
+    private static ToolApprovalGate.GateResult refuseReadOnlyOnly(EmailApprovalGate.Policy emailGate, ToolApprovalGate.GateResult gateResult,
+                                                                  List<ChatMessage> currentMessages, AiMessage aiMessage,
+                                                                  List<Map<String, Object>> trace, ToolExchangeRecorder exchangeRecorder) {
+        List<ToolExecutionRequest> refused = EmailApprovalGate.refusedAsReadOnlyOnly(emailGate, gateResult);
+        if (refused.isEmpty()) {
+            return gateResult;
+        }
+        for (ToolExecutionRequest req : refused) {
+            addResult(currentMessages, aiMessage, req,
+                    "{\"status\":\"DENIED\",\"reason\":\"this conversation may use only read-only tools; do not retry\"}", exchangeRecorder);
+            Map<String, Object> step = new HashMap<>();
+            step.put("type", "tool_error");
+            step.put("tool", req.name());
+            withCallId(step, req);
+            step.put("error", EmailApprovalGate.READ_ONLY_ONLY_REASON);
+            trace.add(step);
+        }
+        return gateResult.withGated(List.of());
     }
 
     /**

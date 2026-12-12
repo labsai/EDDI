@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -1443,6 +1444,13 @@ public class A2AToolProviderManager {
     private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, SecretAccess access,
                                   String checkedBinding)
             throws Exception {
+
+        // A sender role's tool ceiling does not cross the protocol: the peer starts its
+        // conversation with none. Naming the A2A tool in a role does not lift that.
+        var ceilingRefusal = TurnToolCeiling.refuseDelegation();
+        if (ceilingRefusal.isPresent()) {
+            return ceilingRefusal.get();
+        }
 
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
         String message = (String) args.getOrDefault("message", "");

@@ -139,6 +139,7 @@ const HEALTH_READS = [
   "GET /agents/{agentId}/health/compare",
   "GET /agents/{agentId}/health/sessions",
   "GET /agents/{agentId}/health/outcome-suggestions",
+  "GET /agents/{agentId}/health/export",
   "GET /health/agents",
   // H4: how an agent's health is judged (its profile, the presets) and which
   // owner report links exist (never their tokens). EDIT on the agent for the
@@ -192,6 +193,15 @@ export const READ_ENDPOINTS: readonly string[] = [
   // credential included. The descriptors give the operator the id from a name.
   "GET /channelstore/channels/descriptors",
   "GET /channelstore/channels/{id}/email-senders",
+  // The sender roles of an email integration (email plan v3 §9), read only. Their
+  // PUT stays excluded: planning/operator-write-scope-plan.md allows exactly one
+  // channelstore write (the sender lists), and removing a role is a widening.
+  "GET /channelstore/channels/{id}/email-roles",
+  // The held-mail queue (email control plan v3 §7): who and why, no content.
+  // Deliberately NOT the preview (`.../email-held/{rowId}`), which carries the
+  // untrusted mail text, nor the decision POST: deciding held mail is a person's
+  // decision, made on the Approvals page.
+  "GET /channelstore/channels/{id}/email-held",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",
@@ -1117,7 +1127,7 @@ export function grantsOversightReads(endpoints: readonly string[]): boolean {
  * Whether the Agent Health reads are granted — usage, the report, its series,
  * the version compare, the session drill-down, the outcome suggestions, the
  * portfolio, the profile, the presets and the report-link list. The prompt's
- * health section names all ten, so it is shown only when every one is held.
+ * health section names all eleven, so it is shown only when every one is held.
  */
 export function grantsHealthReads(endpoints: readonly string[]): boolean {
   const set = new Set(endpoints);

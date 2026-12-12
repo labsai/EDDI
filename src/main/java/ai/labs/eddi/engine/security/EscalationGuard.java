@@ -67,12 +67,19 @@ public final class EscalationGuard {
             "create_channel_integration", "update_channel_integration", "delete_channel_integration",
             // email sender lists (C1)
             "update_email_senders",
+            // held-mail decisions (C3): a mail must never release itself or its kin
+            "decide_held_email",
+            // held-mail reads (C3): other senders' untrusted text, never for a mail turn
+            "list_held_email",
             // later phases of the email control plan, guarded before they exist
-            "update_email_roles", "update_email_send_out", "decide_held_email",
+            "update_email_roles", "update_email_send_out",
             // HITL decisions (McpHitlTools)
             "resume_conversation", "approve_group_phase", "submit_group_human_input",
             // team handoff decisions (McpTeamHandoffTools): "a human decision"
-            "accept_team_handoff", "decline_team_handoff");
+            "accept_team_handoff", "decline_team_handoff",
+            // team budget caps (McpTeamBudgetTools): a cap raised from a mail's turn is a
+            // spending decision nobody approved, and it applies at once
+            "adjust_team_budget", "transfer_team_budget");
 
     /**
      * EDDI's own control endpoints a tainted turn may never write to. Segments are
@@ -95,6 +102,8 @@ public final class EscalationGuard {
             // Team handoff decisions.
             List.of("groupstore", "groups", "*", "workspace", "handoffs", "*", "accept", "**"),
             List.of("groupstore", "groups", "*", "workspace", "handoffs", "*", "decline", "**"),
+            // Team budget caps: the PUT of this month's cap.
+            List.of("groupstore", "groups", "*", "budget", "**"),
             // Who may use a resource: shares, share requests, visibility, space, owner.
             List.of("descriptorstore", "descriptors", "*", "shares", "**"),
             // Secrets: values, grants to agents, rotation, reset — tenant and space.
@@ -317,6 +326,14 @@ public final class EscalationGuard {
     /** As {@link #isGuardedRequest(String, URI)}, for a raw request path. */
     public static boolean isGuardedRequest(String method, String rawPath) {
         return isWrite(method) && matchesAny(GUARDED_PATHS, rawPath);
+    }
+
+    /**
+     * Whether {@code rawPath} matches one of {@code patterns} (see
+     * {@link #GUARDED_PATHS}).
+     */
+    public static boolean matchesPaths(List<List<String>> patterns, String rawPath) {
+        return matchesAny(patterns, rawPath);
     }
 
     private static boolean matchesAny(List<List<String>> patterns, String rawPath) {

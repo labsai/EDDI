@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
+import com.mongodb.MongoCommandException;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoException;
@@ -23,6 +24,7 @@ import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.DeleteOneModel;
@@ -66,12 +68,14 @@ import java.util.function.Consumer;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
+import static com.mongodb.client.model.Filters.or;
 
 /**
  * MongoDB implementation of {@link IHealthOutcomeStore}: collection
@@ -141,6 +145,12 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      */
     static final String FIELD_REVISION = "revision";
     static final String FIELD_AT = "at";
+    static final String FIELD_REFS = "refs";
+    static final String REFS_INDEX = "idx_health_outcomes_refs";
+    /** MongoDB {@code IndexOptionsConflict} and {@code IndexKeySpecsConflict}. */
+    private static final int INDEX_OPTIONS_CONFLICT = 85;
+    private static final int INDEX_NOT_FOUND = 27;
+    private static final int INDEX_KEY_SPECS_CONFLICT = 86;
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
     static final String FIELD_REPLAY_AFTER = "replayAfterId";
@@ -164,6 +174,36 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         outcomes.createIndex(Indexes.ascending(FIELD_DAY), new IndexOptions().name("idx_health_outcomes_day").background(true));
         outcomes.createIndex(Indexes.ascending(FIELD_DUE), new IndexOptions().name("idx_health_outcomes_due").sparse(true).background(true));
         outcomes.createIndex(Indexes.ascending(FIELD_EVALUATED), new IndexOptions().name("idx_health_outcomes_evaluated").background(true));
+        // Outcome events are matched by reference (H5). Partial, not sparse: a
+        // compound sparse index takes every row that has agentId, so only a filter
+        // keeps the sessions without references (most of them) out of it.
+        createRefsIndex();
+    }
+
+    /**
+     * The reference index; one created with other options under the same name (a
+     * sparse one, by a build before) is dropped and created again — Mongo refuses a
+     * changed definition under an existing name.
+     */
+    private void createRefsIndex() {
+        Bson keys = Indexes.ascending(FIELD_AGENT, FIELD_REFS);
+        IndexOptions options = new IndexOptions().name(REFS_INDEX).partialFilterExpression(exists(FIELD_REFS)).background(true);
+        try {
+            outcomes.createIndex(keys, options);
+        } catch (MongoCommandException e) {
+            if (e.getErrorCode() != INDEX_OPTIONS_CONFLICT && e.getErrorCode() != INDEX_KEY_SPECS_CONFLICT) {
+                throw e;
+            }
+            try {
+                outcomes.dropIndex(REFS_INDEX);
+            } catch (MongoCommandException dropped) {
+                // IndexNotFound: another node converted the index first
+                if (dropped.getErrorCode() != INDEX_NOT_FOUND) {
+                    throw dropped;
+                }
+            }
+            outcomes.createIndex(keys, options);
+        }
     }
 
     /** For tests: collections without index creation. */
@@ -374,8 +414,10 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      */
     static List<Bson> replacePipeline(HealthOutcome row) {
         Document set = new Document();
+        // Absent, not empty, when a session carries no reference: the index is sparse.
+        set.put(FIELD_REFS, row.refs().isEmpty() ? "$$REMOVE" : new Document("$literal", row.refs()));
         toDocument(row).forEach((field, value) -> {
-            if (!FIELD_DUE.equals(field)) {
+            if (!FIELD_DUE.equals(field) && !FIELD_REFS.equals(field)) {
                 set.put(field, new Document("$literal", value));
             }
         });
@@ -631,6 +673,35 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     private static Document sumIf(Document condition) {
         return new Document("$sum", new Document("$cond", List.of(condition, 1, 0)));
+    }
+
+    @Override
+    public List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, Instant startedBy, int limit) {
+        if (agentId == null || refs == null || refs.isEmpty()) {
+            return List.of();
+        }
+        List<Bson> pipeline = new ArrayList<>();
+        // $exists matches the partial index's filter, so the planner can use it.
+        pipeline.add(Aggregates.match(and(eq(FIELD_AGENT, agentId), exists(FIELD_REFS), in(FIELD_REFS, List.copyOf(refs)))));
+        // Per conversation, its earliest carrying session: the one that set the
+        // reference — before the cap, so recency can never cut it off.
+        pipeline.add(Aggregates.sort(Sorts.ascending(FIELD_CONVERSATION, FIELD_SESSION)));
+        pipeline.add(Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.first("row", "$$ROOT")));
+        pipeline.add(Aggregates.replaceRoot("$row"));
+        if (startedBy != null) {
+            pipeline.add(Aggregates.match(or(lte(FIELD_STARTED, date(startedBy)), eq(FIELD_STARTED, null))));
+        }
+        pipeline.add(Aggregates.sort(Sorts.descending(FIELD_STARTED, FIELD_CONVERSATION)));
+        pipeline.add(Aggregates.limit(Math.max(1, limit)));
+        try {
+            List<HealthOutcome> found = new ArrayList<>();
+            for (Document document : committed().aggregate(pipeline)) {
+                found.add(fromDocument(document));
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the health sessions of a reference", e);
+        }
     }
 
     @Override
@@ -1146,6 +1217,9 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         d.put(FIELD_FIRST_OUTPUT, o.firstOutputStep());
         d.put(FIELD_LAST_ACTIONS, o.lastActions());
         d.put(FIELD_EVALUATED, date(o.evaluatedAt()));
+        if (!o.refs().isEmpty()) {
+            d.put(FIELD_REFS, o.refs());
+        }
         return d;
     }
 
@@ -1164,7 +1238,20 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
                 instant(d.getDate(FIELD_STARTED)), instant(d.getDate(FIELD_ENDED)), intValue(d.get(FIELD_TURNS)),
                 d.get(FIELD_COST) instanceof Number n ? n.doubleValue() : 0.0, intValue(d.get(FIELD_FAILURES)), d.getString(FIELD_OUTCOME),
                 d.getString(FIELD_EVIDENCE), Boolean.TRUE.equals(d.get(FIELD_PROVISIONAL)), day == null ? null : LocalDate.parse(day),
-                instant(d.getDate(FIELD_DUE)), integer(d.get(FIELD_FIRST_OUTPUT)), actions, instant(d.getDate(FIELD_EVALUATED)));
+                instant(d.getDate(FIELD_DUE)), integer(d.get(FIELD_FIRST_OUTPUT)), actions, instant(d.getDate(FIELD_EVALUATED)),
+                strings(d.get(FIELD_REFS)));
+    }
+
+    private static List<String> strings(Object value) {
+        List<String> out = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry != null) {
+                    out.add(String.valueOf(entry));
+                }
+            }
+        }
+        return out;
     }
 
     private static int intValue(Object value) {

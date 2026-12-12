@@ -217,6 +217,7 @@ eddi_tool_execution_cached_total            # Cache-served executions
 eddi_tool_execution_ratelimited_total       # Rate-limited executions
 eddi_tool_execution_timeout_total           # Executions abandoned at their per-tool timeout
 eddi_tool_execution_escalation_refused_total  # Calls refused because an email-started turn tried to change a channel or decide an approval (tag: tool)
+eddi_tool_execution_sender_role_refused_total  # Calls refused because the email sender role of the turn does not name the tool (tag: tool)
 eddi_tool_execution_abandoned               # Timed-out workers still running, nobody waiting (gauge)
 eddi_tool_repeat_refused_total             # Repeated identical failing calls refused without running (tags: source, reason)
 eddi_tool_arguments_refused_total          # Calls refused before the approval gate because their arguments violate the tool's argumentSchema (tag: source)
@@ -773,7 +774,7 @@ agent, produced no LLM latency, token or error signal at all.
 eddi_llm_request_duration_seconds           # Provider call latency (timer); tags: provider, model, outcome (success|error)
 eddi_llm_tokens_total                       # Tokens consumed; tags: provider, model, type (input|output|cache_read|cache_write|reasoning) — cache_* are subsets of input, reasoning of output
 eddi_llm_cost_usd_total                     # Priced LLM spend in USD per model phase; tags: provider, model, source (task|catalog|mixed|unpriced)
-eddi_llm_calls_unpriced_total               # Model calls with no price ($0); tags: provider, model, site (llm_task|group_system|…)
+eddi_llm_calls_unpriced_total               # Model calls with no price ($0); tags: provider, model, site (llm_task|group_system|document|…)
 eddi_llm_pricing_explicit_zero_calls_total  # Calls priced at an explicit 0 on a hosted (non-local) provider; tag: provider (a known provider type, else `other`). A partial zero counts too. Their spend is invisible to budgets
 eddi_llm_pricing_refused_total              # Calls refused by the strict unpriced policy; tags: site, reason (the policy)
 eddi_llm_price_catalog_entries              # Entries in the deployment price catalog (gauge)
@@ -1179,6 +1180,7 @@ eddi_health_rollup_lag_seconds      # Gauge: age of the oldest waiting agent day
 eddi_health_outcomes_sessions_total # Session outcome rows the outcome evaluation wrote (each re-evaluation counts again)
 eddi_health_outcomes_failures_total # Conversation evaluations that failed, also those the erasure guard refused while an erasure ran (the feed retries them for up to an hour, then with their next change or due time)
 eddi_health_outcomes_lag_seconds    # Gauge: how far the outcome evaluation's watermark is behind the clock (shared state, cached 10 s)
+eddi_health_events_total            # Business events of health-outcomes webhook targets; tag: outcome (accepted|duplicate|refused|matched|expired|restricted|erased)
 eddi_health_outcomes_rating_overflow_total # Rating changes the outcome hand-off queue had no room for, or whose mark the store refused; tag: result (deferred = marked once it catches up or at the node's next pass | dropped = lost — the deferred set was full, with a rate-limited WARN, or a shutdown could not keep it for the next pass | trimmed = kept by a shutdown, then removed as the oldest beyond the 50,000 kept marks, with a WARN; all should stay at zero)
 ```
 
@@ -1197,6 +1199,16 @@ growing, or a rising `eddi_health_rollup_failures_total`, means the daily rows �
 and with them the health views — are falling behind the turns. Both gauges read
 the shared queue when scraped, so every node reports the same cluster-wide
 backlog. See [Agent Health](agent-health.md#daily-rollup).
+
+`eddi_health_events_total` counts what became of the business events of `health-outcomes` webhook targets:
+a steady `expired` share means events arrive for references no session set (a wrong `externalRefs`
+name, or a reference the agent never records) — it also counts events whose match the erasure guard
+refused (they stay pending until the window ends); `refused` that senders send malformed or unbound
+events, or events for deleted conversations (`conversation_unavailable`) or refused while the erasure
+tombstones could not be read (`erasure_check_unavailable`, together with
+`eddi_gdpr_guard_writes_skipped_total{reason="check_failed"}`); `restricted` events dropped for a user
+with restricted processing; and `erased` events removed right after their write (a match or an
+ingest) because an erasure or a conversation delete started meanwhile. See [Agent Health](agent-health.md#business-outcomes).
 
 ### GDPR Erasure Guarantee Metrics
 

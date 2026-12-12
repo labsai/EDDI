@@ -96,6 +96,18 @@ public class ClientContextGuard {
      * tools, so only EDDI may set it.
      */
     public static final String KEY_EMAIL_APPROVAL = EmailApprovalGate.CONTEXT_KEY;
+    /**
+     * Written by the email channel: the tool ceiling of the sender's role
+     * ({@link TurnToolCeiling}). Like the taint, a client could only restrict
+     * itself with it.
+     */
+    public static final String KEY_TOOL_CEILING = TurnToolCeiling.CONTEXT_KEY;
+
+    /**
+     * Written by the email channel on a mail turn whose reply waits for review
+     * ({@link EmailReplyReview}). Only EDDI decides which replies are reviewed.
+     */
+    public static final String KEY_EMAIL_REPLY_REVIEW = EmailReplyReview.CONTEXT_KEY;
 
     /**
      * Every context key only EDDI itself may set. Case-sensitive names; every
@@ -107,7 +119,7 @@ public class ClientContextGuard {
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
             KEY_DELEGATION_MAX_COST, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH,
-            KEY_EMAIL_APPROVAL);
+            KEY_EMAIL_APPROVAL, KEY_TOOL_CEILING, KEY_EMAIL_REPLY_REVIEW);
 
     private final Set<String> permittedReservedKeys;
 

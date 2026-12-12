@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
@@ -17,7 +18,11 @@ import com.fasterxml.jackson.databind.exc.InvalidFormatException;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -42,6 +47,11 @@ import java.util.Objects;
  * Valid on {@code channelType: "email"} only; any other integration that
  * carries it is refused with a 400. Validated by
  * {@link EmailChannelSettings#validate(ChannelIntegrationConfiguration)}.
+ * <p>
+ * <b>Sender roles</b> (phase C5): {@link #getSenderRoles()} says who a sender
+ * is, {@link #getRolePolicies()} what a role may reach. A role can only
+ * <em>narrow</em> what the integration and its targets already allow; see
+ * {@link EmailSenderRoles}.
  *
  * @since 6.7.0
  */
@@ -49,12 +59,73 @@ import java.util.Objects;
 public class EmailControl {
 
     private Smime smime;
+    private ReplyReview replyReview;
+    private List<String> internalDomains;
+    private OnRefused onRefused;
+    private Review review;
+    private List<SenderRole> senderRoles;
+    private Map<String, RolePolicy> rolePolicies;
 
     public EmailControl() {
     }
 
     public EmailControl(Smime smime) {
         this.smime = smime;
+    }
+
+    public EmailControl(Smime smime, ReplyReview replyReview, List<String> internalDomains) {
+        this.smime = smime;
+        this.replyReview = replyReview;
+        this.internalDomains = internalDomains;
+    }
+
+    public EmailControl(Smime smime, OnRefused onRefused, Review review) {
+        this(smime, onRefused, review, null, null, null, null);
+    }
+
+    public EmailControl(Smime smime, OnRefused onRefused, Review review, List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this(smime, onRefused, review, null, null, senderRoles, rolePolicies);
+    }
+
+    public EmailControl(Smime smime, OnRefused onRefused, Review review, ReplyReview replyReview, List<String> internalDomains) {
+        this(smime, onRefused, review, replyReview, internalDomains, null, null);
+    }
+
+    public EmailControl(Smime smime, OnRefused onRefused, Review review, ReplyReview replyReview, List<String> internalDomains,
+            List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this.smime = smime;
+        this.onRefused = onRefused;
+        this.review = review;
+        this.replyReview = replyReview;
+        this.internalDomains = internalDomains;
+        this.senderRoles = senderRoles;
+        this.rolePolicies = rolePolicies;
+    }
+
+    /**
+     * {@code emailControl.replyReview} (plan §8.2, conversation mode): which
+     * replies wait for a person to approve, reject or edit them before they are
+     * sent. Absent reads as {@link ReplyReview#NEVER}.
+     */
+    public ReplyReview getReplyReview() {
+        return replyReview;
+    }
+
+    public void setReplyReview(ReplyReview replyReview) {
+        this.replyReview = replyReview;
+    }
+
+    /**
+     * {@code emailControl.internalDomains}: domain patterns ({@code example.com},
+     * {@code *.example.com}) whose addresses count as internal, for
+     * {@code replyReview: external} (plan §8.2).
+     */
+    public List<String> getInternalDomains() {
+        return internalDomains;
+    }
+
+    public void setInternalDomains(List<String> internalDomains) {
+        this.internalDomains = internalDomains;
     }
 
     /** S/MIME signing of the mail the integration sends (plan §6.2). */
@@ -66,19 +137,310 @@ public class EmailControl {
         this.smime = smime;
     }
 
+    /**
+     * What happens to mail EDDI would refuse for a reviewable reason (plan §7.1):
+     * dropped, or held for a reviewer.
+     */
+    public OnRefused getOnRefused() {
+        return onRefused;
+    }
+
+    public void setOnRefused(OnRefused onRefused) {
+        this.onRefused = onRefused;
+    }
+
+    /** How held mail is reviewed: expiry, caps and who decides (plan §7.1). */
+    public Review getReview() {
+        return review;
+    }
+
+    public void setReview(Review review) {
+        this.review = review;
+    }
+
     /** A deep copy: changing the copy never changes this object. */
     public EmailControl copy() {
-        return new EmailControl(smime == null ? null : new Smime(smime.getSign(), smime.getConnection()));
+        return new EmailControl(smime == null ? null : new Smime(smime.getSign(), smime.getConnection()),
+                onRefused == null ? null : new OnRefused(onRefused.getNotAllowlisted(), onRefused.getUnauthenticated(), onRefused.getNotAddressed()),
+                review == null
+                        ? null
+                        : new Review(review.getExpiry(), review.getMaxHeldPerDay(), review.getMaxHeldPerSenderDomainPerDay(),
+                                review.getReviewers() == null ? null : new ArrayList<>(review.getReviewers())),
+                replyReview, internalDomains == null ? null : new ArrayList<>(internalDomains),
+                copyRoles(senderRoles), copyPolicies(rolePolicies));
+    }
+
+    private static List<SenderRole> copyRoles(List<SenderRole> roles) {
+        if (roles == null) {
+            return null;
+        }
+        List<SenderRole> copy = new ArrayList<>(roles.size());
+        for (SenderRole role : roles) {
+            copy.add(role == null ? null : new SenderRole(role.role(), role.senders() == null ? null : new ArrayList<>(role.senders())));
+        }
+        return copy;
+    }
+
+    private static Map<String, RolePolicy> copyPolicies(Map<String, RolePolicy> policies) {
+        if (policies == null) {
+            return null;
+        }
+        Map<String, RolePolicy> copy = new LinkedHashMap<>();
+        policies.forEach((name, policy) -> copy.put(name,
+                policy == null
+                        ? null
+                        : new RolePolicy(policy.targets() == null ? null : new ArrayList<>(policy.targets()),
+                                policy.tools() == null ? null : new ArrayList<>(policy.tools()), policy.approvalPolicy(), policy.sendOut(),
+                                policy.maxTurnsPerSenderPerDay())));
+        return copy;
     }
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof EmailControl other && Objects.equals(smime, other.smime);
+        return o instanceof EmailControl other && Objects.equals(smime, other.smime) && Objects.equals(onRefused, other.onRefused)
+                && Objects.equals(review, other.review) && replyReview == other.replyReview && Objects.equals(internalDomains, other.internalDomains)
+                && Objects.equals(senderRoles, other.senderRoles) && Objects.equals(rolePolicies, other.rolePolicies);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hashCode(smime);
+        return Objects.hash(smime, onRefused, review, replyReview, internalDomains, senderRoles, rolePolicies);
+    }
+
+    /**
+     * {@code emailControl.replyReview}: which replies of a conversation-mode
+     * integration wait for review before they are sent (plan §8.2).
+     * <p>
+     * <b>Strict on write, lenient on read</b>, like {@link SignMode}, except that a
+     * stored value EDDI does not know reads as {@link #ALWAYS}: a setting that
+     * cannot be read must not let a reply out unreviewed.
+     */
+    @JsonDeserialize(using = ReplyReviewDeserializer.class)
+    public enum ReplyReview {
+        /** No reply waits. The default. */
+        NEVER("never"),
+        /** Every reply waits. */
+        ALWAYS("always"),
+        /**
+         * The reply to a sender's first mail to the target waits (no earlier answered
+         * mail from that address; an unauthenticated sender is always new).
+         */
+        FIRST_CONTACT("firstContact"),
+        /**
+         * A reply whose recipient is outside {@code internalDomains} waits; with no
+         * internal domains, every reply.
+         */
+        EXTERNAL("external");
+
+        private final String json;
+
+        ReplyReview(String json) {
+            this.json = json;
+        }
+
+        /** The JSON value. */
+        @JsonValue
+        public String json() {
+            return json;
+        }
+
+        /**
+         * The mode named {@code value} (case-insensitive).
+         *
+         * <p>
+         * Also the delegating creator, which is how Jackson 3 (the REST layer's binder)
+         * reads the value, as {@link SignMode#fromJson} does; Jackson 2 keeps its
+         * {@code @JsonDeserialize} deserializer.
+         *
+         * @throws IllegalArgumentException
+         *             for anything else, naming the accepted values
+         */
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        public static ReplyReview fromJson(Object value) {
+            if (value instanceof String text) {
+                for (ReplyReview mode : values()) {
+                    if (mode.json.equalsIgnoreCase(text.trim())) {
+                        return mode;
+                    }
+                }
+            }
+            throw new IllegalArgumentException("emailControl.replyReview must be never, always, firstContact or external.");
+        }
+    }
+
+    /**
+     * Reads {@link ReplyReview}: an unknown value fails on the strict write mapper
+     * (a 400) and reads as {@link ReplyReview#ALWAYS}, logged, on every other.
+     */
+    static final class ReplyReviewDeserializer extends StdDeserializer<ReplyReview> {
+
+        private static final Logger LOGGER = Logger.getLogger(ReplyReviewDeserializer.class);
+
+        ReplyReviewDeserializer() {
+            super(ReplyReview.class);
+        }
+
+        @Override
+        public ReplyReview deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            JsonToken token = parser.currentToken();
+            Object value = parser.getText();
+            if (token != JsonToken.VALUE_STRING) {
+                parser.skipChildren();
+            }
+            try {
+                return ReplyReview.fromJson(value);
+            } catch (IllegalArgumentException e) {
+                if (context.isEnabled(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)) {
+                    throw InvalidFormatException.from(parser, e.getMessage(), value, ReplyReview.class);
+                }
+                LOGGER.warnf("emailControl.replyReview holds an unknown value; reading it as always (every reply waits for review). "
+                        + "Save the integration again to correct it.");
+                return ReplyReview.ALWAYS;
+            }
+        }
+    }
+
+    /**
+     * {@code emailControl.onRefused}: per reviewable refusal, {@code "drop"} (the
+     * default) or {@code "review"}. Strings, not an enum, so a stored value EDDI
+     * does not know reads as {@code drop} instead of making the document
+     * unloadable; a write with one is refused by
+     * {@link EmailChannelSettings#validate}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class OnRefused {
+
+        /** Drop the mail (today's behaviour, the default). */
+        public static final String DROP = "drop";
+        /** Hold it for a reviewer. */
+        public static final String REVIEW = "review";
+
+        private String notAllowlisted;
+        private String unauthenticated;
+        private String notAddressed;
+
+        public OnRefused() {
+        }
+
+        public OnRefused(String notAllowlisted, String unauthenticated, String notAddressed) {
+            this.notAllowlisted = notAllowlisted;
+            this.unauthenticated = unauthenticated;
+            this.notAddressed = notAddressed;
+        }
+
+        /** For {@code blocked:not_allowlisted}. */
+        public String getNotAllowlisted() {
+            return notAllowlisted;
+        }
+
+        public void setNotAllowlisted(String notAllowlisted) {
+            this.notAllowlisted = notAllowlisted;
+        }
+
+        /** For {@code unauthenticated:*}. */
+        public String getUnauthenticated() {
+            return unauthenticated;
+        }
+
+        public void setUnauthenticated(String unauthenticated) {
+            this.unauthenticated = unauthenticated;
+        }
+
+        /**
+         * For mail that does not address the integration (v2 phase 3). Reserved: only
+         * {@code drop} is accepted until addressing exists.
+         */
+        public String getNotAddressed() {
+            return notAddressed;
+        }
+
+        public void setNotAddressed(String notAddressed) {
+            this.notAddressed = notAddressed;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof OnRefused other && Objects.equals(notAllowlisted, other.notAllowlisted)
+                    && Objects.equals(unauthenticated, other.unauthenticated) && Objects.equals(notAddressed, other.notAddressed);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(notAllowlisted, unauthenticated, notAddressed);
+        }
+    }
+
+    /** {@code emailControl.review}: how held mail is reviewed. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class Review {
+
+        private String expiry;
+        private Integer maxHeldPerDay;
+        private Integer maxHeldPerSenderDomainPerDay;
+        private List<String> reviewers;
+
+        public Review() {
+        }
+
+        public Review(String expiry, Integer maxHeldPerDay, Integer maxHeldPerSenderDomainPerDay, List<String> reviewers) {
+            this.expiry = expiry;
+            this.maxHeldPerDay = maxHeldPerDay;
+            this.maxHeldPerSenderDomainPerDay = maxHeldPerSenderDomainPerDay;
+            this.reviewers = reviewers;
+        }
+
+        /**
+         * ISO-8601 duration ({@code P7D} by default) after which undecided held mail is
+         * dropped.
+         */
+        public String getExpiry() {
+            return expiry;
+        }
+
+        public void setExpiry(String expiry) {
+            this.expiry = expiry;
+        }
+
+        /** Held mail per integration and UTC day (default 50). */
+        public Integer getMaxHeldPerDay() {
+            return maxHeldPerDay;
+        }
+
+        public void setMaxHeldPerDay(Integer maxHeldPerDay) {
+            this.maxHeldPerDay = maxHeldPerDay;
+        }
+
+        /** Held mail per sender domain and UTC day (default 5). */
+        public Integer getMaxHeldPerSenderDomainPerDay() {
+            return maxHeldPerSenderDomainPerDay;
+        }
+
+        public void setMaxHeldPerSenderDomainPerDay(Integer maxHeldPerSenderDomainPerDay) {
+            this.maxHeldPerSenderDomainPerDay = maxHeldPerSenderDomainPerDay;
+        }
+
+        /**
+         * Who may decide: EDDI user ids, or {@code role:<name>}. Empty: EDIT holders of
+         * the integration and {@code eddi-approver}.
+         */
+        public List<String> getReviewers() {
+            return reviewers;
+        }
+
+        public void setReviewers(List<String> reviewers) {
+            this.reviewers = reviewers;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Review other && Objects.equals(expiry, other.expiry) && Objects.equals(maxHeldPerDay, other.maxHeldPerDay)
+                    && Objects.equals(maxHeldPerSenderDomainPerDay, other.maxHeldPerSenderDomainPerDay) && Objects.equals(reviewers, other.reviewers);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(expiry, maxHeldPerDay, maxHeldPerSenderDomainPerDay, reviewers);
+        }
     }
 
     /**
@@ -244,5 +606,96 @@ public class EmailControl {
                 return SignMode.TRUE;
             }
         }
+    }
+
+    public EmailControl(List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this(null, null, null, senderRoles, rolePolicies);
+    }
+
+    public EmailControl(Smime smime, List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies) {
+        this(smime, null, null, senderRoles, rolePolicies);
+    }
+
+    /**
+     * Who is who, in order: the first entry whose {@code senders} match an
+     * authenticated sender gives the role. A sender matching none is role
+     * {@value EmailSenderRoles#ROLE_DEFAULT}; an unauthenticated one is always
+     * {@value EmailSenderRoles#ROLE_ANONYMOUS}.
+     */
+    public List<SenderRole> getSenderRoles() {
+        return senderRoles != null ? new ArrayList<>(senderRoles) : null;
+    }
+
+    public void setSenderRoles(List<SenderRole> senderRoles) {
+        this.senderRoles = senderRoles;
+    }
+
+    /**
+     * What each role may do, by role name. Every role in {@link #getSenderRoles()}
+     * needs one; {@value EmailSenderRoles#ROLE_DEFAULT} and
+     * {@value EmailSenderRoles#ROLE_ANONYMOUS} may have one.
+     */
+    public Map<String, RolePolicy> getRolePolicies() {
+        return rolePolicies != null ? new LinkedHashMap<>(rolePolicies) : null;
+    }
+
+    public void setRolePolicies(Map<String, RolePolicy> rolePolicies) {
+        this.rolePolicies = rolePolicies;
+    }
+
+    /** Whether any sender role is listed in {@link #getSenderRoles()}. */
+    public boolean hasRoles() {
+        return senderRoles != null && !senderRoles.isEmpty();
+    }
+
+    /**
+     * Whether roles apply at all: any sender role, or any policy — a policy for
+     * {@code default} or {@code anonymous} alone is a restriction too, and must
+     * never be accepted and then ignored.
+     */
+    @JsonIgnore
+    public boolean isActive() {
+        return hasRoles() || (rolePolicies != null && !rolePolicies.isEmpty());
+    }
+
+    /**
+     * One role and the senders it is given to.
+     *
+     * @param role
+     *            the role's name, {@code [a-z0-9][a-z0-9_-]{0,39}}
+     * @param senders
+     *            sender patterns ({@code user@domain}, {@code *@domain},
+     *            {@code *@*.domain}), matched against the authenticated
+     *            {@code From} only
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SenderRole(String role, List<String> senders) {
+    }
+
+    /**
+     * What a role may do. Every field narrows; an absent one inherits.
+     *
+     * @param targets
+     *            names of the integration's targets the role may reach;
+     *            {@code ["*"]} or absent for all of them. A mail routed elsewhere
+     *            is refused, never rerouted
+     * @param tools
+     *            the only tool names a turn of this role may call (LLM tools of
+     *            every source, {@code mcpcalls} and rule-driven {@code httpcalls}),
+     *            intersected with what the agent has; absent for no restriction
+     * @param approvalPolicy
+     *            not settable per role: the approval gate is configured per target
+     *            ({@code ChannelTarget#approvalPolicy}); only {@code none} is
+     *            accepted here
+     * @param sendOut
+     *            reserved for send-out (phase C6); only {@code false} is accepted
+     *            until it ships
+     * @param maxTurnsPerSenderPerDay
+     *            at most the integration's {@code maxTurnsPerSenderPerDay}; absent
+     *            or {@code 0} inherits it
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RolePolicy(List<String> targets, List<String> tools, String approvalPolicy, Boolean sendOut,
+            Integer maxTurnsPerSenderPerDay) {
     }
 }

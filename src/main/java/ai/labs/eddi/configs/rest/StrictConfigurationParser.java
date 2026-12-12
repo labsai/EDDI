@@ -59,7 +59,8 @@ public class StrictConfigurationParser {
         // service that parses third-party JSON — keeps its lenient behaviour. Flipping
         // FAIL_ON_UNKNOWN_PROPERTIES on a shared mapper would also make MongoDB reads
         // and ZIP imports strict, which must stay schema-evolution-tolerant.
-        this.strictMapper = restMapper.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        this.strictMapper = restMapper.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
     /**
