@@ -622,13 +622,13 @@ class DiscordGroupThreadsTest {
     @DisplayName("a shared-state outage after the claim is reported as such, not as another command owning the discussion")
     void anOutageAfterTheClaimIsNotATakeover() throws Exception {
         linked("g", USER, GroupConversationState.COMPLETED);
-        when(cache.get(any())).thenAnswer(inv -> {
+        doAnswer(inv -> {
             String value = mapping.get(inv.<String>getArgument(0));
             if (value != null && value.startsWith(DiscordGroupThreads.CLAIM_PREFIX)) {
                 throw new ClusterUnavailableException("NATS is down (test)");
             }
             return value;
-        });
+        }).when(cache).get(any());
         threads.run(THREAD, "g", USER, "and now?", posted::add);
         verify(groups, never()).continueDiscussion(anyString(), anyString(), any());
         assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);
