@@ -158,15 +158,18 @@ class OpenAiAuthFilterTest {
     }
 
     @Test
-    void doesNotAuthenticate_whenAdapterDisabled() {
-        // The resource answers with an explicit "disabled" error; an auth failure
-        // here would misreport the reason.
+    void answersDisabled_beforeTheBodyIsRead_whenAdapterDisabled() {
+        // The explicit "disabled" error, not an auth failure, which would misreport
+        // the reason; and given by the filter, so the body is never bound.
         run(OpenAiTestFixtures.config(b -> {
             b.enabled = false;
             b.apiKey = KEY;
         }));
 
-        verify(requestContext, never()).abortWith(any());
+        Response response = abortedResponse();
+        assertEquals(404, response.getStatus());
+        Response fromResource = new OpenAiExceptionMapper().toResponse(RestOpenAiAdapter.disabledError());
+        assertEquals(fromResource.getEntity(), response.getEntity(), "the same body the resource gives");
     }
 
     // ─── api-key mode ───

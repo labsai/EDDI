@@ -10,7 +10,6 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import io.quarkus.jackson.ObjectMapperCustomizer;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import jakarta.inject.Inject;
@@ -20,8 +19,17 @@ import java.time.Instant;
 
 import static com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT;
 
+/**
+ * EDDI's Jackson 2 mapper recipe. Until Quarkus 4 this was a Quarkus
+ * {@code ObjectMapperCustomizer} applied to the CDI mapper that also served
+ * REST. Quarkus 4 serializes REST with Jackson 3, so the recipe now has two
+ * halves that must agree: this one, applied to EDDI's Jackson 2 mappers
+ * ({@link Jackson2ObjectMapperProducer}, the {@link PersistenceMapper}, the
+ * MongoDB BSON mapper), and {@link RestJsonMapperCustomizer} for REST. Change
+ * one, change the other; {@code JsonMapperParityTest} fails when they drift.
+ */
 @Singleton
-public class SerializationCustomizer implements ObjectMapperCustomizer {
+public class SerializationCustomizer {
     private final Boolean prettyPrint;
 
     @Inject
@@ -29,7 +37,6 @@ public class SerializationCustomizer implements ObjectMapperCustomizer {
         this.prettyPrint = prettyPrint;
     }
 
-    @Override
     public void customize(ObjectMapper objectMapper) {
         configureObjectMapper(objectMapper, prettyPrint);
 

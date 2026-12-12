@@ -393,6 +393,9 @@ test.describe("Platform Operator upgraded from the previous release", () => {
         await expect
           .poll(() => conversationEnds, { message: "the upgraded operator's probes did not finish", timeout: 60_000 })
           .toBeGreaterThanOrEqual(2);
+        // The read canary reports a pass silently; the page records when it settled.
+        await expect(page.getByTestId("operator-page"), "the upgraded operator's read canary never finished")
+          .toHaveAttribute("data-read-canary", /^(pass|fail)$/, { timeout: ACTIVATION_TIMEOUT });
         await expect(page.getByTestId("operator-canary-warning")).toHaveCount(0);
 
         // ── A real tool call through the upgraded operator ──

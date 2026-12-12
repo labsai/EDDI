@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -233,6 +233,22 @@ each of their conversations, and every node drains its asynchronous writers — 
    granted — belongs to that file's owner and stays; the user's grant on it goes, and
    with it the user's access. `attachmentsDeleted` counts uploaded files; their
    views are deleted with them and not counted.
+
+   **Quota reservations** (`attachment_reservations`: quota held by a write still in
+   flight, with the conversation and user it counts against) go with the same
+   per-conversation delete, so an erasure during an upload leaves nothing reserved.
+   They are deleted before the files, under the conversation's quota lock, which
+   taking and completing a reservation also need: a write still in flight can no
+   longer convert its reservation and has to delete its file, and a reservation
+   cannot be taken between that delete and the scan for the conversation's files.
+   One taken after the erasure belongs to a write that started after it, like any
+   upload after it. Reservations are not counted in `attachmentsDeleted`.
+
+   An expired reservation stops counting toward the quotas at once. Its row is
+   removed later: on PostgreSQL in batches of at most 100 by each later reservation
+   anywhere on the deployment and by each conversation erasure, so a backlog can take
+   several of those calls to clear; on MongoDB by the same sweep on each reservation,
+   with the TTL index as a backstop.
 3. HITL tool execution journal entries — **permanently deleted**
 4. Conversation descriptors — **permanently deleted**
 5. Conversation memory checkpoints — **permanently deleted**
@@ -362,7 +378,12 @@ each of their conversations, and every node drains its asynchronous writers — 
     worker is an async writer (`agentHealthTurns`) — its queue is drained, every write is guarded,
     and the participant verifies that no row, discard marker or pending removal of the user is left;
     otherwise the step `agentHealthTurns` fails and a re-run finishes it
-    ([details](agent-health.md#gdpr)). The export
+    ([details](agent-health.md#gdpr)). The days of the deleted rows are marked dirty so the
+    daily aggregates are recomputed without the user (the cascade erases the rows of the user's
+    conversations with each conversation's agent known; should their days be unreadable, that
+    agent's daily aggregates are recomputed in full — they hold no personal data). Daily aggregates older than `eddi.health.facts-retention` (90 days) cannot be
+    recomputed: the user's contribution to their counts stays until `eddi.health.daily-retention`
+    (730 days) removes them; they hold no user id or content. The export
     carries them under `turns` in the `agentHealthTurns` section of `additionalData`, newest first,
     at most 10,000; past that the section says `"truncated": true`. See [Agent Health](agent-health.md#gdpr)
 19. **Configuration change history** (`configChanges`) — **pseudonymized**, not deleted, by the
@@ -387,6 +408,58 @@ each of their conversations, and every node drains its asynchronous writers — 
     10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
     previous release has no `configChanges` participant: re-run such an erasure once every node is
     upgraded. See [Configuration change history](config-change-history.md)
+20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
+    `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
+    the conversation id, session number, agent and version, origin, times, counts, the session's
+    outcome and its evidence, and the action names of its last turn — no text. Rows also go when
+    their conversation is deleted, together with the conversation's pending rating mark (a
+    conversation id and a time a graceful shutdown kept for the next outcome pass), which the
+    delete's verification counts too; a shutdown never keeps a mark of a tombstoned conversation,
+    and its write is drained like an evaluation. Rows expire with the turn rows
+    (`eddi.health.facts-retention`).
+    They are derived from turn rows, which the erasure deletes too, and are guarded by
+    [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data) as rows of
+    the same async writer (`agentHealthTurns`): the outcome evaluations in flight are drained,
+    every write is guarded, and the participant verifies that no session or pending removal of the
+    user is left; otherwise the step `agentHealthOutcomes` fails and a re-run finishes it. The export carries
+    them under `sessions` in the `agentHealthOutcomes` section of `additionalData`, newest first, at
+    most 10,000; past that the section says `"truncated": true`. Turn and session rows also carry the
+    agent's **business references** (`refs`, e.g. `orderId=A-123`, or a salted hash when the agent sets
+    `healthConfig.hashRefs`), exported with them
+20. **Agent Health business events** (`agentHealthEvents`) — **permanently deleted** by the
+    `agentHealthEvents` participant: every event an external system reported through a
+    `health-outcomes` webhook target that was **matched** to one of the user's sessions (a matched
+    event carries the session's user). An event holds the integration id, agent, event type, the
+    business reference in its stored form (plain, or a salted hash), an optional number and times — no
+    text. An event that matched nothing names no user; it can no longer match once the erasure deleted
+    the user's conversations and sessions, and is deleted when `eddi.health.event-match-window` (72 h)
+    passes. Events are rows of the `agentHealthTurns` async writer of the
+    [erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data): the erasure waits
+    for the matches and ingests in flight, a match is not written for a tombstoned user or
+    conversation, a match written while the erasure starts is deleted again, and the step verifies
+    with a committed count that no event of the user is left. Events naming a deleted conversation
+    (pending ones too) go with it, verified the same way. A pending event that names only a business
+    reference names no user and is **not** removed by the erasure: with an agent that does not hash
+    references, its plain value (e.g. an order id) stays stored until it matches — it can no longer
+    match the erased user's sessions — or the 72 h match window ends. A sessions export of Agent
+    Health checks each row against the tombstones at most 1 second before handing it to the response
+    stream, so it withholds the rows of an erased user it read before the erasure; a row handed on
+    within that second after the erasure began, or still in the response buffer, is not recalled.
+    Events expire with the turn rows. The export carries them under `events` in
+    the `agentHealthEvents` section, newest first, at most 10,000 ([details](agent-health.md#business-outcomes))
+21. **Document spend counters** (`documentSpend`) — **permanently deleted** by the `documentSpend`
+    participant: every daily bucket of document spend (UTC day, dollars, number of calls) kept under the
+    erased user id, the id exactly as the conversation carries it. A bucket holds no content. Old
+    buckets are deleted when the store next writes a charge, after
+    `eddi.documents.spend.retention-days` (35); MongoDB also has a TTL index that removes them on its
+    own, PostgreSQL has none, so while no charge is written an old bucket stays and is still exported.
+    Team buckets hold a team space id
+    and amounts, no user id, and are kept. The participant has no in-flight work of its own to stop.
+    Nothing charges the buckets yet; once the background document jobs do, a job still running when the
+    user is erased could write a new bucket for the erased id, so those jobs ship with their own
+    participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
+    buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
+    section says `"truncated": true`
 
 #### The erasure guarantee for asynchronously written data
 
@@ -459,7 +532,8 @@ How it holds:
 4. **Delete, then verify.** The writer's participant deletes the user's rows and then
    checks — on MongoDB again from the primary — that none is left and no pending
    removal of the user remains; otherwise its step fails (`alerts` for alert events,
-   `agentHealthTurns` for Agent Health turn rows).
+   `agentHealthTurns` for Agent Health turn rows, `agentHealthOutcomes` for their session
+   outcomes).
    Two checks do not depend on a participant at all. Before the conversations are
    deleted, every writer's rows *of the user's conversations* are deleted and counted
    (`asyncWriteConversations`), which reaches a row that names a conversation but not
@@ -622,11 +696,41 @@ consequence of a deployment condition the guarantee states it relies on:
    lists the erasing node's own steps, and a node that runs one the list lacks answers
    with an error, because the erasing node's own copy (its log buffer) is not rewritten.
    What stays unguarded is the window between such an erasure and its re-run.
-   **Upgrade every node before relying on the guarantee**, and re-run erasures made
-   during the rollout.
+   A store the older release does not know is a gap of its own: an erasure or
+   permanent delete coordinated by a release without Agent Health session outcomes
+   (`agentHealthOutcomes`) does not run their participant, so the outcome rows the
+   new nodes wrote are not deleted or counted by it — and that erasure can still
+   report complete. The same holds after a rollback to such a release with the new
+   data left in place. **Upgraded nodes complete it on their own:** the erasure
+   and the permanent delete both delete the conversations, and the daily Agent
+   Health orphan sweep's full scan walks every conversation that has session
+   outcomes, from a position kept in the database and shared by the cluster, and
+   removes the rows (sessions, turn rows, pending rating marks) of every
+   conversation that no longer exists — idempotently, at most
+   `eddi.health.orphan-sweep-max` per run, and never on an unanswered existence
+   check (see [Agent Health → Retention](agent-health.md#retention)). It needs no
+   record from the older node: the erased-subject record keeps one-way tokens and
+   cannot be listed, and a returning user's newer conversations still exist, so
+   they are never touched. What remains is the delay: the rows stay until the scan
+   reaches them — about (conversations with sessions ÷
+   `eddi.health.orphan-sweep-max`) days. That is an estimate, not a deadline: the
+   scan runs once a day, a failed run or an unanswered existence check delays it
+   further, and the retention, which is the outer bound, deletes only rows whose
+   UTC day is *before* its cutoff, so a row can outlive
+   `eddi.health.facts-retention` by a day or two even when every run succeeds,
+   and longer when the retention run fails. The older node's "complete" was premature
+   for that long. Re-running such an erasure on an upgraded node removes the
+   user's sessions and turn rows at once. A pending rating mark is the exception:
+   it carries no user id, so the re-run cannot find it, and once the
+   conversation's last session is gone the scan cannot either. It is removed when
+   a later outcome pass replays it — which marks no session, since the
+   conversation is gone — and it holds only the conversation id and a time.
+   **Upgrade every node before relying on the guarantee**, and re-run erasures
+   made during the rollout (or after such a rollback) on an upgraded node where
+   they must complete immediately.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
-turn rows are the two so far), the contract is:
+are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every
@@ -716,6 +820,9 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
 - Agent Health turn rows of the user's conversations (`agentHealthTurns`: conversation, step,
   agent and version, origin, time, cost, tokens, duration, outcome, LLM failure classes, tool and
   guardrail counts, actions; capped at 10,000)
+- Agent Health session outcomes of the user's conversations (`agentHealthOutcomes`: conversation,
+  session number, agent and version, origin, start and end, turns, cost, failed turns, outcome,
+  evidence, the last turn's actions; capped at 10,000)
 - Conversation ratings the user gave (`conversationRatings`: conversation and step,
   agent and version, score, tags, comment, triage status and note — without the
   reviewing maintainer's identity; capped at 10,000). Processing restriction (Art. 18)
@@ -845,6 +952,10 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
   checked when a cycle is admitted: a restriction placed while a cycle runs does
   not stop that cycle, it stops the next one
 - Existing data is preserved (not deleted)
+- Ratings are refused (403), and **Agent Health business events** about the user's sessions are
+  dropped when they are matched: nothing new is derived from a restricted user's conversations
+  (counted as `eddi_health_events_total{outcome="restricted"}`; a restriction that cannot be read
+  keeps the event pending — fail closed)
 - Restriction status is stored as a user memory entry under the reserved key
   `_gdpr_processing_restricted` (category `gdpr`). Keys starting with `_gdpr_` are
   reserved for this bookkeeping: agents (`rememberFact`/`forgetFact`), property

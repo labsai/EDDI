@@ -50,7 +50,7 @@ class RestAgentEngineStreamingTest {
     private RestAgentEngineStreaming streaming;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         conversationAccessGuard = mock(ConversationAccessGuard.class);
         streaming = new RestAgentEngineStreaming(conversationService, conversationAccessGuard);
@@ -64,7 +64,7 @@ class RestAgentEngineStreamingTest {
 
         @Test
         @DisplayName("should replace newlines, carriage returns, and tabs")
-        void replacesControlChars() {
+        void replacesControlChars() throws Exception {
             assertEquals("hello_world", LogSanitizer.sanitize("hello\nworld"));
             assertEquals("hello_world", LogSanitizer.sanitize("hello\rworld"));
             assertEquals("hello_world", LogSanitizer.sanitize("hello\tworld"));
@@ -709,7 +709,7 @@ class RestAgentEngineStreamingTest {
 
         @Test
         @DisplayName("a bare carriage return is normalised so its continuation line stays padded")
-        void carriageReturnContinuationIsPadded() {
+        void carriageReturnContinuationIsPadded() throws Exception {
             // RESTEasy's SSE serializer starts a new data: line on \r as well
             // as \n - an unnormalised \r would produce an UNPADDED continuation
             // whose first character the consumer then eats.
@@ -718,14 +718,14 @@ class RestAgentEngineStreamingTest {
         }
 
         @org.junit.jupiter.api.Test
-        void aLeadingSpaceSurvivesTheConsumersStrip() {
+        void aLeadingSpaceSurvivesTheConsumersStrip() throws Exception {
             String padded = RestAgentEngineStreaming.padDataLines(" alpha");
             // What the consumer does: drop exactly one leading space per line.
             assertEquals(" alpha", stripOneSpacePerLine(padded));
         }
 
         @org.junit.jupiter.api.Test
-        void everyLineIsPadded_notOnlyTheFirst() {
+        void everyLineIsPadded_notOnlyTheFirst() throws Exception {
             // RESTEasy emits one data: line per newline, so an indented continuation
             // line loses a space of its own indentation unless each line is padded.
             String value = "a\n  indented";
@@ -733,7 +733,7 @@ class RestAgentEngineStreamingTest {
         }
 
         @org.junit.jupiter.api.Test
-        void ordinaryPayloadsRoundTripUnchanged() {
+        void ordinaryPayloadsRoundTripUnchanged() throws Exception {
             for (String value : new String[]{"-", "plain token", "{\"taskId\":\"x\"}", "line1\nline2"}) {
                 assertEquals(value, stripOneSpacePerLine(RestAgentEngineStreaming.padDataLines(value)),
                         "round-trip must be lossless for: " + value);
@@ -741,7 +741,7 @@ class RestAgentEngineStreamingTest {
         }
 
         @org.junit.jupiter.api.Test
-        void nullAndEmptyAreLeftAlone() {
+        void nullAndEmptyAreLeftAlone() throws Exception {
             assertNull(RestAgentEngineStreaming.padDataLines(null));
             assertEquals("", RestAgentEngineStreaming.padDataLines(""));
         }
@@ -780,7 +780,7 @@ class RestAgentEngineStreamingTest {
         private ArgumentCaptor<String> payloads;
 
         @BeforeEach
-        void wireSse() {
+        void wireSse() throws Exception {
             eventSink = mock(SseEventSink.class);
             sse = mock(Sse.class);
             eventBuilder = mock(OutboundSseEvent.Builder.class);

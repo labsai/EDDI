@@ -34,6 +34,18 @@ public interface IConversationDescriptorStore extends IDescriptorStore<Conversat
     void updateTimeStamp(String conversationId);
 
     /**
+     * {@link #readDescriptor}, served by the authoritative copy of the data (the
+     * replica-set primary on MongoDB) rather than the nearest member, which may
+     * lag. For a caller that treats a missing descriptor as final. The default
+     * reads as {@link #readDescriptor} does: a backend without replicas has nothing
+     * fresher.
+     */
+    default ConversationDescriptor readDescriptorFromPrimary(String resourceId, Integer version)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return readDescriptor(resourceId, version);
+    }
+
+    /**
      * As {@link #readDescriptors(String, String, Integer, Integer, boolean)}, with
      * further filter groups ANDed into the query, so that {@code index} and
      * {@code limit} page through the descriptors that match them.

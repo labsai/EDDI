@@ -136,6 +136,9 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
                 return true;
             }
             long expectedVersion = current.getVersion();
+            // The binding is tied to the access token's IV, which the re-seal changes:
+            // carried over to the new one, so a DEK rotation does not unbind grants.
+            String binding = current.boundFingerprint();
             SealedValue access = resealer.reseal(sealedAccessToken(current),
                     ConnectionGrant.accessTokenContext(current.getConnectionName(), current.getPrincipal()));
             SealedValue refresh = resealer.reseal(sealedRefreshToken(current),
@@ -145,6 +148,7 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
             current.setEncryptedRefreshToken(refresh == null ? null : refresh.ciphertext());
             current.setRefreshTokenIv(refresh == null ? null : refresh.iv());
             current.setDekId(activeDekId);
+            current.bindTo(binding);
             if (grantStore.updateSealedTokens(current, expectedVersion)) {
                 return true;
             }

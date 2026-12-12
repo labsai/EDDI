@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +25,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -81,6 +83,18 @@ class ConversationExecutionIdTest {
         conversation.rerun(new HashMap<>());
 
         assertEquals(id, currentId());
+    }
+
+    @Test
+    @DisplayName("a rerun drops the earlier run's self-reported outcome before re-executing")
+    void rerunDropsSelfReportedOutcome() throws Exception {
+        conversation.init(new HashMap<>());
+        conversation.say("hello", new HashMap<>());
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME, "RESOLVED"));
+
+        conversation.rerun(new HashMap<>());
+
+        assertNull(memory.getCurrentStep().getLatestData(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME));
     }
 
     @Test

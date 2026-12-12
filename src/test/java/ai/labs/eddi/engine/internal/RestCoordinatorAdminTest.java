@@ -36,7 +36,7 @@ class RestCoordinatorAdminTest {
     private RestCoordinatorAdmin restCoordinatorAdmin;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         coordinator = mock(IConversationCoordinator.class);
         restCoordinatorAdmin = new RestCoordinatorAdmin(coordinator);
     }
@@ -47,7 +47,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should delegate to coordinator")
-        void delegatesToCoordinator() {
+        void delegatesToCoordinator() throws Exception {
             var status = new CoordinatorStatus("in-memory", true, "OK", 5, 100L, 0L, Map.of());
             when(coordinator.getStatus()).thenReturn(status);
 
@@ -70,7 +70,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should return dead letter list from coordinator")
-        void returnsList() {
+        void returnsList() throws Exception {
             var entries = List.of(new DeadLetterEntry("1", "c1", "err", 0, ""));
             when(coordinator.getDeadLetters()).thenReturn(entries);
 
@@ -89,12 +89,12 @@ class RestCoordinatorAdminTest {
         private ClusterAdminService clusterAdmin;
 
         @BeforeEach
-        void wire() {
+        void wire() throws Exception {
             clusterAdmin = mock(ClusterAdminService.class);
             restCoordinatorAdmin.clusterAdmin = clusterAdmin;
         }
 
-        private void outcome(String id, String outcome, String message) {
+        private void outcome(String id, String outcome, String message) throws Exception {
             when(clusterAdmin.replay(eq(List.of(id)), anyString())).thenReturn(
                     new BulkResult(List.of(new ItemOutcome(id, outcome, message)), "REPLAYED".equals(outcome) ? 1 : 0,
                             "REPLAYED".equals(outcome) ? 0 : 1));
@@ -102,7 +102,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("A7: goes through the console's replay (claim, commit-gated delete, audit) with the calling admin")
-        void success() {
+        void success() throws Exception {
             outcome("dl-1", "REPLAYED", null);
             assertDoesNotThrow(() -> restCoordinatorAdmin.replayDeadLetter("dl-1"));
             verify(clusterAdmin).replay(List.of("dl-1"), "anonymous");
@@ -111,7 +111,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("refuses (409) an entry without captured input and keeps it")
-        void notReplayable() {
+        void notReplayable() throws Exception {
             outcome("dl-2", "NOT_REPLAYABLE", DeadLetterEntry.NOT_REPLAYABLE_NOT_CAPTURED);
             var e = assertThrows(WebApplicationException.class, () -> restCoordinatorAdmin.replayDeadLetter("dl-2"));
             assertEquals(409, e.getResponse().getStatus());
@@ -119,7 +119,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("A7: refuses (409) while another administrator replays the same entry")
-        void inProgress() {
+        void inProgress() throws Exception {
             outcome("dl-3", "IN_PROGRESS", "another administrator is replaying this entry right now");
             var e = assertThrows(WebApplicationException.class, () -> restCoordinatorAdmin.replayDeadLetter("dl-3"));
             assertEquals(409, e.getResponse().getStatus());
@@ -127,7 +127,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("keeps the entry (409) when the conversation refuses the turn")
-        void refusedTurnKeepsEntry() {
+        void refusedTurnKeepsEntry() throws Exception {
             outcome("dl-4", "REJECTED", "ConversationEndedException: ended");
             var e = assertThrows(WebApplicationException.class, () -> restCoordinatorAdmin.replayDeadLetter("dl-4"));
             assertEquals(409, e.getResponse().getStatus());
@@ -135,7 +135,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should throw NotFoundException when entry not found")
-        void notFound() {
+        void notFound() throws Exception {
             outcome("dl-missing", "NOT_FOUND", "already replayed, discarded or expired");
             assertThrows(NotFoundException.class, () -> restCoordinatorAdmin.replayDeadLetter("dl-missing"));
         }
@@ -147,7 +147,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should succeed when coordinator returns true")
-        void success() {
+        void success() throws Exception {
             when(coordinator.discardDeadLetter("dl-1")).thenReturn(true);
 
             assertDoesNotThrow(() -> restCoordinatorAdmin.discardDeadLetter("dl-1"));
@@ -156,7 +156,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should throw NotFoundException when entry not found")
-        void notFound() {
+        void notFound() throws Exception {
             when(coordinator.discardDeadLetter("dl-missing")).thenReturn(false);
 
             assertThrows(NotFoundException.class,
@@ -170,7 +170,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should return purged count")
-        void returnsPurgedCount() {
+        void returnsPurgedCount() throws Exception {
             when(coordinator.purgeDeadLetters()).thenReturn(3);
 
             assertEquals(3, restCoordinatorAdmin.purgeDeadLetters());
@@ -178,7 +178,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should return 0 when nothing to purge")
-        void returnsZero() {
+        void returnsZero() throws Exception {
             when(coordinator.purgeDeadLetters()).thenReturn(0);
 
             assertEquals(0, restCoordinatorAdmin.purgeDeadLetters());
@@ -191,7 +191,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should send initial status and register client")
-        void sendsInitialStatus() {
+        void sendsInitialStatus() throws Exception {
             var status = new CoordinatorStatus("in-memory", true, "OK", 0, 0L, 0L, Map.of());
             when(coordinator.getStatus()).thenReturn(status);
 
@@ -209,7 +209,7 @@ class RestCoordinatorAdminTest {
 
         @Test
         @DisplayName("should handle exception during initial status send")
-        void handlesInitialStatusError() {
+        void handlesInitialStatusError() throws Exception {
             when(coordinator.getStatus()).thenThrow(new RuntimeException("Status unavailable"));
 
             var eventSink = mock(SseEventSink.class);
