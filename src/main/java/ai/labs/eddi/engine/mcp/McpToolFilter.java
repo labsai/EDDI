@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.org.OrgNeutral;
 import io.quarkiverse.mcp.server.FilterContext;
 import io.quarkiverse.mcp.server.ToolFilter;
 import io.quarkiverse.mcp.server.ToolManager.ToolInfo;
@@ -28,6 +29,7 @@ import java.util.Set;
  * @author ginccc
  */
 @ApplicationScoped
+@OrgNeutral("filters MCP tool names against a fixed whitelist; reads no org data")
 public class McpToolFilter implements ToolFilter {
 
     /**

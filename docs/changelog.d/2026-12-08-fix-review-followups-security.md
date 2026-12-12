@@ -127,6 +127,17 @@ paragraph says what failed and what changed.
   refusal metric is counted once per refused call, where the refusal becomes the tool's answer, not at every render. See
   [httpcalls.md](../httpcalls.md).
 
+### Organisation binding (follow-ups to #1529)
+
+- **The branded MCP `serverInfo` is read under the request's org.** `BrandedMcpServerInfo`, the MCP `InitialResponseInfo`
+  hook that reads the stored brand on every `initialize`, ran outside any `@OrgBound` method and read the brand with no
+  org bound. It now reads it under `OrgRequest.callBound`; an org that cannot be resolved keeps the default server name,
+  as any other failure there already did, and the brand is not read.
+- **The entry-point guard covers the MCP hook interfaces.** `OrgEntryPointBindingTest` now also matches classes that
+  implement `InitialResponseInfo` or `ToolFilter`, so a new hook must bind the org or carry a marker. `McpToolFilter` is
+  `@OrgNeutral` (a fixed whitelist of tool names).
+- **The "no org" debug line of `DocumentDescriptorFilter` sanitizes the request path** (CWE-117).
+
 ### Upgrade notes
 
 - A sync that reads its source for more than ten minutes now fails; raise `eddi.backup.sync.max-duration` for a very
