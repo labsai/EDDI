@@ -625,11 +625,6 @@ public class EmailInboundProcessor {
                     || !ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated, role)) {
                 return refuse(ctx, row, "blocked:role_target_not_allowed", EmailMetrics.BLOCKED, now);
             }
-            if (owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())) {
-                routeData.put("redirectRefused", target.getName());
-                LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
-                        row.id(), sanitize(target.getName()), sanitize(existingConversation));
-            }
         }
         // 12b. Consultations (email v2 plan §10.1): other targets the mail named that
         // the agent it runs with may consult. A named target it may not consult, on a
