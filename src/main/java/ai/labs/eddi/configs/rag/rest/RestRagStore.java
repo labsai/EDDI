@@ -23,6 +23,7 @@ import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -73,6 +74,14 @@ public class RestRagStore implements IRestRagStore {
      */
     @Inject
     GlobalVariableResolver variables;
+
+    /**
+     * Records the previous vector space when an update changes the model of a
+     * knowledge base that has no record yet; {@code null} when constructed directly
+     * (tests), which skips it.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
 
     @Inject
     public RestRagStore(IRagStore ragStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -254,6 +263,11 @@ public class RestRagStore implements IRestRagStore {
         VectorSpace after = VectorSpace.of(updated, resolvedEmbeddingParameters(updated));
         if (!before.conflictsWith(after)) {
             return response;
+        }
+        // Without a record, the first use would adopt the new model and mix its vectors
+        // with the old ones; the warning below says use is refused, so make that hold.
+        if (vectorSpaceGuard != null) {
+            vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
         }
         IResourceId resourceId = resourceIdOf(response);
         String reembed = "POST /ragstore/rags/" + id + "/reembed"

@@ -128,6 +128,12 @@ public class SlackPauseNotifier {
     private final MeterRegistry meterRegistry;
     private final SlackNotifyAccess notifyAccess;
     private final String defaultIntegration;
+    /**
+     * The Slack API retry budget for posting a card; {@code null} (direct
+     * construction) means the default number of attempts with no wait between them.
+     */
+    @Inject
+    SlackConfig slackConfig;
 
     @Inject
     public SlackPauseNotifier(IConversationMemoryStore conversationMemoryStore, IGroupConversationStore groupConversationStore,
@@ -188,6 +194,9 @@ public class SlackPauseNotifier {
     }
 
     void onResumeCompleted(@ObservesAsync HitlResumeCompletedEvent event) {
+        if (cannotPost()) {
+            return;
+        }
         try {
             var snapshot = event.snapshot();
             if (event.conversationId() == null || snapshot == null || snapshot.getAgentId() == null) {
@@ -227,7 +236,7 @@ public class SlackPauseNotifier {
     // --- Conversations -------------------------------------------------------
 
     void notifyConversationPause(String conversationId, String pauseId) {
-        if (conversationId == null || pauseId == null) {
+        if (conversationId == null || pauseId == null || cannotPost()) {
             return;
         }
         ConversationMemorySnapshot snapshot = currentConversationPause(conversationId, pauseId);
@@ -319,6 +328,16 @@ public class SlackPauseNotifier {
     }
 
     /**
+     * No card can go out: there is no deployment default and no Slack integration
+     * at all. Checked first, from the router's cached index, so a deployment
+     * without Slack reads no conversation, snapshot or agent on every pause and
+     * resume.
+     */
+    private boolean cannotPost() {
+        return defaultIntegration == null && channelTargetRouter.hasNoIntegrations(CHANNEL_TYPE_SLACK);
+    }
+
+    /**
      * The integration an agent's pauses go to: its {@code hitlConfig.notify.slack},
      * else the deployment default, else {@code null} (off).
      */
@@ -351,7 +370,7 @@ public class SlackPauseNotifier {
     // --- Groups --------------------------------------------------------------
 
     void notifyGroupPause(String groupConversationId, String pauseId) {
-        if (groupConversationId == null || pauseId == null) {
+        if (groupConversationId == null || pauseId == null || cannotPost()) {
             return;
         }
         GroupConversation gc = currentGroupPause(groupConversationId, pauseId);
@@ -520,17 +539,7 @@ public class SlackPauseNotifier {
 
         Card card = builder.build(new CardSlot(cardId, includeButtons, null));
         String auth = "Bearer " + botToken;
-        String ts;
-        try {
-            ts = card.contextShown()
-                    // Conversation text on the card: no link or media preview of anything a
-                    // model wrote.
-                    ? slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback(), false)
-                    : slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback());
-        } catch (SlackDeliveryException e) {
-            LOGGER.warnf("Failed to post the Slack approval card for %s: %s", sanitize(subject), e.getMessage());
-            ts = null;
-        }
+        String ts = post(auth, approvalChannel, card, subject);
         if (ts == null) {
             count("failed");
             if (recorded) {
@@ -546,6 +555,47 @@ public class SlackPauseNotifier {
                 // The card works; it just will not be updated when the pause ends elsewhere.
                 LOGGER.warnf("Could not remember the Slack approval card for %s — it will not be updated on resolution: %s",
                         sanitize(subject), e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Posts the card, retrying a retryable failure (network error, HTTP 429 or 5xx:
+     * {@link SlackDeliveryException}) with the Slack API's backoff
+     * ({@code eddi.slack.api-max-retries}, {@code eddi.slack.api-retry-base-ms}).
+     * Nothing else announces a schedule, cadence, webhook, REST or MCP pause, so a
+     * single failed attempt left that pause without a card. A non-retryable API
+     * error ({@code null}) is not retried.
+     *
+     * @return the card's {@code ts}, or {@code null} when it was not posted
+     */
+    private String post(String auth, String approvalChannel, Card card, String subject) {
+        int attempts = slackConfig != null ? slackConfig.getApiMaxRetries() : SlackConfig.DEFAULT_API_MAX_RETRIES;
+        long baseMs = slackConfig != null ? slackConfig.getApiRetryBaseMs() : 0L;
+        for (int attempt = 1;; attempt++) {
+            try {
+                return card.contextShown()
+                        // Conversation text on the card: no link or media preview of anything a
+                        // model wrote.
+                        ? slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback(), false)
+                        : slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback());
+            } catch (SlackDeliveryException e) {
+                if (attempt >= attempts) {
+                    LOGGER.warnf("Failed to post the Slack approval card for %s after %d attempt(s): %s", sanitize(subject), attempt,
+                            e.getMessage());
+                    return null;
+                }
+                long backoff = baseMs * (1L << (attempt - 1));
+                LOGGER.debugf("Slack approval card for %s not posted (attempt %d/%d), retrying in %dms: %s", sanitize(subject), attempt,
+                        attempts, backoff, e.getMessage());
+                if (backoff > 0) {
+                    try {
+                        Thread.sleep(backoff);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                }
             }
         }
     }

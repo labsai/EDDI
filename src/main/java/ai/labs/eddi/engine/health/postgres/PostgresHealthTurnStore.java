@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.health.postgres;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
 import ai.labs.eddi.engine.health.model.ConversationActivity;
@@ -236,8 +238,11 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * day's counts would stay stale. Bounded here, such a write fails instead
      * (counted in {@code eddi_health_dropped_total}). The first ingestion write
      * after a start also runs the schema DDL, which has its own budget of the same
-     * length, so such a write is bounded at twice that (plus a wait on another
-     * thread's DDL): still inside the rest of the grace.
+     * length, so such a write that commits does so within twice that (plus a wait
+     * on another thread's DDL): still inside the rest of the grace. The budget
+     * starts before the cluster-wide schema lock is taken, so a write that waited
+     * for the lock past it fails before its row is written; the wait itself is
+     * bounded by the schema lock's own timeout (60 s), not by this one.
      */
     static final int WRITE_TIMEOUT_SECONDS = 15;
 
@@ -249,7 +254,7 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
 
     @Inject
     public PostgresHealthTurnStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     /**
@@ -270,10 +275,12 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     /**
-     * Creates the schema if this node has not, with no time bound: reads, deletes
-     * and the erasure verification counts must reach their statement even on a
-     * replica whose index build or DDL lock wait is slow, so they wait for the DDL
-     * as they did before the ingestion bound existed.
+     * Creates the schema if this node has not, without the ingestion budget: reads,
+     * deletes and the erasure verification counts must reach their statement even
+     * on a replica whose index build or DDL lock wait is slow, so they wait for the
+     * DDL as they did before the ingestion bound existed. The schema lock's own
+     * timeout (60 s, for the lock and for each statement's lock waits) still
+     * applies: past it the call fails and the next one retries.
      */
     private void ensureSchema() {
         ensureSchema(false);
@@ -292,20 +299,30 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            long deadline = bounded ? System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS) : 0L;
-            executeDdl(statement, CREATE_TABLE, bounded, deadline);
-            // Before the indexes: one of them is on written_at_ms.
-            addColumnIfMissing(statement, HAS_WRITTEN_AT_COLUMN, ADD_WRITTEN_AT_COLUMN, bounded, deadline);
-            addColumnIfMissing(statement, HAS_SELF_REPORTED_COLUMN, ADD_SELF_REPORTED_COLUMN, bounded, deadline);
-            addColumnIfMissing(statement, HAS_REFS_COLUMN, ADD_REFS_COLUMN, bounded, deadline);
-            for (String index : CREATE_INDEXES) {
-                executeDdl(statement, index, bounded, deadline);
-            }
+        // Taken before the schema lock, so a wait for it counts against the budget: a
+        // write whose DDL could not start in time fails before its row is written. The
+        // wait for the lock is bounded by PostgresSchema's lock_timeout, not by this.
+        long deadline = bounded ? System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS) : 0L;
+        try {
+            // Under the schema lock, like every other store: two nodes creating the table
+            // at once otherwise lose a catalog race. PostgresSchema.run, not runOnce:
+            // runOnce's back-off would refuse an unbounded read right after a bounded
+            // write gave up, and schemaInitialized already remembers success.
+            PostgresSchema.run(dataSourceInstance.get(), "PostgresHealthTurnStore", statement -> {
+                executeDdl(statement, CREATE_TABLE, bounded, deadline);
+                // Before the indexes: one of them is on written_at_ms.
+                addColumnIfMissing(statement, HAS_WRITTEN_AT_COLUMN, ADD_WRITTEN_AT_COLUMN, bounded, deadline);
+                addColumnIfMissing(statement, HAS_SELF_REPORTED_COLUMN, ADD_SELF_REPORTED_COLUMN, bounded, deadline);
+                addColumnIfMissing(statement, HAS_REFS_COLUMN, ADD_REFS_COLUMN, bounded, deadline);
+                for (String index : CREATE_INDEXES) {
+                    executeDdl(statement, index, bounded, deadline);
+                }
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            // Thrown, not logged: the recorder rate-limits its own report, and
-            // schemaInitialized stays false so the next call retries the DDL.
+            // Thrown: the recorder rate-limits its own report (PostgresSchema.run also
+            // logs each failed attempt), and schemaInitialized stays false so the next
+            // call retries the DDL.
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
         }
     }

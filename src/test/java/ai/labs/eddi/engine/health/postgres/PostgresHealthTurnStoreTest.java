@@ -52,6 +52,31 @@ class PostgresHealthTurnStoreTest {
                 false, 2, 1, 0, 0, true, true, false, List.of("greet"), false);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("text PostgreSQL cannot hold (U+0000) is stored as U+FFFD, like every other store, instead of refusing the row")
+    void writesTextWithNulAsReplacementCharacter() throws Exception {
+        Instance<DataSource> instance = mock(Instance.class);
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(instance.get()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(connection.createArrayOf(eq("text"), any())).thenReturn(mock(Array.class));
+        String withNul = "user" + (char) 0 + "x";
+        String replaced = "user" + (char) 0xFFFD + "x";
+        HealthTurn turnWithNul = new HealthTurn("conv", 3, "exec", "agent", 2, null, withNul, "api", LocalDate.of(2026, 11, 10),
+                Instant.parse("2026-11-10T10:00:00Z"), Instant.parse("2026-11-10T11:00:00Z"), 0.25, null, 10L, null, 15L, 900L, null, false,
+                List.of(new HealthFailure("TIMEOUT", null, "retry")), false, 2, 1, 0, 0, true, true, false, List.of("greet"), false);
+
+        new PostgresHealthTurnStore(instance).upsert(turnWithNul);
+
+        verify(statement, atLeastOnce()).setString(anyInt(), eq(replaced));
+        verify(statement, never()).setString(anyInt(), eq(withNul));
+    }
+
     private static long placeholders(String sql) {
         return sql.chars().filter(c -> c == '?').count();
     }

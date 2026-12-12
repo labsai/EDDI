@@ -96,6 +96,27 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("a DrawingML or math run nested in a hidden run neither resets nor ends it")
+        void nestedForeignRunsKeepTheRunHidden() {
+            byte[] file = OfficeFixtures.zip(Map.of("word/document.xml", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                      <w:body>
+                        <w:p><w:r><w:rPr><w:vanish/></w:rPr><w:drawing><a:r><a:t>DRAWN</a:t></a:r></w:drawing><w:t>AFTER-NESTED-RUN</w:t></w:r></w:p>
+                        <w:p><w:r><w:t>Visible tail.</w:t></w:r></w:p>
+                      </w:body>
+                    </w:document>
+                    """));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("AFTER-NESTED-RUN"), text);
+            assertFalse(text.contains("DRAWN"), text);
+            assertTrue(text.contains("Visible tail."), text);
+        }
+
+        @Test
         @DisplayName("webHidden hides a run like vanish does; specVanish alone hides nothing, as in Word")
         void otherHidingToggles() {
             byte[] file = docx("""

@@ -1109,7 +1109,14 @@ public class EmbeddingStoreFactory {
          * pgvector: once the table's lock was held, the caller was no longer entitled
          * to drop it (a re-embed whose claim was taken over), so it stays as it is.
          */
-        NOT_ENTITLED
+        NOT_ENTITLED,
+        /**
+         * pgvector, removal without a size change: the knowledge base's rows were
+         * deleted, but dropping the then empty table failed (the database user may not
+         * own it, say). It stays as it is, empty and at its size — which is the size
+         * the vectors are made again at, so the drop was only tidying up.
+         */
+        TABLE_KEPT
     }
 
     /**
@@ -1164,6 +1171,14 @@ public class EmbeddingStoreFactory {
             // this name after the check above), so it is a failure after removal.
             throw new IllegalStateException("The knowledge base's chunks were deleted, but its table no longer had EDDI's layout "
                     + "when it was to be dropped, so it was left as it is", e);
+        } catch (IllegalStateException e) {
+            // The rows are gone already; without a size change the drop only tidies up.
+            // Failing here left the knowledge base marked "rebuilding" and every retry
+            // failed at the same statement. A size change takes dropKnowledgeBaseTable,
+            // where the drop must succeed.
+            LOGGER.warnf("Knowledge base %s: its pgvector rows were removed, but the empty table could not be dropped; it is kept at "
+                    + "its vector size: %s", sanitize(ragConfigId), e.getMessage());
+            return RemovalOutcome.TABLE_KEPT;
         }
     }
 

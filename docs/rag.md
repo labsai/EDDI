@@ -353,7 +353,8 @@ store holds** and refuses to work in any other.
 >   `POST`/`PUT /ragstore/rags` refuse them.
 > - Every existing knowledge base **adopts the space it is configured for on its first use** after the
 >   upgrade (logged once). That cannot be checked against the vectors already stored: one whose model was
->   changed before the upgrade stays as wrong as it was, and the next change is caught.
+>   changed before the upgrade stays as wrong as it was, and the next change is caught — also when it is
+>   saved before that first use, since the save then records the previous model.
 > - Two knowledge bases that **share a table or collection** each get their own record, so they may hold
 >   different models of the same size. A pgvector table keeps one vector size: a model of another size is
 >   refused for the knowledge base that tries it, with the real column size named, and re-embedding it

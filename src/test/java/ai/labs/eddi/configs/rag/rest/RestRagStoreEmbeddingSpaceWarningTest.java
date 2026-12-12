@@ -12,11 +12,13 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
@@ -28,6 +30,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -76,6 +80,30 @@ class RestRagStoreEmbeddingSpaceWarningTest {
         String warning = (String) ((List<?>) body.get("warnings")).get(0);
         assertTrue(warning.contains("emb-8") && warning.contains("other-8"), warning);
         assertTrue(warning.contains("/ragstore/rags/" + KB_ID + "/reembed?version=2"), warning);
+    }
+
+    @Test
+    @DisplayName("a changed model records the previous space when none is recorded, so the first use refuses instead of adopting the new one")
+    void changedModelRecordsThePreviousSpace() {
+        var guard = mock(VectorSpaceGuard.class);
+        restRagStore.vectorSpaceGuard = guard;
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
+
+        var previous = ArgumentCaptor.forClass(RagConfiguration.class);
+        verify(guard).adoptPreviousIfAbsent(eq(KB_ID), previous.capture());
+        assertEquals("emb-8", previous.getValue().getEmbeddingParameters().get("model"));
+    }
+
+    @Test
+    @DisplayName("an unchanged model records nothing")
+    void unchangedModelRecordsNothing() {
+        var guard = mock(VectorSpaceGuard.class);
+        restRagStore.vectorSpaceGuard = guard;
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("emb-8", "docs"));
+
+        verifyNoInteractions(guard);
     }
 
     @Test

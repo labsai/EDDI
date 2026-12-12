@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.slack;
 
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
@@ -209,6 +210,14 @@ public class SlackEventHandler {
     private final ICache<String, GroupFollowUp> activeGroupListeners;
 
     /**
+     * {@code channel:thread} of a thread a group discussion was started in, to the
+     * discussion's id, so an unmentioned reply in that thread continues it instead
+     * of starting and paying for a new one. As long-lived as the thread lock, and
+     * shared across nodes in cluster mode like it.
+     */
+    private final ICache<String, String> threadDiscussions;
+
+    /**
      * {@code channel:thread:user} keys of users known to have no part in a thread
      * (see {@code participatesInThread}): a node-local copy of "the database holds
      * no mapping", whose removals are announced to the other nodes in cluster mode
@@ -286,6 +295,7 @@ public class SlackEventHandler {
         this.slackConfig = slackConfig;
         this.eventDedup = cacheFactory.getCache("slack-event-dedup", Duration.ofMinutes(10));
         this.activeGroupListeners = cacheFactory.getCache("slack-group-listeners", Duration.ofHours(2));
+        this.threadDiscussions = cacheFactory.getCache(THREAD_DISCUSSIONS_CACHE, Duration.ofHours(24));
         this.approvalRecords = approvalRecords;
         this.userMemoryStore = userMemoryStore;
         this.executorService = Executors.newVirtualThreadPerTaskExecutor();
@@ -513,7 +523,8 @@ public class SlackEventHandler {
                                 + "ask again in a moment, or raise eddi.slack.request-timeout-seconds."
                         : "⚠️ Sorry, I encountered an error processing your message. Please try again.";
                 try {
-                    postMessage(channelId, threadTs, notice, botTokenFor(channelId, effectiveOrigin));
+                    postMessage(channelId, threadTs, notice,
+                            botTokenFor(channelId, effectiveOrigin, "im".equals(event.get("channel_type"))));
                 } catch (Exception ignored) {
                     // Can't post error — nothing more we can do
                 }
@@ -653,7 +664,7 @@ public class SlackEventHandler {
                 // named somebody else, help would be noise.
                 return;
             }
-            postHelp(channelId, threadTs, botTokenFor(channelId, origin));
+            postHelp(channelId, threadTs, botTokenFor(channelId, origin, isDirectMessage));
             return;
         }
 
@@ -722,7 +733,7 @@ public class SlackEventHandler {
         }
 
         if (resolved == null) {
-            postHelp(channelId, threadTs, botTokenFor(channelId, origin));
+            postHelp(channelId, threadTs, botTokenFor(channelId, origin, isDirectMessage));
             return;
         }
 
@@ -745,7 +756,10 @@ public class SlackEventHandler {
         String botToken = resolved.botToken();
         switch (resolved.target().getType()) {
             case AGENT -> handleAgentConversation(resolved, channelId, user, threadTs, text, botToken);
-            case GROUP -> handleGroupDiscussion(resolved, channelId, user.eddiUserId(), threadTs, text, botToken);
+            // A reply in a thread that does not mention the bot (Slack sends a mention as
+            // app_mention) continues the thread's discussion rather than starting one.
+            case GROUP -> handleGroupDiscussion(resolved, channelId, user.eddiUserId(), threadTs, text, botToken,
+                    "message".equals(eventType) && parentTs != null);
             default -> LOGGER.warnf("Unsupported target type: %s", resolved.target().getType());
         }
     }
@@ -1582,11 +1596,33 @@ public class SlackEventHandler {
     // ─── Group Discussion ───
 
     /**
+     * Cache of the discussion each Slack thread started (see
+     * {@code threadDiscussions}).
+     */
+    static final String THREAD_DISCUSSIONS_CACHE = "slack-thread-discussions";
+
+    /** Answer to a reply whose thread's discussion cannot take a follow-up now. */
+    static final String DISCUSSION_NOT_CONTINUABLE_TEXT = "⏳ The discussion in this thread cannot take a follow-up right now, "
+            + "so your message was not added to it. Reply again once it has answered, or mention me to start a new discussion.";
+
+    /**
+     * The key of a thread's discussion. Prefixed: in cluster mode the cache shares
+     * its bucket with the thread locks, whose keys start with the channel type.
+     */
+    private static String threadDiscussionKey(String channelId, String threadTs) {
+        return "discussion:" + channelId + ":" + threadTs;
+    }
+
+    /**
      * Handle a group discussion trigger routed via ChannelTargetRouter.
+     *
+     * @param unmentionedReply
+     *            a reply in an existing thread that does not mention the bot: it
+     *            continues the discussion started in that thread, when one is known
      */
     private void handleGroupDiscussion(ResolvedTarget resolved, String channelId,
                                        String userId, String threadTs, String originalText,
-                                       String botToken) {
+                                       String botToken, boolean unmentionedReply) {
         String groupId = resolved.target().getTargetId();
 
         if (botToken == null || botToken.isEmpty()) {
@@ -1616,12 +1652,21 @@ public class SlackEventHandler {
         listener.setShowApprovalContext(SlackApprovalContextBlocks.enabled(integration != null ? integration.getPlatformConfig() : null));
 
         String question = resolved.strippedMessage() != null ? resolved.strippedMessage() : originalText;
+        String threadKey = threadTs != null ? threadDiscussionKey(channelId, threadTs) : null;
+        String existing = unmentionedReply && threadKey != null ? threadDiscussions.get(threadKey) : null;
+        if (existing != null) {
+            continueThreadDiscussion(existing, threadKey, resolved, channelId, threadTs, question, botToken, listener);
+            return;
+        }
         try {
             // The question is end-user message content — log its length, not its text.
             LOGGER.infof("Starting group discussion in channel %s, group %s (question_len=%d)",
                     sanitize(channelId), sanitize(groupId), question.length());
 
-            groupConversationService.startAndDiscussAsync(groupId, question, userId, listener);
+            GroupConversation started = groupConversationService.startAndDiscussAsync(groupId, question, userId, listener);
+            if (threadKey != null && started != null && started.getId() != null) {
+                threadDiscussions.put(threadKey, started.getId());
+            }
 
             // Only register for follow-up routing in expanded mode (compact has no
             // channel-level messages)
@@ -1635,6 +1680,43 @@ public class SlackEventHandler {
                     "⚠️ Sorry, I couldn't start the group discussion. Please try again.",
                     botToken);
         }
+    }
+
+    /**
+     * Continues the discussion a thread started with an unmentioned reply in it,
+     * off the event's thread: a continuation runs every phase again before it
+     * returns. A discussion that cannot take a follow-up now (still running, paused
+     * for an approval, closed) gets a notice in the thread, never a new discussion.
+     */
+    private void continueThreadDiscussion(String groupConversationId, String threadKey, ResolvedTarget resolved, String channelId,
+                                          String threadTs, String question, String botToken, SlackGroupDiscussionListener listener) {
+        // Written again on every continuation, as the thread lock is on every message:
+        // an active thread must not outlive the record of its discussion.
+        threadDiscussions.put(threadKey, groupConversationId);
+        LOGGER.infof("Continuing group discussion %s in channel %s (question_len=%d)", sanitize(groupConversationId),
+                sanitize(channelId), question.length());
+        executorService.submit(() -> {
+            try {
+                groupConversationService.continueDiscussion(groupConversationId, question, listener);
+                if (listener.isExpandedMode()) {
+                    registerAgentThreadMappings(listener, resolved, channelId);
+                }
+            } catch (IGroupConversationService.GroupDiscussionException e) {
+                LOGGER.infof("Group discussion %s in channel %s cannot be continued now: %s", sanitize(groupConversationId),
+                        sanitize(channelId), sanitize(e.getMessage()));
+                postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                // Deleted: the thread no longer has a discussion to continue, and the next
+                // reply must not try again.
+                threadDiscussions.remove(threadKey);
+                LOGGER.infof("Group discussion %s of a thread in channel %s no longer exists", sanitize(groupConversationId),
+                        sanitize(channelId));
+                postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
+            } catch (Exception e) {
+                LOGGER.errorf(e, "Failed to continue group discussion %s: %s", sanitize(groupConversationId), e.getMessage());
+                postMessage(channelId, threadTs, "⚠️ Sorry, I couldn't continue the group discussion. Please try again.", botToken);
+            }
+        });
     }
 
     /**
@@ -2432,16 +2514,20 @@ public class SlackEventHandler {
      * integration, so it has none; the DM is answered with the token of the app
      * that signed it, as the normal answer path does ({@code resolved.botToken()}).
      * Without this a DM got nothing back on these paths: the notice, the help text
-     * and the timeout line all vanished.
+     * and the timeout line all vanished. Only a DM: a channel no integration owns
+     * (one an integration was removed from to silence the bot, say) stays silent,
+     * as SlackHitlResumeObserver's fallback does.
      *
+     * @param directMessage
+     *            whether the event came from a DM ({@code channel_type: "im"})
      * @return the token, or {@code null} when none can be determined
      */
-    private String botTokenFor(String channelId, EventOrigin origin) {
+    private String botTokenFor(String channelId, EventOrigin origin, boolean directMessage) {
         String token = channelTargetRouter.getBotToken("slack", channelId);
         if (token != null && !token.isBlank()) {
             return token;
         }
-        if (origin == null) {
+        if (origin == null || !directMessage) {
             return null;
         }
         return channelTargetRouter.getBotTokenForSigner("slack", origin.signingIntegrationName(),

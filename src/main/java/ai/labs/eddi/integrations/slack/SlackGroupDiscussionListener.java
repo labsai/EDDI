@@ -481,26 +481,31 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
                 includeButtons = false;
                 noButtonsNote = SlackHitlSupport.UNKNOWN_GROUP_PAUSE_NOTE;
             }
-            if (includeButtons) {
-                if (approvalRecords == null || !SlackHitlSupport.isBindableIntegrationName(integrationName)) {
-                    if (integrationName != null && integrationName.contains("|")) {
-                        LOGGER.warnf("Slack integration '%s' has a name containing '|', which approval buttons cannot "
-                                + "carry — posting the approval card without buttons; rename the integration",
-                                LogSanitizer.sanitize(integrationName));
+            // The card is recorded whether or not it carries buttons: the record is
+            // also what keeps one card per pause and integration (SlackPauseNotifier
+            // posts for the same pause and integration and checks the same record).
+            // Its ts is deliberately not stored: the sweep finalizes a group card as
+            // soon as the discussion is IN_PROGRESS, which a rolled-back group resume
+            // also passes through, so a tracked card could go dead under a pending pause.
+            if (approvalRecords != null && integrationName != null && SlackHitlSupport.isBindableIntegrationName(integrationName)
+                    && !ISlackApprovalRecordStore.UNKNOWN_PAUSE.equals(pauseEpoch)) {
+                try {
+                    if (!approvalRecords.tryRecord(integrationName, subject, pauseEpoch, cardId, hitlApprovalChannel)) {
+                        return; // a card for this pause was already posted
                     }
-                    includeButtons = false;
-                } else {
-                    try {
-                        if (!approvalRecords.tryRecord(integrationName, subject, pauseEpoch, cardId, hitlApprovalChannel)) {
-                            return; // a card for this pause was already posted
-                        }
-                        recorded = true;
-                    } catch (RuntimeException e) {
-                        LOGGER.errorf("Could not record the group HITL approval card for %s — posting it without buttons: %s",
-                                LogSanitizer.sanitize(groupConversationId), LogSanitizer.sanitize(e.getMessage()));
-                        includeButtons = false;
-                    }
+                    recorded = true;
+                } catch (RuntimeException e) {
+                    LOGGER.errorf("Could not record the group HITL approval card for %s — posting it without buttons: %s",
+                            LogSanitizer.sanitize(groupConversationId), LogSanitizer.sanitize(e.getMessage()));
                 }
+            }
+            if (includeButtons && (!recorded || !SlackHitlSupport.isBindableIntegrationName(integrationName))) {
+                if (integrationName != null && integrationName.contains("|")) {
+                    LOGGER.warnf("Slack integration '%s' has a name containing '|', which approval buttons cannot "
+                            + "carry — posting the approval card without buttons; rename the integration",
+                            LogSanitizer.sanitize(integrationName));
+                }
+                includeButtons = false;
             }
             var blocks = SlackHitlSupport.buildApprovalBlocks(
                     "⏸️ Discussion awaiting approval", "Discussion", groupConversationId,

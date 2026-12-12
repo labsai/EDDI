@@ -203,17 +203,17 @@ public class SlackInteractivityHandler {
         String planHash = parsed.value().planHash();
         if (parsed.value().isGroup()) {
             resolveGroup(parsed.value().groupConversationId(), parsed.verdict(), parsed.slackUserId(), pauseId, planHash,
-                    auth, parsed.approvalChannelId(), parsed.messageTs());
+                    auth, parsed.approvalChannelId(), parsed.messageTs(), authorized.card());
         } else {
             resolveConversation(parsed.value().subject(), parsed.verdict(), parsed.slackUserId(), pauseId, planHash,
-                    auth, parsed.approvalChannelId(), parsed.messageTs());
+                    auth, parsed.approvalChannelId(), parsed.messageTs(), authorized.card());
         }
     }
 
     /**
      * An interaction that passed every check: who may act, on which card and pause.
      */
-    private record Authorized(ChannelIntegrationConfiguration integration, String auth, String pauseId) {
+    private record Authorized(ChannelIntegrationConfiguration integration, String auth, String pauseId, SlackApprovalRecord card) {
     }
 
     /**
@@ -332,7 +332,7 @@ public class SlackInteractivityHandler {
             }
             return null;
         }
-        return new Authorized(integration, auth, pauseId);
+        return new Authorized(integration, auth, pauseId, card);
     }
 
     // === 6.7 — edit and reject-with-reason modals (SlackHitlEditModal) ===
@@ -352,7 +352,7 @@ public class SlackInteractivityHandler {
             decision.setPauseId(authorized.pauseId());
             decision.setPlanHash(parsed.value().planHash());
             resolveConversationDecision(conversationId, decision, parsed.slackUserId(), authorized.auth(), parsed.approvalChannelId(),
-                    parsed.messageTs());
+                    parsed.messageTs(), authorized.card());
             return;
         }
         if (authorized.auth() == null || parsed.triggerId() == null) {
@@ -537,17 +537,17 @@ public class SlackInteractivityHandler {
     }
 
     private void resolveConversation(String conversationId, HitlVerdict verdict, String slackUserId, String pauseId, String planHash,
-                                     String auth, String approvalChannelId, String messageTs) {
+                                     String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         resolveConversationDecision(conversationId, buildDecision(verdict, slackUserId, pauseId, planHash), slackUserId, auth,
-                approvalChannelId, messageTs);
+                approvalChannelId, messageTs, card);
     }
 
     private void resolveConversationDecision(String conversationId, HitlDecision decision, String slackUserId, String auth,
-                                             String approvalChannelId, String messageTs) {
+                                             String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         HitlVerdict verdict = decision.getVerdict();
         try {
             conversationService.resumeConversation(conversationId, decision, null);
-            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, resolutionDetail(decision));
+            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, resolutionDetail(decision), card);
         } catch (IConversationService.PlanMismatchException e) {
             // The plan this card was posted for is not the pending one. Nothing ran and
             // the pause is untouched. The card's buttons can never succeed again (they
@@ -584,12 +584,12 @@ public class SlackInteractivityHandler {
     }
 
     private void resolveGroup(String groupConversationId, HitlVerdict verdict, String slackUserId, String pauseId, String planHash,
-                              String auth, String approvalChannelId, String messageTs) {
+                              String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         var request = new GroupApprovalRequest();
         request.setDecision(buildDecision(verdict, slackUserId, pauseId, planHash));
         try {
             groupConversationService.resumeDiscussion(groupConversationId, request, null);
-            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, null);
+            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, null, card);
         } catch (IGroupConversationService.GroupPlanMismatchException e) {
             // As for a conversation: not resolved, nothing changed, the card says why.
             LOGGER.warnf("Slack HITL decision for group %s refused: the card's plan is not the pending one",
@@ -724,8 +724,15 @@ public class SlackInteractivityHandler {
         return decision.getReasonCode() != null ? " (" + decision.getReasonCode() + ")" : null;
     }
 
+    /**
+     * Writes the decision and the approver on the card, and then drops the card's
+     * record: the card now says what happened, and a tracked record would let the
+     * pause-card sweep ({@code SlackPauseNotifier}) overwrite that with its neutral
+     * "no longer waiting" text. A card whose update failed keeps its record, so the
+     * sweep still replaces its buttons.
+     */
     private void finalizeMessage(String auth, String channelId, String messageTs,
-                                 HitlVerdict verdict, String slackUserId, String detail) {
+                                 HitlVerdict verdict, String slackUserId, String detail, SlackApprovalRecord card) {
         if (auth == null || messageTs == null) {
             return; // cannot update without a token/message ts
         }
@@ -734,10 +741,20 @@ public class SlackInteractivityHandler {
                 ? "✅ Approved" + suffix + " by <@" + slackUserId + ">"
                 : "⛔ Rejected" + suffix + " by <@" + slackUserId + ">";
         try {
-            slackApi.updateMessage(auth, channelId, messageTs, text,
-                    SlackHitlSupport.buildResolvedBlocks(text));
+            if (slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text)) && card != null) {
+                forgetCard(card);
+            }
         } catch (SlackDeliveryException e) {
             LOGGER.warnf("Failed to update HITL approval message %s: %s", sanitize(messageTs), e.getMessage());
+        }
+    }
+
+    private void forgetCard(SlackApprovalRecord card) {
+        try {
+            approvalRecords.delete(card.integrationName(), card.subject(), card.pauseEpoch());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not drop the record of the decided Slack approval card for %s: %s", sanitize(card.subject()),
+                    e.getMessage());
         }
     }
 

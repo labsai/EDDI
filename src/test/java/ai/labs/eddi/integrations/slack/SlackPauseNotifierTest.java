@@ -67,6 +67,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("SlackPauseNotifier — Slack approval cards for every configured pause")
@@ -132,6 +133,15 @@ class SlackPauseNotifierTest {
 
     private SlackPauseNotifier notifier() {
         return notifier(null);
+    }
+
+    /** The snapshot a resume event carries for the agent the tests configure. */
+    private static SimpleConversationMemorySnapshot resumedSnapshot() {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setAgentId("agent-1");
+        snapshot.setAgentVersion(3);
+        snapshot.setConversationState(ConversationState.READY);
+        return snapshot;
     }
 
     private SlackPauseNotifier notifier(String defaultIntegration) {
@@ -242,6 +252,19 @@ class SlackPauseNotifierTest {
     @Nested
     @DisplayName("conversation pauses")
     class Conversations {
+
+        @Test
+        @DisplayName("without a default and without any Slack integration, a pause or resume reads nothing")
+        void noSlackReadsNothing() {
+            when(router.hasNoIntegrations("slack")).thenReturn(true);
+            var notifier = notifier();
+
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            notifier.onGroupPauseCommitted(new GroupHitlPauseCommittedEvent(GC, PAUSE_ID));
+            notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, null, "system:timeout", resumedSnapshot(), PAUSE_ID));
+
+            verifyNoInteractions(memoryStore, agentStore, groupConversationStore, slackApi);
+        }
 
         @Test
         @DisplayName("a configured agent's pause posts the card with buttons bound to this integration, card and pause")
@@ -408,6 +431,20 @@ class SlackPauseNotifierTest {
 
             assertEquals(0, records.size());
             assertEquals(1.0, count("failed"));
+        }
+
+        @Test
+        @DisplayName("a retryable delivery failure is retried, and the card is posted and tracked")
+        void deliveryExceptionIsRetried() {
+            when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString()))
+                    .thenThrow(new SlackDeliveryException("429")).thenReturn(TS);
+
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            verify(slackApi, times(2)).postBlocksMessage(anyString(), anyString(), any(), any(), anyString());
+            assertEquals(1.0, count("posted"));
+            assertEquals(0.0, count("failed"));
+            assertEquals(TS, records.findBySubject(INT, CONV).get(0).messageTs());
         }
 
         @Test
@@ -661,6 +698,25 @@ class SlackPauseNotifierTest {
         }
 
         @Test
+        @DisplayName("a card a click has finalized keeps 'Approved by' — the sweep does not overwrite it")
+        void clickedCardIsNotRewrittenBySweep() throws Exception {
+            var snapshot = conversationPaused(PAUSED_AT);
+            when(conversationService.getConversationMemorySnapshot(CONV)).thenReturn(snapshot);
+            when(slackApi.updateMessage(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(true);
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            handler.handlePayload(approve(buttonValue(postedBlocks())));
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.READY); // the resume committed
+            notifier.sweepOnce();
+
+            ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+            verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), text.capture(), any());
+            assertTrue(text.getValue().startsWith("✅ Approved by <@U_APPROVER>"), text.getValue());
+            assertEquals(0, records.size(), "the click dropped the record of the card it finalized");
+        }
+
+        @Test
         @DisplayName("the card cannot approve a later pause of the same conversation")
         void cardBoundToItsPause() throws Exception {
             conversationPaused(PAUSED_AT);
@@ -907,6 +963,24 @@ class SlackPauseNotifierTest {
             ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
             verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), text.capture(), any());
             assertTrue(text.getValue().contains("cancelled or expired"), text.getValue());
+        }
+
+        @Test
+        @DisplayName("a resume in flight (IN_PROGRESS, the card's pause still stored) keeps the card live; a rolled-back one still can be decided")
+        void sweepKeepsCardWhileResumeInFlight() throws Exception {
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.IN_PROGRESS); // the resume's CAS, not yet committed
+
+            notifier.sweepOnce();
+
+            verify(slackApi, never()).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
+            assertEquals(1, records.size());
+
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.AWAITING_HUMAN); // rolled back: the same pause
+            notifier.sweepOnce();
+            verify(slackApi, never()).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
+            assertEquals(1, records.size(), "the pause is pending again, and so is its card");
         }
 
         @Test

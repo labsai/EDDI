@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.Dissent;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.InMemorySlackApprovalRecordStore;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -452,6 +453,28 @@ class SlackGroupDiscussionListenerTest {
         var recorded = records.findBySubject("acme-int", SlackHitlSupport.GROUP_VALUE_PREFIX + "gc1");
         assertEquals(1, recorded.size());
         assertTrue(recorded.get(0).matchesPause(pausedAt));
+    }
+
+    @Test
+    void onHitlPause_withoutApprovers_recordsTheCardSoNoSecondOneIsPosted() {
+        // A button-less card (no hitlApproverUserIds) used to be posted without a
+        // record, so the pause notifier recorded and posted a second card for the
+        // same pause and integration.
+        var records = new InMemorySlackApprovalRecordStore();
+        when(slackApi.postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString())).thenReturn("1763193600.000200");
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", null, "acme-int", records);
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+        Instant pausedAt = Instant.ofEpochMilli(42_000L);
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase", pausedAt));
+
+        String subject = SlackHitlSupport.GROUP_VALUE_PREFIX + "gc1";
+        var recorded = records.findBySubject("acme-int", subject);
+        assertEquals(1, recorded.size());
+        assertNull(recorded.get(0).messageTs(), "not tracked by the sweep: a group card is finalized at IN_PROGRESS");
+        assertFalse(records.tryRecord("acme-int", subject, ISlackApprovalRecordStore.pauseEpochOf(pausedAt),
+                ISlackApprovalRecordStore.newCardId(), "C_APPROVAL"), "the notifier finds the card and posts no second one");
     }
 
     @Test

@@ -219,6 +219,8 @@ class PgVectorVectorSpaceIT {
         VectorSpaceGuard vectorSpaceGuard = mock(VectorSpaceGuard.class);
         when(vectorSpaceGuard.claimReembed(a)).thenReturn(Optional.of("kb-claim"));
         when(vectorSpaceGuard.holdsReembed(a, "kb-claim")).thenReturn(true);
+        // The guard resolves and parses storeParameters.dimension: the new size.
+        when(vectorSpaceGuard.declaredPgVectorDimension(any())).thenReturn(5);
         var service = new KnowledgeBaseReembedService(pipeline, mock(RagSourceIngestionService.class), stateStore, factory,
                 vectorSpaceGuard, storageGuard, models);
 

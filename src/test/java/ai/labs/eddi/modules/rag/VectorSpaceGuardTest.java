@@ -579,4 +579,42 @@ class VectorSpaceGuardTest {
         guard.requireCompatibleForWrite("kb2", config);
         assertEquals(2, modelRecords(), "a writer records it");
     }
+
+    @Test
+    @DisplayName("a model changed before the first use: the previous space is recorded, so the first use is refused, not adopted")
+    void previousSpaceIsAdoptedOnAModelChange() {
+        guard.adoptPreviousIfAbsent(ID, qdrant("model-a"));
+
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleForWrite(ID, qdrant("model-b")));
+        assertDoesNotThrow(() -> guard.requireCompatibleForWrite(ID, qdrant("model-a")));
+    }
+
+    @Test
+    @DisplayName("an existing record is not replaced by the previous configuration's space")
+    void existingRecordStands() {
+        guard.requireCompatibleForWrite(ID, qdrant("model-a"));
+
+        guard.adoptPreviousIfAbsent(ID, qdrant("model-z"));
+
+        assertDoesNotThrow(() -> guard.requireCompatibleForWrite(ID, qdrant("model-a")));
+    }
+
+    @Test
+    @DisplayName("a pgvector dimension given as a global variable is resolved before it is parsed, as the store factory does")
+    void declaredDimensionResolvesVariables() {
+        when(variables.resolveValue("${vars:embedding-dim}")).thenReturn("3072");
+
+        assertEquals(3072, guard.declaredPgVectorDimension(pgvector("m", Map.of("dimension", "${vars:embedding-dim}"))));
+        assertEquals(VectorSpaceGuard.PGVECTOR_DEFAULT_DIMENSION, guard.declaredPgVectorDimension(pgvector("m", Map.of())));
+        assertEquals(-1, guard.declaredPgVectorDimension(pgvector("m", Map.of("dimension", "wide"))));
+    }
+
+    @Test
+    @DisplayName("a dimension variable that cannot be resolved now is the retryable 'unresolved' failure, not 'not a number'")
+    void unresolvableDimensionVariableIsRetryable() {
+        when(variables.resolveValue(anyString())).thenThrow(new IllegalStateException("variable store down"));
+
+        assertThrows(OperatorFailureException.class,
+                () -> guard.declaredPgVectorDimension(pgvector("m", Map.of("dimension", "${vars:embedding-dim}"))));
+    }
 }

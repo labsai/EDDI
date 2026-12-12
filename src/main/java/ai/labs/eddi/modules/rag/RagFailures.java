@@ -143,7 +143,25 @@ public final class RagFailures {
      */
     public static boolean endsRun(Throwable failure) {
         return failure instanceof VectorSpaceMismatchException || isOrCausedBy(failure, AuthenticationException.class)
-                || isOrCausedBy(failure, ModelNotFoundException.class) || isOrCausedBy(failure, SQLException.class);
+                || isOrCausedBy(failure, ModelNotFoundException.class) || storeWideSqlFailure(failure);
+    }
+
+    /**
+     * A SQL failure about the store, not about one row: everything but a data
+     * exception (SQLState class {@code 22}, e.g. a NUL character PostgreSQL
+     * refuses) and an integrity violation (class {@code 23}). Those reject one
+     * document; the run goes on with the next one, which may well be fine.
+     */
+    private static boolean storeWideSqlFailure(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
+            if (current instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                return state == null || !(state.startsWith("22") || state.startsWith("23"));
+            }
+            current = current.getCause() == current ? null : current.getCause();
+        }
+        return false;
     }
 
     private static boolean isOrCausedBy(Throwable failure, Class<? extends Throwable> type) {

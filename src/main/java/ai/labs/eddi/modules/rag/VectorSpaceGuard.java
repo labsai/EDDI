@@ -508,7 +508,7 @@ public class VectorSpaceGuard {
             return;
         }
         if ("pgvector".equals(config.getStoreType())) {
-            int declared = declaredPgVectorDimension(config);
+            int declared = declaredPgVectorDimension(variables, config);
             Integer real = realColumnDimension(ragConfigId, config);
             int expected = real != null ? real : declared;
             if (expected > 0 && expected != actual) {
@@ -785,6 +785,35 @@ public class VectorSpaceGuard {
         }
     }
 
+    /**
+     * Records the space {@code previous} is configured for, when nothing is
+     * recorded for its location yet — called by an update that changes the
+     * embedding model of a knowledge base in place. The record is otherwise only
+     * created by the first use, from the configuration in force then, so a model
+     * changed before the first use since the upgrade was adopted instead of
+     * refused, and old and new vectors mixed. A record or a rebuild mark that
+     * exists is left alone. Never throws: the update has been stored already.
+     */
+    public void adoptPreviousIfAbsent(String ragConfigId, RagConfiguration previous) {
+        try {
+            Identity identity = identityOf(variables, ragConfigId, previous);
+            if (identity == null) {
+                return;
+            }
+            String current = read(identity.modelKey(), true);
+            if (isRebuilding(current) || VectorSpace.decode(current) != null) {
+                return;
+            }
+            VectorSpace before = configured(previous);
+            write(identity.modelKey(), before.withDimension(null).encode());
+            LOGGER.infof("Knowledge base %s had no recorded vector space when its embedding model was changed; recorded the previous "
+                    + "one, %s, so the change is refused until the knowledge base is re-embedded", LogSanitizer.sanitize(ragConfigId),
+                    before.describe());
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not record the previous vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+        }
+    }
+
     private void adopt(String ragConfigId, RagConfiguration config, Identity identity, VectorSpace configured) {
         // The record was seen absent a moment ago, possibly in this node's cache: read
         // it
@@ -867,17 +896,38 @@ public class VectorSpaceGuard {
                 + "/reembed), which removes its vectors and ingests its sources again.";
     }
 
-    private static int declaredPgVectorDimension(RagConfiguration config) {
+    /**
+     * The vector size {@code storeParameters.dimension} declares for a pgvector
+     * knowledge base, global variables resolved as the store factory resolves them
+     * before it parses the value: the default when unset, {@code -1} when it is not
+     * a number.
+     *
+     * @throws OperatorFailureException
+     *             when a variable cannot be resolved now
+     */
+    public int declaredPgVectorDimension(RagConfiguration config) {
+        return declaredPgVectorDimension(variables, config);
+    }
+
+    private static int declaredPgVectorDimension(GlobalVariableResolver resolver, RagConfiguration config) {
         Map<String, String> params = config.getStoreParameters();
         String raw = params == null ? null : params.get("dimension");
+        if (raw != null && resolver != null && raw.contains("${")) {
+            try {
+                raw = resolver.resolveValue(raw);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not resolve storeParameters.dimension of knowledge base '%s': %s",
+                        LogSanitizer.sanitize(config.getName()), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
+                throw unresolved();
+            }
+        }
         if (raw == null || raw.isBlank()) {
             return PGVECTOR_DEFAULT_DIMENSION;
         }
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
-            // A reference that this check cannot resolve; the store's own parsing
-            // reports it.
+            // Not a number even once resolved; the store's own parsing reports it.
             return -1;
         }
     }
