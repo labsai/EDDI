@@ -200,7 +200,9 @@ class RestAuditCheckpointsTest {
         rest.writeCheckpointNow(null);
         RestAuditCheckpoints third = rest(true, 3);
         ledger.appendEntry(CheckpointTestSupport.entry("conv-1", 9, PAST.plusSeconds(50), "v5:key:h9", null));
-        third.writeCheckpointNow(null);
+        // The late entry is two hours old, beyond the one-hour look-back: ask for a
+        // longer one.
+        assertEquals(Outcome.CREATED, third.writeCheckpointNow("P1D").outcome());
 
         // key-version set back to 1: version 2 never existed, version 3 signed
         List<PublicKeyView> served = rest(true, 1).getCheckpointKeys();

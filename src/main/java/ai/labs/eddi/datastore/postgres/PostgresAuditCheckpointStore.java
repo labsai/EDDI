@@ -99,9 +99,8 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
                 stmt.execute(CREATE_LEAVES);
                 stmt.execute(CREATE_LEAF_ENTRY_INDEX);
             });
-            // CREATE TABLE IF NOT EXISTS leaves a table of the same name untouched,
-            // whatever
-            // its layout: a vector table of a knowledge base that was named
+            // An existing table of the same name is left untouched by the statements
+            // above, whatever its layout: a vector table of a knowledge base that was named
             // audit_checkpoints before the name was reserved would be taken for the
             // checkpoint table. It is left as it is, with its data, and the store refuses
             // to run on it until the knowledge base's table is renamed.
