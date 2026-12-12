@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
@@ -18,6 +19,7 @@ import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -26,6 +28,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -447,6 +451,21 @@ class RestAttachmentUploadTest {
             assertInstanceOf(byte[].class, response.getEntity());
             assertEquals("application/pdf", response.getHeaderString("Content-Type"));
             assertTrue(response.getHeaderString("Content-Disposition").contains("doc.pdf"));
+        }
+
+        @Test
+        void shouldStreamAFileAboveALoweredMemoryGuard() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3, 4}));
+
+            Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            assertEquals(200, response.getStatus());
+            var body = new ByteArrayOutputStream();
+            ((StreamingOutput) response.getEntity()).write(body);
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray());
         }
 
         @Test

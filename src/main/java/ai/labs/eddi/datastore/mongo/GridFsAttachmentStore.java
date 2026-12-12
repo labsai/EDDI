@@ -196,6 +196,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     static final String TOMBSTONE_ATTEMPTS = "attempts";
     static final String TOMBSTONE_CREATED_AT = "createdAt";
     static final String TOMBSTONE_CLAIMED_UNTIL = "claimedUntil";
+    /**
+     * Set to {@value #KIND_RETIREMENT} on the tombstone of a file being deleted;
+     * absent on an upload's intent tombstone. The sweep drops an intent tombstone
+     * whose object a file references (the upload completed) but keeps a retirement
+     * one until the file is gone and the bytes are deleted.
+     */
+    static final String TOMBSTONE_KIND = "kind";
+    static final String KIND_RETIREMENT = "retirement";
     /** How long a sweep holds a tombstone it is working on. */
     static final Duration TOMBSTONE_CLAIM = Duration.ofMinutes(5);
     /** How long past its reservation an upload's intent tombstone waits. */
@@ -877,11 +885,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * Times are the server's ({@code $$NOW}), as for reservations.
      */
     private void writeTombstone(BlobLocator locator, String ownerKey, Instant notBefore) throws AttachmentStoreException {
-        writeTombstone(locator, ownerKey, notBefore != null ? literal(Date.from(notBefore)) : "$$NOW");
+        writeTombstoneDueAt(locator, ownerKey, notBefore != null ? literal(Date.from(notBefore)) : "$$NOW", false);
     }
 
-    /** As above, due at {@code due}: an aggregation expression for a date. */
-    private void writeTombstone(BlobLocator locator, String ownerKey, Object due) throws AttachmentStoreException {
+    /**
+     * As above, due at {@code due}: an aggregation expression for a date.
+     * {@code retirement} marks the tombstone of a file being deleted, and stays
+     * marked: a later write of another kind does not clear it.
+     */
+    private void writeTombstoneDueAt(BlobLocator locator, String ownerKey, Object due, boolean retirement)
+            throws AttachmentStoreException {
         Document set = new Document(TOMBSTONE_BACKEND, literal(locator.backend()))
                 .append(TOMBSTONE_KEY, literal(locator.key()))
                 .append(TOMBSTONE_OWNER_KEY, literal(ownerKey))
@@ -889,6 +902,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 .append(TOMBSTONE_CREATED_AT, new Document("$ifNull", List.of("$" + TOMBSTONE_CREATED_AT, "$$NOW")))
                 .append(TOMBSTONE_NOT_BEFORE, new Document("$min", List.of(
                         new Document("$ifNull", List.of("$" + TOMBSTONE_NOT_BEFORE, due)), due)));
+        if (retirement) {
+            set.append(TOMBSTONE_KIND, literal(KIND_RETIREMENT));
+        }
         try {
             tombstonesCollection.updateOne(Filters.eq("_id", tombstoneId(locator)), List.of(new Document("$set", set)),
                     new UpdateOptions().upsert(true));
@@ -944,8 +960,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * Claims each due tombstone for {@link #TOMBSTONE_CLAIM} by the server's clock,
      * so two sweeps never work on one; a sweep that dies leaves a claim that
      * lapses. An object a file still references (an upload that completed before
-     * its writer removed the tombstone) is kept and only the tombstone goes. A
-     * failed delete is retried later, backing off by the minute.
+     * its writer removed the tombstone) is kept and only the tombstone goes —
+     * unless the tombstone is a file's retirement mark, which stays, checked again
+     * later, until the file is gone and the bytes are deleted. A failed delete is
+     * retried later, backing off by the minute.
      */
     @Override
     public int sweepTombstones(int max) {
@@ -963,6 +981,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             BlobLocator locator = new BlobLocator(claimed.getString(TOMBSTONE_BACKEND), claimed.getString(TOMBSTONE_KEY));
             boolean referenced = primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_BLOB_KEY, locator.key()),
                     Filters.eq("metadata." + META_BLOB_BACKEND, locator.backend()))).first() != null;
+            if (referenced && KIND_RETIREMENT.equals(claimed.getString(TOMBSTONE_KIND))) {
+                // A deleter may be between marking the file and removing it: were this
+                // tombstone dropped now, a node that stopped after the file went would
+                // leave its bytes with nothing that finds them. Check again later.
+                tombstonesCollection.updateOne(Filters.eq("_id", claimed.get("_id")), List.of(
+                        new Document("$set", new Document(TOMBSTONE_NOT_BEFORE,
+                                new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis())))),
+                        new Document("$unset", TOMBSTONE_CLAIMED_UNTIL)));
+                continue;
+            }
             if (!referenced) {
                 try {
                     backendFor(locator).delete(locator.key());
@@ -1037,7 +1065,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // to run: a sweep that came in between would find the file still there and
             // drop the tombstone, and a node stopping then would leave the object
             // unmarked. The discard makes it due at once if it cannot delete.
-            writeTombstone(locator, ownerKey, new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis())));
+            writeTombstoneDueAt(locator, ownerKey, new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis())), true);
         } catch (AttachmentStoreException e) {
             // The delete goes ahead; the object is then discarded below or, failing
             // that, reported by the backend's own listing.

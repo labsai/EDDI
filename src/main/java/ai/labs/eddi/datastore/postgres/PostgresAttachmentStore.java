@@ -50,6 +50,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -186,13 +187,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 not_before TIMESTAMPTZ NOT NULL,
                 attempts INT NOT NULL DEFAULT 0,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                claimed_until TIMESTAMPTZ,
                 PRIMARY KEY (backend, blob_key)
             )
             """;
+    /**
+     * The sweep's claim on a tombstone while it deletes the object. A tombstone
+     * made before the column existed has none.
+     */
+    private static final String ADD_TOMBSTONE_CLAIM = "ALTER TABLE attachment_blob_tombstones ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ";
+    /** How long a sweep holds a tombstone it is working on. */
+    static final Duration TOMBSTONE_CLAIM = Duration.ofMinutes(5);
+    /** The tombstone is not claimed: no sweep is working on it. */
+    private static final String UNCLAIMED = "(claimed_until IS NULL OR claimed_until <= NOW())";
     private static final String CREATE_INDEX_TOMBSTONES_DUE = "CREATE INDEX IF NOT EXISTS idx_attach_tomb_due ON attachment_blob_tombstones (not_before)";
     private static final String CREATE_INDEX_TOMBSTONES_OWNER = "CREATE INDEX IF NOT EXISTS idx_attach_tomb_owner ON attachment_blob_tombstones (owner_key)";
     /** How long past its reservation an upload's intent tombstone waits. */
     static final Duration INTENT_GRACE = Duration.ofMinutes(1);
+    /** The most one query reads of an inline row above the memory guard. */
+    static final int INLINE_SLICE_BYTES = 1024 * 1024;
     /** The tombstones a delete or a streamed upload retries on its way out. */
     static final int TOMBSTONE_SWEEP_BATCH = 5;
     private static final String CREATE_BACKFILL_TABLE = "CREATE TABLE IF NOT EXISTS attachment_grants_backfill (name TEXT PRIMARY KEY, cursor_value TEXT)";
@@ -311,6 +324,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @Inject
     BlobBackendSelector blobBackends;
 
+    /** Settable by tests: see {@link #INLINE_SLICE_BYTES}. */
+    int inlineSliceBytes = INLINE_SLICE_BYTES;
+
     /** Announces deleted roots; {@code null} outside CDI (tests). */
     @Inject
     Event<AttachmentRootDeleted> rootDeletedEvent;
@@ -349,6 +365,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     stmt.execute(column);
                 }
                 stmt.execute(CREATE_TOMBSTONES_TABLE);
+                stmt.execute(ADD_TOMBSTONE_CLAIM);
                 stmt.execute(CREATE_INDEX_TOMBSTONES_DUE);
                 stmt.execute(CREATE_INDEX_TOMBSTONES_OWNER);
             });
@@ -535,7 +552,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // Due once the reservation can no longer be converted, by the database's clock.
         writeTombstone(locator, conversationId, reservation.expiresAt().plus(INTENT_GRACE));
         try {
-            backend.put(locator.key(), upload.stream(), length, length);
+            // A backend that commits in steps (pg-chunks) writes each only while the
+            // intent is live and unclaimed, so a sweep that took the tombstone cannot
+            // be followed by a chunk it never sees (nothing would then delete it if
+            // this node stopped).
+            backend.put(locator.key(), upload.stream(), length, length, conn -> intentIsLive(conn, locator));
         } catch (IOException e) {
             if (StreamedUpload.keyTaken(e)) {
                 removeTombstone(locator);
@@ -552,7 +573,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         String storageRef = UUID.randomUUID().toString();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             inTransaction(conn, () -> {
-                if (removeTombstone(conn, locator) != 1) {
+                if (releaseIntent(conn, locator) != 1) {
                     throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
                             "This upload took longer than its quota reservation lasts. Please retry.");
                 }
@@ -628,6 +649,36 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
     }
 
+    /**
+     * Removes the intent tombstone of the writer recording its upload — but not one
+     * a sweep has claimed: that sweep is about to delete the object, so the upload
+     * is refused rather than recorded without bytes.
+     */
+    private static int releaseIntent(Connection conn, BlobLocator locator) throws SQLException {
+        try (PreparedStatement ps = conn
+                .prepareStatement("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND " + UNCLAIMED)) {
+            ps.setString(1, locator.backend());
+            ps.setString(2, locator.key());
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Whether the upload's intent tombstone is there and no sweep has claimed it,
+     * share-locked for the chunk's transaction: a sweep claiming it waits for the
+     * chunk, and a chunk that starts after the claim is not written.
+     */
+    private static boolean intentIsLive(Connection conn, BlobLocator locator) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND " + UNCLAIMED + " FOR SHARE")) {
+            ps.setString(1, locator.backend());
+            ps.setString(2, locator.key());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     private static int removeTombstone(Connection conn, BlobLocator locator) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ?")) {
             ps.setString(1, locator.backend());
@@ -690,11 +741,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Each due tombstone in a transaction of its own, locked {@code FOR UPDATE SKIP
-     * LOCKED}: a writer recording its upload holds its intent tombstone, so the
-     * sweep skips it; a writer that comes after the sweep took it finds it gone and
-     * refuses its upload. An object a row references is kept and only the tombstone
-     * goes. A failed delete is retried later, backing off by the minute.
+     * Each due tombstone claimed in a short transaction of its own, locked
+     * {@code FOR UPDATE SKIP LOCKED}: a writer recording its upload holds its
+     * intent tombstone, so the sweep skips it; a writer that comes after the sweep
+     * claimed it is refused. An object a row references is kept and only the
+     * tombstone goes. A failed delete is retried later, backing off by the minute.
+     * See {@link #sweepOne}.
      */
     @Override
     public int sweepTombstones(int max) {
@@ -717,8 +769,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
         int cleared = 0;
         for (BlobLocator locator : due) {
-            try (Connection conn = dataSourceInstance.get().getConnection()) {
-                if (inTransaction(conn, () -> sweepOne(conn, locator))) {
+            try {
+                if (sweepOne(locator)) {
                     cleared++;
                 }
             } catch (SQLException | AttachmentStoreException e) {
@@ -728,14 +780,60 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         return cleared;
     }
 
-    private boolean sweepOne(Connection conn, BlobLocator locator) throws SQLException {
+    /**
+     * Claim, delete, release — on one connection at a time. The claim is a short
+     * transaction (the tombstone row locked {@code FOR UPDATE SKIP LOCKED}, a row's
+     * reference looked for, {@code claimed_until} set) that ends before the backend
+     * is touched, so a backend that borrows a pooled connection of its own (the
+     * {@code pg-chunks} one does) never waits on the sweep's. While the claim
+     * holds, a writer cannot record its upload ({@link #releaseIntent}) and a chunk
+     * is not written ({@link #intentIsLive}); an object a row references is kept
+     * and only the tombstone goes.
+     */
+    private boolean sweepOne(BlobLocator locator) throws SQLException, AttachmentStoreException {
+        Claim claim;
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            claim = inTransaction(conn, () -> claim(conn, locator));
+        }
+        if (claim != Claim.TO_DELETE) {
+            return claim == Claim.CLEARED;
+        }
+        try {
+            backendFor(locator).delete(locator.key());
+        } catch (IOException | RuntimeException e) {
+            try (Connection conn = dataSourceInstance.get().getConnection();
+                    PreparedStatement ps = conn.prepareStatement("UPDATE attachment_blob_tombstones SET attempts = attempts + 1, "
+                            + "claimed_until = NULL, not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' "
+                            + "WHERE backend = ? AND blob_key = ?")) {
+                ps.setString(1, locator.backend());
+                ps.setString(2, locator.key());
+                ps.executeUpdate();
+            }
+            return false;
+        }
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            removeTombstone(conn, locator);
+        }
+        return true;
+    }
+
+    private enum Claim {
+        /** Not due, or another sweep or a writer has it. */
+        SKIPPED,
+        /** A row references the object: the tombstone alone is gone. */
+        CLEARED,
+        /** Claimed for this sweep to delete the object. */
+        TO_DELETE
+    }
+
+    private static Claim claim(Connection conn, BlobLocator locator) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? "
-                + "AND not_before <= NOW() FOR UPDATE SKIP LOCKED")) {
+                + "AND not_before <= NOW() AND " + UNCLAIMED + " FOR UPDATE SKIP LOCKED")) {
             ps.setString(1, locator.backend());
             ps.setString(2, locator.key());
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
-                    return false;
+                    return Claim.SKIPPED;
                 }
             }
         }
@@ -747,21 +845,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 referenced = rs.next();
             }
         }
-        if (!referenced) {
-            try {
-                backendFor(locator).delete(locator.key());
-            } catch (IOException | RuntimeException e) {
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE attachment_blob_tombstones SET attempts = attempts + 1, "
-                        + "not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' WHERE backend = ? AND blob_key = ?")) {
-                    ps.setString(1, locator.backend());
-                    ps.setString(2, locator.key());
-                    ps.executeUpdate();
-                }
-                return false;
-            }
+        if (referenced) {
+            removeTombstone(conn, locator);
+            return Claim.CLEARED;
         }
-        removeTombstone(conn, locator);
-        return true;
+        try (PreparedStatement ps = conn
+                .prepareStatement("UPDATE attachment_blob_tombstones SET claimed_until = NOW() + (?::double precision * INTERVAL '1 millisecond') "
+                        + "WHERE backend = ? AND blob_key = ?")) {
+            ps.setLong(1, TOMBSTONE_CLAIM.toMillis());
+            ps.setString(2, locator.backend());
+            ps.setString(3, locator.key());
+            ps.executeUpdate();
+        }
+        return Claim.TO_DELETE;
     }
 
     @Override
@@ -820,7 +916,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException {
-        Located located = locate(storageRef, requestingConversationId, false);
+        Located located = locate(storageRef, requestingConversationId);
         // On size, not on where the bytes are: an inline row above a guard lowered
         // later is refused too, and a located row within one raised later loads.
         if (located.sizeBytes() > maxSizeBytes) {
@@ -838,9 +934,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public InputStream open(String storageRef, String requestingConversationId) throws AttachmentStoreException {
-        Located located = locate(storageRef, requestingConversationId, true);
+        Located located = locate(storageRef, requestingConversationId);
         if (located.locator() == null) {
-            return new ByteArrayInputStream(located.data());
+            return located.data() != null
+                    ? new ByteArrayInputStream(located.data())
+                    : new InlineSliceInputStream(storageRef, 0, located.sizeBytes());
         }
         try {
             return openLocated(located.locator(), 0, -1);
@@ -853,11 +951,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     public InputStream openRange(String storageRef, String requestingConversationId, long offset, long length)
             throws AttachmentStoreException {
         BlobStreams.requireValidRange(offset, length);
-        Located located = locate(storageRef, requestingConversationId, true);
+        Located located = locate(storageRef, requestingConversationId);
         if (located.locator() == null) {
             byte[] data = located.data();
-            int from = (int) Math.min(offset, data.length);
-            int count = (int) Math.min(length, data.length - from);
+            long size = data != null ? data.length : located.sizeBytes();
+            int from = (int) Math.min(offset, size);
+            int count = (int) Math.min(length, size - from);
+            if (data == null) {
+                return new InlineSliceInputStream(storageRef, from, count);
+            }
             return new ByteArrayInputStream(data, from, count);
         }
         try {
@@ -892,21 +994,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     /**
      * What a read needs of a blob the requester may read: its size, and its bytes
      * when they are inline ({@code null} when located elsewhere or larger than the
-     * memory guard — those are never fetched).
+     * memory guard — those are never fetched whole; an inline row above the guard
+     * is read in bounded slices, see {@link InlineSliceInputStream}).
      */
     private record Located(long sizeBytes, byte[] data, BlobLocator locator) {
     }
 
     /**
      * Authorizes like {@link #load} always has, then returns where the bytes are
-     * ({@code forStream}: also an inline row above the memory guard, which
-     * {@link #load} refuses unread). A slice is touched: slices are a
-     * least-recently-used cache; nothing else is, so an ordinary read stays a read.
+     * (an inline row above the memory guard comes back without its bytes:
+     * {@link #load} refuses it unread, a stream reads it in slices). A slice is
+     * touched: slices are a least-recently-used cache; nothing else is, so an
+     * ordinary read stays a read.
      */
-    private Located locate(String storageRef, String requestingConversationId, boolean forStream) throws AttachmentStoreException {
+    private Located locate(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         ensureSchema();
         String sql = "SELECT CASE WHEN a.blob_key IS NULL AND a.size_bytes <= ? THEN a.data END AS data, "
-                + "a.blob_backend, a.blob_key, " + LINEAGE_COLUMNS + LINEAGE_FROM;
+                + "(a.data IS NOT NULL) AS has_inline, a.blob_backend, a.blob_key, " + LINEAGE_COLUMNS + LINEAGE_FROM;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, maxSizeBytes);
             ps.setString(2, requestingConversationId);
@@ -922,7 +1026,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 String key = rs.getString("blob_key");
                 BlobLocator locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
                 byte[] data = rs.getBytes("data");
-                if (locator == null && data == null && size <= maxSizeBytes) {
+                if (locator == null && data == null && !rs.getBoolean("has_inline")) {
                     throw new AttachmentStoreException("Attachment " + storageRef + " has no bytes");
                 }
                 located = new Located(size, data, locator);
@@ -931,26 +1035,98 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             if (slice) {
                 touch(conn, storageRef);
             }
-            if (forStream && located.locator() == null && located.data() == null) {
-                // An inline row above a guard lowered since it was stored: a stream may
-                // have it; load() refuses it on its size without reading it.
-                located = new Located(located.sizeBytes(), readInline(conn, storageRef), null);
-            }
             return located;
         } catch (SQLException e) {
             throw new AttachmentStoreException("Failed to load attachment", e);
         }
     }
 
-    private static byte[] readInline(Connection conn, String storageRef) throws SQLException, AttachmentStoreException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT data FROM attachments WHERE storage_ref = ?")) {
-            ps.setString(1, storageRef);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next() || rs.getBytes(1) == null) {
-                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
-                }
-                return rs.getBytes(1);
+    /**
+     * An inline row above a guard lowered since it was stored, read as a stream:
+     * one bounded {@code substring(data FROM … FOR …)} per query, each on a
+     * connection borrowed for that query alone, so neither the driver nor this node
+     * ever holds the whole value. {@link #load} refuses such a row on its size
+     * without reading it.
+     */
+    private final class InlineSliceInputStream extends InputStream {
+
+        private final String storageRef;
+        private long next;
+        private final long end;
+        private byte[] slice = new byte[0];
+        private int pos;
+        private boolean closed;
+
+        InlineSliceInputStream(String storageRef, long from, long count) {
+            this.storageRef = storageRef;
+            this.next = from;
+            this.end = from + count;
+        }
+
+        private boolean fill() throws IOException {
+            if (closed) {
+                throw new IOException("Stream closed");
             }
+            while (pos >= slice.length) {
+                if (next >= end) {
+                    return false;
+                }
+                int length = (int) Math.min(inlineSliceBytes, end - next);
+                slice = readSlice(next, length);
+                pos = 0;
+                next += length;
+            }
+            return true;
+        }
+
+        private byte[] readSlice(long from, int length) throws IOException {
+            try (Connection conn = dataSourceInstance.get().getConnection();
+                    PreparedStatement ps = conn.prepareStatement("SELECT substring(data FROM ? FOR ?) FROM attachments WHERE storage_ref = ?")) {
+                // 1-based; bytea substring takes int positions
+                ps.setInt(1, (int) Math.min(Integer.MAX_VALUE, from + 1));
+                ps.setInt(2, length);
+                ps.setString(3, storageRef);
+                try (ResultSet rs = ps.executeQuery()) {
+                    byte[] bytes = rs.next() ? rs.getBytes(1) : null;
+                    if (bytes == null || bytes.length != length) {
+                        throw new IOException("The attachment changed while it was being read");
+                    }
+                    return bytes;
+                }
+            } catch (SQLException e) {
+                throw new IOException("Failed to read the attachment's bytes", e);
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            return fill() ? slice[pos++] & 0xFF : -1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
+                return 0;
+            }
+            if (!fill()) {
+                return -1;
+            }
+            int n = Math.min(len, slice.length - pos);
+            System.arraycopy(slice, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+
+        @Override
+        public int available() {
+            return slice.length - pos;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            slice = new byte[0];
         }
     }
 

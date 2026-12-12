@@ -178,6 +178,40 @@ public interface StreamingAttachmentStoreContract {
     }
 
     @Test
+    default void anInlineBlobAboveALoweredGuardStaysReadableAsAStreamAndInRanges(@TempDir Path workDir) throws Exception {
+        Attachment inline = streamSmall(CONVERSATION, STREAM_USER, 900_000);
+        setMaxSizeBytes(500_000);
+
+        try (InputStream in = store().open(inline.storageRef(), CONVERSATION)) {
+            assertArrayEquals(PdfLikeStream.bytes(SEED, 0, 900_000), in.readAllBytes());
+        }
+        try (InputStream in = store().openRange(inline.storageRef(), CONVERSATION, 600_000, 70_000)) {
+            assertArrayEquals(PdfLikeStream.bytes(SEED, 600_000, 70_000), in.readAllBytes());
+        }
+        try (InputStream in = store().openRange(inline.storageRef(), CONVERSATION, 899_990, 1_000)) {
+            assertArrayEquals(PdfLikeStream.bytes(SEED, 899_990, 10), in.readAllBytes(), "a range past the end is cut short");
+        }
+        try (InputStream in = store().openRange(inline.storageRef(), CONVERSATION, 2_000_000, 10)) {
+            assertEquals(0, in.readAllBytes().length, "a range past the end is empty");
+        }
+        Path file = store().materialize(inline.storageRef(), CONVERSATION, workDir);
+        assertArrayEquals(PdfLikeStream.bytes(SEED, 0, 900_000), Files.readAllBytes(file));
+    }
+
+    @Test
+    default void loadUpToReadsAboveALoweredGuardWithinTheCallersLimit() throws Exception {
+        Attachment inline = streamSmall(CONVERSATION, STREAM_USER, 900_000);
+        setMaxSizeBytes(500_000);
+
+        assertThrows(AttachmentTooLargeForMemoryException.class, () -> store().load(inline.storageRef(), CONVERSATION));
+        assertArrayEquals(PdfLikeStream.bytes(SEED, 0, 900_000), IAttachmentStore.loadUpTo(store(), inline.storageRef(), CONVERSATION, 1_000_000));
+        AttachmentTooLargeForMemoryException tooLarge = assertThrows(AttachmentTooLargeForMemoryException.class,
+                () -> IAttachmentStore.loadUpTo(store(), inline.storageRef(), CONVERSATION, 800_000));
+        assertEquals(900_000, tooLarge.getSizeBytes());
+        assertEquals(800_000, tooLarge.getLimitBytes(), "the caller's limit, not the store's");
+    }
+
+    @Test
     default void openAndMaterializeAnswerStrangersAsLoadDoes(@TempDir Path workDir) throws Exception {
         Attachment stored = streamLarge(CONVERSATION, STREAM_USER, LARGE);
 

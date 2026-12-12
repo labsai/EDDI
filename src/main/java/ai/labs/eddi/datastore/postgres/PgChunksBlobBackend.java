@@ -128,6 +128,19 @@ public class PgChunksBlobBackend implements BlobBackend {
 
     @Override
     public void put(String key, InputStream in, long declaredLength, long maxBytes) throws IOException {
+        put(key, in, declaredLength, maxBytes, null);
+    }
+
+    /**
+     * Each chunk is committed only while {@code fence} holds, checked in the
+     * chunk's own transaction; a refused chunk fails the write and removes what it
+     * wrote.
+     *
+     * @param fence
+     *            {@code null} for none
+     */
+    @Override
+    public void put(String key, InputStream in, long declaredLength, long maxBytes, WriteFence fence) throws IOException {
         BlobKeys.requireValidKey(key);
         LengthCheckedInputStream source = new LengthCheckedInputStream(in, declaredLength, maxBytes);
         ensureSchema();
@@ -145,11 +158,11 @@ public class PgChunksBlobBackend implements BlobBackend {
                 }
                 byte[] data = n == buffer.length ? buffer : Arrays.copyOf(buffer, n);
                 if (seq == 0) {
-                    if (insertChunk(INSERT_FIRST, key, seq, data, rows -> wroteFirstChunk[0] = rows > 0) == 0) {
+                    if (insertChunk(INSERT_FIRST, key, seq, data, fence, rows -> wroteFirstChunk[0] = rows > 0) == 0) {
                         throw new FileAlreadyExistsException("A blob with this key already exists");
                     }
                 } else {
-                    insertChunk(INSERT_NEXT, key, seq, data, rows -> {
+                    insertChunk(INSERT_NEXT, key, seq, data, fence, rows -> {
                     });
                 }
                 seq++;
@@ -393,15 +406,46 @@ public class PgChunksBlobBackend implements BlobBackend {
      *            told the row count as soon as the INSERT returns, before closing
      *            the statement or connection can throw
      */
-    private int insertChunk(String sql, String key, int seq, byte[] data, IntConsumer inserted) throws SQLException {
-        try (Connection conn = connection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            conn.setAutoCommit(true);
-            ps.setString(1, key);
-            ps.setInt(2, seq);
-            ps.setBytes(3, data);
-            int rows = ps.executeUpdate();
-            inserted.accept(rows);
-            return rows;
+    private int insertChunk(String sql, String key, int seq, byte[] data, WriteFence fence, IntConsumer inserted)
+            throws SQLException, IOException {
+        try (Connection conn = connection()) {
+            conn.setAutoCommit(fence == null);
+            try {
+                if (fence != null && !fence.holds(conn)) {
+                    conn.rollback();
+                    throw new IOException("The upload was abandoned: its owner no longer holds it");
+                }
+                int rows;
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, key);
+                    ps.setInt(2, seq);
+                    ps.setBytes(3, data);
+                    rows = ps.executeUpdate();
+                    // Before the statement closes: closing can still throw after the row is in.
+                    inserted.accept(rows);
+                }
+                if (fence != null) {
+                    conn.commit();
+                }
+                return rows;
+            } catch (SQLException e) {
+                if (fence != null) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException rollbackFailure) {
+                        e.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw e;
+            } finally {
+                if (fence != null) {
+                    try {
+                        conn.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                        // the connection is closing; the pool discards a broken one
+                    }
+                }
+            }
         }
     }
 

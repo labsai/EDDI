@@ -18,6 +18,8 @@ import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.PdfLikeStream;
+import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservationContract;
 import ai.labs.eddi.engine.attachments.StreamingAttachmentStoreContract;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
@@ -408,6 +410,45 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         assertTrue(e.getMessage().contains("records no owner"), e.getMessage());
         assertEquals(0, lineageRows(root));
         assertEquals(0, getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).countDocuments());
+    }
+
+    @Test
+    @DisplayName("a retirement mark outlives the sweep while its file exists, and finds the bytes once the file is gone")
+    void aRetirementMarkStaysUntilTheFileIsGoneAndTheBytesAreDeleted() throws Exception {
+        store.store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", StreamingAttachmentStoreContract.CONVERSATION, "default",
+                STREAM_USER, null,
+                QuotaMode.LARGE_PER_USER);
+        String key = blobBackend.onlyKey();
+        // What a deleter writes before it removes the file, due now: the sweep comes
+        // in between the mark and the removal.
+        seedDueTombstone(key, StreamingAttachmentStoreContract.CONVERSATION);
+        tombstones().updateOne(Filters.eq("_id", GridFsBlobBackend.NAME + "/" + key),
+                Updates.set(GridFsAttachmentStore.TOMBSTONE_KIND, GridFsAttachmentStore.KIND_RETIREMENT));
+
+        assertEquals(0, store.sweepTombstones(10), "the file still references the object");
+        assertEquals(1, store.pendingTombstones(null), "the mark is kept");
+        assertEquals(1, blobBackend.keyCount(), "and the bytes");
+
+        // The deleter removed the file and its node stopped before it discarded.
+        files().deleteMany(Filters.eq("metadata." + GridFsAttachmentStore.META_BLOB_KEY, key));
+        assertEquals(0, store.sweepTombstones(10), "deferred again: not due yet");
+        makeTombstonesDue();
+        assertEquals(1, store.sweepTombstones(10));
+        assertEquals(0, blobBackend.keyCount(), "the bytes are found and deleted");
+        assertEquals(0, store.pendingTombstones(null));
+    }
+
+    @Test
+    @DisplayName("an upload's intent mark is still dropped once a file references its object")
+    void anIntentMarkIsDroppedWhenAFileReferencesTheObject() throws Exception {
+        store.store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", StreamingAttachmentStoreContract.CONVERSATION, "default",
+                STREAM_USER, null,
+                QuotaMode.LARGE_PER_USER);
+        seedDueTombstone(blobBackend.onlyKey(), StreamingAttachmentStoreContract.CONVERSATION);
+
+        assertEquals(1, store.sweepTombstones(10));
+        assertEquals(1, blobBackend.keyCount());
+        assertEquals(0, store.pendingTombstones(null));
     }
 
     @Override

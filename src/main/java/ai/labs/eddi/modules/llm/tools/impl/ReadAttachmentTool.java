@@ -38,6 +38,11 @@ import java.util.Set;
 public class ReadAttachmentTool {
 
     private static final Logger LOGGER = Logger.getLogger(ReadAttachmentTool.class);
+    /**
+     * The most one read holds in memory: a file above the store's memory guard (a
+     * guard lowered after it was stored) is still read, as a stream, up to this.
+     */
+    static final long MAX_READ_BYTES = 32L * 1024 * 1024;
 
     private final IAttachmentStore attachmentStore;
     private final AttachmentTextExtractor textExtractor;
@@ -100,7 +105,7 @@ public class ReadAttachmentTool {
                     + "Call listAttachments to see what is available.";
         }
         try {
-            byte[] bytes = attachmentStore.load(match.storageRef(), conversationId);
+            byte[] bytes = IAttachmentStore.loadUpTo(attachmentStore, match.storageRef(), conversationId, MAX_READ_BYTES);
             String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
 
             String text;

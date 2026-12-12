@@ -111,6 +111,42 @@ public interface IAttachmentStore {
     byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException;
 
     /**
+     * Loads an attachment's bytes for a caller that has a limit of its own: like
+     * {@link #load}, but a blob above the store's memory guard (a guard lowered
+     * after the blob was stored, say) is read through {@link #open} when it fits
+     * {@code maxBytes}, so a readable attachment never fails only because the guard
+     * moved. At most {@code maxBytes} are ever held.
+     *
+     * @param store
+     *            the store to read from
+     * @param maxBytes
+     *            the caller's own limit
+     * @throws AttachmentTooLargeForMemoryException
+     *             if the blob is larger than {@code maxBytes}
+     * @throws AttachmentStoreException
+     *             as {@link #load}
+     */
+    static byte[] loadUpTo(IAttachmentStore store, String storageRef, String requestingConversationId, long maxBytes)
+            throws AttachmentStoreException {
+        try {
+            return store.load(storageRef, requestingConversationId);
+        } catch (AttachmentTooLargeForMemoryException refused) {
+            if (refused.getSizeBytes() > maxBytes) {
+                throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), maxBytes);
+            }
+            try (InputStream in = store.open(storageRef, requestingConversationId)) {
+                byte[] bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, maxBytes) + 1);
+                if (bytes.length > maxBytes) {
+                    throw new AttachmentTooLargeForMemoryException(bytes.length, maxBytes);
+                }
+                return bytes;
+            } catch (IOException e) {
+                throw new AttachmentStoreException("Failed to read the attachment's bytes", e);
+            }
+        }
+    }
+
+    /**
      * Resolve an attachment's server-validated metadata (MIME, filename, size,
      * owner) without transferring the bytes. Same owner-or-grant authorization as
      * {@link #load}. Used at extraction time so behavior rules and the forwarder

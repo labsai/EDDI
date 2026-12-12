@@ -412,7 +412,13 @@ public class AttachmentForwarder {
         switch (att.getContentSource()) {
             case STORED -> {
                 try {
-                    bytes = attachmentStore.load(att.getStorageRef(), conversationId);
+                    // Bounded by the forward limit: a file above a lowered memory guard that
+                    // still fits is read as a stream, one above the limit is skipped unread.
+                    bytes = IAttachmentStore.loadUpTo(attachmentStore, att.getStorageRef(), conversationId, maxForwardBytes);
+                } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
+                    throw new ForwardSkipException(("Attachment '%s' (%d bytes) exceeds the per-file forward limit of %d bytes "
+                            + "and was not sent. Use the readAttachment tool to access it.")
+                            .formatted(name, e.getSizeBytes(), maxForwardBytes));
                 } catch (IAttachmentStore.AttachmentStoreException e) {
                     // The store's message tells "not found" from "another conversation's";
                     // the model (and the conversation record) get one fixed reason.
