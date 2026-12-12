@@ -140,17 +140,27 @@ public class ImapMailTransport implements MailTransport {
 
     @Override
     public String send(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
-        return sendMail(integrationId, settings, mime, recipient).providerResponse();
+        return sendMail(integrationId, settings, mime, recipient == null ? List.of() : List.of(recipient)).providerResponse();
+    }
+
+    @Override
+    public String send(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients) throws MailSendException {
+        return sendMail(integrationId, settings, mime, envelopeRecipients).providerResponse();
     }
 
     @Override
     public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        return sendMail(integrationId, settings, mime, recipient == null ? List.of() : List.of(recipient));
+    }
+
+    @Override
+    public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients) throws MailSendException {
         if (settings == null || !settings.replies()) {
             // Trigger mode sends nothing, whoever asks.
             throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true,
                     "Email integration " + integrationId + " is not in conversation mode and never sends mail.", null);
         }
-        return submit(integrationId, settings, mime, recipient);
+        return submit(integrationId, settings, mime, envelopeRecipients);
     }
 
     @Override
@@ -160,13 +170,14 @@ public class ImapMailTransport implements MailTransport {
                     "Email integration " + integrationId + " has no smtpHost, so it has no relay to test.", null);
         }
         // Always to the mailbox itself, never to an address a caller chose.
-        return submit(integrationId, settings, mime, settings.address());
+        return submit(integrationId, settings, mime, List.of(settings.address()));
     }
 
     /**
      * Signs (right before submission, after the body is final) and submits.
      */
-    private Sent submit(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+    private Sent submit(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+            throws MailSendException {
         EmailSmimeSigning.Prepared prepared;
         if (smimeSigning != null && smimeSigning.isResolvable()) {
             prepared = smimeSigning.get().prepare(integrationId, settings, mime);
@@ -190,8 +201,11 @@ public class ImapMailTransport implements MailTransport {
                     null);
         }
         SmtpSubmitter.Login login = smtpLogin(settings, endpoint);
+        if (envelopeRecipients == null || envelopeRecipients.isEmpty()) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "A reply needs a recipient.", null);
+        }
         String provider = SmtpSubmitter.submit(connector, endpoint, settings.address(), login, prepared.mime(),
-                List.of(new MailAddress(recipient, null)));
+                envelopeRecipients.stream().map(address -> new MailAddress(address, null)).toList());
         return new Sent(provider, prepared.signed());
     }
 
