@@ -317,6 +317,10 @@ public class RestAttachmentUpload {
         requireExistingConversationOwner(conversationId);
 
         CompletableFuture.runAsync(() -> {
+            // The stream of a large download is closed by the response once it is sent;
+            // on any path that never sends it, it is closed here.
+            InputStream streamed = null;
+            boolean submitted = false;
             try {
                 Attachment meta = attachmentStore.getMetadata(storageRef, conversationId);
                 Object body;
@@ -325,6 +329,7 @@ public class RestAttachmentUpload {
                 } catch (IAttachmentStore.AttachmentTooLargeForMemoryException aboveTheGuard) {
                     // Readable still: a guard lowered after the file was stored streams it.
                     InputStream in = attachmentStore.open(storageRef, conversationId);
+                    streamed = in;
                     body = (StreamingOutput) out -> {
                         try (in) {
                             in.transferTo(out);
@@ -333,7 +338,7 @@ public class RestAttachmentUpload {
                 }
                 String downloadName = sanitizeContentDisposition(
                         meta.filename() != null ? meta.filename() : "attachment");
-                asyncResponse.resume(Response.ok(body)
+                submitted = asyncResponse.resume(Response.ok(body)
                         .header("Content-Type", meta.mimeType() != null ? meta.mimeType() : "application/octet-stream")
                         .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"")
                         .build());
@@ -357,6 +362,14 @@ public class RestAttachmentUpload {
                 LOGGER.errorf(e, "Failed to download attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of("error", "Failed to download attachment")).build());
+            } finally {
+                if (streamed != null && !submitted) {
+                    try {
+                        streamed.close();
+                    } catch (IOException closeFailure) {
+                        LOGGER.debugf("Could not close an unsent attachment stream: %s", sanitize(closeFailure.getMessage()));
+                    }
+                }
             }
         }, managedExecutor);
     }

@@ -539,4 +539,19 @@ class PostgresAttachmentStoreTest {
 
         assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class, () -> sut.load("ref", "other"));
     }
+
+    @Test
+    void sweepTombstones_leavesClaimedMarkersOutOfTheBatchBeforeItsLimit() throws Exception {
+        PreparedStatement due = mock(PreparedStatement.class);
+        ResultSet none = mock(ResultSet.class);
+        when(none.next()).thenReturn(false);
+        when(due.executeQuery()).thenReturn(none);
+        when(connection.prepareStatement(contains("FROM attachment_blob_tombstones WHERE not_before <= NOW()"))).thenReturn(due);
+
+        assertEquals(0, sut.sweepTombstones(5));
+
+        // A marker with a live claim must not take one of the five places in the batch.
+        verify(connection).prepareStatement(contains("claimed_until IS NULL OR claimed_until <= NOW()"));
+        verify(due).setInt(1, 5);
+    }
 }

@@ -16,6 +16,7 @@ import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.gridfs.GridFSBucket;
+import com.mongodb.client.gridfs.GridFSDownloadStream;
 import com.mongodb.client.gridfs.GridFSFindIterable;
 import com.mongodb.client.gridfs.model.GridFSFile;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
@@ -641,6 +642,53 @@ class GridFsAttachmentStoreTest {
         when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("not primary"));
 
         assertArrayEquals("%PDF".getBytes(), sut.load("slice-1", "conv-1"));
+    }
+
+    @Test
+    @DisplayName("a slice is opened even when recording its access fails")
+    void open_slice_aFailedAccessUpdateStillOpensTheBytes() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSFile root = mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1");
+        GridFSFile slice = mockFile(id, "conv-1", "application/pdf", List.of(), "slice-1");
+        slice.getMetadata().append("rootRef", "root-1").append("kind", "PDF_SLICE");
+        GridFSFindIterable bySlice = mock(GridFSFindIterable.class);
+        when(bySlice.first()).thenReturn(slice);
+        GridFSFindIterable byRoot = mock(GridFSFindIterable.class);
+        when(byRoot.first()).thenReturn(root);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(bySlice, byRoot);
+        GridFSDownloadStream download = mock(GridFSDownloadStream.class);
+        when(gridFSBucket.openDownloadStream(id)).thenReturn(download);
+        when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("not primary"));
+
+        assertSame(download, sut.open("slice-1", "conv-1"));
+    }
+
+    @Test
+    @DisplayName("a file whose bytes cannot be marked for removal is kept, so a retry still finds it")
+    @SuppressWarnings("unchecked")
+    void delete_locatedFile_aFailedRetirementMarkerKeepsTheRecord() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSFile file = mockFile(id, "conv-1", "application/pdf", List.of(), "root-1");
+        file.getMetadata().append("blobBackend", "s3").append("blobKey", "key-1");
+        whenFindFirst(file);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        when(tombstones.updateOne(any(Bson.class), anyList(), any(UpdateOptions.class))).thenThrow(new MongoException("not primary"));
+        setField("tombstonesCollection", tombstones);
+
+        assertThrows(IllegalStateException.class, () -> sut.delete("root-1", "conv-1"));
+        verifyDocumentNotDeleted(id);
+    }
+
+    @Test
+    @DisplayName("a rolled-back upload whose chunk delete fails keeps its document for a retry")
+    void deleteQuietly_aFailedChunkDeleteKeepsTheDocument() throws Exception {
+        ObjectId id = new ObjectId();
+        when(chunksCollection.deleteMany(any(Bson.class))).thenThrow(new MongoException("chunk delete failed"));
+        var method = GridFsAttachmentStore.class.getDeclaredMethod("deleteQuietly", ObjectId.class);
+        method.setAccessible(true);
+
+        assertEquals(false, method.invoke(sut, id));
+        verifyDocumentNotDeleted(id);
     }
 
     @Test

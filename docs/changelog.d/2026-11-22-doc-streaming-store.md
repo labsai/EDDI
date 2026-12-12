@@ -63,3 +63,12 @@ The five findings the previous round left to the owner are built here.
 - **PostgreSQL: an oversized inline row is read in bounded slices.** `open`, `openRange` and `materialize` of an inline row above the guard read it as one `substring(data FROM … FOR …)` query of at most 1 MiB at a time, each on a connection borrowed for that query, instead of selecting the whole `BYTEA`.
 
 Tests: `anInlineBlobAboveALoweredGuardStaysReadableAsAStreamAndInRanges` and `loadUpToReadsAboveALoweredGuardWithinTheCallersLimit` in the shared contract; in `PostgresAttachmentStoreIT` a one-connection pool sweep, the fence mid-upload, a claimed intent refusing the writer's record, and the slice statements counted; in `PgChunksBlobBackendIT` the fence; in `GridFsAttachmentStoreIT` the retirement mark; unit tests for the three callers. The PostgreSQL and MongoDB cases run in CI only (they need Docker).
+
+### Review fixes, round 4 (2026-12-12)
+
+- **MongoDB: a rolled-back inline upload deletes its chunks before its file document** (`deleteQuietly` now uses `deleteIfPresent`), so a failed chunk delete leaves a document a retry or scan still finds.
+- **MongoDB: a slice read no longer fails when its `lastAccessedAt` touch fails** (`open` and `openRange` match `load`: best effort).
+- **MongoDB: a file whose retirement tombstone cannot be written is kept.** `retire` now fails the delete instead of logging and removing the record, so the bytes are never left with nothing recording them.
+- **PostgreSQL: the tombstone sweep skips markers with a live claim before applying its `LIMIT`**, so claimed markers no longer use up the batch.
+- **`loadUpTo` enforces the caller's limit on the success path too**: the authorized size is read first and a blob above `maxBytes` is never allocated; the loaded length is checked as well.
+- **REST download closes an opened large-download stream when the response is not accepted** (`resume` returned `false`) or an error follows the open.

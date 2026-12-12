@@ -763,7 +763,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     /** @return whether the file is gone */
     private boolean deleteQuietly(ObjectId id) {
         try {
-            gridFSBucket.delete(id);
+            // Chunks first, then the document: a chunk delete that fails leaves the
+            // document,
+            // which a retry or a scan still finds, instead of chunks no scan can reach.
+            deleteIfPresent(id);
             return true;
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not remove an attachment whose upload failed: %s", sanitize(e.getMessage()));
@@ -829,7 +832,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         authorize(file, storageRef, requester);
         if (Kind.PDF_SLICE.name().equals(meta(file, META_KIND))) {
-            filesCollection.updateOne(Filters.eq("_id", file.getObjectId()), Updates.set("metadata." + META_LAST_ACCESSED_AT, new Date()));
+            // Best effort, as in load: a failed touch only makes the slice look older to
+            // the next eviction, and must not refuse a read that is authorized.
+            try {
+                filesCollection.updateOne(Filters.eq("_id", file.getObjectId()), Updates.set("metadata." + META_LAST_ACCESSED_AT, new Date()));
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not record the access to attachment slice %s: %s", sanitize(storageRef), sanitize(e.getMessage()));
+            }
         }
         return file;
     }
@@ -1067,9 +1076,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // unmarked. The discard makes it due at once if it cannot delete.
             writeTombstoneDueAt(locator, ownerKey, new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis())), true);
         } catch (AttachmentStoreException e) {
-            // The delete goes ahead; the object is then discarded below or, failing
-            // that, reported by the backend's own listing.
-            LOGGER.warnf("Could not record a tombstone before deleting an attachment: %s", sanitize(e.getMessage()));
+            // The file stays: once its document is gone nothing records that its object
+            // exists, and a node stopping before the discard would leak it for good.
+            throw new IllegalStateException("Could not record a tombstone before deleting an attachment; it is kept", e);
         }
         return locator;
     }

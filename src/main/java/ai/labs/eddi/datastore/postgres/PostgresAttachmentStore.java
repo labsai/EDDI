@@ -757,7 +757,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         List<BlobLocator> due = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(
-                        "SELECT backend, blob_key FROM attachment_blob_tombstones WHERE not_before <= NOW() ORDER BY not_before LIMIT ?")) {
+                        "SELECT backend, blob_key FROM attachment_blob_tombstones WHERE not_before <= NOW() AND " + UNCLAIMED
+                                + " ORDER BY not_before LIMIT ?")) {
             ps.setInt(1, max);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

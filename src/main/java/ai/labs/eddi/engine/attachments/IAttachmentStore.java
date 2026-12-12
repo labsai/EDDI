@@ -128,8 +128,15 @@ public interface IAttachmentStore {
      */
     static byte[] loadUpTo(IAttachmentStore store, String storageRef, String requestingConversationId, long maxBytes)
             throws AttachmentStoreException {
+        // The authorized size first, so a blob above the caller's limit is never
+        // allocated whole just because it is within the store's own guard.
+        Attachment known = store.getMetadata(storageRef, requestingConversationId);
+        if (known != null && known.sizeBytes() > maxBytes) {
+            throw new AttachmentTooLargeForMemoryException(known.sizeBytes(), maxBytes);
+        }
+        byte[] loaded;
         try {
-            return store.load(storageRef, requestingConversationId);
+            loaded = store.load(storageRef, requestingConversationId);
         } catch (AttachmentTooLargeForMemoryException refused) {
             if (refused.getSizeBytes() > maxBytes) {
                 throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), maxBytes);
@@ -144,6 +151,10 @@ public interface IAttachmentStore {
                 throw new AttachmentStoreException("Failed to read the attachment's bytes", e);
             }
         }
+        if (loaded.length > maxBytes) {
+            throw new AttachmentTooLargeForMemoryException(loaded.length, maxBytes);
+        }
+        return loaded;
     }
 
     /**

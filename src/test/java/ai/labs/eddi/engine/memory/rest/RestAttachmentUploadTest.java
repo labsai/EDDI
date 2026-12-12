@@ -78,7 +78,7 @@ class RestAttachmentUploadTest {
 
         doAnswer(inv -> {
             latch.countDown();
-            return null;
+            return true;
         }).when(asyncResponse).resume(captor.capture());
 
         call.invoke(asyncResponse);
@@ -466,6 +466,27 @@ class RestAttachmentUploadTest {
             var body = new ByteArrayOutputStream();
             ((StreamingOutput) response.getEntity()).write(body);
             assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray());
+        }
+
+        @Test
+        void shouldCloseAStreamTheResponseNeverSends() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            var closed = new CountDownLatch(1);
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1}) {
+                @Override
+                public void close() {
+                    closed.countDown();
+                }
+            });
+            AsyncResponse asyncResponse = mock(AsyncResponse.class);
+            // The request is gone (timed out or cancelled): the response is not accepted.
+            when(asyncResponse.resume(any(Object.class))).thenReturn(false);
+
+            endpoint.downloadAttachment("conv-1", "ref-1", asyncResponse);
+
+            assertTrue(closed.await(5, TimeUnit.SECONDS), "the stream opened for a response that was never sent must be closed");
         }
 
         @Test
