@@ -21,7 +21,6 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -114,10 +113,71 @@ public final class HiddenContentFilter {
             Map.entry("magenta", new Rgb(255, 0, 255)), Map.entry("purple", new Rgb(128, 0, 128)),
             Map.entry("whitesmoke", new Rgb(245, 245, 245)), Map.entry("snow", new Rgb(255, 250, 250)));
 
-    private static final Pattern LENGTH = Pattern.compile("^(-?\\d{0,12}\\.?\\d{1,12})\\s*(px|pt|em|rem|%|ex|ch|vw|vh|cm|mm|in|pc)?$");
+    /**
+     * A CSS number: an optional sign, digits with an optional fraction or a
+     * fraction alone, an optional exponent. Unbounded, because it has one way to
+     * match and the values it reads are capped at {@link #MAX_VALUE_LENGTH}.
+     */
+    private static final String NUMBER = "[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?";
+
+    /**
+     * A number and its unit, with nothing between them: {@code 16 px} is two
+     * tokens, which no property here takes.
+     */
+    private static final Pattern LENGTH = Pattern.compile("^(" + NUMBER + ")(%|[a-z]+)?$");
+
+    /** Units whose pixel size is fixed. */
+    private static final Map<String, Double> ABSOLUTE_UNITS = Map.of("px", 1.0, "pt", 4.0 / 3, "pc", 16.0, "in", 96.0, "cm", 96 / 2.54, "mm",
+            96 / 25.4, "q", 96 / 101.6);
+
+    /** Units measured on the element's font, other than {@code em}. */
+    private static final Set<String> FONT_UNITS = Set.of("ex", "ch", "cap", "ic", "lh");
+
+    /** The same, measured on the root element's font. */
+    private static final Set<String> ROOT_FONT_UNITS = Set.of("rex", "rch", "rcap", "ric", "rlh");
+
+    /** Units measured on the viewport or a container. */
+    private static final Set<String> VIEWPORT_UNITS = Set.of("vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "svmin", "svmax", "svi", "svb",
+            "lvw", "lvh", "lvmin", "lvmax", "lvi", "lvb", "dvw", "dvh", "dvmin", "dvmax", "dvi", "dvb", "cqw", "cqh", "cqi", "cqb", "cqmin",
+            "cqmax");
+
+    /**
+     * The largest amount a length is read as; anything beyond is as good as this.
+     */
+    private static final double MAX_AMOUNT = 1e9;
+
+    /** The root font size browsers and mail clients start from. */
+    private static final double DEFAULT_FONT_PX = 16.0;
+
+    /**
+     * What one viewport unit is taken to be: a viewport 1000px wide and high. An
+     * estimate, good enough to tell {@code 2vw} text from {@code 0.01vw} text and
+     * {@code left:-100vw} from {@code left:-1vw}.
+     */
+    private static final double VIEWPORT_UNIT_PX = 10.0;
+
     private static final Pattern HEX = Pattern.compile("^#([0-9a-f]{3,8})$");
-    private static final Pattern RGB_FUNCTION = Pattern.compile(
-            "^rgba?\\(\\s*([\\d.]{1,12}%?)[\\s,]+([\\d.]{1,12}%?)[\\s,]+([\\d.]{1,12}%?)(?:[\\s,/]+([\\d.]{1,12}%?))?\\s*\\)$");
+
+    /** The colour functions with numeric arguments. */
+    private static final Set<String> COLOUR_FUNCTIONS = Set.of("rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color");
+
+    /** Those that also take the comma-separated form. */
+    private static final Set<String> LEGACY_COLOUR_FUNCTIONS = Set.of("rgb", "rgba", "hsl", "hsla");
+
+    /**
+     * Which of a colour function's three components is the hue; -1 when it has
+     * none. A hue takes a number or an angle, every other component a number or a
+     * percentage.
+     */
+    private static final Map<String, Integer> HUE_COMPONENT = Map.of("rgb", -1, "rgba", -1, "hsl", 0, "hsla", 0, "hwb", 0, "lab", -1, "lch", 2,
+            "oklab", -1, "oklch", 2, "color", -1);
+
+    /** The colour spaces {@code color()} takes. */
+    private static final Set<String> COLOUR_SPACES = Set.of("srgb", "srgb-linear", "display-p3", "display-p3-linear", "a98-rgb", "prophoto-rgb",
+            "rec2020", "xyz", "xyz-d50", "xyz-d65");
+
+    private static final Pattern NUMBER_OR_PERCENTAGE = Pattern.compile("^" + NUMBER + "%?$");
+    private static final Pattern HUE = Pattern.compile("^" + NUMBER + "(?:deg|grad|rad|turn)?$");
 
     /**
      * Longest inline style value read; longer ones are not CSS anyone wrote by
@@ -205,12 +265,7 @@ public final class HiddenContentFilter {
                 || isZero(style.get("width")))) {
             return true;
         }
-        String clip = style.get("clip");
-        if (clip != null && clip.replaceAll("[\\s,px]", "").equals("rect(0000)")) {
-            return true;
-        }
-        String transform = style.get("transform");
-        if (transform != null && transform.replace(" ", "").matches("scale\\(0(\\.0+)?(,0(\\.0+)?)?\\)")) {
+        if (zeroArguments(style.get("clip"), "rect") || zeroArguments(style.get("transform"), "scale")) {
             return true;
         }
         Double indent = pixels(style.get("text-indent"));
@@ -246,7 +301,7 @@ public final class HiddenContentFilter {
         List<TextNode> invisible = new ArrayList<>();
         NodeTraversor.traverse((NodeVisitor) (node, depth) -> {
             if (node instanceof TextNode text && !text.isBlank() && text.parent() instanceof Element parent) {
-                if (isInvisible(effective(parent, cache, root, honourVisibility))) {
+                if (isInvisible(effective(parent, cache, root, honourVisibility, mail))) {
                     invisible.add(text);
                 }
             }
@@ -271,7 +326,8 @@ public final class HiddenContentFilter {
      * before its children, so the walk up stops at the first cached ancestor —
      * linear overall, and iterative, so deep documents cannot overflow the stack.
      */
-    private static Effective effective(Element element, Map<Element, Effective> cache, Effective root, boolean honourVisibility) {
+    private static Effective effective(Element element, Map<Element, Effective> cache, Effective root, boolean honourVisibility,
+                                       boolean mail) {
         Deque<Element> chain = new ArrayDeque<>();
         Element current = element;
         while (current != null && !cache.containsKey(current)) {
@@ -281,13 +337,20 @@ public final class HiddenContentFilter {
         Effective inherited = current == null ? root : cache.get(current);
         while (!chain.isEmpty()) {
             Element next = chain.pop();
-            inherited = apply(next, inherited, honourVisibility);
+            inherited = apply(next, inherited, honourVisibility, mail);
             cache.put(next, inherited);
         }
         return inherited;
     }
 
-    private static Effective apply(Element element, Effective inherited, boolean honourVisibility) {
+    /**
+     * {@code mail} decides what a value only the browser computes ({@code var()},
+     * {@code calc()}) does to an inherited hidden state. In mail it changes
+     * nothing: the text stays hidden, which costs little there. On a page it makes
+     * the state unknown, because a page's custom properties resolve and dropping
+     * text a visitor reads is a real loss.
+     */
+    private static Effective apply(Element element, Effective inherited, boolean honourVisibility, boolean mail) {
         Rgb colour = inherited.colour();
         boolean transparentText = inherited.transparentText();
         Rgb background = inherited.background();
@@ -313,9 +376,16 @@ public final class HiddenContentFilter {
             if (declaredColour != null) {
                 if (isTransparent(declaredColour)) {
                     transparentText = true;
-                } else {
+                } else if ("initial".equals(declaredColour)) {
+                    colour = mail ? BLACK : null;
+                    transparentText = false;
+                } else if (!INHERITING_COLOURS.contains(declaredColour)) {
+                    // A colour of its own ends an inherited one, transparent included: a
+                    // darkred span inside a transparent block is read by the person. One
+                    // this filter cannot turn into RGB (darkred, hsl(), a system colour)
+                    // is unknown, not the parent's.
                     Rgb parsed = colour(declaredColour);
-                    if (parsed != null) {
+                    if (parsed != null || !mail || Boolean.TRUE.equals(validColour(declaredColour))) {
                         colour = parsed;
                         transparentText = false;
                     }
@@ -327,7 +397,7 @@ public final class HiddenContentFilter {
             }
             String size = style.get("font-size");
             if (size != null) {
-                fontSize = fontSizePx(size, fontSize);
+                fontSize = fontSizePx(size, fontSize, mail);
             }
             String visibility = style.get("visibility");
             if (honourVisibility && visibility != null) {
@@ -364,7 +434,7 @@ public final class HiddenContentFilter {
         }
         // The shorthand: "background: #fff url(x.png) no-repeat" — take the first
         // token that is a colour.
-        for (String token : value.split("\\s+(?![^(]*\\))")) {
+        for (String token : value.split(" (?![^(]*\\))")) {
             parsed = colour(token);
             if (parsed != null) {
                 return parsed;
@@ -373,43 +443,124 @@ public final class HiddenContentFilter {
         return null;
     }
 
-    private static Double fontSizePx(String value, Double inherited) {
-        Matcher matcher = LENGTH.matcher(value.strip());
-        if (!matcher.matches()) {
-            return inherited;
+    /** The sizes browsers give the absolute {@code font-size} keywords. */
+    private static final Map<String, Double> FONT_SIZE_KEYWORD_PX = Map.of("xx-small", 9.0, "x-small", 10.0, "small", 13.0, "medium", 16.0, "large",
+            18.0, "x-large", 24.0, "xx-large", 32.0, "xxx-large", 48.0);
+
+    /** How much {@code larger} and {@code smaller} change a size, roughly. */
+    private static final double FONT_SIZE_STEP = 1.2;
+
+    /**
+     * The font size {@code value} gives an element whose parent's is
+     * {@code inherited}, {@code null} when unknown. A size relative to the parent's
+     * ({@code em}, {@code %}, {@code smaller}) of a zero parent stays zero; an
+     * absolute one ({@code 14px}, {@code medium}) replaces it. A valid size only
+     * the browser computes ({@code calc()}, {@code clamp()}, {@code var()},
+     * {@code math}) leaves the inherited size in mail and makes it unknown
+     * elsewhere - see {@link #apply}.
+     */
+    private static Double fontSizePx(String value, Double inherited, boolean mail) {
+        Length length = length(value);
+        if (length != null) {
+            double base = inherited == null ? DEFAULT_FONT_PX : inherited;
+            Double size = "%".equals(length.unit()) ? Double.valueOf(length.amount() * base / 100) : toPixels(length, base);
+            // Bounded again, so that sizes multiplied down a chain of elements stay
+            // finite.
+            return size == null ? null : Double.valueOf(Math.min(MAX_AMOUNT, size));
         }
-        double amount = Double.parseDouble(matcher.group(1));
-        String unit = matcher.group(2) == null ? "px" : matcher.group(2);
-        double base = inherited == null ? 16.0 : inherited;
-        // Boxed on purpose: with primitive branches the switch's type is double, and an
-        // unknown unit (ex, ch, vw, ...) without an inherited size would unbox null.
-        Double size = switch (unit) {
-            case "px" -> Double.valueOf(amount);
-            case "pt" -> Double.valueOf(amount * 4 / 3);
-            case "em", "rem" -> Double.valueOf(amount * ("rem".equals(unit) ? 16.0 : base));
-            case "%" -> Double.valueOf(amount * base / 100);
-            default -> amount == 0 ? Double.valueOf(0.0) : inherited;
+        Double keyword = FONT_SIZE_KEYWORD_PX.get(value);
+        if (keyword != null) {
+            return keyword;
+        }
+        return switch (value) {
+            case "initial" -> Double.valueOf(DEFAULT_FONT_PX);
+            case "smaller" -> inherited == null ? null : Double.valueOf(inherited / FONT_SIZE_STEP);
+            case "larger" -> inherited == null ? null : Double.valueOf(inherited * FONT_SIZE_STEP);
+            case "inherit", "unset", "revert", "revert-layer" -> inherited;
+            default -> mail ? inherited : null;
         };
-        return size;
+    }
+
+    /** A number with its unit; the unit is empty when there is none. */
+    private record Length(double amount, String unit) {
+    }
+
+    /** {@code value} as a length or percentage, {@code null} when it is neither. */
+    private static Length length(String value) {
+        if (value == null) {
+            return null;
+        }
+        Matcher matcher = LENGTH.matcher(value);
+        if (!matcher.matches()) {
+            return null;
+        }
+        String unit = matcher.group(2) == null ? "" : matcher.group(2);
+        boolean known = unit.isEmpty() || unit.equals("%") || unit.equals("em") || unit.equals("rem") || ABSOLUTE_UNITS.containsKey(unit)
+                || FONT_UNITS.contains(unit) || ROOT_FONT_UNITS.contains(unit) || VIEWPORT_UNITS.contains(unit);
+        if (!known) {
+            return null;
+        }
+        // Bounded: "1e999" parses as infinity, and infinity times a zero parent size
+        // is not a number, which no comparison finds small.
+        double amount = Math.max(-MAX_AMOUNT, Math.min(MAX_AMOUNT, Double.parseDouble(matcher.group(1))));
+        return new Length(amount, unit);
+    }
+
+    /**
+     * {@code length} in pixels, {@code em} being {@code emPx}; {@code null} for a
+     * percentage, which depends on what it is a percentage of. A unitless number
+     * counts as pixels, as browsers read it in quirks mode. The font-relative units
+     * other than {@code em} are taken as half an em and the viewport units as
+     * {@link #VIEWPORT_UNIT_PX}: estimates, exact for zero.
+     */
+    private static Double toPixels(Length length, double emPx) {
+        String unit = length.unit();
+        double amount = length.amount();
+        if (unit.isEmpty()) {
+            return amount;
+        }
+        Double absolute = ABSOLUTE_UNITS.get(unit);
+        if (absolute != null) {
+            return amount * absolute;
+        }
+        if (unit.equals("em")) {
+            return amount * emPx;
+        }
+        if (unit.equals("rem")) {
+            return amount * DEFAULT_FONT_PX;
+        }
+        if (FONT_UNITS.contains(unit)) {
+            return amount * emPx / 2;
+        }
+        if (ROOT_FONT_UNITS.contains(unit)) {
+            return amount * DEFAULT_FONT_PX / 2;
+        }
+        return VIEWPORT_UNITS.contains(unit) ? Double.valueOf(amount * VIEWPORT_UNIT_PX) : null;
     }
 
     // ------------------------------------------------------------ CSS values
 
     /**
-     * Inline style declarations as a browser reads them: comments removed, escapes
-     * decoded, lower-cased, with {@code !important} taken off the value. The
-     * cascade's order within one {@code style} attribute: an important declaration
-     * beats a normal one wherever it stands, and among equals the last one wins -
-     * so {@code visibility:visible!important;visibility:hidden} is visible, as a
-     * browser shows it. A declaration a browser drops as invalid neither sets the
+     * The declarations of a {@code style} attribute or a rule body, by property:
+     * comments removed, escapes decoded ({@link #unescaped(String)}), CSS
+     * whitespace trimmed and collapsed, ASCII letters lower-cased, and
+     * {@code !important} taken off the value. The cascade's order within one block:
+     * an important declaration beats a normal one wherever it stands, and among
+     * equals the last one wins - so
+     * {@code visibility:visible!important;visibility:hidden} is visible. A
+     * declaration {@link #validValue} says a browser drops neither sets the
      * property nor claims its priority. Values longer than any real one are skipped
      * rather than parsed.
      * <p>
-     * Read the way a browser does, because whatever a browser accepts hides the
-     * text from the person and this is what decides whether the model sees it: a
-     * comment between {@code display:} and {@code none}, {@code display:n\6fne},
-     * and a {@code ;} inside a string all used to hide text that this filter then
-     * let through.
+     * This is not a CSS parser. It reads the syntax that decides which declaration
+     * of a hiding property a browser uses - comments, strings, escapes, blocks, the
+     * priority flag and the value grammar of the properties the checks read - and
+     * nothing else: no shorthand expansion, no computed values, no property it does
+     * not check. Whatever a browser accepts hides the text from the person, so each
+     * spelling it accepts and this misses lets hidden text through to the model.
+     * Trimming and case are ASCII, as in CSS: {@code strip()} would take an em
+     * space off {@code block} and {@code toLowerCase} would turn the Kelvin sign
+     * into {@code k}, and both spellings are ones a browser drops.
      */
     static Map<String, String> declarations(String style) {
         Map<String, String> result = new LinkedHashMap<>();
@@ -424,8 +575,10 @@ public final class HiddenContentFilter {
                 continue;
             }
             // Escapes after the split: a decoded ';' or ':' is not a separator.
-            String property = unescaped(declaration.substring(0, colon), true).strip().toLowerCase(Locale.ROOT);
-            String raw = unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT);
+            String property = normalised(unescaped(declaration.substring(0, colon), true));
+            // Collapsed before the length check: padding a value with whitespace or
+            // comments must not get it skipped.
+            String raw = normalised(unescaped(declaration.substring(colon + 1)));
             String value = withoutImportant(raw);
             boolean isImportant = value.length() != raw.length();
             if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
@@ -448,6 +601,19 @@ public final class HiddenContentFilter {
             // shown text but does not keep text a later valid declaration hides.
             if (isImportant && valid != null) {
                 important.add(property);
+            }
+            // The one shorthand read here. A background that names a colour sets
+            // background-color too, at its own place and with its own priority:
+            // "background-color:#000;background:#fff" is white, and a later normal
+            // background-color does not undo an important background. Without a colour
+            // it resets the longhand as well, but to an image this filter cannot see,
+            // so the colour declared before it stays as the best guess.
+            if (property.equals("background") && Boolean.TRUE.equals(valid)
+                    && (isImportant || !important.contains("background-color"))) {
+                result.remove("background-color");
+                if (isImportant) {
+                    important.add("background-color");
+                }
             }
             result.put(property, value);
         }
@@ -498,7 +664,10 @@ public final class HiddenContentFilter {
      */
     static List<String> splitDeclarations(String css) {
         List<String> parts = new ArrayList<>();
-        int depth = 0;
+        // The closers of the blocks that are open, innermost last. Only the matching
+        // one closes a block: in "x:(];display:block;y:)" the ']' is text inside the
+        // parentheses, and the ';' after it ends nothing.
+        StringBuilder closers = new StringBuilder();
         int start = 0;
         int i = 0;
         while (i < css.length()) {
@@ -513,11 +682,15 @@ public final class HiddenContentFilter {
             }
             // (), [] and {} are blocks to CSS, each read as one value: a ';' inside
             // ends nothing.
-            if (c == '(' || c == '[' || c == '{') {
-                depth++;
-            } else if ((c == ')' || c == ']' || c == '}') && depth > 0) {
-                depth--;
-            } else if (c == ';' && depth == 0) {
+            if (c == '(') {
+                closers.append(')');
+            } else if (c == '[') {
+                closers.append(']');
+            } else if (c == '{') {
+                closers.append('}');
+            } else if (!closers.isEmpty() && c == closers.charAt(closers.length() - 1)) {
+                closers.setLength(closers.length() - 1);
+            } else if (c == ';' && closers.isEmpty()) {
                 parts.add(css.substring(start, i));
                 start = i + 1;
             }
@@ -554,6 +727,9 @@ public final class HiddenContentFilter {
 
     private static final Set<String> GLOBAL_KEYWORDS = Set.of("inherit", "initial", "unset", "revert", "revert-layer");
 
+    /** {@code color} values that leave the element with its parent's colour. */
+    private static final Set<String> INHERITING_COLOURS = Set.of("currentcolor", "inherit", "unset", "revert", "revert-layer");
+
     /**
      * The keywords of {@code display}, the two- and three-keyword forms included
      * ({@code inline flow-root}, {@code block flow list-item}), and the prefixed
@@ -566,62 +742,364 @@ public final class HiddenContentFilter {
             "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex", "-moz-box", "-moz-inline-box", "-ms-flexbox",
             "-ms-inline-flexbox", "-ms-grid", "-ms-inline-grid");
 
-    private static final Pattern OPACITY_VALUE = Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)(e[+-]?\\d+)?%?");
+    private static final Set<String> DISPLAY_OUTSIDE = Set.of("block", "inline", "run-in");
+
+    private static final Set<String> DISPLAY_INSIDE = Set.of("flow", "flow-root", "table", "flex", "grid", "ruby", "math");
+
+    private static final Pattern PLAIN_NUMBER = Pattern.compile("^" + NUMBER + "$");
+
+    private static final Pattern OPACITY_VALUE = Pattern.compile("^" + NUMBER + "%?$");
 
     /**
      * What this filter can tell about a declaration's value, for the properties the
      * hiding checks read: {@code TRUE} when a browser uses it, {@code FALSE} when a
      * browser drops it, {@code null} when this filter cannot tell (every other
-     * property, and a function such as {@code var()} for a colour or an opacity,
-     * whose value only the browser computes). Up to three {@code display} keywords,
-     * one of three {@code visibility} values, a number for {@code opacity}, a
-     * length or keyword for the sizes, a colour CSS names or spells. A valid value
-     * these lists miss only keeps an earlier declaration, which can hide more than
-     * a browser does, never less.
+     * property, and a function such as {@code var()} or {@code calc()}, whose value
+     * only the browser computes and whose arguments are not judged here). One
+     * {@code display} keyword or a combination CSS defines, one of three
+     * {@code visibility} values, a number for {@code opacity}, a length or keyword
+     * for the sizes, a colour CSS names or spells, a function only by a name the
+     * property takes. A valid value these lists miss only keeps an earlier
+     * declaration, which can hide more than a browser does, never less.
+     *
+     * @param value
+     *            as {@link #declarations} normalises it
      */
     static Boolean validValue(String property, String value) {
         if (GLOBAL_KEYWORDS.contains(value)) {
             return Boolean.TRUE;
         }
         return switch (property) {
-            case "display" -> {
-                String[] words = value.split("\\s+");
-                yield words.length <= 3 && Arrays.stream(words).allMatch(DISPLAY_KEYWORDS::contains);
-            }
+            case "display" -> validDisplay(value);
             case "visibility" -> value.equals("visible") || value.equals("hidden") || value.equals("collapse");
-            case "opacity" -> OPACITY_VALUE.matcher(value).matches() ? Boolean.TRUE : FUNCTION.matcher(value).matches() ? null : Boolean.FALSE;
-            case "font-size" -> isLength(value) || FONT_SIZE_KEYWORDS.contains(value);
-            case "height", "max-height", "width", "max-width", "text-indent", "left", "top", "right", "bottom" ->
-                isLength(value) || SIZE_KEYWORDS.contains(value);
+            case "opacity" -> OPACITY_VALUE.matcher(value).matches() ? Boolean.TRUE : computed(value, MATH_FUNCTIONS);
+            case "font-size" -> FONT_SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
+            // A negative size is one a browser drops; an indent or an offset may be.
+            case "height", "max-height", "width", "max-width" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
+            case "text-indent", "left", "top", "right", "bottom" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, true);
             case "color", "background-color" -> validColour(value);
-            // The shorthand: valid when it names a colour this filter reads, so that
-            // background:#fff!important holds against a later background:#000. Without
-            // one (an image, a gradient) the filter cannot tell.
-            case "background" -> isTransparent(value) || shorthandColour(value) != null ? Boolean.TRUE : null;
+            case "background" -> validBackground(value);
             case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
             case "position" -> POSITION_KEYWORDS.contains(value);
             case "mso-hide" -> value.equals("all") || value.equals("none");
-            case "clip" -> value.equals("auto") || value.startsWith("rect(");
-            case "transform" -> value.equals("none") || value.contains("(");
+            case "clip" -> value.equals("auto") ? Boolean.TRUE : validClip(value);
+            case "transform" -> value.equals("none") ? Boolean.TRUE : validTransform(value);
             default -> null;
         };
     }
 
-    private static Boolean validColour(String value) {
-        if ("currentcolor".equals(value) || isTransparent(value) || colour(value) != null || COLOUR_NAMES.contains(value)
-                || COLOUR_FUNCTION.matcher(value).matches()) {
-            return Boolean.TRUE;
+    /**
+     * One keyword, or the multi-keyword form: at most one outside keyword, one
+     * inside keyword and {@code list-item}, in any order, {@code list-item} only
+     * with a flow inside. {@code block block}, {@code none block} and
+     * {@code inline block} are values a browser drops.
+     */
+    private static boolean validDisplay(String value) {
+        String[] words = value.split(" ");
+        if (words.length == 1) {
+            return DISPLAY_KEYWORDS.contains(value);
         }
-        return FUNCTION.matcher(value).matches() ? null : Boolean.FALSE;
+        int outside = 0;
+        int inside = 0;
+        int listItem = 0;
+        boolean flow = true;
+        for (String word : words) {
+            if (DISPLAY_OUTSIDE.contains(word)) {
+                outside++;
+            } else if (DISPLAY_INSIDE.contains(word)) {
+                inside++;
+                flow = word.startsWith("flow");
+            } else if (word.equals("list-item")) {
+                listItem++;
+            } else {
+                return false;
+            }
+        }
+        return outside <= 1 && inside <= 1 && listItem <= 1 && (listItem == 0 || flow);
     }
 
     /**
-     * A function call such as {@code var(--x)} or {@code calc(...)}, which only the
-     * browser computes.
+     * The functions that compute a number or a length, and those that fetch one.
      */
-    private static final Pattern FUNCTION = Pattern.compile("[a-z-]+\\(.*\\)");
+    private static final Set<String> MATH_FUNCTIONS = Set.of("calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin",
+            "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "var", "env", "attr");
 
-    private static final Pattern COLOUR_FUNCTION = Pattern.compile("(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\s*\\(.*\\)");
+    /** The functions that compute a colour, and those that fetch one. */
+    private static final Set<String> COMPUTED_COLOUR_FUNCTIONS = Set.of("var", "env", "attr", "color-mix", "light-dark");
+
+    private static final Set<String> TRANSFORM_FUNCTIONS = Set.of("matrix", "matrix3d", "translate", "translate3d", "translatex", "translatey",
+            "translatez", "scale", "scale3d", "scalex", "scaley", "scalez", "rotate", "rotate3d", "rotatex", "rotatey", "rotatez", "skew",
+            "skewx", "skewy", "perspective");
+
+    /** What separates the arguments of a function: a comma or a space. */
+    private static final Pattern ARGUMENT_SEPARATOR = Pattern.compile(" ?, ?| ");
+
+    /**
+     * {@code null} - cannot tell - when {@code value} is one call of a function in
+     * {@code names}, {@code FALSE} otherwise: {@code x()} is not a length, however
+     * much it looks like {@code calc()}.
+     */
+    private static Boolean computed(String value, Set<String> names) {
+        String name = functionName(value);
+        return name != null && names.contains(name) ? null : Boolean.FALSE;
+    }
+
+    /**
+     * The name of the function when {@code value} is exactly one call,
+     * {@code name(...)} with its own closing parenthesis last; otherwise
+     * {@code null}.
+     */
+    private static String functionName(String value) {
+        int open = value.indexOf('(');
+        if (open <= 0 || closing(value, open) != value.length() - 1) {
+            return null;
+        }
+        return value.substring(0, open);
+    }
+
+    /**
+     * The index of the parenthesis that closes the one at {@code open}, or -1.
+     */
+    private static int closing(String value, int open) {
+        int depth = 0;
+        for (int i = open; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** What a one-layer {@code background} holds besides a colour and an image. */
+    private static final Set<String> BACKGROUND_KEYWORDS = Set.of("none", "repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round", "left",
+            "right", "top", "bottom", "center", "scroll", "fixed", "local", "border-box", "padding-box", "content-box", "text", "auto", "cover",
+            "contain", "/");
+
+    /**
+     * The shorthand: {@code TRUE} when it is one layer of tokens this filter knows
+     * and exactly one of them is a colour, so that
+     * {@code background:#fff!important} holds against a later
+     * {@code background:#000}; {@code FALSE} with two colours; otherwise - an image
+     * alone, several layers, a token it does not know - it cannot tell, and
+     * {@code background:#000 zzz!important} claims no priority.
+     */
+    private static Boolean validBackground(String value) {
+        int colours = 0;
+        for (String token : value.split(" (?![^(]*\\))")) {
+            if (Boolean.TRUE.equals(validColour(token))) {
+                colours++;
+            } else if (!BACKGROUND_KEYWORDS.contains(token) && length(token) == null && !isImage(token)) {
+                return null;
+            }
+        }
+        if (colours > 1) {
+            return Boolean.FALSE;
+        }
+        return colours == 1 ? Boolean.TRUE : null;
+    }
+
+    /** {@code url()}, a gradient or another image function. */
+    private static boolean isImage(String token) {
+        String name = functionName(token);
+        return name != null && (name.equals("url") || name.endsWith("-gradient") || name.equals("image-set") || name.equals("image"));
+    }
+
+    /**
+     * Whether {@code value} is one call of {@code function} whose arguments are all
+     * zero, however zero is written: {@code rect(0 0 0 0)}, {@code rect(+0, 0px,
+     * 0e0, 0.0)}, {@code scale(0)}, {@code scale(0, 0)}.
+     */
+    private static boolean zeroArguments(String value, String function) {
+        if (value == null || !function.equals(functionName(value))) {
+            return false;
+        }
+        String arguments = cssTrim(value.substring(function.length() + 1, value.length() - 1));
+        for (String item : ARGUMENT_SEPARATOR.split(arguments, -1)) {
+            if (!isZero(item)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A length or percentage, or a function that computes one. */
+    private static Boolean validLength(String value, boolean negativeAllowed) {
+        Length length = length(value);
+        if (length != null) {
+            return negativeAllowed || length.amount() >= 0;
+        }
+        return computed(value, MATH_FUNCTIONS);
+    }
+
+    /** {@code rect()} with four lengths or {@code auto}. */
+    private static Boolean validClip(String value) {
+        if (!"rect".equals(functionName(value))) {
+            return Boolean.FALSE;
+        }
+        String arguments = cssTrim(value.substring("rect(".length(), value.length() - 1));
+        if (arguments.indexOf('(') >= 0) {
+            return null;
+        }
+        String[] items = ARGUMENT_SEPARATOR.split(arguments, -1);
+        if (items.length != 4) {
+            return Boolean.FALSE;
+        }
+        for (String item : items) {
+            if (!item.equals("auto") && length(item) == null) {
+                return Boolean.FALSE;
+            }
+        }
+        return Boolean.TRUE;
+    }
+
+    /**
+     * A list of transform functions, each known by name and with numbers for
+     * arguments; {@code null} when one of them nests a function or the whole value
+     * is {@code var()}.
+     */
+    private static Boolean validTransform(String value) {
+        Boolean result = Boolean.TRUE;
+        int i = 0;
+        while (i < value.length()) {
+            int open = value.indexOf('(', i);
+            int close = open < 0 ? -1 : closing(value, open);
+            if (close < 0) {
+                return Boolean.FALSE;
+            }
+            String name = value.substring(i, open);
+            String arguments = cssTrim(value.substring(open + 1, close));
+            if (name.equals("var")) {
+                result = null;
+            } else if (!TRANSFORM_FUNCTIONS.contains(name)) {
+                return Boolean.FALSE;
+            } else if (arguments.indexOf('(') >= 0) {
+                result = null;
+            } else {
+                // A number with any unit: angles count here, and which unit a function
+                // takes is not judged.
+                for (String item : ARGUMENT_SEPARATOR.split(arguments, -1)) {
+                    if (!LENGTH.matcher(item).matches()) {
+                        return Boolean.FALSE;
+                    }
+                }
+            }
+            i = close + 1;
+            if (i < value.length() && value.charAt(i) == ' ') {
+                i++;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * A colour CSS names or spells is {@code TRUE}; a colour function whose
+     * arguments nest another or use the relative form, and a function that computes
+     * a colour, is "cannot tell"; anything else - {@code x()}, {@code rgb(x)},
+     * {@code rgb (0,0,0)} - is one a browser drops.
+     */
+    private static Boolean validColour(String value) {
+        if ("currentcolor".equals(value) || isTransparent(value) || colour(value) != null || COLOUR_NAMES.contains(value)
+                || colourFunction(value) != null) {
+            return Boolean.TRUE;
+        }
+        String name = functionName(value);
+        if (name == null) {
+            return Boolean.FALSE;
+        }
+        if (COLOUR_FUNCTIONS.contains(name)) {
+            String arguments = value.substring(name.length() + 1);
+            return arguments.indexOf('(') >= 0 || arguments.startsWith("from ") ? null : Boolean.FALSE;
+        }
+        return COMPUTED_COLOUR_FUNCTIONS.contains(name) ? null : Boolean.FALSE;
+    }
+
+    /** A colour function with plain arguments. */
+    private record ColourFunction(String name, List<String> components, String alpha) {
+        /** The alpha as 0..1, 1 when none is given; {@code none} is zero. */
+        double opacity() {
+            if (alpha == null) {
+                return 1;
+            }
+            Double parsed = number(alpha);
+            return parsed == null ? 0 : parsed;
+        }
+    }
+
+    /**
+     * {@code value} as a colour function with numbers for arguments, in the comma
+     * form ({@code rgba(0, 0, 0, .5)}) or the space form
+     * ({@code hsl(0 0% 0% / 0)}), or {@code null} when it is not one.
+     */
+    private static ColourFunction colourFunction(String value) {
+        String name = functionName(value);
+        if (name == null || !COLOUR_FUNCTIONS.contains(name)) {
+            return null;
+        }
+        String arguments = cssTrim(value.substring(name.length() + 1, value.length() - 1));
+        boolean commas = arguments.indexOf(',') >= 0;
+        List<String> components;
+        String alpha = null;
+        if (commas) {
+            if (!LEGACY_COLOUR_FUNCTIONS.contains(name)) {
+                return null;
+            }
+            components = new ArrayList<>(Arrays.asList(arguments.split(" ?, ?", -1)));
+            if (components.size() == 4) {
+                alpha = components.remove(3);
+            }
+        } else {
+            int slash = arguments.indexOf('/');
+            if (slash >= 0) {
+                alpha = cssTrim(arguments.substring(slash + 1));
+                arguments = cssTrim(arguments.substring(0, slash));
+            }
+            components = new ArrayList<>(Arrays.asList(arguments.split(" ", -1)));
+            if (name.equals("color") && !COLOUR_SPACES.contains(components.remove(0))) {
+                return null;
+            }
+        }
+        if (components.size() != 3 || !validColourArguments(name, components, alpha, commas)) {
+            return null;
+        }
+        return new ColourFunction(name, components, alpha);
+    }
+
+    /**
+     * Whether a colour function takes these components: an angle only as the hue,
+     * {@code none} only in the space form, and in the comma form {@code rgb()} all
+     * numbers or all percentages and {@code hsl()} percentages after the hue.
+     * {@code rgb(0deg 0 0)}, {@code rgb(0%, 0, 0)} and {@code hsl(0, 0, 0)} are
+     * values a browser drops.
+     */
+    private static boolean validColourArguments(String name, List<String> components, String alpha, boolean commas) {
+        int hue = HUE_COMPONENT.get(name);
+        int percentages = 0;
+        for (int i = 0; i < components.size(); i++) {
+            String component = components.get(i);
+            if (component.equals("none")) {
+                if (commas) {
+                    return false;
+                }
+                continue;
+            }
+            if (!(i == hue ? HUE : NUMBER_OR_PERCENTAGE).matcher(component).matches()) {
+                return false;
+            }
+            if (component.endsWith("%")) {
+                percentages++;
+            }
+        }
+        if (commas && !(hue == 0 ? percentages == 2 : percentages == 0 || percentages == 3)) {
+            return false;
+        }
+        if (alpha == null) {
+            return true;
+        }
+        return alpha.equals("none") ? !commas : NUMBER_OR_PERCENTAGE.matcher(alpha).matches();
+    }
 
     /**
      * Every colour keyword CSS defines: the named colours and the system colours,
@@ -651,14 +1129,6 @@ public final class HiddenContentFilter {
             "buttonshadow", "captiontext", "inactiveborder", "inactivecaption", "inactivecaptiontext", "infobackground", "infotext",
             "menu", "menutext", "scrollbar", "threeddarkshadow", "threedface", "threedhighlight", "threedlightshadow", "threedshadow",
             "window", "windowframe", "windowtext");
-
-    /**
-     * A length the size checks can read, or a function such as {@code calc()},
-     * whose value a browser computes.
-     */
-    private static boolean isLength(String value) {
-        return LENGTH.matcher(value).matches() || value.contains("(");
-    }
 
     private static final Set<String> FONT_SIZE_KEYWORDS = Set.of("xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large",
             "xxx-large", "smaller", "larger", "math");
@@ -821,61 +1291,87 @@ public final class HiddenContentFilter {
      */
     private static String withoutImportant(String value) {
         int bang = value.lastIndexOf('!');
-        if (bang >= 0 && "important".equals(value.substring(bang + 1).strip())) {
-            return value.substring(0, bang).strip();
+        if (bang >= 0 && "important".equals(cssTrim(value.substring(bang + 1)))) {
+            return cssTrim(value.substring(0, bang));
         }
         return value;
     }
 
-    private static boolean isZero(String value) {
-        if (value == null) {
-            return false;
+    /**
+     * {@code text} as the checks compare it: CSS whitespace trimmed from both ends
+     * and each run inside collapsed to one space, ASCII letters lower-cased. Only
+     * what CSS itself treats as whitespace and as case: an em space or a vertical
+     * tab stays in the value, and so does a letter that merely lower-cases to an
+     * ASCII one.
+     */
+    static String normalised(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        boolean pendingSpace = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (isCssWhitespace(c)) {
+                pendingSpace = out.length() > 0;
+                continue;
+            }
+            if (pendingSpace) {
+                out.append(' ');
+                pendingSpace = false;
+            }
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
         }
-        Matcher matcher = LENGTH.matcher(value.strip());
-        return matcher.matches() && Double.parseDouble(matcher.group(1)) == 0;
+        return out.toString();
     }
 
+    /** {@code text} without the CSS whitespace at its ends. */
+    private static String cssTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isCssWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isCssWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isZero(String value) {
+        Length length = length(value);
+        return length != null && length.amount() == 0;
+    }
+
+    /** A number or percentage as a fraction, {@code none} as zero. */
     private static Double number(String value) {
         if (value == null) {
             return null;
         }
-        String candidate = value.strip();
-        boolean percent = candidate.endsWith("%");
-        try {
-            double parsed = Double.parseDouble(percent ? candidate.substring(0, candidate.length() - 1) : candidate);
-            return percent ? parsed / 100 : parsed;
-        } catch (NumberFormatException e) {
+        if (value.equals("none")) {
+            return 0.0;
+        }
+        boolean percent = value.endsWith("%");
+        String digits = percent ? value.substring(0, value.length() - 1) : value;
+        if (!PLAIN_NUMBER.matcher(digits).matches()) {
+            // Double.parseDouble takes more than CSS does: "1d", "0x1p3", "NaN".
             return null;
         }
+        double parsed = Double.parseDouble(digits);
+        return percent ? parsed / 100 : parsed;
     }
 
+    /** An indent or offset in pixels, {@code null} when it has no fixed size. */
     private static Double pixels(String value) {
-        if (value == null) {
-            return null;
-        }
-        Matcher matcher = LENGTH.matcher(value.strip());
-        if (!matcher.matches()) {
-            return null;
-        }
-        double amount = Double.parseDouble(matcher.group(1));
-        String unit = matcher.group(2) == null ? "px" : matcher.group(2);
-        return switch (unit) {
-            case "px" -> amount;
-            case "pt" -> amount * 4 / 3;
-            case "em", "rem" -> amount * 16;
-            default -> null;
-        };
+        Length length = length(value);
+        return length == null ? null : toPixels(length, DEFAULT_FONT_PX);
     }
 
     private static boolean isTransparent(String value) {
-        String candidate = value.strip();
+        String candidate = cssTrim(value);
         if ("transparent".equals(candidate)) {
             return true;
         }
-        Matcher matcher = RGB_FUNCTION.matcher(candidate);
-        if (matcher.matches() && matcher.group(4) != null) {
-            Double alpha = number(matcher.group(4));
-            return alpha != null && alpha <= 0.05;
+        ColourFunction function = colourFunction(candidate);
+        if (function != null) {
+            return function.opacity() <= 0.05;
         }
         Matcher hex = HEX.matcher(candidate);
         if (hex.matches() && (hex.group(1).length() == 4 || hex.group(1).length() == 8)) {
@@ -898,7 +1394,7 @@ public final class HiddenContentFilter {
         if (value == null || value.length() > MAX_VALUE_LENGTH) {
             return null;
         }
-        String candidate = value.strip().toLowerCase(Locale.ROOT);
+        String candidate = normalised(value);
         Rgb named = NAMED_COLOURS.get(candidate);
         if (named != null) {
             return named;
@@ -916,22 +1412,23 @@ public final class HiddenContentFilter {
             }
             return null;
         }
-        Matcher function = RGB_FUNCTION.matcher(candidate);
-        if (function.matches()) {
-            return new Rgb(channel(function.group(1)), channel(function.group(2)), channel(function.group(3)));
+        ColourFunction function = colourFunction(candidate);
+        if (function != null && LEGACY_COLOUR_FUNCTIONS.contains(function.name()) && function.name().startsWith("rgb")) {
+            List<String> components = function.components();
+            return new Rgb(channel(components.get(0)), channel(components.get(1)), channel(components.get(2)));
         }
         return null;
     }
 
+    /**
+     * One of rgb()'s channels as 0..255: a number, a percentage or {@code none}.
+     */
     private static int channel(String value) {
-        try {
-            if (value.endsWith("%")) {
-                return clamp(Math.round(Double.parseDouble(value.substring(0, value.length() - 1)) * 255 / 100));
-            }
-            return clamp(Math.round(Double.parseDouble(value)));
-        } catch (NumberFormatException e) {
+        Double fraction = number(value);
+        if (fraction == null) {
             return 0;
         }
+        return clamp(Math.round(value.endsWith("%") ? fraction * 255 : fraction));
     }
 
     private static int clamp(long value) {

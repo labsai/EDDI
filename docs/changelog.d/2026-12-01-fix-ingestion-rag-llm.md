@@ -36,17 +36,48 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   is stored. Not covered: a hub stored only under an id the failing fetch does not reach (a redirect
   that no longer happens, a page that defers to its canonical) - that needs a stored record of
   requested URLs per source.
-- **The hidden-content filter reads more of CSS as a browser does.** `HiddenContentFilter.declarations`
+- **The hidden-content filter reads more of the CSS syntax that decides which declaration hides.**
+  It is not a CSS parser and does not read CSS as a browser does: it reads comments, strings,
+  escapes, blocks, the `!important` flag and the value grammar of the properties its checks look at
+  (display, visibility, opacity, font-size, the sizes and offsets, colours, the background
+  shorthand's colour, overflow, position, clip, transform, mso-hide). It expands no shorthand
+  beyond `background` over `background-color`, computes no `calc()` or `var()`, does not judge a
+  function's arguments beyond colour, clip and transform functions, converts only hex, `rgb()` and
+  21 named colours to RGB (any other valid colour is "unknown", never compared), takes viewport
+  units as 10px and `ex`/`ch` as half an em, and knows nothing of properties it does not check.
+  `HiddenContentFilter.declarations`
   removes comments before splitting and decodes CSS escapes, so `display:/**/none`, a comment
   after the `!` of `!important`, and `display:n\6fne` no longer let hidden text through to the
-  model. (#1489 already made `!important` case- and space-insensitive, let an important declaration
+  model. A decoded character stays part of its identifier: `display:none;display:block\ `,
+  `block \!important`, `font-size:\31 6px`, `color:\23 f00` and `opacity:1\65 2` are declarations a
+  browser drops, so the earlier hiding one stands (`unescaped` turns every decoded character that is
+  not a letter, a digit inside a `#` colour or a hyphen in a property name into U+FFFD; code point
+  0, surrogates and a trailing backslash too). Whitespace and case are ASCII, as in CSS (an em space
+  after `block` or a Kelvin sign for `k` is not the keyword), whitespace runs are collapsed before
+  the 200-character cap, numbers take a sign, an exponent and any number of digits but no space
+  before the unit, blocks close only on their own closer (`x:(];display:block;y:)` is one
+  declaration), `display` takes one keyword or a combination CSS defines (`block block` is
+  dropped), a function counts only by a name the property takes (`font-size:x()` is dropped,
+  `calc()` and `var()` are "cannot tell"), a negative size is dropped, a colour function is valid
+  only with arguments a browser takes (`rgb(0deg 0 0)`, `rgb(0%, 0, 0)`, `hsl(0, 0, 0)` and
+  `color(x 1 0 0)` are dropped; zero alpha in any of them is transparent), a number too large for a
+  double is bounded instead of turning a zero parent size into not-a-number, a zero `clip` or
+  `scale()` hides however zero is written, and `!important` on `background` is honoured when the
+  value is one layer of known tokens with one colour (`background:#000 zzz!important` claims
+  nothing). A `background` with a colour also replaces an earlier `background-color` and shares its
+  priority with it, the one shorthand relation the filter follows. In the other direction,
+  text that sets a colour or a font size of its own inside a transparent or zero-size block is kept
+  (`color:darkred`, `hsl()`, a system colour; `font-size:medium`, `2vw`): a valid colour the filter
+  cannot convert to RGB is unknown rather than the parent's. A value only the browser computes
+  (`var()`, `calc()`, `clamp()`) ends an inherited hidden state on pages and uploads but not in
+  mail, where hiding more costs little. (#1489 already made `!important` case- and space-insensitive, let an important declaration
   win over a later normal one, and dropped invalid `display` and `visibility` values; merged with
   it, an invalid value still neither sets the property nor claims its priority.) A later
   declaration a browser drops (`opacity:0;opacity:bogus`, `color:transparent;color:x`) no longer
   replaces an earlier hiding one for any property the hiding checks read: `HiddenContentFilter.validValue`
   now also judges opacity, font-size, sizes and offsets, colours (every CSS colour keyword is
   known, so a valid named colour is not dropped), overflow, position, clip, transform and
-  mso-hide; a `var()` colour or opacity, which only the browser computes, is "cannot tell" and
+  mso-hide; a `var()` or `calc()` value, which only the browser computes, is "cannot tell" and
   claims no priority. A brace, quote or comment opener inside a CSS string
   (`.x{content:"{"} .a{display:none}`) no longer swallows the style rules after it
   (`HiddenStylesheetRules.skipBlock`, `readRule`).

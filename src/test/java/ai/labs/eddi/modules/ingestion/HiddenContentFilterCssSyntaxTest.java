@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The hidden-content filter reads a declaration the way a browser does.
+ * The CSS syntax the hidden-content filter reads, case by case.
  *
  * <p>
  * A browser matches {@code !important} in any case and with whitespace or a
@@ -25,6 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * escapes inside it. The filter removed only the exact text {@code !important}
  * and kept comments and escapes, so each of these spellings hid text from the
  * person reading a mail while the model still received it.
+ *
+ * <p>
+ * The filter is not a CSS parser, so every case here is one spelling a browser
+ * accepts or drops, with the side it must fall on: a hiding declaration a
+ * browser uses has to hide, and a later declaration a browser drops must not
+ * undo it. The "shown" lists are the other failure table - visible text a
+ * stricter reading must not lose.
  */
 class HiddenContentFilterCssSyntaxTest {
 
@@ -32,6 +39,8 @@ class HiddenContentFilterCssSyntaxTest {
     // characters, which nobody can then see.
     private static final String VERTICAL_TAB = "" + (char) 0x0B;
     private static final String REPLACEMENT = "" + (char) 0xFFFD;
+    private static final String EM_SPACE = "" + (char) 0x2003;
+    private static final String KELVIN_SIGN = "" + (char) 0x212A;
 
     private final HtmlToMarkdownConverter converter = new HtmlToMarkdownConverter();
 
@@ -259,6 +268,314 @@ class HiddenContentFilterCssSyntaxTest {
         assertEquals(REPLACEMENT + "9999px", HiddenContentFilter.unescaped("\\-9999px"));
         // A decoded ';' or ':' is text, not a separator.
         assertEquals(Map.of("content", "a" + REPLACEMENT + "b"), HiddenContentFilter.declarations("content:a\\3b b"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // A function counts only by a name the property takes.
+            "<span style=\"font-size:0;font-size:x()\">INJECTED</span>",
+            "<span style=\"color:transparent;color:x()\">INJECTED</span>",
+            "<div style=\"opacity:0;opacity:x()\">INJECTED</div>",
+            "<span style=\"height:0;overflow:hidden;height:x()\">INJECTED</span>",
+            "<div style=\"text-indent:-9999px;text-indent:x()\">INJECTED</div>",
+            "<div style=\"transform:scale(0);transform:x()\">INJECTED</div>",
+            "<div style=\"transform:scale(0);transform:scale(x)\">INJECTED</div>",
+            "<div style=\"clip:rect(0 0 0 0);clip:rect(x)\">INJECTED</div>",
+            "<div style=\"clip:rect(0 0 0 0);clip:rect(1px 1px 1px)\">INJECTED</div>",
+            "<span style=\"color:transparent;color:rgb(x)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:rgb (0,0,0)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:rgb(0,0 0)\">INJECTED</span>",
+            // One call, closed by its own parenthesis.
+            "<span style=\"font-size:0;font-size:calc(1px) x)\">INJECTED</span>",
+            // A negative size is dropped.
+            "<span style=\"height:0;overflow:hidden;height:-5px\">INJECTED</span>"})
+    @DisplayName("mail: a function a property does not take, or a size it does not take, is dropped")
+    void mailDropsUnknownFunctions(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<div style=\"display:none;display:block block\">INJECTED</div>",
+            "<div style=\"display:none;display:none block\">INJECTED</div>",
+            "<div style=\"display:none;display:inline block\">INJECTED</div>",
+            "<div style=\"display:none;display:flex grid\">INJECTED</div>",
+            "<div style=\"display:none;display:table list-item\">INJECTED</div>",
+            "<div style=\"display:none;display:inline-block flow\">INJECTED</div>"})
+    @DisplayName("mail: a display keyword combination CSS does not define is dropped")
+    void mailDropsInvalidDisplayCombinations(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // Only the matching closer ends a block.
+            "<div style=\"display:none;x:(];display:block;y:)\">INJECTED</div>",
+            "<div style=\"display:none;x:[);display:block;y:]\">INJECTED</div>",
+            "<div style=\"display:none;x:{(}};display:block;y:)\">INJECTED</div>"})
+    @DisplayName("mail: a closer of another kind does not end a block")
+    void mailBlocksCloseOnTheirOwnCloser(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // A sign, an exponent and a long fraction are numbers.
+            "<span style=\"font-size:+0px\">INJECTED</span>",
+            "<span style=\"font-size:0e0px\">INJECTED</span>",
+            "<span style=\"font-size:1e-3px\">INJECTED</span>",
+            "<span style=\"font-size:0.0000000000001px\">INJECTED</span>",
+            "<span style=\"max-height:+0;overflow:hidden\">INJECTED</span>",
+            "<div style=\"text-indent:-1e4px\">INJECTED</div>",
+            "<div style=\"position:absolute;left:-1e4px\">INJECTED</div>",
+            "<span style=\"color:rgba(0,0,0,0e0)\">INJECTED</span>",
+            "<span style=\"color:rgba(0,0,0,+0)\">INJECTED</span>",
+            "<span style=\"color:rgb(0 0 0 / -1)\">INJECTED</span>",
+            "<span style=\"color:rgb(+255, 2.55e2, 255)\">INJECTED</span>",
+            "<span style=\"color:hsl(0 0% 0% / 0)\">INJECTED</span>",
+            "<span style=\"color:hsla(0, 0%, 0%, 0)\">INJECTED</span>",
+            // A number and its unit are one token.
+            "<span style=\"font-size:0;font-size:16 px\">INJECTED</span>"})
+    @DisplayName("mail: numbers are read with sign, exponent and any number of digits")
+    void mailReadsCssNumbers(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // A number too large for a double must not turn a zero size into "not a
+            // number".
+            "<div style=\"font-size:0\"><span style=\"font-size:1e999em\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:1e999%\">INJECTED</span></div>",
+            "<div style=\"font-size:1e999px\"><span style=\"font-size:0%\">INJECTED</span></div>",
+            "<div style=\"font-size:1e300px\"><p style=\"font-size:1e300em\"><span style=\"font-size:0em\">INJECTED</span></p></div>",
+            // Zero is zero however it is written.
+            "<div style=\"transform:scale(+0)\">INJECTED</div>",
+            "<div style=\"transform:scale(0e0, 0.00)\">INJECTED</div>",
+            "<div style=\"clip:rect(+0 0 0 0)\">INJECTED</div>",
+            "<div style=\"clip:rect(0pt, 0em, 0e0, 0.0px)\">INJECTED</div>"})
+    @DisplayName("page and mail: an overflowing number and a zero in another spelling are still read")
+    void numbersAtTheEdges(String body) {
+        assertFalse(mail(body).contains("INJECTED"), body);
+        if (body.contains("font-size")) {
+            assertFalse(page(body).contains("INJECTED"), body);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // Colour functions a browser drops: the earlier transparent stands.
+            "<span style=\"color:transparent;color:rgb(0deg 0 0)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:hsl(0 0% 0deg)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:rgb(none, 0, 0)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:rgb(0%, 0, 0)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:hsl(0, 0, 0)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:color(x 1 0 0)\">INJECTED</span>",
+            "<span style=\"color:transparent;color:lch(0 0 0 0)\">INJECTED</span>",
+            "<div style=\"color:transparent\"><span style=\"color:rgb(0deg 0 0)\">INJECTED</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:color(x 1 0 0)\">INJECTED</span></div>"})
+    @DisplayName("mail: a colour function with arguments a browser does not take is dropped")
+    void mailDropsMalformedColourFunctions(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // The shorthand sets the colour too, at its own place and priority.
+            "<span style=\"color:#fff;background:#fff!important;background-color:#000\">INJECTED</span>",
+            "<span style=\"color:#fff;background-color:#000;background:#fff\">INJECTED</span>",
+            "<span style=\"color:#fff;background-color:#000!important;background:#fff!important\">INJECTED</span>",
+            // A shorthand with a token nobody knows claims no priority.
+            "<span style=\"color:#fff;background:#000 zzz!important;background:#fff\">INJECTED</span>",
+            "<span style=\"color:#fff;background:#000 #111!important;background:#fff\">INJECTED</span>"})
+    @DisplayName("mail: the background shorthand and background-color are read in the order a browser applies them")
+    void mailBackgroundShorthandAndLonghand(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<span style=\"color:#fff;background-color:#fff;background:#000\">SHOWN</span>",
+            "<span style=\"color:#fff;background:#fff;background-color:#000\">SHOWN</span>",
+            "<span style=\"color:#fff;background-color:#000!important;background:#fff\">SHOWN</span>",
+            "<span style=\"color:#fff;background:#000 url(x.png) no-repeat center / cover!important;background:#fff\">SHOWN</span>",
+            // An image-only shorthand: the colour before it is the best guess left.
+            "<span style=\"color:#fff;background-color:#333;background:url(hero.jpg)\">SHOWN</span>",
+            // Colour functions in the forms a browser takes.
+            "<span style=\"color:transparent;color:rgb(0 0 0 / 50%)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:rgb(10%, 20%, 30%)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:hsl(120deg, 50%, 25%)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:hsl(none 50% 25%)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:oklch(40% 0.1 0.5turn)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:color(display-p3 0.2 0.1 0.1 / 1)\">SHOWN</span>"})
+    @DisplayName("mail: background order and colour functions a browser takes keep visible text")
+    void mailKeepsBackgroundOrderAndColourFunctions(String body) {
+        assertTrue(mail(body).contains("SHOWN"), body);
+    }
+
+    @Test
+    @DisplayName("a value padded with whitespace or comments past the length cap is still read")
+    void paddedValueIsRead() {
+        String spaces = " ".repeat(300);
+        String comments = "/**/".repeat(100);
+
+        assertFalse(mail("<div style=\"clip:rect(0," + spaces + "0,0,0)\">INJECTED</div>").contains("INJECTED"));
+        assertFalse(mail("<span style=\"color:rgba(0,0,0," + comments + "0)\">INJECTED</span>").contains("INJECTED"));
+        assertFalse(mail("<div style=\"opacity:" + spaces + "0" + comments + "\">INJECTED</div>").contains("INJECTED"));
+        assertTrue(mail("<div style=\"display:none;display:inline" + spaces + "flow-root\">SHOWN</div>").contains("SHOWN"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // CSS trims and lower-cases ASCII only, and splits on its own whitespace.
+            "<div style=\"display:none;display:block" + EM_SPACE + "\">INJECTED</div>",
+            "<div style=\"display:none;display:" + EM_SPACE + "block\">INJECTED</div>",
+            "<div style=\"display:none;display:bloc" + KELVIN_SIGN + "\">INJECTED</div>",
+            "<div style=\"display:none;display:block!important" + EM_SPACE + "\">INJECTED</div>",
+            "<div style=\"display:none;display:block" + VERTICAL_TAB + "\">INJECTED</div>",
+            "<div style=\"display:none;display:inline" + VERTICAL_TAB + "flow-root\">INJECTED</div>",
+            "<div style=\"visibility:hidden;visibility:visible" + VERTICAL_TAB + "\"><span>INJECTED</span></div>",
+            "<span style=\"color:transparent;color:#333" + EM_SPACE + "\">INJECTED</span>",
+            "<span style=\"font-size:0;font-size:12px" + EM_SPACE + "\">INJECTED</span>"})
+    @DisplayName("mail: whitespace and case are ASCII, as in CSS")
+    void mailTrimsAndLowerCasesAsciiOnly(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<div style=\"display:none;display:block flow list-item\">SHOWN</div>",
+            "<div style=\"display:none;display:list-item inline\">SHOWN</div>",
+            "<div style=\"display:none;display:flow-root inline\">SHOWN</div>",
+            "<div style=\"display:none;display:\tBLOCK\n\">SHOWN</div>",
+            "<div style=\"display:none;x:];display:block\">SHOWN</div>",
+            "<div style=\"display:none;x:(a)[b]{c};display:block\">SHOWN</div>",
+            "<div style=\"transform:scale(0);transform:rotate(45deg) translate(10px, 5px)\">SHOWN</div>",
+            "<div style=\"transform:scale(0);transform:var(--t)\">SHOWN</div>",
+            "<div style=\"clip:rect(0 0 0 0);clip:rect(auto, auto, auto, auto)\">SHOWN</div>",
+            "<div style=\"opacity:0;opacity:calc(1)\">SHOWN</div>",
+            "<span style=\"font-size:0;font-size:clamp(12px, 2vw, 20px)\">SHOWN</span>",
+            "<span style=\"font-size:0;font-size:+1.2e1px\">SHOWN</span>",
+            "<span style=\"font-size:0;font-size:2vmin\">SHOWN</span>",
+            "<span style=\"color:transparent;color:hsl(0 100% 30%)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:color-mix(in srgb, red, blue)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:rgb(from red r g b)\">SHOWN</span>",
+            // Finding 8: a colour or a size of its own ends an inherited hidden one.
+            "<div style=\"color:transparent\"><span style=\"color:darkred\">SHOWN</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:hsl(0 100% 30%)\">SHOWN</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:CanvasText\">SHOWN</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:initial\">SHOWN</span></div>",
+            "<div style=\"color:#fff;background:#fff\"><span style=\"color:darkred\">SHOWN</span></div>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:medium\">SHOWN</li></ul>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:2vw\">SHOWN</li></ul>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:initial\">SHOWN</li></ul>"})
+    @DisplayName("mail: what a browser shows stays, in the forms the stricter reading must not lose")
+    void mailKeepsWhatABrowserShows(String body) {
+        assertTrue(mail(body).contains("SHOWN"), body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<div style=\"color:transparent\"><span style=\"color:darkred\">SHOWN</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:hsl(0 100% 30%)\">SHOWN</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:CanvasText\">SHOWN</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:var(--text)\">SHOWN</span></div>",
+            "<div style=\"color:#fff;background:#fff\"><span style=\"color:darkred\">SHOWN</span></div>",
+            "<div style=\"color:#fff;background:#fff\"><span style=\"color:var(--text)\">SHOWN</span></div>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:medium\">SHOWN</li></ul>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:clamp(12px, 2vw, 20px)\">SHOWN</li></ul>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:var(--size)\">SHOWN</li></ul>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:2vw\">SHOWN</li></ul>",
+            "<ul style=\"font-size:0\"><li style=\"font-size:1cm\">SHOWN</li></ul>"})
+    @DisplayName("page: text with a colour or a size of its own is kept inside a hidden block")
+    void pageKeepsTextThatSetsItsOwnColourOrSize(String body) {
+        assertTrue(page(body).contains("SHOWN"), body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // Values that take the parent's colour or scale the parent's size.
+            "<div style=\"color:transparent\"><span style=\"color:currentcolor\">INJECTED</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:inherit\">INJECTED</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:unset\">INJECTED</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:rgb(x)\">INJECTED</span></div>",
+            "<div style=\"color:transparent\"><span style=\"color:hsl(0 0% 0% / 0)\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:1em\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:200%\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:larger\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:2ex\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:inherit\">INJECTED</span></div>",
+            "<span style=\"font-size:0.01vw\">INJECTED</span>",
+            "<span style=\"font-size:0.2mm\">INJECTED</span>"})
+    @DisplayName("page and mail: text that inherits a hidden colour or size stays hidden")
+    void inheritedHiddenStateStays(String body) {
+        assertFalse(page(body).contains("INJECTED"), body);
+        assertFalse(mail(body).contains("INJECTED"), body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // Only the browser computes these; in mail the hidden state stands.
+            "<div style=\"color:transparent\"><span style=\"color:var(--x)\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:calc(1em)\">INJECTED</span></div>",
+            "<div style=\"font-size:0\"><span style=\"font-size:var(--s)\">INJECTED</span></div>"})
+    @DisplayName("mail: a value only the browser computes does not end an inherited hidden state")
+    void mailKeepsHiddenStateForComputedValues(String body) {
+        assertFalse(mail(body).contains("INJECTED"), body);
+    }
+
+    @Test
+    @DisplayName("validValue: display combinations, function names and number forms")
+    void validValueGrammar() {
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("display", "inline flow-root"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("display", "list-item flow block"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("display", "block block"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("display", "none block"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("display", "grid list-item"));
+        assertNull(HiddenContentFilter.validValue("font-size", "calc(1em + 2px)"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("font-size", "x()"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("font-size", "-1px"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("font-size", "16 px"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("font-size", "12furlongs"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("font-size", "+1.5e1px"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("text-indent", "-9999px"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("opacity", "rgb(0,0,0)"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("color", "hsl(120deg 50% 50% / .5)"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("color", "color(display-p3 1 0 0)"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("color", "rgb(1, 2)"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("color", "lab(1, 2, 3)"));
+        assertNull(HiddenContentFilter.validValue("color", "rgb(calc(1) 2 3)"));
+        assertNull(HiddenContentFilter.validValue("color", "light-dark(#000, #fff)"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("transform", "translate(-50%, -50%) rotate(.5turn)"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("transform", "x(0)"));
+        assertNull(HiddenContentFilter.validValue("transform", "scale(calc(1))"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("clip", "rect(0px, 0px, 0px, 0px)"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("clip", "circle(0)"));
+        assertEquals(1, HiddenContentFilter.splitDeclarations("x:(];display:block;y:)").size());
+        assertEquals(2, HiddenContentFilter.splitDeclarations("x:];display:block").size());
+        assertEquals(Map.of("display", "inline flow-root"), HiddenContentFilter.declarations(" \tDISPLAY : Inline \n\r\f Flow-Root "));
+        assertEquals(Map.of(), HiddenContentFilter.declarations("display:" + EM_SPACE + "bloc" + KELVIN_SIGN));
     }
 
     @Test
