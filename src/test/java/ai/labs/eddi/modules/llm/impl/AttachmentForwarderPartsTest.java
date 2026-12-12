@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -388,6 +389,25 @@ class AttachmentForwarderPartsTest {
             assertEquals(1, contents(messages).size(), "only the question");
             verify(store, never()).load(any(), any());
             assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+    }
+
+    @Nested
+    class StoreFailure {
+
+        @Test
+        void theStoresReasonNeverReachesTheModelOrTheErrors() throws Exception {
+            when(store.load(REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("Cross-conversation access denied: c-2"));
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            String text = assertInstanceOf(TextContent.class, contents(messages).get(1)).text();
+            assertTrue(text.contains("could not be loaded"), text);
+            assertTrue(text.contains(AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT), text);
+            assertFalse(text.contains("denied") || text.contains("c-2"), text);
+            assertTrue(errors().stream().noneMatch(e -> e.contains("denied") || e.contains("c-2")), errors().toString());
         }
     }
 

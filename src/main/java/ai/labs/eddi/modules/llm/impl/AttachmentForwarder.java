@@ -532,7 +532,12 @@ public class AttachmentForwarder {
         try {
             root = attachmentStore.load(ref, conversationId);
         } catch (IAttachmentStore.AttachmentStoreException e) {
-            String msg = "Stored attachment '" + name + "' could not be loaded: " + e.getMessage();
+            // The store's message tells "not found" from "another conversation's"; the
+            // model and the conversation record get the same fixed reason as the
+            // whole-file path, the detail goes to the log.
+            LOGGER.debugf("A stored PDF could not be loaded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getMessage());
+            String msg = "Stored attachment '" + name + "' could not be loaded: " + AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT;
             errors.add(msg);
             return List.of(TextContent.from(msg));
         }
