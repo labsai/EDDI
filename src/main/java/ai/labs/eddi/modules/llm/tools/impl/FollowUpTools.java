@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +27,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -157,7 +160,8 @@ public class FollowUpTools {
             return;
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
-        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY)) {
+        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY,
+                TurnToolCeiling.CONTEXT_KEY)) {
             if (storedMetadata.containsKey(key)) {
                 metadata.put(key, storedMetadata.get(key));
             } else {
@@ -285,6 +289,12 @@ public class FollowUpTools {
                 if (booker.emailApprovalGate() != null) {
                     metadata.put(EmailApprovalGate.SCHEDULE_METADATA_KEY, new LinkedHashMap<>(booker.emailApprovalGate()));
                 }
+            }
+            // ... and under the same email sender role's tool ceiling (§9), which a
+            // "new" conversation would otherwise not have.
+            Set<String> ceiling = TurnToolCeiling.current();
+            if (ceiling != null) {
+                metadata.put(TurnToolCeiling.CONTEXT_KEY, List.copyOf(new TreeSet<>(ceiling)));
             }
             if (ownConversation) {
                 schedule.setConversationStrategy("persistent");

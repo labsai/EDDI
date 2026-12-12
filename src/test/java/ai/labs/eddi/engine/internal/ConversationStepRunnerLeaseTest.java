@@ -150,6 +150,8 @@ class ConversationStepRunnerLeaseTest {
         store = mock(IConversationMemoryStore.class);
         when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
         memory = mock(IConversationMemory.class);
+        // Mockito's default for a Set is empty, which would read as "a ceiling".
+        when(memory.getToolCeiling()).thenReturn(null);
         @SuppressWarnings("unchecked")
         ICache<String, ConversationState> stateCache = mock(ICache.class);
         runtime = mock(IRuntime.class);
