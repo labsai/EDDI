@@ -420,6 +420,12 @@ public class AutonomyService {
         try {
             restAgentStore.updateAgent(agentId, current, agent, false);
             resulting = configLookup.currentVersion(agentId);
+            // This save never passes the HTTP filter that moves an agent's descriptor,
+            // so it is moved here. Left a version behind, the agent could not be saved
+            // again or start a conversation on the new version.
+            if (resulting != current) {
+                restAgentStore.advanceDescriptor(agentId, current, resulting);
+            }
         } catch (WebApplicationException e) {
             throw e;
         } catch (Exception e) {

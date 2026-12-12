@@ -1433,8 +1433,12 @@ public class RestAgentStore implements IRestAgentStore {
      * treats as a creation or not at all, so without this the descriptor stays
      * behind: every later save of the agent is answered 404, and a conversation on
      * the new version cannot start.
+     * <p>
+     * Also what every other in-process save of an agent has to call, see
+     * {@link IRestAgentStore#advanceDescriptor}.
      */
-    private void advanceDescriptor(String id, int fromVersion, int toVersion) {
+    @Override
+    public void advanceDescriptor(String id, int fromVersion, int toVersion) {
         try {
             DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, fromVersion);
             descriptor.setLastModifiedOn(new Date());

@@ -417,11 +417,18 @@ class RestImportServiceRollbackAndCleanupTest {
                 verify(restWorkflowStore).updateWorkflow(eq(LOCAL_WORKFLOW_ID), eq(3), any());
                 // ... and the compensation: the pre-import content written over v4
                 verify(restWorkflowStore).updateWorkflow(LOCAL_WORKFLOW_ID, 4, previous);
-                // The current descriptor, with the snapshot's metadata put back on it.
-                verify(documentDescriptorStore).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
+                // The current descriptor, with the snapshot's metadata put back on it,
+                // advanced to the restored version 5 one version per update: rewritten in
+                // place it would stay behind its resource, and the next HTTP edit would be
+                // stored and then answered with an error.
+                verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                         argThat((DocumentDescriptor d) -> d != previousDescriptor && "Before".equals(d.getName())
                                 && d.getResource().toString().endsWith(LOCAL_WORKFLOW_ID + "?version=5")),
-                        any());
+                        eq(ChangeKind.NONE));
+                // One change-log row for the restore, on the last step.
+                verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(4), any(), eq(ChangeKind.ROLLBACK));
+                verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
+                        argThat((DocumentDescriptor d) -> d.getResource() != null && d.getResource().toString().endsWith("?version=5")), any());
                 verify(workflowStore, never()).deleteAllPermanently(LOCAL_WORKFLOW_ID);
             }
         }
@@ -453,10 +460,12 @@ class RestImportServiceRollbackAndCleanupTest {
                         new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
             }
 
-            verify(documentDescriptorStore).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
+            verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                     argThat((DocumentDescriptor d) -> "Before".equals(d.getName()) && "private".equals(d.getVisibility())
                             && "owner-1".equals(d.getOwnerId())),
                     any());
+            verify(documentDescriptorStore, never()).updateDescriptor(eq(LOCAL_WORKFLOW_ID), anyInt(),
+                    argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
             verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                     argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
         }
@@ -534,6 +543,40 @@ class RestImportServiceRollbackAndCleanupTest {
                         WORKFLOW_ORIGIN_ID + "," + ARCHIVE_SNIPPET_ID, null, null);
 
                 verify(restSnippetStore).updateSnippet(eq(NEW_SNIPPET_ID), eq(1), any());
+            }
+        }
+
+        @Test
+        @DisplayName("a snippet whose descriptor an earlier merge left on an old version is updated at its current version")
+        void staleSnippetDescriptorIsUpdatedAtTheCurrentVersion() throws Exception {
+            var agentStore = mock(IAgentStore.class);
+            var workflowStore = mock(IWorkflowStore.class);
+            var restSnippetStore = stubExistingSnippet(); // its descriptor names version 1
+            stubAgentWithOneWorkflowAndArchivedSnippet();
+            when(workflowStore.create(any())).thenReturn(resourceId(NEW_WORKFLOW_ID, 1));
+            when(agentStore.create(any())).thenReturn(resourceId(NEW_AGENT_ID, 1));
+            var current = new PromptSnippet();
+            current.setName(SNIPPET_NAME);
+            when(restSnippetStore.readSnippet(NEW_SNIPPET_ID, 2)).thenReturn(current);
+            var descriptor = new DocumentDescriptor();
+            descriptor.setResource(URI.create(SNIPPET_RESOURCE_URI));
+            when(documentDescriptorStore.getCurrentResourceId(NEW_SNIPPET_ID)).thenReturn(resourceId(NEW_SNIPPET_ID, 1));
+            when(documentDescriptorStore.readDescriptor(NEW_SNIPPET_ID, 1)).thenReturn(descriptor);
+
+            try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+                var snippetStore = mock(IPromptSnippetStore.class);
+                when(snippetStore.getCurrentResourceId(NEW_SNIPPET_ID)).thenReturn(resourceId(NEW_SNIPPET_ID, 2));
+                when(snippetStore.read(NEW_SNIPPET_ID, 2)).thenReturn(new PromptSnippet());
+                stubCdi(cdiMock, workflowStore, agentStore, snippetStore, restSnippetStore);
+
+                importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge",
+                        WORKFLOW_ORIGIN_ID + "," + ARCHIVE_SNIPPET_ID, null, null);
+
+                verify(restSnippetStore).updateSnippet(eq(NEW_SNIPPET_ID), eq(2), any());
+                verify(restSnippetStore, never()).updateSnippet(eq(NEW_SNIPPET_ID), eq(1), any());
+                // The descriptor is moved to the version the update wrote, version 3.
+                verify(documentDescriptorStore).advanceDescriptor(eq(NEW_SNIPPET_ID),
+                        argThat((URI uri) -> uri != null && uri.toString().endsWith(NEW_SNIPPET_ID + "?version=3")), any());
             }
         }
 

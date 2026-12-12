@@ -172,6 +172,27 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
+    public List<ApprovalDecision> readByDecider(String decidedBy, int limit) {
+        List<ApprovalDecision> rows = new ArrayList<>();
+        if (limit <= 0) {
+            // limit(0) is "no limit" to the driver; PostgreSQL's LIMIT 0 reads nothing.
+            return rows;
+        }
+        for (Document doc : collection.find(and(eq(DECIDED_BY, decidedBy), SETTLED)).limit(limit)) {
+            rows.add(fromDocument(doc));
+        }
+        return rows;
+    }
+
+    @Override
+    public long eraseDecider(String decidedBy, String pseudonym) {
+        // Bumps the settlement version as eraseUser does: a pending row's settlement
+        // read the decider before this write and must not put it back.
+        return collection.updateMany(eq(DECIDED_BY, decidedBy), combine(set(DECIDED_BY, pseudonym), inc(SETTLE_VERSION, 1L)))
+                .getModifiedCount();
+    }
+
+    @Override
     public boolean updateIdentities(String id, long expectedVersion, String userId, String decidedBy, boolean pending) {
         Bson mark = pending ? set(PENDING_CHECK, true) : combine(unset(PENDING_CHECK), unset(HAND_OFF));
         // A document stored before the version existed has no field; pendingCheck reads

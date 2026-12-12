@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.Context;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -136,6 +138,33 @@ class SecretValueScrubberTest {
         assertEquals("Bearer " + SECRET, holder.header, "the original is not mutated");
         holder.header = "clean";
         assertNull(SecretValueScrubber.scrubTyped(holder, Holder.class, List.of(SECRET), MARK));
+    }
+
+    @Test
+    @DisplayName("scrubTyped never renames a field: a secret equal to part of a field name cannot delete that field")
+    void typedKeepsFieldNames() {
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId("call-1");
+        call.setToolName("transferFunds");
+        call.setArgumentsRaw("{\"amount\":250}");
+        call.setArgumentsRedacted("{\"amount\":250}");
+        call.setRequestFingerprint("fp-1");
+        var rule = new ToolApprovalsConfig.ApprovalRule();
+        rule.setMatch("http.post:*");
+        var batch = new PendingToolCallBatch();
+        batch.setCalls(List.of(call));
+        batch.setEffectiveRule(rule);
+        // Context values a client flagged secret, chosen to match field names.
+        batch.getCalls().getFirst().setToolName("transferFunds with Redacted");
+
+        var cleaned = SecretValueScrubber.scrubTyped(batch, PendingToolCallBatch.class,
+                List.of("Redacted", "effectiveRule", "requestFingerprint"), MARK);
+
+        var cleanedCall = cleaned.getCalls().getFirst();
+        assertEquals("{\"amount\":250}", cleanedCall.getArgumentsRedacted(), "argumentsRedacted must survive");
+        assertEquals("fp-1", cleanedCall.getRequestFingerprint(), "requestFingerprint must survive");
+        assertEquals("http.post:*", cleaned.getEffectiveRule().getMatch(), "effectiveRule must survive");
+        assertEquals("transferFunds with " + MARK, cleanedCall.getToolName(), "values are still scrubbed");
     }
 
     @Test

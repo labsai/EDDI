@@ -14,6 +14,7 @@ import jakarta.inject.Inject;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -78,8 +79,14 @@ public class ErasedSubjects {
     }
 
     /**
-     * Records that {@code userId} was erased at {@code erasedAt}. Idempotent; a
+     * Records that {@code userId} was erased at {@code erasedAt}, together with the
+     * {@link #channelForms channel forms} the person decides under. Idempotent; a
      * later time widens the window.
+     * <p>
+     * The channel forms are recorded because a ledger entry names a decider in the
+     * form the channel used ({@code mcp:<user>}, {@code slack:<slackUserId>}), and
+     * a Slack form cannot be traced back to the user id: without its own record, a
+     * rebuild after the erasure stored that form again.
      *
      * @throws RuntimeException
      *             the store could not be written — the caller must report the
@@ -91,6 +98,41 @@ public class ErasedSubjects {
         }
         store.record(pseudonymizer.stableTokenFor(userId), erasedAt);
         erased.invalidate(userId);
+        for (String form : channelForms(userId)) {
+            store.record(pseudonymizer.stableTokenFor(form), erasedAt);
+            erased.invalidate(form);
+        }
+    }
+
+    /** How {@code McpHitlTools} records a decider who came in over MCP. */
+    public static final String MCP_DECIDER_PREFIX = "mcp:";
+    /** The prefix of a Slack user's EDDI id and of a Slack decider. */
+    public static final String SLACK_PREFIX = "slack:";
+
+    /**
+     * The other forms {@code userId} is recorded in as the one who decided,
+     * reviewed, suspended or lifted, when they did it through a channel and not
+     * over REST:
+     * <ul>
+     * <li>the MCP tools record {@code mcp:<principal>};</li>
+     * <li>the Slack cards record {@code slack:<slackUserId>}, without the workspace
+     * that the user's EDDI id {@code slack:<team>:<slackUserId>} carries.</li>
+     * </ul>
+     * Empty for a null or blank id.
+     */
+    public static List<String> channelForms(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return List.of();
+        }
+        List<String> forms = new ArrayList<>();
+        forms.add(MCP_DECIDER_PREFIX + userId);
+        if (userId.startsWith(SLACK_PREFIX)) {
+            String[] parts = userId.split(":", -1);
+            if (parts.length == 3 && !parts[2].isBlank()) {
+                forms.add(SLACK_PREFIX + parts[2]);
+            }
+        }
+        return forms;
     }
 
     /**

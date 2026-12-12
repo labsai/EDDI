@@ -173,7 +173,8 @@ public final class SecretValueScrubber {
 
     /**
      * {@link #scrubDeep} for a value that has to stay of its own type — scrubbed
-     * through its JSON form and read back as {@code type}.
+     * through its JSON form and read back as {@code type}. Values are scrubbed,
+     * keys never: they are the type's field names.
      *
      * @return the scrubbed copy, or {@code null} when {@code value} carries none of
      *         the plaintexts
@@ -181,7 +182,10 @@ public final class SecretValueScrubber {
      *             if the scrubbed form cannot be read back as {@code type}
      */
     public static <T> T scrubTyped(T value, Class<T> type, Collection<String> plaintexts, String placeholder) {
-        return scrubTyped(value, type, plaintexts, placeholder, Match.SUBSTRING);
+        // Values only: in a typed object's JSON form the keys are the type's own field
+        // names, and a renamed key would be an unknown property that the read-back
+        // drops, taking the field's value with it.
+        return scrubTyped(value, type, plaintexts, placeholder, Match.SUBSTRING_VALUES);
     }
 
     /**
@@ -372,6 +376,11 @@ public final class SecretValueScrubber {
     private enum Match {
         /** Every occurrence, in values and map keys. */
         SUBSTRING,
+        /**
+         * Every occurrence, in values only — for typed objects, whose keys are field
+         * names.
+         */
+        SUBSTRING_VALUES,
         /** Where it stands as a whole token, in values only. */
         WHOLE_TOKEN,
         /** Where a value is exactly the plaintext, in values only. */

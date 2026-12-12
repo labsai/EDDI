@@ -1551,7 +1551,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * changes there.
      */
     boolean isMergeTarget(DocumentDescriptor descriptor) {
-        if (descriptor == null) {
+        // A deleted resource keeps a descriptor flagged deleted, and its store refuses
+        // to read it: matched as a target, the merge failed with 500 ("could not be
+        // read before updating it") after touching other resources, and the preview
+        // promised an update that cannot happen. It is no target; the archive's copy
+        // is created anew, as the originId lookup already does.
+        if (descriptor == null || descriptor.isDeleted()) {
             return false;
         }
         WorkspaceSettings settings = resourceAccessGuard != null ? resourceAccessGuard.settings() : null;
@@ -1862,9 +1867,23 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             current.setOriginId(previousDescriptor.getOriginId());
             current.setSyncedVersion(previousDescriptor.getSyncedVersion());
             // The restore wrote a new version through the REST bean directly, past
-            // DocumentDescriptorFilter, so this write is its only record.
-            documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
-                    ChangeKind.ROLLBACK);
+            // DocumentDescriptorFilter, so these writes are its only record. The
+            // descriptor moves to the restored version, one version per update, as an
+            // update over HTTP moves it: rewritten in place, it stayed behind its
+            // resource, and the next edit over HTTP was stored and then answered with an
+            // error, because the filter reads the descriptor at the resource's previous
+            // version. A merge that left it further behind needs more than one step.
+            int restoredVersion = importedVersion + 1;
+            if (currentDescriptorId.getVersion() >= restoredVersion) {
+                documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
+                        ChangeKind.ROLLBACK);
+            }
+            for (int version = currentDescriptorId.getVersion(); version < restoredVersion; version++) {
+                // One change-log row for the restore: the steps before the last only
+                // catch the descriptor up and record nothing (NONE).
+                ChangeKind kind = version == restoredVersion - 1 ? ChangeKind.ROLLBACK : ChangeKind.NONE;
+                documentDescriptorStore.updateDescriptor(currentDescriptorId.getId(), version, current, kind);
+            }
         } catch (Exception e) {
             LOGGER.warnf("Restored %s '%s' but could not restore its descriptor: %s", storeClass.getSimpleName(),
                     LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
@@ -3139,9 +3158,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
             for (DocumentDescriptor descriptor : descriptors) {
                 try {
-                    IResourceId resourceId = RestUtilities.extractResourceId(descriptor.getResource());
-                    if (resourceId == null)
+                    IResourceId described = RestUtilities.extractResourceId(descriptor.getResource());
+                    if (described == null || described.getId() == null)
                         continue;
+                    // The snippet's current version, not the one its descriptor names: a
+                    // descriptor an earlier merge left behind named an old version, and
+                    // every update against it was refused as already modified.
+                    IResourceId resourceId = currentResourceIdOrDescribed(IPromptSnippetStore.class, described);
 
                     PromptSnippet existing = restSnippetStore.readSnippet(resourceId.getId(), resourceId.getVersion());
                     if (existing != null && existing.getName() != null) {
@@ -3155,6 +3178,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             LOGGER.warnf("Could not build snippet name map: %s", e.getMessage());
         }
         return nameMap;
+    }
+
+    /**
+     * The store's current id and version of the resource {@code described} names,
+     * or {@code described} itself when the store cannot say.
+     */
+    private IResourceId currentResourceIdOrDescribed(Class<?> storeClass, IResourceId described) {
+        try {
+            IResourceId current = resolveStore(storeClass).getCurrentResourceId(described.getId());
+            return current != null && current.getVersion() != null ? current : described;
+        } catch (Exception e) {
+            return described;
+        }
     }
 
     private Path findSnippetsDir(Path targetDirPath) {

@@ -174,9 +174,11 @@ class RestImportServiceMergeSharedExtensionTest {
         assertEquals(4, current.get(), "the rollback must land on top of the latest imported version");
         assertEquals(3, written.size());
         assertSame(original, written.get(2), "restored to the content from before the import, not the intermediate");
-        verify(documentDescriptorStore).setDescriptor(eq(LOCAL_DICT_ID), eq(1), argThat((DocumentDescriptor d) -> d != originalDescriptor
+        // Advanced from the descriptor's version 1 to the restored version 4.
+        verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_DICT_ID), eq(1), argThat((DocumentDescriptor d) -> d != originalDescriptor
                 && "Original name".equals(d.getName())
                 && d.getResource().toString().endsWith(LOCAL_DICT_ID + "?version=4")), any());
+        verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_DICT_ID), eq(3), any(), any());
     }
 
     @Test
@@ -420,12 +422,19 @@ class RestImportServiceMergeSharedExtensionTest {
 
         // v1 -> v2 (the merge), and the rollback v2 -> v3
         assertEquals(3, current.get(), "the content is restored either way");
-        verify(documentDescriptorStore, times(rewritten ? 1 : 0)).setDescriptor(eq(LOCAL_API_CALLS_ID), anyInt(),
+        // Rewritten, the descriptor moves from its version 1 to the restored version 3
+        // one update at a time, and only the last step records the ROLLBACK; it is
+        // never
+        // rewritten in place, which left it behind its resource.
+        verify(documentDescriptorStore, times(rewritten ? 1 : 0)).updateDescriptor(eq(LOCAL_API_CALLS_ID), eq(2),
                 argThat((DocumentDescriptor d) -> "Original name".equals(d.getName())
                         && d.getResource().toString().endsWith(LOCAL_API_CALLS_ID + "?version=3")),
                 eq(ChangeKind.ROLLBACK));
+        verify(documentDescriptorStore, times(rewritten ? 1 : 0)).updateDescriptor(eq(LOCAL_API_CALLS_ID), eq(1), any(),
+                eq(ChangeKind.NONE));
+        verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_API_CALLS_ID), anyInt(), any(), eq(ChangeKind.ROLLBACK));
         // Overtaken, the restored version is still recorded as the rollback's, without
-        // moving the descriptor; rewritten, setDescriptor records it.
+        // moving the descriptor; rewritten, the last update records it.
         verify(documentDescriptorStore, times(rewritten ? 0 : 1)).recordChange(
                 URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + LOCAL_API_CALLS_ID + "?version=3"), ChangeKind.ROLLBACK);
     }
