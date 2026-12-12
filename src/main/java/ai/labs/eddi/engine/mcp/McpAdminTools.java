@@ -1494,7 +1494,11 @@ public class McpAdminTools {
             + "To before Cc), the address plus-tag, targets[].mentions (handles written as @handle in the sender's own text, never in "
             + "quotes or signatures; max 10 per target, unique), targets[].triggers as a subject word, then the default target. "
             + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
-            + "are refused blocked:target_not_allowed, never rerouted. mentions, addresses and allowedSenders are email-only. "
+            + "are refused blocked:target_not_allowed, never rerouted. targets[].consultable (names of other AGENT targets, max 10): "
+            + "when an authenticated mail run by this target's agent also names one of them by address, plus-tag or mention, and "
+            + "that target admits the sender, the agent may consult it with converse_with_agent (mail.consultRequested); it stays "
+            + "the only voice in the thread, and the consulted agent runs memory-less and mails nobody. "
+            + "mentions, addresses, allowedSenders and consultable are email-only. "
             + "Email only, next to platformConfig: emailControl "
             + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>}} — S/MIME-signs "
             + "the mail the integration sends; 'required' holds mail rather than send it unsigned; replyReview: never (default) | always | "
@@ -1512,7 +1516,8 @@ public class McpAdminTools {
             + "for a webhook "
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.smime-no-certificate, "
-            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain) when there are any.")
+            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain, "
+            + "email.consult-not-enabled, email.consult-owner-cannot-use) when there are any.")
     public String createChannelIntegration(
                                            @ToolArg(description = "Full JSON configuration body (required)") String config) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_channel_integration"));
@@ -1619,6 +1624,10 @@ public class McpAdminTools {
                         + "(subject only to requireAuthentication)";
                 case "email.allowlist-broad" -> trimmed + ": an allowlist entry admits a whole public suffix (such as *@*.co.uk) or the "
                         + "integration's own domain; prefer exact addresses";
+                case "email.consult-not-enabled" -> trimmed + ": a target lists consultable targets, but its agent has no LLM task "
+                        + "with enableBuiltInTools and converse_with_agent in builtInToolsWhitelist, so it can never consult them";
+                case "email.consult-owner-cannot-use" -> trimmed + ": the integration's owner may not use a consulted target's agent "
+                        + "(an admin role and team shares do not count for a mail's turn), so that consultation is refused at run time";
                 case "email.approval-policy-none" -> trimmed + ": a target whose agent can act has approvalPolicy none, so mail turns "
                         + "run its tools under the agent's own toolApprovals only; consider approvalPolicy actions";
                 case "email.rule-calls-refused" -> trimmed + ": a target with an approvalPolicy has rule-driven httpcalls or mcpcalls; "

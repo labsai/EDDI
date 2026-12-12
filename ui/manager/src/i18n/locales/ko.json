@@ -6029,6 +6029,12 @@
       "targetAddressNotReceived": "메일함이 받을 수 있도록 대상 주소는 별칭 중 하나이거나 메일함 주소의 플러스 주소여야 합니다.",
       "targetAddressDuplicate": "각 대상 주소는 하나의 대상만 가리킬 수 있습니다.",
       "targetAllowedSendersInvalid": "대상의 각 허용 발신자는 user@domain, *@domain 또는 *@*.domain이어야 합니다.",
+      "consultableUnknown": "대상이 상담할 수 있는 각 대상은 이 통합의 다른 대상 이름이어야 합니다.",
+      "consultableSelf": "대상은 자신의 에이전트에게 상담할 수 없습니다.",
+      "consultableNotAgent": "에이전트 대상만 상담하거나 상담받을 수 있습니다. 그룹 토론은 자체 구성원에게 상담합니다.",
+      "consultableTooMany": "한 대상은 최대 {{max}}개의 다른 대상에게 상담할 수 있습니다.",
+      "consultableDuplicate": "상담 대상은 한 번만 지정할 수 있습니다.",
+      "consultableObserver": "관찰자에게는 상담할 수 없습니다. 지정 가능한 대상만 상담할 수 있습니다.",
       "smimeConnectionRequired": "서명 'required'에는 서명 연결이 필요합니다. 없으면 보내는 모든 메일이 보류됩니다.",
       "smimeConnectionInvalid": "연결 이름에는 문자, 숫자, '.', '_', '-'만 쓸 수 있습니다."
     },
@@ -6043,6 +6049,8 @@
       "ruleCallsRefused": "저장되었습니다. 승인 정책이 있는 대상에 규칙 기반 HTTP 또는 MCP 호출이 있습니다. 읽기 전용 도구에 포함되지 않으면 메일 턴은 이를 거부합니다.",
       "readOnlyEverything": "저장되었지만 승인 정책이 있는 대상의 읽기 전용 도구 패턴이 모든 도구와 일치합니다(예: *). 메일 턴의 도구 호출은 이메일 게이트의 승인을 기다리지 않습니다. 대신 읽기 전용 도구를 개별적으로 지정하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
       "mailboxNotLinked": "저장되었지만 메일함이 아직 전용 메일함 연결에 연결되지 않아 읽을 수 없습니다. 관리자가 연결 → 메일함 권한에서 연결합니다.",
+      "consultNotEnabled": "저장했지만, 상담 대상을 지정한 대상의 에이전트가 위임할 수 없습니다. 기본 제공 도구를 켜고 에이전트의 기본 제공 도구 허용 목록에 converse_with_agent를 추가하세요.",
+      "consultOwnerCannotUse": "저장했지만 통합 소유자가 상담 대상의 에이전트를 사용할 수 없어 해당 상담은 거부됩니다. 메일에서는 관리자 역할이나 팀 공유가 인정되지 않으므로 에이전트를 소유자에게 직접 공유하세요.",
       "smimeNoCertificate": "저장했지만 메일이 서명 없이 나갑니다. S/MIME 서명이 켜져 있으나 SMIME_SIGNING 연결이 지정되지 않았습니다. S/MIME 서명에서 연결을 추가하거나 서명을 끄세요.",
       "smimeCertificateUnusable": "저장했지만 S/MIME 인증서로 이 메일함의 메일에 서명할 수 없습니다(주소 불일치, 키 용도 누락, 만료 또는 불완전한 체인). 그래서 메일이 서명 없이 나갑니다.",
       "smimeCertificateExpiring": "저장했습니다. S/MIME 인증서가 30일 이내에 만료됩니다. 갱신하고 SMIME_SIGNING 연결을 업데이트하세요.",
@@ -6121,6 +6129,8 @@
     },
     "mailboxLinked": "이 메일함은 연결에 연결되어 있습니다.",
     "mailboxNotLinked": "이 메일함은 아직 연결에 연결되지 않아 읽을 수 없습니다. 연결 → 메일함 권한에서 연결하세요.",
+    "targetConsultable": "상담 가능 대상",
+    "targetConsultableHint": "다른 에이전트 대상의 이름입니다. 이 에이전트가 답하는 메일이 그중 하나도 지목하면(@legal) 에이전트는 그 대상에게 물어보고 스레드에는 직접 답합니다. 상담받는 에이전트는 질문만 보며 발신자의 기억은 보지 못하고, 누구에게도 메일을 보내지 않습니다. 에이전트의 기본 제공 도구에 converse_with_agent가 있어야 합니다.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM이 사용자의 도메인으로 서명합니다",

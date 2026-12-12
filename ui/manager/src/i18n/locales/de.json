@@ -6029,6 +6029,12 @@
       "targetAddressNotReceived": "Eine Zieladresse muss einer der Aliase oder eine Plus-Adresse der Postfachadresse sein, damit das Postfach sie empfängt.",
       "targetAddressDuplicate": "Jede Zieladresse kann nur ein Ziel adressieren.",
       "targetAllowedSendersInvalid": "Jeder erlaubte Absender eines Ziels muss user@domain, *@domain oder *@*.domain sein.",
+      "consultableUnknown": "Jedes Ziel, das ein Ziel konsultieren darf, muss der Name eines anderen Ziels dieser Integration sein.",
+      "consultableSelf": "Ein Ziel kann seinen eigenen Agenten nicht konsultieren.",
+      "consultableNotAgent": "Nur Agenten-Ziele können konsultieren oder konsultiert werden; eine Gruppendiskussion konsultiert ihre eigenen Mitglieder.",
+      "consultableTooMany": "Ein Ziel kann höchstens {{max}} andere Ziele konsultieren.",
+      "consultableDuplicate": "Jedes Ziel, das ein Ziel konsultieren darf, kann nur einmal aufgeführt werden.",
+      "consultableObserver": "Ein Beobachter kann nicht konsultiert werden; nur ein adressierbares Ziel.",
       "smimeConnectionRequired": "Signierung „required“ braucht eine Signaturverbindung: ohne sie würde jede ausgehende Mail zurückgehalten.",
       "smimeConnectionInvalid": "Ein Verbindungsname enthält nur Buchstaben, Ziffern, '.', '_' und '-'."
     },
@@ -6043,6 +6049,8 @@
       "ruleCallsRefused": "Gespeichert. Ein Ziel mit Freigaberichtlinie hat regelgesteuerte HTTP- oder MCP-Aufrufe: Ein Mail-Turn verweigert sie, sofern „Nur lesende Tools“ sie nicht nennt.",
       "readOnlyEverything": "Gespeichert, aber ein Muster unter „Nur lesende Tools“ eines Ziels mit Freigaberichtlinie passt auf jedes Tool (etwa *): Kein Tool-Aufruf eines Mail-Turns wartet auf die Freigabe des E-Mail-Gates. Nennen Sie stattdessen die nur lesenden Tools. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
       "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen.",
+      "consultNotEnabled": "Gespeichert, aber ein Ziel nennt Ziele, die es konsultieren darf, während sein Agent nicht delegieren kann: Schalten Sie die eingebauten Werkzeuge ein und nehmen Sie converse_with_agent in die Whitelist der eingebauten Werkzeuge des Agenten auf.",
+      "consultOwnerCannotUse": "Gespeichert, aber der Eigentümer der Integration darf den Agenten eines konsultierbaren Ziels nicht nutzen, daher wird diese Konsultation abgelehnt. Eine Admin-Rolle oder eine Team-Freigabe zählt für Mail nicht; geben Sie den Agenten direkt für den Eigentümer frei.",
       "smimeNoCertificate": "Gespeichert, aber Mail geht unsigniert hinaus: S/MIME-Signierung ist an, und keine SMIME_SIGNING-Verbindung ist angegeben. Fügen Sie unter S/MIME-Signierung eine hinzu oder schalten Sie die Signierung aus.",
       "smimeCertificateUnusable": "Gespeichert, aber das S/MIME-Zertifikat kann die Mail dieses Postfachs nicht signieren (falsche Adresse, fehlende Schlüsselverwendung, abgelaufen oder unvollständige Kette), daher geht Mail unsigniert hinaus.",
       "smimeCertificateExpiring": "Gespeichert. Das S/MIME-Zertifikat läuft innerhalb von 30 Tagen ab: erneuern Sie es und aktualisieren Sie die SMIME_SIGNING-Verbindung.",
@@ -6121,6 +6129,8 @@
     },
     "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
     "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen.",
+    "targetConsultable": "Darf konsultieren",
+    "targetConsultableHint": "Namen anderer Agenten-Ziele. Nennt eine Mail, die dieser Agent beantwortet, zusätzlich eines davon (@legal), darf der Agent es fragen und beantwortet den Thread selbst. Der konsultierte Agent sieht nur die Frage, kein Gedächtnis des Absenders, und schreibt niemandem eine Mail. Der Agent braucht converse_with_agent in seinen eingebauten Werkzeugen.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signiert für Ihre Domain",

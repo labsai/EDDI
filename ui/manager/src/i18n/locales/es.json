@@ -6084,6 +6084,12 @@
       "targetAddressNotReceived": "Una dirección de destino debe ser uno de los alias o una dirección con + del buzón, para que el buzón la reciba.",
       "targetAddressDuplicate": "Cada dirección de destino solo puede dirigirse a un destino.",
       "targetAllowedSendersInvalid": "Cada remitente permitido de un destino debe ser user@domain, *@domain o *@*.domain.",
+      "consultableUnknown": "Cada destino que un destino puede consultar debe ser el nombre de otro destino de esta integración.",
+      "consultableSelf": "Un destino no puede consultar a su propio agente.",
+      "consultableNotAgent": "Solo los destinos de agente pueden consultar o ser consultados; una discusión de grupo consulta a sus propios miembros.",
+      "consultableTooMany": "Un destino puede consultar como máximo {{max}} otros destinos.",
+      "consultableDuplicate": "Cada destino que un destino puede consultar solo puede figurar una vez.",
+      "consultableObserver": "Un observador no puede ser consultado; solo un destino direccionable.",
       "smimeConnectionRequired": "La firma 'required' necesita una conexión de firma: sin ella se retendría todo el correo saliente.",
       "smimeConnectionInvalid": "Un nombre de conexión solo tiene letras, dígitos, '.', '_' y '-'."
     },
@@ -6098,6 +6104,8 @@
       "ruleCallsRefused": "Guardado. Un destino con política de aprobación tiene llamadas HTTP o MCP guiadas por reglas: un turno de correo las rechaza salvo que Herramientas de solo lectura las nombre.",
       "readOnlyEverything": "Guardado, pero un patrón de Herramientas de solo lectura de un destino con política de aprobación coincide con todas las herramientas (como *): ninguna llamada a herramienta de un turno de correo espera la aprobación de la compuerta de correo. Nombre en su lugar las herramientas de solo lectura. Las aprobaciones de herramientas del propio agente siguen vigentes.",
       "mailboxNotLinked": "Guardado, pero el buzón aún no está vinculado a su conexión de buzón dedicado, así que no se puede leer. Un administrador lo vincula en Conexiones → Concesiones de buzón.",
+      "consultNotEnabled": "Guardado, pero un destino indica destinos que puede consultar mientras su agente no puede delegar: active las herramientas integradas y añada converse_with_agent a la lista de herramientas integradas permitidas del agente.",
+      "consultOwnerCannotUse": "Guardado, pero el propietario de la integración no puede usar el agente de un destino consultable, así que esa consulta se rechaza. Un rol de administrador o un uso compartido de equipo no cuenta para el correo; comparta el agente directamente con el propietario.",
       "smimeNoCertificate": "Guardado, pero el correo sale sin firmar: la firma S/MIME está activada y no se indica ninguna conexión SMIME_SIGNING. Añada una en Firma S/MIME o desactive la firma.",
       "smimeCertificateUnusable": "Guardado, pero el certificado S/MIME no puede firmar el correo de este buzón (dirección incorrecta, falta el uso de clave, caducado o cadena incompleta), así que el correo sale sin firmar.",
       "smimeCertificateExpiring": "Guardado. El certificado S/MIME caduca en menos de 30 días: renuévelo y actualice la conexión SMIME_SIGNING.",
@@ -6176,6 +6184,8 @@
     },
     "mailboxLinked": "Este buzón está vinculado a la conexión.",
     "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón.",
+    "targetConsultable": "Puede consultar",
+    "targetConsultableHint": "Nombres de otros destinos de agente. Cuando un correo que responde este agente también nombra uno de ellos (@legal), el agente puede consultarlo y responde él mismo al hilo. El agente consultado solo ve la pregunta, ninguna memoria del remitente, y nunca envía correos. El agente necesita converse_with_agent en sus herramientas integradas.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM firma para su dominio",

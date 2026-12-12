@@ -6029,6 +6029,12 @@
       "targetAddressNotReceived": "目标地址必须是某个别名或邮箱地址的加号地址，这样邮箱才能收到。",
       "targetAddressDuplicate": "每个目标地址只能对应一个目标。",
       "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。",
+      "consultableUnknown": "目标可咨询的每个目标都必须是此集成中另一个目标的名称。",
+      "consultableSelf": "目标不能咨询它自己的代理。",
+      "consultableNotAgent": "只有代理目标可以咨询或被咨询；群组讨论咨询的是它自己的成员。",
+      "consultableTooMany": "一个目标最多可咨询 {{max}} 个其他目标。",
+      "consultableDuplicate": "每个可咨询的目标只能列出一次。",
+      "consultableObserver": "不能咨询观察者；只能咨询可被点名的目标。",
       "smimeConnectionRequired": "签名设为 'required' 时需要一个签名连接：否则所有外发邮件都会被暂扣。",
       "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。"
     },
@@ -6043,6 +6049,8 @@
       "ruleCallsRefused": "已保存。一个带审批策略的目标包含规则驱动的 HTTP 或 MCP 调用：除非只读工具中列出，否则邮件轮次会拒绝它们。",
       "readOnlyEverything": "已保存，但一个带审批策略的目标的只读工具模式匹配所有工具（如 *）：邮件轮次的任何工具调用都不会等待邮件关卡的审批。请改为列出只读工具。智能体自身的工具审批仍然有效。",
       "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。",
+      "consultNotEnabled": "已保存，但某个目标列出了可咨询的目标，而它的代理无法委派：请开启内置工具，并将 converse_with_agent 加入该代理的内置工具白名单。",
+      "consultOwnerCannotUse": "已保存，但集成的所有者无权使用某个可咨询目标的代理，因此该咨询会被拒绝。管理员角色或团队共享对邮件不计入；请直接将该代理共享给所有者。",
       "smimeNoCertificate": "已保存，但邮件将不签名发出：S/MIME 签名已开启，但未指定 SMIME_SIGNING 连接。请在 S/MIME 签名中添加一个，或关闭签名。",
       "smimeCertificateUnusable": "已保存，但 S/MIME 证书无法为此邮箱的邮件签名（地址错误、缺少密钥用途、已过期或证书链不完整），因此邮件将不签名发出。",
       "smimeCertificateExpiring": "已保存。S/MIME 证书将在 30 天内过期：请续期并更新 SMIME_SIGNING 连接。",
@@ -6121,6 +6129,8 @@
     },
     "mailboxLinked": "此邮箱已关联到该连接。",
     "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。",
+    "targetConsultable": "可咨询",
+    "targetConsultableHint": "其他代理目标的名称。当此代理回复的邮件同时点名其中一个（@legal）时，代理可以向它咨询，并由自己回复该邮件线程。被咨询的代理只看到问题，看不到发件人的任何记忆，也从不给任何人发邮件。代理的内置工具中需要有 converse_with_agent。",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM 以您的域名签名",

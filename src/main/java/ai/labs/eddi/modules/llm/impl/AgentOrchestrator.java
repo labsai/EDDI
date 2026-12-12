@@ -1405,7 +1405,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         ? (agentId, principal) -> guard.principalMayUse(agentId, principal,
                                 caller != null && caller.isAdminActingAs(principal))
                         : null,
-                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
+                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn),
+                guard != null ? guard::ownerOf : null)
                 .withDescriptorStore(documentDescriptorStore)
                 .withChangeContext(configChangeContext);
         provider.standaloneAgents = standaloneDynamicAgents;

@@ -106,6 +106,8 @@ export interface ChannelTarget {
   addresses?: string[];
   /** Email only: sender patterns; when set, only matching authenticated senders reach this target. */
   allowedSenders?: string[];
+  /** Email only: names of other AGENT targets this target's agent may consult when a mail names them. */
+  consultable?: string[];
   /** Email AGENT targets only; absent means `none`. */
   approvalPolicy?: ApprovalPolicy;
   /** Email only: tool-approval patterns a mail turn may call without the email gate. */
