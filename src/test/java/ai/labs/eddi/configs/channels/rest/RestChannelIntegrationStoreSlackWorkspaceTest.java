@@ -19,6 +19,8 @@ import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -46,6 +48,7 @@ import static org.mockito.Mockito.when;
 class RestChannelIntegrationStoreSlackWorkspaceTest {
 
     private static final String VICTIM_ID = "aabbccddeeff112233445566";
+    private static final String MALLORY_ID = "ddeeff001122334455667788";
 
     private IChannelIntegrationStore channelStore;
     private ResourceAccessGuard accessGuard;
@@ -121,6 +124,57 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
 
         assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "${vault:slack-bot-token}")));
+        verify(channelStore, never()).create(any());
+    }
+
+    /**
+     * The vault resolves each of these to the victim's token: the legacy prefix,
+     * the default tenant written out, and a reference inside a longer value (the
+     * resolver expands references anywhere in it). The teamId is one no integration
+     * declares, so only the token check can refuse them.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"${eddivault:slack-bot-token}", "${vault:default/slack-bot-token}", "${eddivault:default/slack-bot-token}",
+            "${vault:empty-secret}${vault:slack-bot-token}", "xoxb-${vault:slack-bot-token}"})
+    @DisplayName("another spelling of another integration's bot-token reference, without edit access to it: 400, nothing stored")
+    void aliasOfForeignTokenReferenceRefused(String botToken) throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        var refused = assertThrows(BadRequestException.class,
+                () -> sut.createChannel(slack("mallory", "CMALLORY01", "TUNCLAIMED01", botToken)));
+
+        assertTrue(refused.getMessage().contains("platformConfig.botToken"), refused.getMessage());
+        verify(channelStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("the same key name in another tenant is another secret, and is saved")
+    void sameKeyNameOtherTenantAllowed() {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        assertDoesNotThrow(() -> sut.createChannel(slack("other", "COTHER01", "TOTHER01", "${vault:other/slack-bot-token}")));
+    }
+
+    @Test
+    @DisplayName("an update that declares another integration's workspace without edit access to it: 400, nothing stored")
+    void updateToForeignWorkspaceRefused() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        var refused = assertThrows(BadRequestException.class,
+                () -> sut.updateChannel(MALLORY_ID, 1, null, slack("mallory", "CMALLORY01", "TVICTIM01", "${vault:mallory-bot}")));
+
+        assertTrue(refused.getMessage().contains("platformConfig.teamId"), refused.getMessage());
+        verify(channelStore, never()).update(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("duplicating an integration you may view but not edit, which keeps its workspace and token: 400, nothing stored")
+    void duplicateOfForeignIntegrationRefused() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        var refused = assertThrows(BadRequestException.class, () -> sut.duplicateChannel(VICTIM_ID, 1));
+
+        assertTrue(refused.getMessage().contains("platformConfig.teamId"), refused.getMessage());
         verify(channelStore, never()).create(any());
     }
 

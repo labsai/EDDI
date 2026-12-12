@@ -68,6 +68,7 @@ import java.net.URI;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -1823,8 +1824,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             return;
         }
         String teamId = blankToNull(config.getPlatformConfig().get("teamId"));
-        String tokenReference = vaultReference(config.getPlatformConfig().get("botToken"));
-        if (teamId == null && tokenReference == null) {
+        Set<SecretReference> tokenReferences = vaultReferences(config.getPlatformConfig().get("botToken"));
+        if (teamId == null && tokenReferences.isEmpty()) {
             return;
         }
         forEachOtherIntegration(excludeId, "Slack workspace", (descriptor, existing) -> {
@@ -1832,7 +1833,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 return;
             }
             boolean sameTeam = teamId != null && teamId.equals(blankToNull(existing.getPlatformConfig().get("teamId")));
-            boolean sameToken = tokenReference != null && tokenReference.equals(vaultReference(existing.getPlatformConfig().get("botToken")));
+            boolean sameToken = !tokenReferences.isEmpty()
+                    && !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
             if ((sameTeam || sameToken) && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
                 channelTypes.recordRejected("slack", "workspace_not_yours");
                 throw new BadRequestException("Another Slack integration you may not edit already declares this platformConfig.teamId or "
@@ -1846,10 +1848,20 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         return value == null || value.isBlank() ? null : value.trim();
     }
 
-    /** The value when it is a vault reference ({@code ${vault:…}}), else null. */
-    private static String vaultReference(String value) {
-        String trimmed = blankToNull(value);
-        return trimmed != null && (trimmed.startsWith("${vault:") || trimmed.startsWith("${eddivault:")) ? trimmed : null;
+    /**
+     * The secrets {@code value} names, as the vault looks them up: every
+     * {@code ${vault:…}} / {@code ${eddivault:…}} reference anywhere in it (the
+     * resolver expands references inside a longer value too), each as its tenant
+     * and key, so {@code ${vault:x}}, {@code ${vault:default/x}} and
+     * {@code ${eddivault:x}} are one secret. Comparing the written strings let
+     * another spelling of an integration's token reference through.
+     */
+    private static Set<SecretReference> vaultReferences(String value) {
+        Set<SecretReference> references = new HashSet<>();
+        for (var match : SecretReference.scanner().findAll(value)) {
+            references.add(SecretReference.of(match));
+        }
+        return references;
     }
 
     /**
