@@ -2,7 +2,7 @@
 
 **Repo:** EDDI · **Branch:** `fix/ingestion-rag-llm`
 
-Group D of the 2026-11-30 code and security review: knowledge bases and ingestion, attachments
+From the 2026-11-30 code and security review: knowledge bases and ingestion, attachments
 and the model task. One High and fifteen Medium findings; each fix has a test that fails without it.
 
 ### Knowledge bases and ingestion
@@ -92,7 +92,7 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   mail (converted with no character cap), a crawled page or a scraped one built several hundred
   megabytes. The indent is now capped at the eight levels other prefixes use, an item that renders
   nothing is dropped (its number is kept), and the indent and marker of an item that stays count
-  against the walk budget. Also (Low o32-2): a `<dl>` whose terms are grouped in `<div>` keeps its
+  against the walk budget. Also: a `<dl>` whose terms are grouped in `<div>` keeps its
   terms and definitions; they were dropped.
 
 ### Attachments
