@@ -254,6 +254,31 @@ class DiscordRestTransportTest {
             assertThrows(DiscordDeliveryException.class, () -> transport.send(call("j", "other"), BOT));
             verify(http, times(1)).send(any(), any());
         }
+
+        @Test
+        @DisplayName("a global 429 pauses the bot that met it, not another bot and not an interaction-webhook call")
+        void globalPauseIsPerBot() throws Exception {
+            Function<URI, ResolvedCredential> otherBot = uri -> new ResolvedCredential("Authorization", "Bot other");
+            when(http.<String>send(any(), any())).thenReturn(response(429, "{}", Map.of("Retry-After", "65", "X-RateLimit-Global", "true")),
+                    response(200, "{}", Map.of()), response(200, "{}", Map.of()));
+            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "a"), BOT));
+            assertTrue(transport.send(call("j", "other"), otherBot).ok());
+            assertTrue(transport.send(new Call("followup", "i", null, "POST", "/webhooks/111222333444555666/tok-en", Map.of()), null).ok());
+            verify(http, times(3)).send(any(), any());
+        }
+
+        @Test
+        @DisplayName("a resource 429 that still reports remaining capacity holds its bucket for the Retry-After")
+        void resourceLimitHoldsItsBucket() throws Exception {
+            when(http.<String>send(any(), any())).thenReturn(
+                    response(429, "{}", Map.of("Retry-After", "60", "X-RateLimit-Remaining", "9", "X-RateLimit-Reset-After", "1")),
+                    response(200, "{}", Map.of("X-RateLimit-Remaining", "9", "X-RateLimit-Reset-After", "1")));
+            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT));
+            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT));
+            verify(http, times(1)).send(any(), any());
+            // another bucket is unaffected
+            assertTrue(transport.send(call("i", "bucket-b"), BOT).ok());
+        }
     }
 
     @Nested
@@ -267,7 +292,7 @@ class DiscordRestTransportTest {
             when(http.<String>send(any(), any())).thenAnswer(inv -> {
                 if (calls.getAndIncrement() == 0) {
                     // while the first call is in flight, a second one meets the longer global limit
-                    assertThrows(DiscordDeliveryException.class, () -> transport.send(call("j", "b"), BOT));
+                    assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "b"), BOT));
                     return response(429, "{}", Map.of("Retry-After", "40", "X-RateLimit-Global", "true"));
                 }
                 return response(429, "{}", Map.of("Retry-After", "120", "X-RateLimit-Global", "true"));
@@ -275,7 +300,7 @@ class DiscordRestTransportTest {
             assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "a"), BOT));
             // 60 seconds on: past the shorter deadline, inside the longer one
             now.set(now.get().plusSeconds(60));
-            var refused = assertThrows(DiscordDeliveryException.class, () -> transport.send(call("k", "c"), BOT));
+            var refused = assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "c"), BOT));
             assertTrue(refused.getMessage().contains("rate-limited") || refused.getMessage().contains("exhausted"), refused.getMessage());
             verify(http, times(2)).send(any(), any());
         }

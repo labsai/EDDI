@@ -56,7 +56,7 @@ public final class DiscordMessageChunker {
             String prefix = reopen == null ? "" : FENCE + reopen + "\n";
             int budget = maxLength - prefix.length();
             if (rest.length() <= budget) {
-                chunks.add(prefix + rest);
+                addUnlessBlank(chunks, prefix + rest);
                 break;
             }
             int cut = cutPoint(rest, budget - CLOSE_RESERVE);
@@ -69,7 +69,7 @@ public final class DiscordMessageChunker {
             } else {
                 reopen = null;
             }
-            chunks.add(piece);
+            addUnlessBlank(chunks, piece);
             rest = rest.substring(cut);
             atLineStart = rest.startsWith("\n");
             if (atLineStart) {
@@ -77,6 +77,18 @@ public final class DiscordMessageChunker {
             }
         }
         return chunks;
+    }
+
+    /**
+     * A message that is only whitespace is refused by Discord as empty, which would
+     * stop the delivery of every chunk after it: a run of line breaks is dropped
+     * instead. The fence state of the chunks that follow is tracked by the caller
+     * and is unaffected (a chunk with a fence in it is never blank).
+     */
+    private static void addUnlessBlank(List<String> chunks, String piece) {
+        if (!piece.isBlank()) {
+            chunks.add(piece);
+        }
     }
 
     /**

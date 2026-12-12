@@ -306,7 +306,10 @@ erasure yourself with `DELETE /admin/gdpr/discord:<userId>`; the user id is in t
 logs for each of these two outcomes (see the
 [GDPR guide](gdpr-compliance.md)) and check its `failedSteps`. The same holds for a deauthorization
 dropped by a key disagreement (`eddi_discord_key_disagreement_total`, above): the warning for that
-ignored event names the user too, and the event is not resent. It is
+ignored event names the user too, and the event is not resent. The `204`
+acknowledgement is sent when the erasure is queued, not when it has run: if the node stops before the
+background erasure runs, the user's data stays and no metric records it. Where you need certainty,
+check the user's data after a restart or run `DELETE /admin/gdpr/discord:<userId>` yourself. It is
 **off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
 so one application's deauthorization would erase what the user keeps with another.
 

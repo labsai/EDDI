@@ -932,6 +932,36 @@ class DiscordInteractionHandlerTest {
     }
 
     @Test
+    @DisplayName("Discord saying the interaction webhook is gone sends the rest with the bot token, from the chunk that failed")
+    void goneWebhookFallsBackToTheBot() throws Exception {
+        Accepted accepted = triage(command("hello")).accepted();
+        var reply = new DiscordInteractionHandler.Reply(accepted,
+                new DiscordApiClient.InteractionRef(APP, INTERACTION, "interaction-token"), null, false, "");
+        when(api.createMessage(any(), anyString(), anyString())).thenReturn(new DiscordResponse(200, mapper.createObjectNode(), 0));
+        when(api.followup(any(), any(), anyString(), anyBoolean())).thenReturn(new DiscordResponse(404, mapper.createObjectNode(), 10015));
+        String a = "a".repeat(1500);
+        String b = "b".repeat(1500);
+        String c = "c".repeat(1500);
+        handler.send(reply, a + "\n" + b + "\n" + c);
+        verify(api).editOriginal(eq(integration), any(), eq(a));
+        verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq(b));
+        verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq(c));
+    }
+
+    @Test
+    @DisplayName("an uncertain failure starting the thread asks the same message again before any second thread is made")
+    void lostThreadAnswerIsReconciled() throws Exception {
+        when(api.startThreadFromMessage(any(), anyString(), eq(ORIGINAL), anyString()))
+                .thenThrow(new DiscordDeliveryException("Network error"))
+                .thenReturn(new DiscordResponse(400, mapper.createObjectNode(), 160004));
+        handler.handle(triage(command("hello")).accepted());
+        verify(api, never()).createMessage(eq(integration), eq(CHANNEL), anyString());
+        verify(api, times(2)).startThreadFromMessage(eq(integration), eq(CHANNEL), eq(ORIGINAL), anyString());
+        verify(api).createMessage(integration, ORIGINAL, "agent says hi");
+        assertEquals(1, threadsCreated("deferred_response"));
+    }
+
+    @Test
     void threadPermissionBits() throws Exception {
         assertTrue(DiscordInteractionHandler.hasThreadPermissions(ALL_THREAD_PERMISSIONS));
         assertEquals(false, DiscordInteractionHandler.hasThreadPermissions(BigInteger.ONE.shiftLeft(38).toString()));

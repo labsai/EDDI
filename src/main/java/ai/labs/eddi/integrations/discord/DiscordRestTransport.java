@@ -23,12 +23,15 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -43,9 +46,13 @@ import java.util.regex.Pattern;
  * major parameter, chosen by the caller); a call to a bucket with nothing
  * remaining waits for its reset when that is at most {@link #MAX_WAIT}, else
  * fails without being sent. A 429 is retried once after its {@code Retry-After}
- * when that is short enough; a global 429 pauses every call. The bucket table
- * is bounded ({@link #MAX_BUCKETS}, least recently used first out), because
- * every thread is a new major parameter.
+ * when that is short enough, and every 429 holds its bucket back until the
+ * {@code Retry-After} has passed (a later answer never shortens that). A global
+ * 429 pauses the calls of the bot that met it, not other bots', and never an
+ * interaction-webhook call: Discord counts the global limit per bot token and
+ * leaves interaction endpoints out of it. The bucket table is bounded
+ * ({@link #MAX_BUCKETS}, least recently used first out), because every thread
+ * is a new major parameter.
  * <p>
  * <b>Secrets.</b> The credential is a header resolved by the caller per call
  * and never kept. An interaction token travels in the URL path, so neither
@@ -89,8 +96,11 @@ public class DiscordRestTransport {
     public record Call(String route, String breakerKey, String bucketKey, String method, String path, Object jsonBody) {
     }
 
-    private record Bucket(int remaining, Instant resetAt) {
+    private record Bucket(int remaining, Instant resetAt, Instant blockedUntil) {
     }
+
+    /** Most bots whose global pause is kept; expired ones go first. */
+    static final int MAX_PRINCIPALS = 1_000;
 
     private final OutboundHttp http;
     private final ObjectMapper objectMapper;
@@ -104,7 +114,11 @@ public class DiscordRestTransport {
             return size() > MAX_BUCKETS;
         }
     };
-    private final AtomicReference<Instant> globalPauseUntil = new AtomicReference<>(Instant.EPOCH);
+    /**
+     * Global pause per bot, keyed by a digest of its credential (the secret is
+     * never kept).
+     */
+    private final Map<String, Instant> globalPauseUntil = new ConcurrentHashMap<>();
 
     /** Waits; replaced in tests. */
     interface Sleeper {
@@ -161,8 +175,9 @@ public class DiscordRestTransport {
         }
         URI uri = uri(call.path());
         for (int attempt = 0;; attempt++) {
-            awaitCapacity(call);
             ResolvedCredential header = credential == null ? null : credential.apply(uri);
+            String principal = principal(header);
+            awaitCapacity(call, principal);
             OutboundResponse<String> response = exchange(call, uri, header);
             updateBucket(call.bucketKey(), response);
             int status = response.status();
@@ -173,7 +188,13 @@ public class DiscordRestTransport {
                 Duration retryAfter = retryAfter(response);
                 if (response.firstHeader("X-RateLimit-Global").map("true"::equalsIgnoreCase).orElse(false)) {
                     // the later deadline wins, whichever of two in-flight 429s is recorded last
-                    globalPauseUntil.accumulateAndGet(clock.instant().plus(retryAfter), (current, next) -> next.isAfter(current) ? next : current);
+                    if (principal != null) {
+                        pauseGlobally(principal, clock.instant().plus(retryAfter));
+                    }
+                } else {
+                    // a resource limit: its bucket may still report capacity, but not before the
+                    // Retry-After
+                    blockBucket(call.bucketKey(), clock.instant().plus(retryAfter));
                 }
                 metrics.apiRequest(call.route(), "rate_limited");
                 if (attempt == 0 && retryAfter.compareTo(MAX_WAIT) <= 0) {
@@ -257,11 +278,11 @@ public class DiscordRestTransport {
      * {@link #MAX_WAIT} at most in all. Both deadlines are read again after every
      * wait: another call can meet a global 429 while this one sleeps.
      */
-    private void awaitCapacity(Call call) {
+    private void awaitCapacity(Call call, String principal) {
         Instant limit = clock.instant().plus(MAX_WAIT);
         while (true) {
             Instant now = clock.instant();
-            Instant until = blockedUntil(call);
+            Instant until = blockedUntil(call, principal);
             if (!until.isAfter(now)) {
                 return;
             }
@@ -274,8 +295,8 @@ public class DiscordRestTransport {
         }
     }
 
-    private Instant blockedUntil(Call call) {
-        Instant until = globalPauseUntil.get();
+    private Instant blockedUntil(Call call, String principal) {
+        Instant until = principal == null ? Instant.EPOCH : globalPauseUntil.getOrDefault(principal, Instant.EPOCH);
         Bucket bucket;
         synchronized (buckets) {
             bucket = call.bucketKey() == null ? null : buckets.get(call.bucketKey());
@@ -283,7 +304,48 @@ public class DiscordRestTransport {
         if (bucket != null && bucket.remaining() <= 0 && bucket.resetAt().isAfter(until)) {
             until = bucket.resetAt();
         }
+        if (bucket != null && bucket.blockedUntil().isAfter(until)) {
+            until = bucket.blockedUntil();
+        }
         return until;
+    }
+
+    private void pauseGlobally(String principal, Instant until) {
+        globalPauseUntil.merge(principal, until, (current, next) -> next.isAfter(current) ? next : current);
+        if (globalPauseUntil.size() > MAX_PRINCIPALS) {
+            Instant now = clock.instant();
+            globalPauseUntil.values().removeIf(deadline -> !deadline.isAfter(now));
+        }
+    }
+
+    private void blockBucket(String bucketKey, Instant until) {
+        if (bucketKey == null) {
+            return;
+        }
+        synchronized (buckets) {
+            Bucket current = buckets.get(bucketKey);
+            if (current == null) {
+                buckets.put(bucketKey, new Bucket(1, Instant.EPOCH, until));
+            } else if (until.isAfter(current.blockedUntil())) {
+                buckets.put(bucketKey, new Bucket(current.remaining(), current.resetAt(), until));
+            }
+        }
+    }
+
+    /**
+     * Who Discord counts a call against: the bot token, as a digest; {@code null}
+     * for an interaction-webhook call, which the global bot limit does not cover.
+     */
+    private static String principal(ResolvedCredential header) {
+        if (header == null || header.headerValue() == null) {
+            return null;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(header.headerValue().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void pause(Duration wait) {
@@ -306,7 +368,10 @@ public class DiscordRestTransport {
         }
         Instant resetAt = clock.instant().plusMillis((long) Math.ceil(resetAfter * 1000));
         synchronized (buckets) {
-            buckets.put(bucketKey, new Bucket(remaining, resetAt));
+            Bucket current = buckets.get(bucketKey);
+            // a Retry-After deadline already held is never shortened by a later answer
+            Instant held = current == null ? Instant.EPOCH : current.blockedUntil();
+            buckets.put(bucketKey, new Bucket(remaining, resetAt, held));
         }
     }
 

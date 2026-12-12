@@ -80,7 +80,7 @@ class ChannelApplicationProofHookTest {
         meters = new SimpleMeterRegistry();
         var registry = new ChannelTypeRegistry(List.of(new FakeChatChannelType()), meters);
         Instance<ChannelApplicationProof> proofs = mock(Instance.class);
-        when(proofs.iterator()).thenAnswer(inv -> List.of(proof).iterator());
+        when(proofs.iterator()).thenAnswer(ignored -> List.of(proof).iterator());
         credentials = new ChannelConnectionCredentials(instance, registry, connectionStore, accessGuard, proofs);
     }
 

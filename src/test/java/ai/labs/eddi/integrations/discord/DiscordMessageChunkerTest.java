@@ -116,4 +116,14 @@ class DiscordMessageChunkerTest {
         assertTrue(chunks.size() >= 2);
         assertTrue(chunks.get(1).startsWith("```java\n"));
     }
+
+    @Test
+    @DisplayName("a run of line breaks never becomes a whitespace-only message, and the text after it still arrives")
+    void noChunkIsBlank() {
+        String text = "start" + "\n".repeat(5000) + "end";
+        List<String> chunks = DiscordMessageChunker.chunk(text);
+        chunks.forEach(c -> assertFalse(c.isBlank(), "blank chunk"));
+        assertTrue(chunks.stream().anyMatch(c -> c.contains("start")));
+        assertTrue(chunks.get(chunks.size() - 1).endsWith("end"));
+    }
 }

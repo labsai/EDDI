@@ -19,4 +19,15 @@ class DiscordMetricsTest {
         metrics.circuitOpened();
         assertEquals(1.0, registry.get("eddi_discord_circuit_opened_total").counter().count());
     }
+
+    @Test
+    void theAlertedOutcomesExistAtZeroBeforeTheirFirstOccurrence() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        DiscordMetrics metrics = new DiscordMetrics(registry);
+        assertEquals(0.0, registry.get("eddi_discord_requests_refused_total").tag("reason", "cluster_unavailable").counter().count());
+        assertEquals(0.0, registry.get("eddi_discord_app_events_total").tag("event", "application_authorized")
+                .tag("outcome", "guild_not_allowed").counter().count());
+        metrics.refused("cluster_unavailable");
+        assertEquals(1.0, registry.get("eddi_discord_requests_refused_total").tag("reason", "cluster_unavailable").counter().count());
+    }
 }

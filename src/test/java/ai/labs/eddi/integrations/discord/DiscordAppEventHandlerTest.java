@@ -93,7 +93,7 @@ class DiscordAppEventHandlerTest {
         OrgId acme = OrgId.DEFAULT;
         var seen = new AtomicReference<Optional<OrgId>>();
         var done = new CountDownLatch(1);
-        when(router.integrationsDeclaringApplication("discord", APP)).thenAnswer(inv -> {
+        when(router.integrationsDeclaringApplication("discord", APP)).thenAnswer(ignored -> {
             seen.set(OrgContext.current());
             done.countDown();
             return List.of();

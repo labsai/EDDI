@@ -34,6 +34,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,8 +78,8 @@ class RestDiscordWebhookTest {
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         ICache<String, Boolean> cache = mock(ICache.class);
         dedupCache = cache;
-        Map<String, Boolean> seen = new ConcurrentHashMap<>();
-        when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> seen.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
+        Set<String> seenKeys = ConcurrentHashMap.newKeySet();
+        when(cache.putIfAbsent(any(), any())).thenAnswer(call -> seenKeys.add(call.getArgument(0)) ? null : Boolean.TRUE);
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.DISCORD_INTERACTION_DEDUP), any(Duration.class))).thenReturn(cache);
         when(router.integrationsDeclaringApplication("discord", APP)).thenReturn(List.of(integration("a", keys.publicKeyHex())));
         when(interactions.dispatch(any())).thenReturn(true);
@@ -360,6 +361,18 @@ class RestDiscordWebhookTest {
             webhook.events(APP, sig, ts, body.getBytes(StandardCharsets.UTF_8));
             webhook.events(APP, sig, ts, body.getBytes(StandardCharsets.UTF_8));
             verify(events, times(1)).dispatch(eq(APP), anyString(), any(JsonNode.class));
+        }
+
+        @Test
+        @DisplayName("a replay is dropped, but a different event for the same application is still dispatched")
+        void aDifferentEventForTheSameApplicationIsStillDispatched() {
+            String first = "{\"version\":1,\"application_id\":\"" + APP + "\",\"type\":1,\"event\":{\"type\":\"X\"}}";
+            String second = "{\"version\":1,\"application_id\":\"" + APP + "\",\"type\":1,\"event\":{\"type\":\"Y\"}}";
+            String ts = now();
+            webhook.events(APP, keys.sign(ts, first), ts, first.getBytes(StandardCharsets.UTF_8));
+            webhook.events(APP, keys.sign(ts, first), ts, first.getBytes(StandardCharsets.UTF_8));
+            webhook.events(APP, keys.sign(ts, second), ts, second.getBytes(StandardCharsets.UTF_8));
+            verify(events, times(2)).dispatch(eq(APP), anyString(), any(JsonNode.class));
         }
 
         @Test

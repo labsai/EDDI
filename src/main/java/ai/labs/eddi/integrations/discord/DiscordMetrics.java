@@ -81,6 +81,13 @@ public class DiscordMetrics {
             // 0 -> 1 step a rate() sees.
             meterRegistry.counter("eddi_discord_circuit_opened_total");
             meterRegistry.counter("eddi_discord_key_disagreement_total");
+            // The two outcomes an operator alerts on: a dedup store that refused the event,
+            // and
+            // an install into a guild the allow-list does not name. Their first occurrence
+            // must
+            // not be a series that appears already at 1.
+            meterRegistry.counter("eddi_discord_requests_refused_total", "reason", "cluster_unavailable");
+            meterRegistry.counter("eddi_discord_app_events_total", "event", "application_authorized", "outcome", "guild_not_allowed");
         }
     }
 

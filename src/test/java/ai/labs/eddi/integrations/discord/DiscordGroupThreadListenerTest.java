@@ -157,5 +157,10 @@ class DiscordGroupThreadListenerTest {
         assertEquals("", DiscordGroupThreadListener.plain(null));
         assertEquals(80, DiscordGroupThreadListener.plain("x".repeat(200)).length());
         assertFalse(DiscordGroupThreadListener.plain("# heading").contains("#"));
+        // an emoji straddling the cut is dropped whole, never left as a lone high
+        // surrogate
+        String label = DiscordGroupThreadListener.plain("a".repeat(78) + "\uD83D\uDE00" + "bbb");
+        assertTrue(label.length() <= 80);
+        assertFalse(Character.isHighSurrogate(label.charAt(label.length() - 2)), label);
     }
 }

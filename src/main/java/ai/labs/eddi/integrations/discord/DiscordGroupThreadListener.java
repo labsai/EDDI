@@ -202,6 +202,13 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
             return "";
         }
         String flat = label.replaceAll("[\\r\\n\\t_]+", " ").replaceAll("[@<>*`#|~]", "").replaceAll(" {2,}", " ").trim();
-        return flat.length() > 80 ? flat.substring(0, 79) + "…" : flat;
+        if (flat.length() <= 80) {
+            return flat;
+        }
+        int cut = 79;
+        if (Character.isHighSurrogate(flat.charAt(cut - 1))) {
+            cut--; // never leave half of a surrogate pair at the cut
+        }
+        return flat.substring(0, cut) + "…";
     }
 }

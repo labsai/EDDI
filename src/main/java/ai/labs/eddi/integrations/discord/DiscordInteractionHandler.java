@@ -410,6 +410,25 @@ public class DiscordInteractionHandler {
     }
 
     /**
+     * One more attempt to start the thread from the same message after an uncertain
+     * failure: {@code originalId} when it now exists (created, or Discord says one
+     * already does), else {@code null}.
+     */
+    private String reconcileThread(ChannelIntegrationConfiguration integration, String channelId, String originalId, String name) {
+        try {
+            DiscordResponse again = api.startThreadFromMessage(integration, channelId, originalId, name);
+            if (again.ok() || again.errorCode() == 160004) {
+                metrics.threadCreated("deferred_response");
+                return originalId;
+            }
+        } catch (DiscordDeliveryException e) {
+            LOGGER.warnf("[DISCORD] Could not confirm the thread of the deferred response for integration '%s': %s",
+                    sanitize(integration.getName()), e.getMessage());
+        }
+        return null;
+    }
+
+    /**
      * Starts the conversation thread for a command run in a text channel. The order
      * is the D1 spike's: read the deferred message's id, start the thread from it,
      * and only then edit that message into a pointer.
@@ -429,9 +448,11 @@ public class DiscordInteractionHandler {
         // with them present must not tell the user to change them.
         boolean[] transientFailure = {false};
         String name = DiscordApiClient.threadName(interaction.text());
+        String originalId = null;
         try {
             Optional<String> original = originalMessageId(integration, ref);
             if (original.isPresent()) {
+                originalId = original.get();
                 DiscordResponse started = api.startThreadFromMessage(integration, interaction.channelId(), original.get(), name);
                 transientFailure[0] |= transientFailure(started);
                 if (started.ok() || started.errorCode() == 160004) {
@@ -447,6 +468,12 @@ public class DiscordInteractionHandler {
             transientFailure[0] = true;
             LOGGER.warnf("[DISCORD] Could not start a thread from the deferred response for integration '%s': %s",
                     sanitize(integration.getName()), e.getMessage());
+            if (originalId != null) {
+                // A lost answer does not say Discord refused: the thread may exist already. Ask
+                // the same message again — 160004 means it does, and starting a second thread
+                // from another message would leave this one empty.
+                threadId = reconcileThread(integration, interaction.channelId(), originalId, name);
+            }
         }
         try {
             if (threadId == null) {
@@ -861,6 +888,11 @@ public class DiscordInteractionHandler {
                     ? api.editOriginal(integration, reply.ref(), chunk)
                     : api.followup(integration, reply.ref(), chunk, false);
             if (!response.ok()) {
+                if (interactionRouteGone(response)) {
+                    // Discord says the interaction webhook no longer exists: the bot route is a
+                    // separate one and may still work, so the rest goes out there.
+                    break;
+                }
                 throw new DiscordDeliveryException("Discord refused the interaction reply (HTTP " + response.status() + ")");
             }
             if (first) {
@@ -878,6 +910,16 @@ public class DiscordInteractionHandler {
         for (String chunk : chunks.subList(sent, chunks.size())) {
             postToChannel(integration, target, interaction.routingChannelId(), chunk);
         }
+    }
+
+    /**
+     * Discord's definitive answers that an interaction webhook is unusable: unknown
+     * webhook (10015), unknown interaction (10062) or invalid webhook token
+     * (50027).
+     */
+    private static boolean interactionRouteGone(DiscordResponse response) {
+        int code = response.errorCode();
+        return code == 10015 || code == 10062 || code == 50027;
     }
 
     private boolean withinFollowupWindow(Reply reply) {
