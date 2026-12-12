@@ -176,6 +176,32 @@ class RestAgentEngineTurnContextTest {
         verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), eq(false), any());
     }
 
+    /**
+     * On MongoDB a key inside an object context value becomes a BSON field name,
+     * and a field name cannot hold U+0000: the turn ran and then failed to save. A
+     * NUL in a value is stored (and cleaned on PostgreSQL), so it still passes.
+     */
+    @Test
+    @DisplayName("turn: a NUL character in a context key, at any depth, is a 400 before the turn is queued; in a value it passes")
+    void sayRefusesNulInContextKeys() throws Exception {
+        Map<String, Context> nested = Map.of("profile",
+                new Context(Context.ContextType.object, Map.of("outer", List.of(Map.of("bad\0key", "v")))));
+        var e = assertThrows(BadRequestException.class, () -> restAgentEngine.sayWithinContext(CONV_ID, false, false, List.of(),
+                new InputData("hi", nested), mock(AsyncResponse.class)));
+        var error = (TurnError) ((Map<?, ?>) e.getResponse().getEntity()).get("error");
+        assertEquals("INVALID_CONTEXT", error.code());
+        assertTrue(error.message().contains("profile") && error.message().contains("U+0000"), error.message());
+
+        Map<String, Context> topLevel = Map.of("x\0", new Context(Context.ContextType.string, "v"));
+        assertThrows(BadRequestException.class, () -> restAgentEngine.sayWithinContext(CONV_ID, false, false, List.of(),
+                new InputData("hi", topLevel), mock(AsyncResponse.class)));
+        verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), eq(false), any());
+
+        Map<String, Context> inValue = Map.of("profile", new Context(Context.ContextType.object, Map.of("name", "a\0b")));
+        restAgentEngine.sayWithinContext(CONV_ID, false, false, List.of(), new InputData("hi", inValue), mock(AsyncResponse.class));
+        verify(conversationService).say(eq(CONV_ID), any(), any(), any(), any(), eq(false), any());
+    }
+
     // ---- streaming ----
 
     @Test

@@ -815,6 +815,14 @@ public class RestAgentEngine implements IRestAgentEngine {
                         + "{\"mimeType\": \"image/png\", \"url\": \"https://...\"}}}, or upload it and send its storageRef "
                         + "(see the attachments guide).");
             }
+            // Keys only: a NUL in a value is stored (PostgreSQL stores U+FFFD in its
+            // place),
+            // but on MongoDB a key inside an object value is a BSON field name, which
+            // cannot hold one, so the turn ran and then failed to save.
+            if (ClientContextGuard.containsNulKey(entry.getKey(), entry.getValue().getValue())) {
+                throw invalidContext("Context entry '" + sanitize(entry.getKey()) + "' has a key containing a NUL character "
+                        + "(U+0000), which a conversation cannot store. Remove the character from the key.");
+            }
         }
     }
 

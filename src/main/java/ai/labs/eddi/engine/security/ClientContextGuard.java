@@ -357,6 +357,49 @@ public class ClientContextGuard {
         }
     }
 
+    /**
+     * Whether a context entry's key, or any map key inside its value at any depth,
+     * holds a NUL character (U+0000). On MongoDB such a key is a BSON field name,
+     * which cannot hold one: the turn ran and its write then failed. Values are not
+     * looked at; they are stored (PostgreSQL stores U+FFFD in place of the
+     * character). Walked iteratively, like {@link #length}.
+     */
+    public static boolean containsNulKey(String key, Object value) {
+        if (key != null && key.indexOf('\0') >= 0) {
+            return true;
+        }
+        Deque<Object> pending = new ArrayDeque<>();
+        if (value != null) {
+            pending.push(value);
+        }
+        while (!pending.isEmpty()) {
+            Object item = pending.pop();
+            if (item instanceof Map<?, ?> map) {
+                for (var entry : map.entrySet()) {
+                    if (entry.getKey() != null && String.valueOf(entry.getKey()).indexOf('\0') >= 0) {
+                        return true;
+                    }
+                    if (entry.getValue() != null) {
+                        pending.push(entry.getValue());
+                    }
+                }
+            } else if (item instanceof Collection<?> collection) {
+                for (Object element : collection) {
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            } else if (item.getClass().isArray() && !item.getClass().getComponentType().isPrimitive()) {
+                for (Object element : (Object[]) item) {
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean isAttachment(String key) {
         return key != null && key.startsWith(AttachmentContextExtractor.ATTACHMENT_PREFIX);
     }
