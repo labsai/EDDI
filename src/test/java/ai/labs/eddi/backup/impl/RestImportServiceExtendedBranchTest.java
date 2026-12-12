@@ -90,14 +90,14 @@ class RestImportServiceExtendedBranchTest {
                     new ByteArrayInputStream(new byte[0]), "upgrade", null, null, null));
             assertTrue(ex.getMessage().contains("targetAgentId"), ex.getMessage());
 
-            verify(upgradeExecutor, never()).executeUpgrade(any(), anyString(), any(), any(), anyBoolean());
+            verify(upgradeExecutor, never()).executeUpgrade(any(), anyString(), any(), any(), anyBoolean(), any());
         }
 
         @Test
         @DisplayName("upgrade strategy case-insensitive")
         void upgradeCaseInsensitive() throws Exception {
             URI resultUri = URI.create("eddi://ai.labs.agent/agentstore/agents/t1?version=1");
-            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), isNull(), isNull(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), isNull(), isNull(), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(resultUri, true, 1, 0, 0, List.of()));
 
             doAnswer(inv -> {
@@ -124,7 +124,7 @@ class RestImportServiceExtendedBranchTest {
         @Test
         @DisplayName("upgrade executor throws → InternalServerErrorException")
         void upgradeExecutorThrows() throws Exception {
-            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), any(), any(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), any(), any(), anyBoolean(), any()))
                     .thenThrow(new RuntimeException("upgrade boom"));
 
             doAnswer(inv -> {
@@ -444,7 +444,7 @@ class RestImportServiceExtendedBranchTest {
         @DisplayName("empty workflowOrder is treated as null")
         void emptyWorkflowOrder() throws Exception {
             URI resultUri = URI.create("eddi://ai.labs.agent/agentstore/agents/t1?version=1");
-            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), isNull(), isNull(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), isNull(), isNull(), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(resultUri, true, 1, 0, 0, List.of()));
 
             doAnswer(inv -> {
@@ -460,14 +460,14 @@ class RestImportServiceExtendedBranchTest {
             assertEquals(201, response.getStatus());
             // Verify that empty string is converted to null selectedSet and null
             // workflowOrder
-            verify(upgradeExecutor).executeUpgrade(any(), eq("t1"), isNull(), isNull(), anyBoolean());
+            verify(upgradeExecutor).executeUpgrade(any(), eq("t1"), isNull(), isNull(), anyBoolean(), any());
         }
 
         @Test
         @DisplayName("workflowOrder with spaces trims entries")
         void workflowOrderWithSpaces() throws Exception {
             URI resultUri = URI.create("eddi://ai.labs.agent/agentstore/agents/t1?version=1");
-            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), isNull(), eq(List.of("wf1", "wf2")), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), isNull(), eq(List.of("wf1", "wf2")), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(resultUri, true, 1, 0, 0, List.of()));
 
             doAnswer(inv -> {
@@ -496,7 +496,7 @@ class RestImportServiceExtendedBranchTest {
         @DisplayName("selectedOriginIds with trailing commas are filtered")
         void trailingCommas() throws Exception {
             URI resultUri = URI.create("eddi://ai.labs.agent/agentstore/agents/t1?version=1");
-            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), eq(Set.of("r1", "r2")), isNull(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("t1"), eq(Set.of("r1", "r2")), isNull(), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(resultUri, true, 1, 0, 0, List.of()));
 
             doAnswer(inv -> {

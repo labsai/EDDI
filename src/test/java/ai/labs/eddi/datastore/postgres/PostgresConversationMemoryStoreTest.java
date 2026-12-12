@@ -36,6 +36,7 @@ import org.junit.jupiter.api.*;
 import javax.sql.DataSource;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.TreeSet;
@@ -43,6 +44,7 @@ import java.util.Date;
 import java.util.ArrayList;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
@@ -1722,6 +1724,44 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
         @DisplayName("no ids, no query")
         void emptyRequest() {
             assertTrue(store.loadListingSummaries(List.of()).isEmpty());
+        }
+    }
+
+    @Nested
+    @DisplayName("existingConversationIds")
+    class ExistingConversationIds {
+
+        @Test
+        @DisplayName("PostgreSQL: stored ids are returned, unknown, deleted and malformed ones are not")
+        void storedIdsOnly() throws Exception {
+            String liveId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.READY));
+            String deletedId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.ENDED));
+            store.deleteConversationMemorySnapshot(deletedId);
+
+            Set<String> existing = store.existingConversationIds(List.of(liveId, deletedId, "00000000-0000-0000-0000-0000000000aa", "not-an-id"));
+
+            assertEquals(Set.of(liveId), existing);
+            assertEquals(store.loadListingSummaries(List.of(liveId, deletedId)).keySet(), existing,
+                    "the same answer as the listing read on a single node");
+        }
+
+        @Test
+        @DisplayName("PostgreSQL: every requested spelling of a stored id is returned, so none is taken for a missing conversation")
+        void everySpellingOfAStoredId() throws Exception {
+            String liveId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.READY));
+            String upper = liveId.toUpperCase();
+
+            assertEquals(new HashSet<>(List.of(liveId, upper)), store.existingConversationIds(List.of(liveId, upper)));
+            assertEquals(Set.of(upper), store.existingConversationIds(List.of(upper)), "a single spelling still works");
+        }
+
+        @Test
+        @DisplayName("no ids, nothing exists")
+        void emptyRequest() {
+            assertTrue(store.existingConversationIds(List.of()).isEmpty());
         }
     }
 

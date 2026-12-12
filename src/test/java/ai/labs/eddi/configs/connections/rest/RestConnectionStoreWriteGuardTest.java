@@ -24,6 +24,7 @@ import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.ISecretProvider;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
 import org.junit.jupiter.api.BeforeEach;
@@ -267,7 +268,7 @@ class RestConnectionStoreWriteGuardTest {
             when(connectionStore.getCurrentResourceId(OTHER_ID)).thenReturn(resourceId(OTHER_ID, 1));
             when(connectionStore.read(OTHER_ID, 1)).thenThrow(new IResourceStore.ResourceStoreException("blinked"));
 
-            var error = assertThrows(BadRequestException.class, () -> rest().createConnection(connection("jira", null)));
+            var error = assertThrows(ServiceUnavailableException.class, () -> rest().createConnection(connection("jira", null)));
 
             assertTrue(error.getMessage().contains("Retry"), error.getMessage());
             verify(connectionStore, never()).create(any());
@@ -359,12 +360,13 @@ class RestConnectionStoreWriteGuardTest {
         }
 
         @Test
-        @DisplayName("a claim store that cannot be reached refuses the create before anything is written")
+        @DisplayName("a claim store that cannot be reached refuses the create with 503 (an outage, not a bad document) before anything is "
+                + "written")
         void failsClosedWhenTheClaimStoreIsUnreachable() throws Exception {
             IConnectionNameClaimStore unreachable = mock(IConnectionNameClaimStore.class);
             when(unreachable.claim(anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("connection refused"));
 
-            var error = assertThrows(BadRequestException.class, () -> rest(unreachable).createConnection(connection("jira", null)));
+            var error = assertThrows(ServiceUnavailableException.class, () -> rest(unreachable).createConnection(connection("jira", null)));
 
             assertTrue(error.getMessage().contains("Retry once the configuration store is reachable"), error.getMessage());
             verify(connectionStore, never()).create(any());

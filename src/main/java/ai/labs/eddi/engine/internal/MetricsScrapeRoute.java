@@ -4,8 +4,9 @@
  */
 package ai.labs.eddi.engine.internal;
 
-import io.micrometer.prometheus.PrometheusMeterRegistry;
-import io.prometheus.client.exporter.common.TextFormat;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import io.quarkus.micrometer.runtime.export.handlers.PrometheusHandler;
+import ai.labs.eddi.engine.org.PlatformPlane;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ManagedContext;
 import io.vertx.core.Vertx;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit;
  * to Quarkus.
  */
 @ApplicationScoped
+@PlatformPlane("the metrics scrape endpoint is platform plane (plan §9.3, §11.5)")
 public class MetricsScrapeRoute {
     private static final Logger LOGGER = Logger.getLogger(MetricsScrapeRoute.class);
 
@@ -110,9 +112,9 @@ public class MetricsScrapeRoute {
      */
     static String contentTypeFor(String acceptHeader) {
         if (acceptHeader != null && (acceptHeader.contains("text/plain") || acceptHeader.contains("text/html"))) {
-            return TextFormat.CONTENT_TYPE_004;
+            return PrometheusHandler.CONTENT_TYPE_004;
         }
-        return TextFormat.CONTENT_TYPE_OPENMETRICS_100;
+        return PrometheusHandler.CONTENT_TYPE_OPENMETRICS_100;
     }
 
     private static String scrape(PrometheusMeterRegistry registry, String contentType) {

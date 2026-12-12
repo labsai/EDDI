@@ -81,7 +81,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * several unrelated call sites share, for no benefit; staying in-package keeps
  * every dependency at its original visibility.
  */
-class HttpCallToolsProvider implements ToolSourceProvider {
+public class HttpCallToolsProvider implements ToolSourceProvider {
 
     private static final Logger LOGGER = Logger.getLogger(HttpCallToolsProvider.class);
     private static final String HTTPCALLS_TYPE = "eddi://ai.labs.httpcalls";
@@ -927,6 +927,32 @@ class HttpCallToolsProvider implements ToolSourceProvider {
         return ToolApprovalGateSupport.capUtf8(s, maxBytes);
     }
 
+    /** {@link #indexOutsideTemplate}: a <code>{</code> that is never closed. */
+    private static final int UNBALANCED_TEMPLATE = -1;
+
+    /**
+     * The index of the first character of {@code stops} at or after {@code from}
+     * that is not inside a <code>{...}</code> template expression; the length of
+     * {@code text} when there is none, and {@link #UNBALANCED_TEMPLATE} when an
+     * expression is still open at the end.
+     */
+    static int indexOutsideTemplate(String text, int from, String stops) {
+        int depth = 0;
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                if (depth > 0) {
+                    depth--;
+                }
+            } else if (depth == 0 && stops.indexOf(c) >= 0) {
+                return i;
+            }
+        }
+        return depth > 0 ? UNBALANCED_TEMPLATE : text.length();
+    }
+
     /**
      * Normalise a configured path to the shape an approval pattern is written in.
      * <p>
@@ -939,7 +965,7 @@ class HttpCallToolsProvider implements ToolSourceProvider {
      * An absolute URL keeps only its path, so the same pattern matches however the
      * target server was configured.
      */
-    static String normalizeEndpointPath(String rawPath) {
+    public static String normalizeEndpointPath(String rawPath) {
         String path = rawPath.trim();
         // Request.path defaults to "", and an empty path means the target server's
         // root — ApiCallExecutor sends the request to targetServerUrl unchanged.
@@ -964,8 +990,28 @@ class HttpCallToolsProvider implements ToolSourceProvider {
             } catch (IllegalArgumentException e) {
                 // Not parseable as a URI — a templated host, most likely. Leave it be:
                 // matching something odd is better than throwing during discovery.
-                LOGGER.debugf("Could not normalise endpoint path '%s' for approval matching", sanitize(rawPath));
-                return path;
+                // The executor renders templates before it parses the URL, so a templated
+                // absolute URL addresses the same endpoint as its rendered form: keep the
+                // path after the authority, as the URI branch above does.
+                // The authority ends at the first '/', '?' or '#'; a '/' inside a query
+                // string is not a path. Those characters inside a template expression
+                // ({context.tenant ?: 'default'}, {host / 2}) are part of the expression,
+                // not of the URL, so the scans skip over {...}.
+                int authorityEnd = indexOutsideTemplate(path, path.indexOf("://") + 3, "/?#");
+                if (authorityEnd == UNBALANCED_TEMPLATE) {
+                    // An expression that never closes: there is no telling where the
+                    // authority ends. Keep the configured string as the key, as before the
+                    // path was derived, rather than collapsing the endpoint to "/".
+                    LOGGER.debugf("Templated endpoint path '%s' has an unclosed expression; kept as configured", sanitize(rawPath));
+                    return path;
+                }
+                if (authorityEnd >= path.length() || path.charAt(authorityEnd) != '/') {
+                    path = "/";
+                } else {
+                    int cut = indexOutsideTemplate(path, authorityEnd, "?#");
+                    path = path.substring(authorityEnd, cut == UNBALANCED_TEMPLATE ? path.length() : cut);
+                }
+                LOGGER.debugf("Normalised templated endpoint path '%s' for approval matching", sanitize(rawPath));
             }
         }
         if (!path.isEmpty() && !path.startsWith("/")) {

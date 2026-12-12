@@ -8,8 +8,11 @@ import ai.labs.eddi.engine.tracing.TracePropagation;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Hop;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Received;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.EscalationGuard;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -404,10 +407,17 @@ public class OutboundHttp {
             // The escalation guard (email plan v3 §5.3), on every hop: a turn a mail
             // started never writes to EDDI's own channel or approval endpoints, also not
             // by way of a redirect that keeps the method.
-            Optional<String> escalation = EscalationGuard.refuseRequest(method, uri);
+            // A configuration write passes only as the approved execution of a gated call,
+            // and only to the target the person saw: never through a redirect.
+            boolean approved = hops == 0 && ApprovedCallScope.approvesHere();
+            Optional<String> escalation = EscalationGuard.refuseRequest(method, uri, approved);
             if (escalation.isPresent()) {
                 throw new OutboundBlockedException(escalation.get());
             }
+            // ...and the taint goes with every hop, a cross-origin one included (where
+            // redirectHeaders keeps only the safe headers), so whatever EDDI the request
+            // reaches starts a tainted conversation, never an untainted one.
+            headers = withTurnOrigin(headers, TurnOrigin.current(), approved);
             Received received = engine.send(new Hop(request.profile(), method, uri, headers, body, hopTimeout, deadlineNanos, peerCheck));
             recheckAfterExchange(check, uri, received);
             int status = received.status();
@@ -574,6 +584,31 @@ public class OutboundHttp {
         }
         traceHeaders.forEach((name, value) -> traced.put(name, List.of(value)));
         return traced;
+    }
+
+    /**
+     * {@code headers} with {@link TurnOrigin#HEADER} set to {@code origin}, which
+     * replaces any value already there; {@code headers} itself when {@code origin}
+     * is {@code null}.
+     */
+    static Map<String, List<String>> withTurnOrigin(Map<String, List<String>> headers, String origin) {
+        return withTurnOrigin(headers, origin, false);
+    }
+
+    /**
+     * As {@link #withTurnOrigin(Map, String)}, and on a tainted request also
+     * {@link TurnOrigin#APPROVED_HEADER}, set to {@code approved} whatever the
+     * caller put there.
+     */
+    static Map<String, List<String>> withTurnOrigin(Map<String, List<String>> headers, String origin, boolean approved) {
+        if (origin == null) {
+            return headers;
+        }
+        TreeMap<String, List<String>> tainted = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        tainted.putAll(headers);
+        tainted.put(TurnOrigin.HEADER, List.of(origin));
+        tainted.put(TurnOrigin.APPROVED_HEADER, List.of(String.valueOf(approved)));
+        return tainted;
     }
 
     /**
@@ -852,6 +887,8 @@ public class OutboundHttp {
         };
     }
 
+    private static final SecretAccess PROXY_CREDENTIALS = SecretAccess.outsideAgentGrants("outbound HTTP proxy credentials");
+
     private static VertxOutboundEngine.TlsOptions vertxTlsOptions(Instance<TlsConfigurationRegistry> registry) {
         if (!registry.isResolvable()) {
             return VertxOutboundEngine.TlsOptions.NONE;
@@ -862,7 +899,9 @@ public class OutboundHttp {
     }
 
     private static UnaryOperator<String> secrets(Instance<SecretResolver> resolver) {
-        return value -> resolver.isResolvable() ? resolver.get().resolveValue(value) : value;
+        // Proxy credentials come from the deployment's own configuration
+        // (eddi.http.outbound.*), not from any agent: the agent grant does not apply.
+        return value -> resolver.isResolvable() ? resolver.get().resolveValue(value, PROXY_CREDENTIALS) : value;
     }
 
     /** More redirects than the policy allows. An {@link IOException}, as ever. */

@@ -17,6 +17,7 @@ export * from "./group-payloads";
 export * from "./group-entry-body";
 export * from "./group-decision";
 export * from "./decision-summary";
+export * from "./outcome-labels";
 export * from "./artifact-version-list";
 export * from "./discussion-styles";
 export * from "./duration";
@@ -33,6 +34,7 @@ export * from "./artifact-content";
 export * from "./artifact-versions";
 export * from "./discussion-insights";
 export * from "./human-turn-banner";
+export * from "./discussion-outcome-notice";
 
 // The overview: phase rail, roster, participation, interactions, bids.
 export * from "./overview/phase-rail";

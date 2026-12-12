@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
@@ -107,6 +108,8 @@ public class ConversationMemoryUtilities {
         // provenance the live memory no longer claims.
         snapshot.setResolutionProvenance(conversationMemory.getResolutionProvenance());
         snapshot.setOrigin(conversationMemory.getOrigin());
+        snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
+        snapshot.setToolCeiling(conversationMemory.getToolCeiling());
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -127,6 +130,11 @@ public class ConversationMemoryUtilities {
         snapshot.setHitlPendingToolCalls(conversationMemory.getHitlPendingToolCalls());
         snapshot.setHitlApprovalContext(conversationMemory.getHitlApprovalContext());
         snapshot.setHitlPlanHash(conversationMemory.getHitlPlanHash());
+        // The continuation outbox record goes into the SAME document write as the step
+        // that decided it, so a crash after the commit cannot lose the decision. It is
+        // derived from the current step, never carried blindly: a later turn that did
+        // not continue clears it by being written.
+        snapshot.setPendingContinuation(ConversationContinuations.pendingOf(conversationMemory));
         return snapshot;
     }
 
@@ -184,6 +192,8 @@ public class ConversationMemoryUtilities {
         conversationMemory.setStoredFence(snapshot.getFence());
         conversationMemory.setResolutionProvenance(snapshot.getResolutionProvenance());
         conversationMemory.setOrigin(snapshot.getOrigin());
+        conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
+        conversationMemory.setToolCeiling(snapshot.getToolCeiling());
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -194,6 +204,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlPendingToolCalls(snapshot.getHitlPendingToolCalls());
         conversationMemory.setHitlApprovalContext(snapshot.getHitlApprovalContext());
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
+        conversationMemory.setPendingContinuation(snapshot.getPendingContinuation());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
         conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());

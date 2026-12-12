@@ -289,8 +289,9 @@ public class TaskForceEngine {
             gc.getTranscript().add(planEntry);
 
             if (listener != null) {
-                listener.onSpeakerComplete(new GroupConversationEventSink.SpeakerCompleteEvent(
-                        planner.agentId(), planner.displayName(), planEntry.content(), phaseIdx, phase.name()));
+                // Through `of`, so a planner turn that failed or timed out says so
+                // (with no content) instead of reading as an empty contribution.
+                listener.onSpeakerComplete(GroupConversationEventSink.SpeakerCompleteEvent.of(planEntry, phaseIdx, phase.name(), null, null));
             }
 
             // Parse the plan output
@@ -547,8 +548,11 @@ public class TaskForceEngine {
                             }
 
                             if (listener != null) {
-                                listener.onSpeakerComplete(new GroupConversationEventSink.SpeakerCompleteEvent(
-                                        member.agentId(), member.displayName(), entry.content(), phaseIdx, phase.name()));
+                                // Through `of`: a task turn that failed, timed out or was skipped
+                                // carries its outcome, so a client does not read the contentless
+                                // completion as the member abstaining.
+                                listener.onSpeakerComplete(
+                                        GroupConversationEventSink.SpeakerCompleteEvent.of(entry, phaseIdx, phase.name(), null, null));
                             }
                             if (producedNothing && protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
                                 break;

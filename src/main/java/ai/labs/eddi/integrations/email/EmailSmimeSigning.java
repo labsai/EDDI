@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
 import ai.labs.eddi.engine.mail.SmimeIdentity;
 import ai.labs.eddi.engine.mail.SmimeSigner;
+import ai.labs.eddi.secrets.SecretAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -45,6 +46,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class EmailSmimeSigning {
 
     private static final Logger LOGGER = Logger.getLogger(EmailSmimeSigning.class);
+
+    /**
+     * An email integration's signing certificate is the channel's, not the agent's
+     * it routes to; the agent grant has never governed channel credentials (see
+     * {@link SecretAccess}).
+     */
+    private static final SecretAccess EMAIL_CHANNEL = SecretAccess.outsideAgentGrants("email channel integration");
 
     /** A message ready to submit, and whether it carries a signature. */
     public record Prepared(byte[] mime, boolean signed) {
@@ -140,7 +148,8 @@ public class EmailSmimeSigning {
         }
         ConnectionResolver.SmimeMaterial material;
         try {
-            material = connectionResolver.get().resolveSmimeSigning("${connection:" + connection + "}", URI.create(settings.smtpOrigin()));
+            material = connectionResolver.get().resolveSmimeSigning("${connection:" + connection + "}", URI.create(settings.smtpOrigin()),
+                    EMAIL_CHANNEL);
         } catch (ConnectionException e) {
             throw new Unavailable(e.getMessage());
         }

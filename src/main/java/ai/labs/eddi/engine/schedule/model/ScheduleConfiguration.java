@@ -57,7 +57,23 @@ public class ScheduleConfiguration {
          * row's {@code fireStatus}. Appended LAST on purpose: nothing may depend on the
          * ordinals, and both stores persist {@code name()}.
          */
-        SKIPPED
+        SKIPPED;
+
+        /**
+         * Whether a row in this state is still on a run that has not been resolved: a
+         * fire in flight ({@code CLAIMED}), a retry pending ({@code FAILED}) or a run
+         * out of retries ({@code DEAD_LETTERED}). Such a row's {@code nextFire} is the
+         * due time of that run, which names it ({@code ScheduleFireExecutor.runIdOf}),
+         * so an edit must not move it: the run's retries, a takeover of its claim and
+         * the reset check would derive another run id, and with it another idempotency
+         * key, and could run the input a second time. Completion, {@code /enable} and
+         * {@code /dismiss} resolve the run and re-arm the schedule from the timing
+         * stored by then (an edited cron or interval; a {@code oneTimeAt} only on
+         * {@code /enable}); {@code /retry} fires at once.
+         */
+        public boolean holdsUnresolvedRun() {
+            return this == CLAIMED || this == FAILED || this == DEAD_LETTERED;
+        }
     }
 
     public enum TriggerType {

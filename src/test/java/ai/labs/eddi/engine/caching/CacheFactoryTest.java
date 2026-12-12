@@ -471,6 +471,24 @@ class CacheFactoryTest {
         assertEquals(120_000L, capacity);
     }
 
+    /**
+     * Within a Bot Connector token's lifetime, activity-id dedup is the only replay
+     * control: at a fixed 10,000 entries for 10 minutes, a key was evicted once the
+     * deployment took more than about 17 activities a second.
+     */
+    @Test
+    @DisplayName("the Teams activity dedup cache is rate-sized for its 10-minute window")
+    void teamsDedupCacheIsSizedForItsWindow() {
+        Duration window = Duration.ofMinutes(10);
+        assertTrue(CacheFactory.hasExplicitSize(CacheFactory.TEAMS_ACTIVITY_DEDUP));
+        long capacity = evictionMaximumOf(factory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, window));
+        long steadyState = (long) CacheFactory.TEAMS_PEAK_DEDUP_KEYS_PER_SECOND * window.toSeconds();
+        assertEquals(CacheFactory.maximumSizeFor(CacheFactory.TEAMS_ACTIVITY_DEDUP, window), capacity);
+        assertTrue(capacity >= (long) (steadyState * CacheFactory.RATE_SIZED_EVICTION_HEADROOM),
+                "capacity " + capacity + " must hold the peak window with head-room");
+        assertEquals(120_000L, capacity);
+    }
+
     @Test
     @DisplayName("the Slack thread non-participation cache is sized, node-local, and its removals reach the other nodes")
     void slackNonParticipantCacheIsInvalidatedAcrossTheCluster() {
@@ -478,6 +496,13 @@ class CacheFactoryTest {
         assertEquals(10_000L, CacheFactory.maximumSizeFor("slack-thread-nonparticipants", Duration.ofMinutes(5)));
         assertTrue(CacheFactory.INVALIDATED.contains("slack-thread-nonparticipants"));
         assertNull(CacheFactory.SHARED_BUCKETS.get("slack-thread-nonparticipants"), "a copy of database state, not shared state");
+    }
+
+    @Test
+    @DisplayName("the Teams activity dedup cache is shared through the DEDUP bucket and sized like the webhook one")
+    void teamsDedupCacheIsShared() {
+        assertEquals("DEDUP", CacheFactory.SHARED_BUCKETS.get(CacheFactory.TEAMS_ACTIVITY_DEDUP));
+        assertEquals("teams-activity-dedup", CacheFactory.TEAMS_ACTIVITY_DEDUP);
     }
 
     @Test

@@ -63,10 +63,10 @@ describe("group stream — turns that produce nothing", () => {
   afterEach(() => useGroupStreamStore.setState({ streams: {} }));
 
   it.each([
-    ["TIMEOUT", "SKIPPED"],
-    ["SKIPPED", "SKIPPED"],
-    ["ERROR", "ERROR"],
-  ])("closes the placeholder of a %s turn as %s, with no content", async (outcome, type) => {
+    ["TIMEOUT", "SKIPPED", "TIMED_OUT"],
+    ["SKIPPED", "SKIPPED", "SKIPPED"],
+    ["ERROR", "ERROR", "FAILED"],
+  ])("closes the placeholder of a %s turn as %s (outcome %s), with no content", async (outcome, type, turnOutcome) => {
     const { result } = await run([
       start,
       phase0,
@@ -78,18 +78,27 @@ describe("group stream — turns that produce nothing", () => {
     ]);
     const [entry] = member(result.current.streamState, "a");
     expect(entry?.type).toBe(type);
+    expect(entry?.outcome).toBe(turnOutcome);
     expect(entry?.content).toBeNull();
     expect(isOpenPlaceholder(entry!)).toBe(false);
   });
 
-  it("closes a completion with no content from an older backend as SKIPPED", async () => {
+  // No content and no outcome is how the backend reports an abstention: it
+  // stores the turn as ABSTAINED, an answer (`TurnOutcome.derivedFrom`). The UI
+  // ships in the same jar, so no backend that sends this means anything else.
+  it("closes a completion with no content and no outcome as an abstention", async () => {
     const { result } = await run([
       start,
       phase0,
       speak("a"),
       ev("speaker_complete", { agentId: "a", displayName: "A", phaseIndex: 0, response: null }),
     ]);
-    expect(member(result.current.streamState, "a")[0]?.type).toBe("SKIPPED");
+    const [entry] = member(result.current.streamState, "a");
+    expect(entry?.type).toBe("ABSTAINED");
+    expect(entry?.outcome).toBe("ANSWERED");
+    expect(entry?.content).toBeNull();
+    expect(isOpenPlaceholder(entry!)).toBe(false);
+    expect(result.current.streamState.activeSpeakers.has("a")).toBe(false);
   });
 
   it("keeps an ordinary contribution as the member's reply", async () => {
