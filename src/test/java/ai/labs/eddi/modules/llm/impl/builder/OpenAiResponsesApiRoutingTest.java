@@ -349,6 +349,16 @@ class OpenAiResponsesApiRoutingTest {
         }
 
         @Test
+        @DisplayName("a trailing slash on the baseUrl does not double the slash before /responses")
+        void trailingSlashBaseUrl() throws Exception {
+            for (String base : List.of("https://llm.example.com/v1/", "https://llm.example.com/v1//")) {
+                Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-4o", "api", "responses", "baseUrl", base);
+                assertEquals("https://llm.example.com/v1/responses", sendSync(p).request().url());
+                assertEquals("https://llm.example.com/v1/responses", sendStreaming(p).request().url());
+            }
+        }
+
+        @Test
         @DisplayName("a model left on Chat Completions still goes to /chat/completions")
         void chatCompletionsUnchanged() throws Exception {
             Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-6.2-astra");

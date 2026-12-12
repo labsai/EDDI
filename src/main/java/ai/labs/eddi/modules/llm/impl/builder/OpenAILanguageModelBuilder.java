@@ -504,7 +504,7 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
         var b = OpenAiResponsesChatModel.builder().httpClientBuilder(withTimeouts(httpClientBuilder, s.timeoutMs()))
                 .defaultRequestParameters(responsesParameters(s));
         if (s.baseUrl() != null)
-            b.baseUrl(s.baseUrl());
+            b.baseUrl(s.baseUrl().trim().replaceAll("/+$", ""));
         if (s.apiKey() != null)
             b.apiKey(s.apiKey());
         if (s.organizationId() != null)
@@ -524,7 +524,7 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
         var b = OpenAiResponsesStreamingChatModel.builder().httpClientBuilder(withTimeouts(httpClientBuilder, s.timeoutMs()))
                 .defaultRequestParameters(responsesParameters(s));
         if (s.baseUrl() != null)
-            b.baseUrl(s.baseUrl());
+            b.baseUrl(s.baseUrl().trim().replaceAll("/+$", ""));
         if (s.apiKey() != null)
             b.apiKey(s.apiKey());
         if (s.organizationId() != null)
