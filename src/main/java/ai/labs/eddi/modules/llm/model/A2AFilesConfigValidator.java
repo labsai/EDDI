@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.model;
 
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Optional;
@@ -24,6 +26,8 @@ import java.util.regex.Pattern;
  * or a bound tightened since) is clamped at use with a warning, never refused.
  */
 public final class A2AFilesConfigValidator {
+
+    private static final Logger LOGGER = Logger.getLogger(A2AFilesConfigValidator.class);
 
     /** The operator bound on bytes per call. */
     public static final String MAX_BYTES_PROPERTY = "eddi.a2a.files.outbound.max-bytes-per-call";
@@ -71,10 +75,22 @@ public final class A2AFilesConfigValidator {
                 throw new IllegalArgumentException(fieldPath + ".maxBytesPerCall must be a positive number of bytes");
             }
             if (max > bound) {
+                if (LenientConfigWrite.isActive()) {
+                    // An import, sync or copy of an existing configuration: accept as written;
+                    // the value is clamped at use.
+                    LOGGER.warnf("%s.maxBytesPerCall is %d, above the deployment's bound of %d bytes (%s); it is clamped at use", fieldPath, max,
+                            bound, MAX_BYTES_PROPERTY);
+                    validateMimeTypes(files, fieldPath);
+                    return;
+                }
                 throw new IllegalArgumentException(fieldPath + ".maxBytesPerCall is " + max + ", above the deployment's bound of " + bound
                         + " bytes (" + MAX_BYTES_PROPERTY + ")");
             }
         }
+        validateMimeTypes(files, fieldPath);
+    }
+
+    private static void validateMimeTypes(A2AFilesConfig files, String fieldPath) {
         List<String> mimeTypes = files.getMimeTypes();
         if (mimeTypes != null) {
             if (mimeTypes.size() > MAX_MIME_TYPES) {

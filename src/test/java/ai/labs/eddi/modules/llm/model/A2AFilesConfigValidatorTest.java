@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.model;
 
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -40,6 +41,18 @@ class A2AFilesConfigValidatorTest {
         assertTrue(e.getMessage().contains("x.files.maxBytesPerCall"), e.getMessage());
         assertTrue(e.getMessage().contains(A2AFilesConfigValidator.MAX_BYTES_PROPERTY), e.getMessage());
         assertDoesNotThrow(() -> A2AFilesConfigValidator.validate(files(100L, null), "x.files", 100));
+    }
+
+    @Test
+    void aLenientWriteAcceptsAValueAboveTheBound_butStillChecksTheRest() throws Exception {
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
+            A2AFilesConfigValidator.validate(files(101L, null), "x.files", 100);
+            return null;
+        }));
+        assertThrows(IllegalArgumentException.class, () -> LenientConfigWrite.call(() -> {
+            A2AFilesConfigValidator.validate(files(101L, List.of("*/*")), "x.files", 100);
+            return null;
+        }));
     }
 
     @Test

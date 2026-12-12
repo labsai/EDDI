@@ -195,9 +195,9 @@ class A2AToolsProvider implements ToolSourceProvider {
             try {
                 names = A2AFileArguments.names(request.arguments());
             } catch (IllegalArgumentException e) {
-                // Unreadable arguments: the call fails as it always did. Whatever the
-                // delegate makes of them, it sends no file — it has none to send.
-                return delegate.execute(request, memoryId);
+                // Unreadable arguments may still name files: refuse rather than send the
+                // message without them.
+                return REFUSED_NO_FILES;
             }
             if (names.stream().anyMatch(n -> n != null && !n.isBlank())) {
                 return REFUSED_NO_FILES;

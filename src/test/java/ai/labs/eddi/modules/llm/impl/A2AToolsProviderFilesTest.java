@@ -337,6 +337,18 @@ class A2AToolsProviderFilesTest {
         }
 
         @Test
+        @DisplayName("a tool not offered files refuses a call whose attachments cannot be read")
+        void textOnlyRefusesUnreadableAttachments() {
+            when(memory.getAgentToolApprovalsConfig()).thenReturn(null);
+
+            String reply = executor(new A2AToolsProvider(manager, gate)).execute(call("{\"message\":\"hi\",\"attachments\":\"report.pdf\"}"),
+                    CONV);
+
+            assertEquals(A2AToolsProvider.REFUSED_NO_FILES, reply);
+            verify(plainExecutor, never()).execute(any(), any());
+        }
+
+        @Test
         @DisplayName("unreadable arguments on a file tool send nothing")
         void unreadableSendsNothing() {
             String reply = approved(() -> executor(new A2AToolsProvider(manager, gate))
