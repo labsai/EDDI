@@ -303,6 +303,7 @@ Only the selected pages, never the rest of the file:
 - **Kept for reuse.** The pages' PDF is stored as a derived file of the PDF (kind `PDF_SLICE`), so the next request for the same pages reuses it. It is a rebuildable cache: it counts toward no quota, and the per-file slice limits below evict the least recently used one. When the store will not keep it, it is sent anyway.
 - **Failures never widen the part.** A part whose pages cannot be read, a range outside the document or a file that cannot be loaded ends in a note naming the part, not in the whole file.
 - **A file withheld on an earlier turn stays withheld.** When an input guardrail refused the turn a file arrived with, naming a part of it later sends nothing.
+- **Known gap: group discussions after a HITL resume.** A resumed group discussion rebuilds its attachments from the store, which holds no part selector. A member whose first turn lands after the resume receives the whole PDF. Do not rely on `pages`, `unit` or `split` in group discussions until this is fixed (WP-3.1).
 - **Only on the turn it arrives.** Like a whole PDF, a part is sent on the turn it is attached and not again on later turns; only images are re-sent on later turns.
 
 An attachment without `pages`, `unit` or `split` is sent exactly as before.
