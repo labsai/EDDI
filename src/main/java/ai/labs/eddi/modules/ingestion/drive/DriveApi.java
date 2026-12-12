@@ -148,7 +148,16 @@ final class DriveApi {
 
     /** {@code drives.get}: the drive exists and this credential is a member. */
     JsonNode getDrive(String driveId) throws SourceException {
-        return json(call(BASE + "/drives/" + driveId + "?fields=" + encode("id,name"), MAX_JSON_BYTES));
+        JsonNode drive = json(call(BASE + "/drives/" + driveId + "?fields=" + encode("id,name"), MAX_JSON_BYTES));
+        JsonNode id = drive.path("id");
+        if (!id.isTextual() || !driveId.equals(id.asText())) {
+            // An answer that does not name this drive (an empty object) proves nothing
+            // about
+            // access, and an empty listing confirmed by it could reconcile documents away.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a drive lookup that does not "
+                    + "name the requested drive"));
+        }
+        return drive;
     }
 
     /** {@code files.get} for metadata only. */
@@ -196,9 +205,17 @@ final class DriveApi {
             }
             files.add(DriveFile.of(file));
         }
+        JsonNode incomplete = page.path("incompleteSearch");
+        if (!incomplete.isMissingNode() && !incomplete.isBoolean()) {
+            // Read as a boolean, an object is false: a page Drive says it did not fully
+            // cover would count as complete and reconcile what it did not list.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose "
+                    + "incompleteSearch is not a boolean"));
+        }
+        boolean incompleteSearch = incomplete.asBoolean(false);
         JsonNode next = page.path("nextPageToken");
         if (next.isMissingNode() || next.isNull()) {
-            return new Page(files, null, page.path("incompleteSearch").asBoolean(false));
+            return new Page(files, null, incompleteSearch);
         }
         if (!next.isTextual() || next.asText().isBlank()) {
             // Read as text, an object is "" and would end the listing early: what the
@@ -206,7 +223,7 @@ final class DriveApi {
             throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose next page "
                     + "token is not a token"));
         }
-        return new Page(files, next.asText(), page.path("incompleteSearch").asBoolean(false));
+        return new Page(files, next.asText(), incompleteSearch);
     }
 
     /**
@@ -226,10 +243,16 @@ final class DriveApi {
             return file.path("id").asText() + " without a type";
         }
         JsonNode shortcut = file.path("shortcutDetails");
-        if (DriveFormat.SHORTCUT_MIME.equals(mimeType.asText())
-                && DriveFormat.FOLDER_MIME.equals(shortcut.path("targetMimeType").asText(null))
-                && !validId(shortcut.path("targetId"))) {
-            return file.path("id").asText() + ", a shortcut to a folder, without a valid target";
+        if (DriveFormat.SHORTCUT_MIME.equals(mimeType.asText())) {
+            JsonNode targetType = shortcut.path("targetMimeType");
+            if (!targetType.isTextual() || targetType.asText().isBlank()) {
+                // Without its target's type a shortcut to a folder would pass as one to a file,
+                // and the folder's children would count as missing.
+                return file.path("id").asText() + ", a shortcut, without a target type";
+            }
+            if (DriveFormat.FOLDER_MIME.equals(targetType.asText()) && !validId(shortcut.path("targetId"))) {
+                return file.path("id").asText() + ", a shortcut to a folder, without a valid target";
+            }
         }
         return null;
     }
@@ -352,9 +375,14 @@ final class DriveApi {
      */
     private SourceException givingUp(SourceException failure) {
         SourceError error = failure.error();
-        if (error.kind() == SourceError.Kind.THROTTLED) {
-            error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero())
-                    .ifPresent(hint -> cooldown.extend(clock.get().plus(hint)));
+        if (error.kind() == SourceError.Kind.THROTTLED || error.kind() == SourceError.Kind.TRANSIENT) {
+            error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero()).ifPresent(hint -> {
+                Instant now = clock.get();
+                // A hint beyond what the run can wait holds requests back to the deadline;
+                // adding an unbounded one to the clock would throw.
+                Instant until = hint.compareTo(Duration.between(now, deadline)) >= 0 ? deadline : now.plus(hint);
+                cooldown.extend(until);
+            });
         }
         return failure;
     }

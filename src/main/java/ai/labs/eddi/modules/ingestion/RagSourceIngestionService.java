@@ -450,8 +450,10 @@ public class RagSourceIngestionService {
             }
             // Another run owns the state: its rows are forgotten before this run's
             // chunks go, for the reason withdrawWhatTheRunWrote gives. With no other run
-            // listed the state is purged after the delete instead, below.
-            if (history != History.NO_RUNS && !forgetContent(ragConfigId, source, runId)) {
+            // listed the state is purged after the delete instead, below — but its content
+            // is forgotten first all the same: a purge that then fails would leave late
+            // rows with valid hashes over chunks that are gone.
+            if (!forgetContent(ragConfigId, source, runId)) {
                 return;
             }
             boolean removed = pipeline.forgetRun(ragConfigId, ranWith, source, runId);
@@ -939,6 +941,14 @@ public class RagSourceIngestionService {
             // scope in full and tombstone, as missing, what the newer version's runs
             // indexed from the new one. A cron-only change keeps the same scope and runs.
             return "Source reads something else in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
+        }
+        if (scheduled.getGoogleDrive() != null && now.getGoogleDrive() != null
+                && scheduled.getGoogleDrive().maxFileBytesOrDefault() != now.getGoogleDrive().maxFileBytesOrDefault()) {
+            // The size cap is not scope, but a scheduled run under the old cap skips files
+            // the newer cap indexes without marking them seen, and a whole-source run would
+            // then count them as missing and tombstone their chunks.
+            return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
         return null;

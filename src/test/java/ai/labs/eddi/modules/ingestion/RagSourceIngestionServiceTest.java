@@ -793,6 +793,20 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("an old schedule whose Drive size cap the newest version changed does not fire")
+        void aChangedSizeCapStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
+            IngestionSource raised = driveSource("folderA", "0 2 * * *");
+            raised.getGoogleDrive().setMaxFileBytes(1024L * 1024);
+            newestVersionIs(knowledgeBase(raised));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        @Test
         @DisplayName("an old schedule that still lists a Drive folder the newest version moved off does not fire, a cron-only change does")
         void aStaleDriveScopeStopsTheFire() throws Exception {
             when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));

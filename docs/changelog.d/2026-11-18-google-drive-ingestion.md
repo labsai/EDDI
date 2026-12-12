@@ -274,3 +274,10 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
 - Run once against a real Shared Drive (68 files): 49 failed at the embedding quota, not in the Drive path. The rerun after the quota resets is still open, so a clean end-to-end pass of every file type is not yet recorded.
 
 Review fixes: a re-embed checks the caller's USE right only on the connections of enabled sources (a disabled source is never run, so it no longer blocks it), and the Drive connector strips inline data images in one forward pass per line instead of re-lowercasing the line per image.
+
+Review round of 2026-12-12 (13 CodeRabbit findings, merge of `main`, operator revision 113):
+
+- A scheduled fire is stopped when the newest version has a different `googleDrive.maxFileBytes`; excluded-name patterns are compared case-folded, as the connector matches them.
+- The Drive API rejects a drive lookup that does not name the drive, a listing whose `incompleteSearch` is not a boolean, and a shortcut without a target type. A `Retry-After` on a 5xx now holds the run's cooldown too, and an unbounded hint is capped at the run deadline instead of throwing.
+- An empty folder listing is confirmed after its last page, not only when the first page is empty; a PDF named as text is filtered as a PDF; embedded-image stripping keeps one forward scan; an error body that cannot be read keeps its status and `Retry-After`.
+- Source cleanup forgets content before removing chunks also when no run is listed; a leftover `googleDrive` block on a source of another type no longer needs its connection.

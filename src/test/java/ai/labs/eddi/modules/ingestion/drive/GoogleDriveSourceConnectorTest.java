@@ -1167,4 +1167,141 @@ class GoogleDriveSourceConnectorTest {
             return cancelled;
         }
     }
+
+    @Nested
+    @DisplayName("review findings")
+    class ReviewFindings {
+
+        private DriveTransport.DriveResponse json(String body) {
+            return new DriveTransport.DriveResponse(200, Map.of(), utf8(body), false);
+        }
+
+        private SourceContext runContext(Instant now) {
+            connector.clock = () -> now;
+            return new SourceContext(source, "kb/handbook", "run-1", false, credentials, now.plus(Duration.ofHours(1)));
+        }
+
+        @Test
+        @DisplayName("a drive lookup that does not name the drive is no proof of access")
+        void driveLookupMustNameTheDrive() {
+            fake.script("/drive/v3/drives/", json("{}"));
+            SourceContext context = context(false);
+            Partition partition = connector.listPartitions(context).get(0);
+
+            var failure = assertThrows(SourceException.class, () -> connector.verifyAccess(context, partition));
+
+            assertEquals(SourceError.Kind.REJECTED, failure.error().kind());
+        }
+
+        @Test
+        @DisplayName("a listing whose incompleteSearch is not a boolean is not coverage")
+        void malformedIncompleteSearchIsNotCoverage() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").script("%27" + DRIVE + "%27",
+                    json("{\"files\":[{\"id\":\"f9\",\"mimeType\":\"text/plain\"}],\"incompleteSearch\":{}}"));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(SourceError.Kind.REJECTED, run.failures.get(0).kind());
+        }
+
+        @Test
+        @DisplayName("a shortcut that does not name its target's type is refused, so a folder behind it is not reconciled away")
+        void shortcutWithoutTargetTypeIsRefused() throws SourceException {
+            fake.script("%27" + DRIVE + "%27", json("{\"files\":[{\"id\":\"s9\",\"mimeType\":"
+                    + "\"application/vnd.google-apps.shortcut\",\"shortcutDetails\":{\"targetId\":\"fx\"}}]}"));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(SourceError.Kind.REJECTED, run.failures.get(0).kind());
+        }
+
+        @Test
+        @DisplayName("empty pages that carry a token are confirmed once the listing ends")
+        void emptyPagesWithATokenAreConfirmedAtTheEnd() throws SourceException {
+            fake.script("%27" + DRIVE + "%27", json("{\"files\":[],\"nextPageToken\":\"t1\"}"),
+                    json("{\"files\":[]}"));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+            assertTrue(fake.countRequests("/drive/v3/drives/") >= 1, "the empty listing was confirmed");
+        }
+
+        @Test
+        @DisplayName("access lost behind empty pages with a token fails the run instead of counting as an empty drive")
+        void lostAccessBehindEmptyPagesIsNotAnEmptyDrive() {
+            fake.driveVisible = false;
+            fake.script("%27" + DRIVE + "%27", json("{\"files\":[],\"nextPageToken\":\"t1\"}"),
+                    json("{\"files\":[]}"));
+
+            assertThrows(SourceException.class, () -> discover());
+        }
+
+        @Test
+        @DisplayName("a text-named file that starts as a PDF is filtered as a PDF")
+        void pdfNamedAsTextIsFilteredAsPdf() throws SourceException {
+            byte[] pdf = "%PDF-1.4 no binary bytes in the first kilobytes".getBytes(StandardCharsets.ISO_8859_1);
+            fake.file("p1", "notes.txt", "text/plain", DRIVE, pdf, GoogleDriveSourceConnector.md5Hex(pdf));
+            config.setMimeTypes(List.of("text"));
+
+            SourceDocument document = fetch("p1", false);
+
+            assertEquals("", assertInstanceOf(Content.Text.class, document.content()).text());
+            assertNull(document.versionToken());
+        }
+
+        @Test
+        @DisplayName("a text file that only mentions %PDF- is still text")
+        void textMentioningPdfIsText() throws SourceException {
+            fake.file("t1", "notes.txt", "text/plain", DRIVE, "see the %PDF- header in the spec");
+            config.setMimeTypes(List.of("text"));
+
+            assertEquals("text/plain", assertInstanceOf(Content.FileBytes.class, fetch("t1", false).content()).mimeType());
+        }
+
+        @Test
+        @DisplayName("a long line of data links that are not images is handled in linear time and left alone")
+        void longLineOfDataLinksIsLinear() {
+            String links = "[l](data:text/plain,hi) ".repeat(20_000);
+
+            assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertEquals(links, GoogleDriveSourceConnector.withoutEmbeddedImages(links)));
+        }
+
+        @Test
+        @DisplayName("a 503 Retry-After one file could not wait out holds back the rest of the run")
+        void serverErrorRetryAfterHoldsBackTheRun() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            SourceContext run = runContext(Instant.now());
+            fake.script("f1?alt=media", FakeDrive.error(503, null, "Backend Error", "120"));
+
+            assertThrows(SourceException.class, () -> connector.fetch(listing.item("f1"), run));
+            var held = assertThrows(SourceException.class, () -> connector.fetch(listing.item("f2"), run));
+
+            assertEquals(SourceError.Kind.THROTTLED, held.error().kind());
+            assertEquals(0, fake.countRequests("f2?alt=media"), "no request inside the cooldown");
+        }
+
+        @Test
+        @DisplayName("a Retry-After too large to add to the clock is still classified, and holds the run to its deadline")
+        void unboundedRetryAfterDoesNotEscape() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            SourceContext run = runContext(Instant.now());
+            fake.script("f1?alt=media",
+                    FakeDrive.error(429, "rateLimitExceeded", "Rate Limit Exceeded", String.valueOf(Long.MAX_VALUE)));
+
+            var failure = assertThrows(SourceException.class, () -> connector.fetch(listing.item("f1"), run));
+            var held = assertThrows(SourceException.class, () -> connector.fetch(listing.item("f2"), run));
+
+            assertEquals(SourceError.Kind.THROTTLED, failure.error().kind());
+            assertEquals(SourceError.Kind.THROTTLED, held.error().kind());
+            assertEquals(0, fake.countRequests("f2?alt=media"));
+        }
+    }
 }

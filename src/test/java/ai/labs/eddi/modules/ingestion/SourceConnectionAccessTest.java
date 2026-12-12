@@ -129,6 +129,16 @@ class SourceConnectionAccessTest {
     }
 
     @Test
+    @DisplayName("a source switched away from Google Drive does not need the connection its old block names")
+    void leftoverDriveBlockOnAnotherTypeIsIgnored() throws Exception {
+        IngestionSource source = driveSource(FORBIDDEN);
+        source.setType(IngestionSource.TYPE_UPLOAD);
+
+        assertEquals(Optional.empty(), access.refusalFor(source));
+        verify(connectionStore, never()).idOfName(anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("a source that names no connection is not checked")
     void sourceWithoutConnection() throws Exception {
         var web = new IngestionSource.WebSource();

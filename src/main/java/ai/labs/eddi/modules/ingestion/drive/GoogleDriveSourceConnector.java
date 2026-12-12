@@ -138,6 +138,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      */
     private static final char FORMAT_FILTER_SEPARATOR = ';';
 
+    /**
+     * How many times a folder whose listing keeps coming back empty is confirmed
+     * before it counts as unconfirmed.
+     */
+    private static final int MAX_EMPTY_CHECKS = 3;
+
     /** How long a fetch may spend waiting on Drive's rate limit. */
     private static final Duration FETCH_RETRY_WINDOW = Duration.ofMinutes(2);
 
@@ -216,6 +222,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         outer : while (!queue.isEmpty()) {
             Folder folder = queue.poll();
             String pageToken = null;
+            // Files this folder has listed so far, and the empty-listing confirmations it
+            // has had: an empty answer is judged once the listing ends, not on its first
+            // page, because an empty page may carry a token to pages that are not.
+            int filesSeen = 0;
+            int emptyChecks = 0;
             do {
                 if (context.isCancelled()) {
                     stopReason = StopReason.CANCELLED;
@@ -250,7 +261,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     complete = false;
                     incompleteReason = "Google Drive reported an incomplete listing";
                 }
-                if (folder.listable() && pageToken == null && page.files().isEmpty()) {
+                boolean emptyListing = page.nextPageToken() == null && filesSeen == 0 && page.files().isEmpty();
+                if (folder.listable() && emptyListing && emptyChecks >= MAX_EMPTY_CHECKS) {
+                    complete = false;
+                    incompleteReason = "the listing of " + folder.label() + " stayed empty but could not be confirmed";
+                } else if (folder.listable() && emptyListing) {
+                    emptyChecks++;
                     // A removed member, a moved folder or a revoked share lists nothing
                     // rather than failing, and an empty listing believed deletes what was
                     // indexed from the folder. So access is confirmed, the folder listed
@@ -295,7 +311,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         incompleteReason = unconfirmed;
                     }
                 }
-                if (!folder.listable() && pageToken == null && page.files().isEmpty()) {
+                filesSeen += page.files().size();
+                if (!folder.listable() && emptyListing) {
                     // Shown to the account but not listable by it: empty here is a
                     // lack of access, not a lack of files.
                     complete = false;
@@ -531,12 +548,19 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         int copied = 0;
         int from = 0;
         int marker;
+        // The latest image opener before the marker, kept by one forward scan: a
+        // backwards search from every marker would rescan a long line of links.
+        int start = -1;
+        int nextOpener = line.indexOf("![");
         while ((marker = indexOfDataDestination(line, from)) >= 0) {
             int end = line.indexOf(')', marker);
             if (end < 0) {
                 break;
             }
-            int start = line.lastIndexOf("![", marker);
+            while (nextOpener >= 0 && nextOpener < marker) {
+                start = nextOpener;
+                nextOpener = line.indexOf("![", nextOpener + 1);
+            }
             // The opener must own this destination: a "](" between it and the marker
             // closes an earlier construct, and the prose after that is not ours to cut.
             if (start < copied || line.indexOf("](", start) != marker) {
@@ -577,10 +601,29 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     private String storedFileMime(byte[] bytes, String name, DriveFormat format) throws SourceException {
         String fileName = name.toLowerCase(Locale.ROOT).endsWith(format.extension()) ? name : name + format.extension();
         try {
+            if (startsWithPdfHeader(bytes)) {
+                // Named like a text file, a PDF with no NUL byte early on would resolve as
+                // text and bypass the format filter. A text file that merely mentions
+                // "%PDF-" further in does not start with it.
+                return "application/pdf";
+            }
             return extractors.resolveMimeType(fileName, bytes);
         } catch (UnreadableDocumentException e) {
             throw new SourceException(new SourceError.Permanent(e.getMessage()), e);
         }
+    }
+
+    private static boolean startsWithPdfHeader(byte[] bytes) {
+        byte[] header = {'%', 'P', 'D', 'F', '-'};
+        if (bytes == null || bytes.length < header.length) {
+            return false;
+        }
+        for (int i = 0; i < header.length; i++) {
+            if (bytes[i] != header[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** A MIME type without its parameters ({@code ; charset=…}). */

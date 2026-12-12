@@ -225,6 +225,14 @@ class RagSourceScopeChangeCleanupTest {
         }
 
         @Test
+        @DisplayName("excluded name patterns are compared the way the connector matches them, ignoring case")
+        void patternCaseIsNotScope() {
+            IngestionSource upper = driveSource(drive -> drive.setExcludeNamePatterns(List.of("*DRAFT*")));
+            assertTrue(upper.sameScopeAs(driveSource(drive -> drive.setExcludeNamePatterns(List.of("*draft*")))));
+            assertFalse(upper.sameScopeAs(driveSource(drive -> drive.setExcludeNamePatterns(List.of("*final*")))));
+        }
+
+        @Test
         @DisplayName("limits, order and the empty format list standing for all of them are not")
         void notScope() {
             IngestionSource base = oldScope();

@@ -8,19 +8,23 @@ import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.engine.httpclient.outbound.ScriptedEngine;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
+import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.ingestion.drive.DriveTransport.DriveResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -82,6 +86,38 @@ class OutboundDriveTransportTest {
         assertFalse(response.tooLarge());
         assertEquals(0, response.body().length);
         assertEquals(SourceError.Kind.AUTH, DriveApi.classify(response).error().kind());
+    }
+
+    private static InputStream failingBody() {
+        return new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("connection reset");
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("an error answer whose body cannot be read keeps its status and Retry-After")
+    void unreadableErrorBodyKeepsItsHeaders() throws Exception {
+        ScriptedEngine engine = new ScriptedEngine().respond(429, Map.of("Retry-After", List.of("120")),
+                failingBody());
+
+        DriveResponse response = get(engine);
+
+        assertEquals(429, response.status());
+        assertEquals(SourceError.Kind.THROTTLED, DriveApi.classify(response).error().kind());
+        assertEquals(Duration.ofSeconds(120), DriveApi.classify(response).error().retryAfter().orElseThrow());
+    }
+
+    @Test
+    @DisplayName("a successful answer whose body cannot be read is a transport failure")
+    void unreadableSuccessBodyIsTransient() {
+        ScriptedEngine engine = new ScriptedEngine().respond(200, Map.of(), failingBody());
+
+        var failure = assertThrows(SourceException.class, () -> get(engine));
+
+        assertEquals(SourceError.Kind.TRANSIENT, failure.error().kind());
     }
 
     @Test

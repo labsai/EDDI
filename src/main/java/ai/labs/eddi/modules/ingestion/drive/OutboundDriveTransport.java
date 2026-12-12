@@ -90,6 +90,13 @@ public class OutboundDriveTransport implements DriveTransport {
                     return success
                             ? DriveResponse.ofTooLarge(status)
                             : new DriveResponse(status, response.headers(), new byte[0], false);
+                } catch (IOException e) {
+                    if (success) {
+                        throw e;
+                    }
+                    // The status line and headers (Retry-After among them) arrived: only the
+                    // error body is lost, and the classification does not need it.
+                    return new DriveResponse(status, response.headers(), new byte[0], false);
                 }
             } finally {
                 closeQuietly(body);

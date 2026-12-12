@@ -59,6 +59,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -364,6 +365,24 @@ class RagSourceTypeChangeCleanupTest {
         assertEquals(1, chunks.segmentsOf("file-1").size());
         assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
         assertTrue(stateStore.activeRun(key()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("with no run listed, the late rows are forgotten before the chunks go, so a failed purge cannot leave them vouching for removed chunks")
+    void noRunsForgetsContentBeforeRemovingChunks() {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertTrue(service.purge(KB_ID, newTypeSource()));
+        chunkWrittenBy(oldRun, "https://example.com/later");
+        stateStore.recordIngested(key(), "https://example.com/later", "h9", null, null, oldRun);
+        doThrow(new IllegalStateException("state store unavailable")).when(stateStore).purgeSource(anyString());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun));
+
+        assertTrue(chunks.segmentsOf("https://example.com/later").isEmpty());
+        assertTrue(stateStore.lookup(key(), "https://example.com/later").orElseThrow().hasChanged("h9"),
+                "the row no longer calls the removed chunks unchanged");
     }
 
     @Test

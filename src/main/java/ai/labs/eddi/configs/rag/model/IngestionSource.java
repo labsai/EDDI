@@ -10,6 +10,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -762,8 +763,20 @@ public class IngestionSource {
                     && includeSubfolders == other.includeSubfolders
                     && Objects.equals(new LinkedHashSet<>(folderIds), new LinkedHashSet<>(other.folderIds))
                     && Objects.equals(formatsOrDefault(), other.formatsOrDefault())
-                    && Objects.equals(new LinkedHashSet<>(excludeNamePatterns),
-                            new LinkedHashSet<>(other.excludeNamePatterns));
+                    && Objects.equals(foldedPatterns(), other.foldedPatterns());
+        }
+
+        /**
+         * The excluded name patterns as the connector applies them: it matches
+         * case-insensitively, so {@code *DRAFT*} and {@code *draft*} exclude the same
+         * files.
+         */
+        private Set<String> foldedPatterns() {
+            Set<String> folded = new LinkedHashSet<>();
+            for (String pattern : excludeNamePatterns) {
+                folded.add(pattern == null ? null : pattern.toLowerCase(Locale.ROOT));
+            }
+            return folded;
         }
 
         /** The formats to read; never empty. */

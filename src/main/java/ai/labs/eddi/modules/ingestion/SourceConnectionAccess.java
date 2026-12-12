@@ -143,7 +143,10 @@ public class SourceConnectionAccess {
 
     /** The connection a source names, or null for a source that names none. */
     static String connectionOf(IngestionSource source) {
-        if (source == null || source.getGoogleDrive() == null) {
+        // A source switched from Drive to another type keeps its googleDrive block; it
+        // never reads it, so it must not need that connection.
+        if (source == null || !IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.typeOrDefault())
+                || source.getGoogleDrive() == null) {
             return null;
         }
         String name = source.getGoogleDrive().getConnection();
