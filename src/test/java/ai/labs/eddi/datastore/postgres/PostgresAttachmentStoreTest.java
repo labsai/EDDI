@@ -524,7 +524,8 @@ class PostgresAttachmentStoreTest {
 
     @Test
     void delete_requesterWithNul_matchesStoredOwner() throws Exception {
-        when(resultSet.next()).thenReturn(true);
+        // the owner lookup, then the one row the DELETE ... RETURNING removes
+        when(resultSet.next()).thenReturn(true, true, false);
         when(resultSet.getString("conversation_id")).thenReturn("c\uFFFDx");
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
