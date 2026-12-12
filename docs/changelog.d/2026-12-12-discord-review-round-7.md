@@ -10,3 +10,5 @@
   channel.
 - **Rate limits.** An older overlapping answer that still reports remaining capacity no longer
   reopens a bucket that another answer exhausted, until that bucket's own reset passes.
+- **Delivery order.** After that fallback, later sends of the same reply stay on the bot route, so a
+  later edit of the deferral cannot land after the answer and reorder a group discussion.

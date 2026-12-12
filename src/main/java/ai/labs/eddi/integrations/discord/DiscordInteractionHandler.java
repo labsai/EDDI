@@ -889,7 +889,7 @@ public class DiscordInteractionHandler {
         // The window is rechecked before every chunk: a delivery that started just
         // inside it, with rate-limited follow-ups, can outlast the token, and what is
         // left then goes out with the bot token instead of being lost.
-        while (interactionRoute && sent < chunks.size() && withinFollowupWindow(reply)) {
+        while (interactionRoute && !reply.botRoute() && sent < chunks.size() && withinFollowupWindow(reply)) {
             String chunk = chunks.get(sent);
             boolean first = !reply.originalUsed();
             DiscordResponse response = first
@@ -900,7 +900,10 @@ public class DiscordInteractionHandler {
                     // Discord says the interaction webhook no longer exists: the bot route is a
                     // separate one and may still work, so the rest goes out there. The same holds
                     // for a first edit Discord answers with 10008 (unknown message): the deferral
-                    // is not stored yet, and the answer must not wait for it.
+                    // is not stored yet, and the answer must not wait for it. The choice is kept
+                    // on the reply: a later edit of the deferral could land after this answer and
+                    // put the messages out of order.
+                    reply.useBotRoute();
                     break;
                 }
                 throw new DiscordDeliveryException("Discord refused the interaction reply (HTTP " + response.status() + ")");
@@ -998,6 +1001,7 @@ public class DiscordInteractionHandler {
         private final String suffix;
         private volatile boolean originalUsed;
         private volatile boolean suffixShown;
+        private volatile boolean botRoute;
 
         Reply(Accepted accepted, InteractionRef ref, String threadId, boolean inThread, String suffix) {
             this.accepted = accepted;
@@ -1041,6 +1045,14 @@ public class DiscordInteractionHandler {
 
         void markOriginalUsed() {
             originalUsed = true;
+        }
+
+        boolean botRoute() {
+            return botRoute;
+        }
+
+        void useBotRoute() {
+            botRoute = true;
         }
 
         String integrationName() {

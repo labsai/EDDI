@@ -981,6 +981,21 @@ class DiscordInteractionHandlerTest {
     }
 
     @Test
+    @DisplayName("after a 10008 fallback later sends stay on the bot route and never edit the deferral")
+    void fallbackRouteIsKeptForLaterSends() throws Exception {
+        Accepted accepted = triage(command("hello")).accepted();
+        var reply = new DiscordInteractionHandler.Reply(accepted,
+                new DiscordApiClient.InteractionRef(APP, INTERACTION, "interaction-token"), null, false, "");
+        when(api.createMessage(any(), anyString(), anyString())).thenReturn(new DiscordResponse(200, mapper.createObjectNode(), 0));
+        when(api.editOriginal(any(), any(), anyString())).thenReturn(new DiscordResponse(404, mapper.createObjectNode(), 10008));
+        handler.send(reply, "first");
+        handler.send(reply, "second");
+        verify(api, times(1)).editOriginal(any(), any(), anyString());
+        verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq("first"));
+        verify(api).createMessage(eq(integration), eq(accepted.interaction().channelId()), eq("second"));
+    }
+
+    @Test
     @DisplayName("an uncertain failure starting the thread asks the same message again before any second thread is made")
     void lostThreadAnswerIsReconciled() throws Exception {
         when(api.startThreadFromMessage(any(), anyString(), eq(ORIGINAL), anyString()))
