@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -618,12 +619,95 @@ class AttachmentContextExtractorTest {
         }
 
         @Test
-        void withheldStorageRefs_keepsAFileAlsoAttachedOnAnAcceptedTurn() {
-            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-shared", "report.pdf")),
-                    List.of(stored("ref-shared", "report.pdf"), stored("ref-blocked", "payload.pdf")));
+        void withheldStorageRefs_keepsAFileTheModelWasGivenOnAnEarlierAcceptedTurn() {
+            // Index 0 is the most recent step: the accepted turn came first.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-shared", "report.pdf"), stored("ref-blocked", "payload.pdf")),
+                    List.of(stored("ref-shared", "report.pdf")));
+            withhold(memory, 0);
+
+            assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(memory));
+        }
+
+        @Test
+        void withheldStorageRefs_aFileWithheldOnItsFirstTurnStaysWithheldWhenALaterTurnNamesItAgain() {
+            // Most recent first: an accepted turn that names the file again, whole and
+            // as a page range, after the turn that was refused with it.
+            IConversationMemory memory = memoryWithSteps(
+                    List.of(stored("ref-blocked", "payload.pdf"), part("ref-blocked", "payload.pdf", "3-5")),
+                    List.of(stored("ref-blocked", "payload.pdf")));
             withhold(memory, 1);
 
             assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(memory));
+        }
+
+        @Test
+        void withheldStorageRefs_theCurrentStepNeverReleasesAFile() {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-blocked", "payload.pdf")));
+            withhold(memory, 0);
+            currentStep(memory, stored("ref-blocked", "payload.pdf"), part("ref-blocked", "payload.pdf", "3-5"), stored("ref-now", "now.pdf"));
+
+            assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(memory));
+        }
+
+        @Test
+        void withheldStorageRefs_currentStepWhenItsInputWasWithheldWithinTheTurn() {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-ok", "notes.pdf")));
+            IConversationMemory.IWritableConversationStep current = currentStep(memory, stored("ref-now", "now.pdf"));
+
+            // Redacted only: the flag a redaction sets, and that task's redact record.
+            flag(current, "llm-a");
+            inputGuardrailRecords(current, Map.of("action", "redact", "taskId", "llm-a"));
+            assertEquals(Set.of(), AttachmentContextExtractor.withheldStorageRefs(memory), "the model was given this turn's files");
+
+            // Flagged without having been screened (the task's spend was refused): no
+            // record accounts for the flag.
+            inputGuardrailRecords(current);
+            assertEquals(Set.of("ref-now"), AttachmentContextExtractor.withheldStorageRefs(memory));
+
+            // Another task's redaction does not account for this task's flag.
+            inputGuardrailRecords(current, Map.of("action", "redact", "taskId", "llm-b"));
+            assertEquals(Set.of("ref-now"), AttachmentContextExtractor.withheldStorageRefs(memory));
+
+            // A task without an id: its flag says "default", its record "".
+            flag(current, "default");
+            inputGuardrailRecords(current, Map.of("action", "redact", "taskId", ""));
+            assertEquals(Set.of(), AttachmentContextExtractor.withheldStorageRefs(memory));
+
+            // Blocked: a later task of the same step must not read or share them.
+            inputGuardrailRecords(current, Map.of("action", "block", "taskId", "llm-a"));
+            assertEquals(Set.of("ref-now"), AttachmentContextExtractor.withheldStorageRefs(memory));
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private static IConversationMemory.IWritableConversationStep currentStep(IConversationMemory memory, Attachment... attachments) {
+            IConversationMemory.IWritableConversationStep current = mock(IConversationMemory.IWritableConversationStep.class);
+            IData files = mock(IData.class);
+            when(files.getResult()).thenReturn(List.of(attachments));
+            when(current.getData(MemoryKeys.ATTACHMENTS)).thenReturn(files);
+            when(memory.getCurrentStep()).thenReturn(current);
+            return current;
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private static void flag(IConversationMemory.IConversationStep step, String taskId) {
+            IData flag = mock(IData.class);
+            when(flag.getResult()).thenReturn(Boolean.TRUE);
+            when(flag.getKey()).thenReturn(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + taskId);
+            when(step.getAllData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX)).thenReturn(List.of(flag));
+        }
+
+        @SafeVarargs
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private static void inputGuardrailRecords(IConversationMemory.IConversationStep step, Map<String, String>... records) {
+            IData entry = mock(IData.class);
+            when(entry.getResult()).thenReturn(List.of(records));
+            when(step.getAllData(MemoryKeys.AUDIT_GUARDRAIL_PREFIX + "input:")).thenReturn(records.length == 0 ? List.of() : List.of(entry));
+        }
+
+        private static Attachment part(String ref, String fileName, String pages) {
+            Attachment att = new Attachment("application/pdf", fileName, 0, ref);
+            att.getMetadata().putAll(new AttachmentSelector(ref, pages, null, null).toMetadata());
+            return att;
         }
 
         @Test

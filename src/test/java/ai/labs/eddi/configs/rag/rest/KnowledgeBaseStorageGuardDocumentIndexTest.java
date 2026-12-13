@@ -282,6 +282,23 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
         }
 
         @Test
+        @DisplayName("turned on while an earlier 6.5.0 name-layout version reads the same table unfiltered: refused")
+        void cannotBeTurnedOnOverAnUnfilteredPredecessor() throws Exception {
+            var legacy = kb(null, Map.of("table", "user_docs"));
+            legacy.setStoreNamespace("name");
+            when(ragStore.read(SELF, 1)).thenReturn(legacy);
+            when(ragStore.read(SELF, 4)).thenReturn(kb(null, Map.of("table", "user_docs")));
+
+            var refused = assertThrows(BadRequestException.class,
+                    () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "user_docs")), kb(true, Map.of("table", "user_docs"))));
+            assertTrue(refused.getMessage().contains("version 1"), refused.getMessage());
+
+            // Elsewhere, or filtered, an earlier version is no window onto the index.
+            assertDoesNotThrow(
+                    () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "doc_chunks")), kb(true, Map.of("table", "doc_chunks"))));
+        }
+
+        @Test
         void canBeTurnedOnWhenNoWorkflowUsesIt() {
             assertDoesNotThrow(() -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
         }

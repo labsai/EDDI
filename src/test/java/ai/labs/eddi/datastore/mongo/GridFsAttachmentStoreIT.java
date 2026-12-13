@@ -331,6 +331,31 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     }
 
     @Test
+    @DisplayName("a rewrite retried after it stored the new version and stopped deletes the version it replaces")
+    void aRewriteFoundAsADuplicateDeletesTheVersionItsFirstAttemptLeft() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        String olderRef = store.storeDerived("older text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER).storageRef();
+        Document olderFile = files().find(Filters.eq("metadata.storageRef", olderRef)).first();
+        byte[] rewritten = "rewritten text".getBytes(StandardCharsets.UTF_8);
+        String rewrittenRef = store.storeDerived(rewritten, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+        // The state a first attempt leaves when it stored the new version and stopped
+        // before deleting the one it replaces: both, under one key.
+        files().insertOne(olderFile);
+        assertEquals(2, lineageRows(root));
+
+        String retried = store.storeDerived(rewritten, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+
+        assertEquals(rewrittenRef, retried, "the stored version is returned");
+        assertEquals(List.of(rewrittenRef),
+                store.listDerived(root, Derivation.Kind.TEXT_PART, OWNER).stream().map(IAttachmentStore.Attachment::storageRef).toList(),
+                "and the version it replaces is gone: " + olderRef);
+        assertEquals(1, lineageRows(root));
+    }
+
+    @Test
     @DisplayName("deleting a root leaves no chunk of it or of its lineage behind")
     void deletingARootLeavesNoChunks() throws Exception {
         String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();

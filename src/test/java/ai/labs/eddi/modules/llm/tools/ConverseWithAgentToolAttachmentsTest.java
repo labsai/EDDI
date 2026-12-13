@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -304,9 +305,42 @@ class ConverseWithAgentToolAttachmentsTest {
     }
 
     @Test
-    @DisplayName("a file whose input was refused earlier in this same step is not shareable")
+    @DisplayName("a file whose input was blocked earlier in this same step is not shareable")
     void fileWithheldInTheCurrentStepIsNotShareable() throws Exception {
-        // An earlier LLM task of this turn refused the input; a later one delegates.
+        // An earlier LLM task of this turn blocked the input; a later one delegates.
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_GUARDRAIL_PREFIX + "input:pii",
+                List.of(Map.of("phase", "input", "type", "pii", "action", "block"))));
+
+        String result = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));
+
+        verify(store, never()).grantAccess(eq(REPORT), any());
+        assertTrue(result.startsWith("⚠️ Not shared: report.pdf (not found)."), result);
+    }
+
+    @Test
+    @DisplayName("a file of this step whose input was only redacted stays shareable: the model was given it")
+    void fileOfARedactedCurrentStepIsShareable() throws Exception {
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        // The flag a redaction sets too, and its audit record: no block.
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_GUARDRAIL_PREFIX + "input:pii",
+                List.of(Map.of("phase", "input", "type", "pii", "action", "redact", "taskId", "t"))));
+
+        String result = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));
+
+        verify(store).grantAccess(eq(REPORT), any());
+        assertTrue(result.startsWith("📎 Shared with the agent: report.pdf."), result);
+    }
+
+    @Test
+    @DisplayName("a file of this step whose input was withheld without being screened is not shareable")
+    void fileOfAnUnscreenedCurrentStepIsNotShareable() throws Exception {
+        // An earlier LLM task of this turn was refused its spend: it flagged the input
+        // as withheld and screened nothing, so no guardrail record stands beside it.
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
                 List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
@@ -315,6 +349,39 @@ class ConverseWithAgentToolAttachmentsTest {
 
         verify(store, never()).grantAccess(eq(REPORT), any());
         assertTrue(result.startsWith("⚠️ Not shared: report.pdf (not found)."), result);
+    }
+
+    @Test
+    @DisplayName("a file withheld on an earlier turn stays withheld when this turn names a part of it")
+    void fileWithheldEarlierStaysWithheldWhenThisTurnNamesItAgain() throws Exception {
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.startNextStep();
+        Attachment part = new Attachment("application/pdf", "report.pdf", 1_000, REPORT);
+        part.getMetadata().putAll(new AttachmentSelector(REPORT, "1-2", null, null).toMetadata());
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(part)));
+
+        String result = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));
+
+        verify(store, never()).grantAccess(eq(REPORT), any());
+        assertTrue(result.startsWith("⚠️ Not shared: report.pdf (not found)."), result);
+    }
+
+    @Test
+    @DisplayName("a busy delegate: the result says the shared files did not reach it, so the model names them again")
+    void undeliveredShareSaysSo() throws Exception {
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onSkipped(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String result = tool().converseWithAgent("agent-b", "please summarise", null, List.of("report.pdf"));
+
+        assertTrue(result.startsWith("📎 Shared with the agent: report.pdf."), result);
+        assertTrue(result.contains("is busy processing another turn"), result);
+        assertTrue(result.endsWith("did not reach the agent: name them again in attachments when you retry."), result);
     }
 
     @Test

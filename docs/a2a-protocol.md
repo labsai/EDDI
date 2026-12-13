@@ -172,7 +172,9 @@ Both shapes are read in every dialect:
 
 A part must carry exactly one of the bytes and the URI. Base64 may use the
 standard or the URL-safe alphabet. A message may also be files alone; the turn's
-input text is then empty.
+input text is then `(1 file attached, no message text)` (or `(N files …)`): the
+engine records no user message for an empty input, and the files are handed to
+the model on the turn's user message.
 
 **Where the files go.** Each file is stored through the attachment store into
 the **task's conversation**, as a REST upload would be, and the turn names it
@@ -225,6 +227,17 @@ conversation, and its files move there: each is deleted from the ended
 conversation, then stored into the fresh one, so a peer at its quota can still
 move them. The message's files are held in memory until they are stored, at
 most `eddi.a2a.files.max-per-message` × `eddi.attachments.max-size-bytes`.
+When the files were stored but the turn does not run — the conversation is
+busy, awaiting an approval or ended, or the turn is refused before it starts
+(a tenant quota, turn capacity, an undeployed agent) — the files are deleted
+again, so a retried message does not store a second copy against the quotas.
+
+A URI part is fetched by the server, before the turn and inside the request's
+in-flight slot. The URIs of one message share
+`eddi.a2a.files.fetch-budget-seconds` (default 30, never longer than
+`eddi.a2a.task-timeout-seconds`): the budget is checked before each fetch, each
+fetch gets at most what is left of it, and once it is spent the message is
+refused with `-32602`.
 Inline bytes also arrive inside the JSON body, so the request-body limit
 (`eddi.http.limits.default-max-body-size`, raised automatically to fit one
 base64-encoded attachment: about 27.7 MB with the defaults) bounds them first.

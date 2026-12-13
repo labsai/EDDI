@@ -87,7 +87,7 @@ class SkillToolReferencesTest {
             "ratingConfig", // agent configuration field (SKILL.md, Feedback from users)
             "conversationControls", "rawHtml", "titleGeneration", // agent configuration fields (SKILL.md, Change an agent)
             "canOpenTranscript", // list_conversation_ratings result field
-            "mimeType", // field of an `attachments` entry (SKILL.md, Talk to an agent)
+            "mimeType", "storageRef", // fields of an `attachments` entry (SKILL.md, Talk to an agent)
             // email channel target fields and policy values (SKILL.md, Channels)
             "approvalPolicy", "readOnlyTools", "rejectedReply", "firstContact", "everyTurn",
             // HITL pause result field (SKILL.md, reply review)

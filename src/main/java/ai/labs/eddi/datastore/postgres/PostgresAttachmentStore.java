@@ -602,6 +602,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // it: deleting discloses nothing, and refusing would strand personal data.
             String requester = PostgresText.text(requestingConversationId);
             if (owner != null && !owner.equals(requester)) {
+                if (rootRef != null) {
+                    // A view is "not found" to anyone but its owner, as on the read path:
+                    // a denial would say that this reference exists.
+                    return false;
+                }
                 throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requester));
             }
             // The blob, its lineage (a root's; a derived blob has none of its own) and
@@ -648,7 +653,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private static AttachmentRootDeleted rootDeleted(String rootRef, String scope, String ownerKey, String conversationId, String userId) {
-        return new AttachmentRootDeleted(rootRef, OwnerScope.fromStored(scope), ownerKey != null ? ownerKey : conversationId, userId);
+        return new AttachmentRootDeleted(rootRef, OwnerScope.fromStoredOrNull(scope), ownerKey != null ? ownerKey : conversationId, userId);
     }
 
     /**
@@ -941,7 +946,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 String ownerKey = lockRoot(conn, rootRef, from);
                 Attachment existing = findByContent(conn, ownerKey, rootRef, sha256);
                 if (existing != null) {
+                    if (kind == Kind.PDF_SLICE) {
+                        // Reused, so recently used: the slice just handed out is not the
+                        // next eviction's victim.
+                        touch(conn, existing.storageRef());
+                    }
                     return existing;
+                }
+                if (derivation.unitId() != null) {
+                    // Earlier versions of this view's key: the new one replaces them, so
+                    // they count toward no cap or quota. A refusal below rolls this back.
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "DELETE FROM attachments WHERE root_ref = ? AND kind = ? AND unit_id = ?")) {
+                        ps.setString(1, rootRef);
+                        ps.setString(2, kind.name());
+                        ps.setString(3, derivation.unitId());
+                        ps.executeUpdate();
+                    }
                 }
                 List<String> evict = DerivedCaps.check(kind, bytes.length, lineageOf(conn, rootRef), derivedLimits());
                 if (conversationQuota) {
@@ -1037,7 +1058,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 List<DerivedCaps.Existing> lineage = new ArrayList<>();
                 while (rs.next()) {
                     Timestamp accessed = rs.getTimestamp(4);
-                    lineage.add(new DerivedCaps.Existing(rs.getString(1), Kind.fromStored(rs.getString(2)), rs.getLong(3),
+                    lineage.add(new DerivedCaps.Existing(rs.getString(1), Kind.fromStoredOrNull(rs.getString(2)), rs.getLong(3),
                             accessed != null ? accessed.toInstant() : null));
                 }
                 return lineage;

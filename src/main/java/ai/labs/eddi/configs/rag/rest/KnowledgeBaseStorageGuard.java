@@ -193,12 +193,15 @@ public class KnowledgeBaseStorageGuard {
      * store type, server, layout, location — cannot move: chunks may exist, and an
      * LLM task may name it. Switched off, its users' chunks would sit in a store
      * that agents' retrieval may read; moved, they would be stranded where nothing
-     * deletes them. Delete the configuration instead (its chunks go with the
-     * store);</li>
+     * deletes them. Deleting the configuration does <em>not</em> delete its chunks
+     * from a persistent store (only an in-memory store is dropped);</li>
      * <li>nor can its embedding configuration change: its chunks were embedded with
      * the current one, and nothing re-embeds them;</li>
      * <li>it cannot be turned on while a workflow uses the configuration as a RAG
-     * step — the workflow side refuses the reverse order.</li>
+     * step — the workflow side refuses the reverse order — nor while an earlier
+     * version of it, in the 6.5.0 name layout, addresses the same explicit
+     * location: that version reads the location without the knowledge-base filter,
+     * and a search or evaluation may name it.</li>
      * </ul>
      */
     private void requireDocumentIndexTransitionAllowed(String id, RagConfiguration previous, RagConfiguration updated) {
@@ -206,7 +209,8 @@ public class KnowledgeBaseStorageGuard {
         boolean isIndex = DocumentIndexEligibility.isDocumentIndex(updated);
         if (wasIndex && !isIndex) {
             throw new BadRequestException("documentIndex cannot be switched off: this RAG configuration is a document index and may "
-                    + "hold users' document chunks. Delete it instead, after removing it from every LLM task's documents.index.rag.");
+                    + "hold users' document chunks. Deleting it does not remove those chunks from a persistent store; remove it from "
+                    + "every LLM task's documents.index.rag first.");
         }
         if (wasIndex && (!Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))
                 || KnowledgeBaseStorage.movesServer(previous, updated))) {
@@ -224,7 +228,48 @@ public class KnowledgeBaseStorageGuard {
         requireEligibleIfDocumentIndex(updated);
         if (isIndex && !wasIndex) {
             requireLiteralServerParameters(updated);
+            requireNoUnfilteredPredecessor(id, updated);
             requireNoWorkflowUses(id);
+        }
+    }
+
+    /**
+     * Refuses the flag when an earlier version of this configuration reads the same
+     * explicit location without the knowledge-base filter (the 6.5.0 name layout):
+     * a search or an evaluation that names that version ({@code ?version=}) would
+     * read every user's document chunks. The flag is per version, the store per id.
+     */
+    private void requireNoUnfilteredPredecessor(String id, RagConfiguration updated) {
+        String location = KnowledgeBaseStorage.explicitPhysicalName(updated);
+        if (location == null) {
+            return;
+        }
+        int current;
+        try {
+            current = ragStore.getCurrentResourceId(id).getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return;
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Could not read the versions of knowledge base " + id
+                    + " to check that it may become a document index", e);
+        }
+        for (int version = 1; version <= current; version++) {
+            RagConfiguration earlier;
+            try {
+                earlier = ragStore.read(id, version);
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                continue;
+            } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                throw new IllegalStateException("Could not read version " + version + " of knowledge base " + id
+                        + " to check that it may become a document index", e);
+            }
+            if (earlier != null && !KnowledgeBaseStorage.filtersRetrieval(earlier)
+                    && Objects.equals(earlier.getStoreType(), updated.getStoreType())
+                    && location.equalsIgnoreCase(String.valueOf(KnowledgeBaseStorage.explicitPhysicalName(earlier)))) {
+                throw new BadRequestException("documentIndex cannot be turned on: version " + version + " of this RAG configuration "
+                        + "reads the same location without the knowledge-base filter, so a search pinned to it would read users' "
+                        + "document chunks. Create a new RAG configuration for the document index instead.");
+            }
         }
     }
 
