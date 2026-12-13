@@ -267,10 +267,13 @@ class A2ATaskCredentialWiringTest {
         @Test
         @DisplayName("a connection's vault secret replaced under the same reference is another result-cache partition; an unchanged one is the same")
         void resultCachePartitionFollowsTheRevisionBehindAConnection() {
+            // The card is fetched under the binding the grant was checked for: the two
+            // agree.
+            String checkedBinding = "STATIC|SERVICE|Authorization=Bearer ${vault:peer-key}";
             when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
-                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
-            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A)))
-                    .thenReturn("STATIC|SERVICE|Authorization=Bearer ${vault:peer-key}");
+                    .thenReturn(new ConnectionResolver.DiscoveryCredential(
+                            Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token")), checkedBinding));
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A))).thenReturn(checkedBinding);
             var gated = assertInstanceOf(GrantCheckedToolExecutor.class,
                     manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup"));
 

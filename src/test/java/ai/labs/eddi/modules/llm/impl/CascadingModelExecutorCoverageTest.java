@@ -503,7 +503,9 @@ class CascadingModelExecutorCoverageTest {
             clock.addAndGet(600L);
             return null;
         });
-        when(registry.getOrCreate(eq("only"), anyMap(), any())).thenReturn(modelReturning("A complete answer from the buffered model."));
+        // Built before the stubbing: a mock created inside thenReturn(...) breaks it.
+        ChatModel buffered = modelReturning("A complete answer from the buffered model.");
+        when(registry.getOrCreate(eq("only"), anyMap(), any())).thenReturn(buffered);
         var executor = executor(registry, null);
         executor.setClock(clock::get);
 

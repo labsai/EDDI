@@ -128,6 +128,12 @@ class OAuthTokenServiceJwtBearerTest {
         String newKey = KEY_MATERIAL.replace("resolved", "new");
         when(secretResolver.resolveWithBinding(eq("${vault:old-key}"), any(), any())).thenReturn(new SecretResolver.BoundValue(oldKey, "binding-1"));
         when(secretResolver.resolveWithBinding(eq("${vault:new-key}"), any(), any())).thenReturn(new SecretResolver.BoundValue(newKey, "binding-1"));
+        // The stored document names the key through a variable; the two copies below
+        // are
+        // that document with the variable resolved to different vault references.
+        var stored = connection();
+        stored.getOauth().setPrivateKey("${vars:key}");
+        when(connectionStore.readByName(anyString(), anyString())).thenReturn(stored);
         var inOldFlight = new CountDownLatch(1);
         var releaseOldFlight = new CountDownLatch(1);
         when(tokenClient.jwtBearer(any(), eq(oldKey))).thenAnswer(i -> {

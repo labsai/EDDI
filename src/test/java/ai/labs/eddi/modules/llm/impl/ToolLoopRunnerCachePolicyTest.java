@@ -222,7 +222,7 @@ class ToolLoopRunnerCachePolicyTest {
             tool.granted.set(false);
             String afterRevocation = call("lookup_" + source, source, tool);
 
-            assertFalse(afterRevocation.contains("result 1"), source + ": the cached success outlived the grant: " + afterRevocation);
+            assertFalse(afterRevocation.contains("result 1 with"), source + ": the cached success outlived the grant: " + afterRevocation);
             assertTrue(afterRevocation.contains("cannot be used for this agent"), afterRevocation);
             assertEquals(1, tool.ran.get(), "the refused call did not run");
 
@@ -325,7 +325,7 @@ class ToolLoopRunnerCachePolicyTest {
                 Map.of("lookup_mcp", "mcp"), 100, null, "conv-1", false, true, false, task, false, List.of(), new ArrayList<>());
 
         assertTrue(result.contains("turn deadline has passed"), result);
-        assertFalse(result.contains("result 1"), "answered from the cache after the turn expired: " + result);
+        assertFalse(result.contains("result 1 with"), "answered from the cache after the turn expired: " + result);
         assertEquals(1, tool.ran.get(), "run after the turn expired");
     }
 

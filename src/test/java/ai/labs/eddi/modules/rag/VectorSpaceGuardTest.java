@@ -508,8 +508,8 @@ class VectorSpaceGuardTest {
             return params;
         });
         guard.requireCompatible(ID, config);
-        String locationA = VectorSpaceGuard.MODEL_PREFIX + VectorSpaceGuard.digest(KnowledgeBaseStorage.vectorSpaceLocation(ID, qdrantAt("host-a")));
-        String locationB = VectorSpaceGuard.MODEL_PREFIX + VectorSpaceGuard.digest(KnowledgeBaseStorage.vectorSpaceLocation(ID, qdrantAt("host-b")));
+        String locationA = modelKeyAt("host-a");
+        String locationB = modelKeyAt("host-b");
         String before = guard.markRebuilding(ID, config);
         assertTrue(records.get(locationA).startsWith(VectorSpaceGuard.REBUILDING_PREFIX), "A is marked");
 
@@ -518,6 +518,16 @@ class VectorSpaceGuardTest {
 
         assertEquals(before, records.get(locationA), "the marked record is put back");
         assertFalse(records.containsKey(locationB), "the other location is not written");
+    }
+
+    /**
+     * The record key the guard keeps a knowledge base under at {@code host}: the
+     * location and the chunk tag.
+     */
+    private static String modelKeyAt(String host) {
+        RagConfiguration at = qdrantAt(host);
+        return VectorSpaceGuard.MODEL_PREFIX
+                + VectorSpaceGuard.digest(KnowledgeBaseStorage.vectorSpaceLocation(ID, at) + "\n" + KnowledgeBaseStorage.chunkKbId(ID, at));
     }
 
     private static RagConfiguration qdrantAt(String host) {
