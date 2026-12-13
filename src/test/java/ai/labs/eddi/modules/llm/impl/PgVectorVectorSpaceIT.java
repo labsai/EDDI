@@ -456,6 +456,16 @@ class PgVectorVectorSpaceIT {
             records.put(call.getArgument(0), call.getArgument(1));
             return null;
         }).when(stateStore).recordStoreFingerprint(anyString(), anyString());
+        // The guard records conditionally: keep a held record and answer like the real
+        // stores (a bare mock answers false, so nothing would ever be recorded).
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenAnswer(call -> {
+            String held = records.get(call.<String>getArgument(0));
+            if (held != null && !held.isEmpty()) {
+                return false;
+            }
+            records.put(call.getArgument(0), call.getArgument(1));
+            return true;
+        });
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
         VectorSpaceGuard guard = new VectorSpaceGuard(stateStore, variables);
