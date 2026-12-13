@@ -140,8 +140,9 @@ describe("keyboard save commits the focused field first", () => {
       const { bodies, user } = await dirtyAgentPage();
       await user.click(screen.getByTestId("dirty-indicator"));
       const dialog = await screen.findByTestId("review-changes-dialog");
+      // The dialog takes focus on the next animation frame, not on mount.
+      await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
       const focused = document.activeElement as HTMLElement;
-      expect(dialog.contains(focused)).toBe(true);
       const onBlur = vi.fn();
       focused.addEventListener("blur", onBlur);
 
