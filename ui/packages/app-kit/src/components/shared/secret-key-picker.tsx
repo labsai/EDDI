@@ -813,7 +813,15 @@ export function SecretKeyPicker({
   const connectionName = connection?.name ?? "";
   // `hasReferencePrefix` also matches the connection prefix, so an unfinished
   // connection reference must be excluded here or it lands in the vault chip.
-  const hasVaultRef = referenceOnly ? isCanonicalRef : isVaultRef(value) && !connectionPrefix;
+  //
+  // The vault chip too is for a FINISHED (braced) reference only. The backend
+  // resolves only `${vault:…}`, so an unbraced `vault:key` is not a reference
+  // and must not look like one; and keyed off the prefix, typing `${vault:` by
+  // hand would turn the field into an empty chip before the key could be typed.
+  // An unbraced spelling is put into the braced form when the field is left.
+  const hasVaultRef = isCanonicalRef && !connectionPrefix;
+  /** Heading towards a reference that is not finished yet: shown as typed, unmasked. */
+  const referenceInProgress = !referenceOnly && !hasVaultRef && isVaultRef(value);
   const currentVaultKey = hasVaultRef ? referenceLabel(value) : "";
   /** A non-empty value that is not (yet) an admissible reference. */
   const literalRejected = referenceOnly && value.trim() !== "" && !isCanonicalRef;
@@ -960,10 +968,11 @@ export function SecretKeyPicker({
   /**
    * Put an unbraced reference into the braced form on the way out of the field.
    *
-   * Reference-only fields are saved to a backend that matches an *anchored*
-   * `${…}` pattern, so the unbraced spellings this component accepts for
-   * reading (`vault:key`, legacy `eddivault:key`) would be stored verbatim and
-   * refused with a 400 naming a field the user can no longer see.
+   * The backend resolves only the braced form, and reference-only fields are
+   * saved against an *anchored* `${…}` pattern, so the unbraced spellings this
+   * component accepts for reading (`vault:key`, legacy `eddivault:key`) would be
+   * stored verbatim: refused with a 400 naming a field the user can no longer
+   * see, or, in a default-mode field, sent to the provider as the literal key.
    *
    * On blur, deliberately, and not on every keystroke: rewriting the value
    * while somebody is typing it destroys the half-typed reference — `${vault:`
@@ -974,10 +983,10 @@ export function SecretKeyPicker({
     // `readOnly` guarded like every other mutating handler here. A read-only
     // input is still focusable, so without this a viewer could rewrite the
     // value — and dirty the parent's form — just by tabbing through it.
-    if (!referenceOnly || readOnly) return;
+    if (readOnly) return;
     const canonical = canonicalizeReference(value);
     if (canonical) onChange(canonical);
-  }, [referenceOnly, readOnly, value, onChange]);
+  }, [readOnly, value, onChange]);
 
   /**
    * The input lost focus: normalise, unless focus only moved into this
@@ -1237,7 +1246,7 @@ export function SecretKeyPicker({
             type={
               maskStoredLiteral
                 ? "password"
-                : referenceOnly || connectionInProgress || showPassword
+                : referenceOnly || connectionInProgress || referenceInProgress || showPassword
                   ? "text"
                   : "password"
             }

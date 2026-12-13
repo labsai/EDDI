@@ -301,9 +301,12 @@ interface TurnContext {
    */
   reworked: boolean;
   /**
-   * This send repeats a submission whose outcome was not settled (it carries
-   * the same Idempotency-Key), so a "busy" answer means the first attempt is
-   * still running, not that this message was dropped.
+   * This send repeats a submission an earlier attempt of which may have reached
+   * the server and may still be running (that attempt ended as an unknown
+   * outcome; same Idempotency-Key), so a "busy" answer means that attempt is
+   * still running, not that this message was dropped. A submission whose earlier
+   * attempt was only refused (paused, rate limited, 503 ...) does not qualify:
+   * the server never accepted it, so a busy answer is an ordinary refusal.
    */
   reusedKey: boolean;
   /** The key this turn carries (its submission's), so its end settles only its own submission. */
@@ -339,10 +342,34 @@ interface TurnContext {
    * after the request went out all reject with the same network error.
    */
   offlineAtSend: boolean;
+  /**
+   * What this turn sent, unmasked. The pending-turn record is released when the
+   * send returns, which a Stop makes it do at once; a turn the server then
+   * discards can only be sent again, or handed back, from here.
+   */
+  input: TurnInput | null;
 }
 
 function isOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+/** The raw input of one turn. */
+interface TurnInput {
+  text: string;
+  isSecret: boolean;
+  /** Files the host staged itself and passed in with the turn. */
+  hostAttachments: readonly TurnAttachment[] | null;
+  /** Files that were staged in the controller's composer and cleared when the turn was sent. */
+  composerAttachments: AttachmentResult[];
+}
+
+/** A turn that was stopped and that the server did not store. */
+interface DiscardedTurn {
+  userMessageId: string;
+  input: TurnInput;
+  /** The notice that said so, once it was written. */
+  noticeId: string | null;
 }
 
 function newTurn(stateBeforeSend: ConversationState | null, userMessageId: string | null = null): TurnContext {
@@ -363,6 +390,7 @@ function newTurn(stateBeforeSend: ConversationState | null, userMessageId: strin
     baseline: null,
     baselineRead: null,
     offlineAtSend: isOffline(),
+    input: null,
   };
 }
 
@@ -422,11 +450,29 @@ function streamingPlaceholder(): ConversationMessage {
   return { id: uid("agent"), role: "agent", content: "", timestamp: Date.now(), isStreaming: true };
 }
 
-/** The `stopVerifyDelaysMs` the apps pass: one read soon after Stop, one a little later. */
-export const STOP_VERIFY_DELAYS_MS: readonly number[] = [1500, 5000];
+/**
+ * The `stopVerifyDelaysMs` the apps pass: re-reads for about five minutes.
+ * `/cancel` only raises a flag that the pipeline checks between tasks; a model
+ * call already streaming does not see it, and the turn settles
+ * (EXECUTION_INTERRUPTED over the step before it) only once that call returns.
+ * A long reply, the kind people stop, takes far longer than the 6.5 s two reads
+ * used to cover, and giving up early took the discarded mark back from a turn
+ * the server then discarded.
+ */
+export const STOP_VERIFY_DELAYS_MS: readonly number[] = [
+  1500, 5000, 5000, 10000, 10000, 15000, 15000, 30000, 30000, 30000, 30000, 30000, 30000, 30000, 30000,
+];
 
 /** The `reconnectDelaysMs` the apps pass: about half a minute of re-reads. */
 export const RECONNECT_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15000];
+
+/**
+ * How long `followResolvedPause` waits for a resumed turn: re-reads for about
+ * five minutes, the ceiling the Manager chat gives a turn it follows.
+ */
+export const RESOLVED_PAUSE_DELAYS_MS: readonly number[] = [
+  1500, 1500, 3000, 3000, 5000, 5000, 10000, 10000, 15000, 15000, 30000, 30000, 30000, 30000, 30000, 30000, 30000,
+];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -526,6 +572,25 @@ export class AgentConversation {
   /** The turn in flight, so Stop can tell its own step from the one before it. */
   private activeTurn: TurnContext | null = null;
   /**
+   * Conversations with a turn whose stream is still being drained after the
+   * conversation was replaced on screen (`detachedGraceMs`), by count: the
+   * turn is still running on the server, and nothing it says is applied.
+   */
+  private readonly draining = new Map<string, number>();
+  /**
+   * The stopped turn at the end of the transcript that the server did not
+   * store, while it is still there (see `discardedTurn`). The server's "last
+   * step" is the turn before it, so retry and undo must not go to the server
+   * for it.
+   */
+  private discarded: DiscardedTurn | null = null;
+  /**
+   * The discarded turn a send superseded, kept until that send is known to
+   * have been accepted: a refused turn is withdrawn, and the stopped turn is
+   * the transcript's end, and the conversation's, again.
+   */
+  private supersededDiscard: { turnId: string; record: DiscardedTurn } | null = null;
+  /**
    * The submission whose outcome is not settled, and its `Idempotency-Key`. A
    * key is generated once per user submission and kept while the submission
    * did not end as sent — a refused or failed turn, or one whose outcome is
@@ -535,7 +600,16 @@ export class AgentConversation {
    * turn once. Anything else (new text, another conversation, a settled turn)
    * gets a new key.
    */
-  private submission: { key: string; signature: string; createdAt: number } | null = null;
+  private submission: { key: string; signature: string; createdAt: number; mayRun: boolean } | null = null;
+
+  /**
+   * An attempt of this turn's submission ended as an unknown outcome: the server
+   * may have it and may still be running it. Only then is a later "busy" answer
+   * to a resend that first attempt rather than a refusal.
+   */
+  private markMayRun(turn: TurnContext): void {
+    if (this.submission && this.submission.key === turn.submissionKey) this.submission.mayRun = true;
+  }
 
   /**
    * End the submission this turn carried — only if it is still the current one: a
@@ -597,6 +671,17 @@ export class AgentConversation {
   /** Change options in place: the route, the streaming toggle, the translator. */
   setOptions(options: Partial<AgentConversationOptions>): void {
     this.options = { ...this.options, ...options };
+  }
+
+  /**
+   * Whether a turn of this conversation is still running from a stream that
+   * was detached when the conversation was left (see `detachedGraceMs`). The
+   * backend keeps a running say turn in memory only, so a read of the
+   * conversation answers READY with the step before it: a host that reopens
+   * the conversation asks this to know the turn is not over yet.
+   */
+  isDraining(conversationId: string): boolean {
+    return this.draining.has(conversationId);
   }
 
   /** Whether a continuation started at `gen` still belongs to the conversation on screen. */
@@ -802,6 +887,13 @@ export class AgentConversation {
       attachments: pending?.attachments,
       wasSecret: pending?.isSecret,
     });
+    // The refused turn was never stored: a stopped turn it followed is the end
+    // of the transcript again, and still no step.
+    const superseded = this.supersededDiscard;
+    if (superseded?.turnId === turnId) {
+      this.supersededDiscard = null;
+      if (!this.discarded) this.discarded = superseded.record;
+    }
   }
 
   /**
@@ -1214,6 +1306,12 @@ export class AgentConversation {
     const sendGen = this.currentGeneration;
     this.turnsSent += 1;
     const turnNumber = this.turnsSent;
+    // A discarded turn above this one is history on screen only: "the last
+    // step" is now this turn's. Held until the turn is known not to have been
+    // refused (`withdraw` puts it back).
+    const supersededRecord = this.discarded;
+    this.discarded = null;
+    this.supersededDiscard = null;
     const conversationId = this.state.conversationId;
     const answeredField = this.state.activeInputField;
 
@@ -1237,7 +1335,7 @@ export class AgentConversation {
     // only while the backend still remembers the turn (SUBMISSION_KEY_MAX_AGE_MS).
     if (this.submission && Date.now() - this.submission.createdAt >= SUBMISSION_KEY_MAX_AGE_MS) this.submission = null;
     const reusedKey = this.submission?.signature === signature;
-    if (!reusedKey) this.submission = { key: newIdempotencyKey(), signature, createdAt: Date.now() };
+    if (!reusedKey) this.submission = { key: newIdempotencyKey(), signature, createdAt: Date.now(), mayRun: false };
     const idempotencyKey = this.submission!.key;
 
     // Attachments are named in the transcript so the user can see what was
@@ -1265,6 +1363,7 @@ export class AgentConversation {
     // Remember the REAL input per turn: the bubble content is display text
     // (masked secrets, "📎 name" lines) and must never be what we hand back.
     const turnId = userMsg.id;
+    if (supersededRecord) this.supersededDiscard = { turnId, record: supersededRecord };
     this.pendingTurns.set(turnId, {
       text,
       attachments: fromHost || isSecret ? [] : this.state.pendingAttachments,
@@ -1290,9 +1389,15 @@ export class AgentConversation {
     /** True once Stop or New conversation has taken this turn over. */
     const stopped = () => this.abort !== abort;
     const turn = newTurn(this.state.conversationState, turnId);
-    turn.reusedKey = reusedKey;
+    turn.reusedKey = reusedKey && !!this.submission?.mayRun;
     turn.submissionKey = idempotencyKey;
     turn.keyed = transport.sendsIdempotencyKeys?.() ?? true;
+    turn.input = {
+      text,
+      isSecret: !!isSecret,
+      hostAttachments: fromHost ? staged : null,
+      composerAttachments: fromHost || isSecret ? [] : this.pendingTurns.get(turnId)?.attachments ?? [],
+    };
     this.activeTurn = turn;
     if (conversationId && transport.mode !== "local") this.readBaseline(conversationId, turn);
     const failureContext: TurnFailureContext = {
@@ -1440,6 +1545,7 @@ export class AgentConversation {
         ? this.subscribe(() => {
             if (!this.isCurrent(sendGen) && detachTimer === undefined) {
               detachTimer = setTimeout(() => abort.abort(), grace);
+              this.draining.set(conversationId, (this.draining.get(conversationId) ?? 0) + 1);
             }
           })
         : null;
@@ -1475,7 +1581,12 @@ export class AgentConversation {
       }
     } finally {
       unsubscribe?.();
-      if (detachTimer !== undefined) clearTimeout(detachTimer);
+      if (detachTimer !== undefined) {
+        clearTimeout(detachTimer);
+        const left = (this.draining.get(conversationId) ?? 1) - 1;
+        if (left > 0) this.draining.set(conversationId, left);
+        else this.draining.delete(conversationId);
+      }
     }
     // Past this point everything belongs to the turn just read; a swapped
     // conversation abandons it, safety net included.
@@ -1512,7 +1623,10 @@ export class AgentConversation {
       // The turn may or may not have been stored (`turn_not_stored` with
       // `store_failure`, an unknown reason): the retry must carry the same key,
       // so the backend can answer it from the first attempt.
-      if (failure.class === "unknownOutcome") turn.keepSubmission = true;
+      if (failure.class === "unknownOutcome") {
+        turn.keepSubmission = true;
+        this.markMayRun(turn);
+      }
       const handled = await this.presentHostFailure(failure, failureContext);
       if (!handled && this.isCurrent(sendGen)) {
         // The host declined: the controller's own notices, and the turn ends.
@@ -1608,6 +1722,7 @@ export class AgentConversation {
       // The retry must carry the same key, so the backend can answer it from the
       // first attempt (the host-less twin of the kept key in `readStream`).
       turn.keepSubmission = true;
+      this.markMayRun(turn);
       dispatch({ type: "REMOVE_EMPTY_STREAMING_MESSAGE" });
       dispatch({
         type: "ADD_MESSAGE",
@@ -1692,10 +1807,32 @@ export class AgentConversation {
     // The server may have the turn (a dropped connection, a 408, a gateway
     // timeout, a stream that ended empty) and may still be running it. Follow it
     // before calling it lost: a read that holds the turn's own step settles it.
+    let discardedByServer = false;
     if (cls === "unknownOutcome" && conversationId && this.options.reconnectDelaysMs?.length) {
       const followed = await this.followDroppedTurn(conversationId, sendGen, turn, stopped);
       if (followed === "applied") return { outcome: "sent", recovered: true };
       if (followed === "taken" || !this.isCurrent(sendGen) || stopped()) return { outcome: "sent" };
+      if (followed === "discarded") {
+        // Still presented as the dropped connection it was, below; but the
+        // turn on screen is no step, and the next action must know.
+        dispatch({ type: "SET_CONVERSATION_STATE", state: "EXECUTION_INTERRUPTED" });
+        this.setTurnDiscarded(turn, true);
+        discardedByServer = true;
+      }
+    }
+    if (discardedByServer && !partial) {
+      // Nothing of the reply arrived and the server provably holds nothing of the
+      // turn: it is a stopped turn now, not one the agent "may still be working
+      // on". That notice, or a host's banner saying so, would contradict this one.
+      this.pendingTurns.delete(turnId);
+      dispatch({ type: "REMOVE_EMPTY_STREAMING_MESSAGE" });
+      dispatch({ type: "FINISH_STREAMING" });
+      dispatch({ type: "SET_PROCESSING", value: false });
+      dispatch({ type: "SET_THINKING", value: false });
+      dispatch({ type: "SET_ESCALATING", value: false });
+      dispatch({ type: "SET_ACTIVE_TOOL", tool: null });
+      this.confirmTurnDiscarded(turn);
+      return resultOf(build());
     }
 
     // A 409 is a pause only when the conversation reads AWAITING_HUMAN — it
@@ -1717,6 +1854,7 @@ export class AgentConversation {
         else if (turn.reusedKey && readState?.conversationState === "IN_PROGRESS") cls = "unknownOutcome";
       }
     }
+    if (cls === "unknownOutcome") this.markMayRun(turn);
     const failure = build();
     if (readState) failure.conversation = readState;
     if (cls === "ended") failure.endReason = readState?.endReason ?? null;
@@ -1734,7 +1872,11 @@ export class AgentConversation {
     // This path never reaches FINISH_STREAMING, so clear these here too.
     dispatch({ type: "SET_ESCALATING", value: false });
     dispatch({ type: "SET_ACTIVE_TOOL", tool: null });
-    if (handled) return result;
+    if (handled) {
+      // After the host's own lines, so the notice is the last word on the turn.
+      if (discardedByServer) this.confirmTurnDiscarded(turn);
+      return result;
+    }
 
     if (cls === "ended") {
       // The conversation has ended (410 GONE) and the turn was never consumed.
@@ -1808,10 +1950,15 @@ export class AgentConversation {
     this.pendingTurns.delete(turnId);
     dispatch({ type: "FINISH_STREAMING" });
     dispatch({ type: "APPEND_TO_LAST_AGENT", token: `\n\n⚠️ ${t("conversation.send.connectionLost")}` });
+    if (discardedByServer) this.confirmTurnDiscarded(turn);
     if (conversationId) {
       try {
         const after = await transport.read(conversationId, true);
         if (!this.isCurrent(sendGen) || stopped()) return result;
+        if (this.turnWasDiscarded(after, turn)) {
+          this.setTurnDiscarded(turn, true);
+          this.confirmTurnDiscarded(turn);
+        }
         dispatch({
           type: "SET_UNDO_REDO",
           undoAvailable: after.undoAvailable ?? false,
@@ -1854,16 +2001,17 @@ export class AgentConversation {
    * previous answer and called the turn finished.
    *
    * @returns `applied` when the settled turn was applied, `taken` when Stop or
-   *   a new conversation took the turn over meanwhile, `unsettled` when no
-   *   read proved it settled within `reconnectDelaysMs` (or nothing could be
-   *   proven, the baseline being unknown).
+   *   a new conversation took the turn over meanwhile, `discarded` when a read
+   *   showed the server cancelled it, `unsettled` when no read proved it
+   *   settled within `reconnectDelaysMs` (or nothing could be proven, the
+   *   baseline being unknown).
    */
   private async followDroppedTurn(
     conversationId: string,
     sendGen: number,
     turn: TurnContext,
     stopped: () => boolean,
-  ): Promise<"applied" | "taken" | "unsettled"> {
+  ): Promise<"applied" | "taken" | "unsettled" | "discarded"> {
     const taken = () => !this.isCurrent(sendGen) || stopped();
     this.dispatch({ type: "SET_RECONNECTING", value: true });
     try {
@@ -1882,6 +2030,9 @@ export class AgentConversation {
         }
         if (taken()) return "taken";
         const mark = latestStepMark(snapshot);
+        // The server cancelled the turn (a dropped stream cancels it there by
+        // default) and stored nothing of it.
+        if (this.turnWasDiscarded(snapshot, turn)) return "discarded";
         // Still the step before this turn: the turn is running (or was never stored).
         if (mark === null || mark === turn.baseline) continue;
         if (!snapshot?.conversationState || snapshot.conversationState === "IN_PROGRESS") continue;
@@ -1894,12 +2045,27 @@ export class AgentConversation {
     }
   }
 
+  /**
+   * Whether a read shows that the server cancelled this turn and stored
+   * nothing of it: EXECUTION_INTERRUPTED, a state the turn did not start in,
+   * over the very step that was the latest before the turn was sent. Without
+   * that step's mark nothing is proven.
+   */
+  private turnWasDiscarded(snapshot: Partial<ConversationSnapshot> | undefined, turn: TurnContext): boolean {
+    if (turn.baseline === null || snapshot?.conversationState !== "EXECUTION_INTERRUPTED") return false;
+    if (turn.stateBeforeSend === "EXECUTION_INTERRUPTED") return false;
+    return latestStepMark(snapshot) === turn.baseline;
+  }
+
   /* ─── Undo, redo, retry ─────────────────────── */
 
   private async moveStep(move: "undo" | "redo"): Promise<void> {
     const conversationId = this.state.conversationId;
     // The managed route has no agent id; requiring one made these inert there.
     if (!conversationId) return;
+    // The last thing on screen is a turn the server never stored: undoing it
+    // takes it off the screen. `/undo` would take back the turn BEFORE it.
+    if (move === "undo" && this.dropDiscardedTurn()) return;
     const gen = this.currentGeneration;
     if (this.transport.mode === "local") return;
     const dispatch = this.dispatch;
@@ -1950,11 +2116,19 @@ export class AgentConversation {
     return this.moveStep("redo");
   }
 
-  /** Rerun the last step after an ERROR or EXECUTION_INTERRUPTED. */
+  /**
+   * Rerun the last step after an ERROR or EXECUTION_INTERRUPTED — or, when the
+   * transcript ends in a turn the server discarded (Stop took), send that turn
+   * again: `/rerun` re-executes the last STORED step, which is the turn before it.
+   */
   async retry(): Promise<void> {
     const conversationId = this.state.conversationId;
     if (!conversationId) return;
     this.forgetSubmission();
+    if (this.discardedTurn) {
+      await this.resendDiscardedTurn();
+      return;
+    }
     const gen = this.currentGeneration;
     const dispatch = this.dispatch;
     dispatch({ type: "SET_PROCESSING", value: true });
@@ -2013,6 +2187,43 @@ export class AgentConversation {
     } catch (err) {
       console.error("Failed to refresh after approval:", err);
       return false;
+    }
+  }
+
+  /**
+   * Show what a pause decided elsewhere led to. The decider's `/resume` runs the
+   * turn on no stream this host holds, and approval-status reports the pause
+   * resolved as soon as it reads IN_PROGRESS: re-read until the resumed turn
+   * has settled, holding the composer (`isProcessing`) meanwhile, then apply
+   * the read as the post-approval refresh does. Call after `pauseResolved`.
+   *
+   * @param isStale True once the host replaced the conversation; nothing is written then.
+   * @param delaysMs When to read again while the turn still runs (milliseconds, one read each).
+   */
+  async followResolvedPause(
+    isStale: () => boolean,
+    delaysMs: readonly number[] = RESOLVED_PAUSE_DELAYS_MS,
+  ): Promise<void> {
+    const conversationId = this.state.conversationId;
+    if (!conversationId || this.transport.mode === "local") return;
+    this.dispatch({ type: "SET_PROCESSING", value: true });
+    try {
+      for (const delay of [0, ...delaysMs]) {
+        if (delay > 0) await sleep(delay);
+        if (isStale()) return;
+        let snapshot: Partial<ConversationSnapshot>;
+        try {
+          snapshot = await this.transport.read(conversationId, true);
+        } catch {
+          continue;
+        }
+        if (isStale()) return;
+        if (snapshot.conversationState === "IN_PROGRESS") continue;
+        this.applySnapshot(snapshot, { dedupe: true });
+        return;
+      }
+    } finally {
+      if (!isStale()) this.dispatch({ type: "SET_PROCESSING", value: false });
     }
   }
 
@@ -2084,12 +2295,24 @@ export class AgentConversation {
     const conversationId = this.state.conversationId;
     if (!conversationId || this.transport.mode === "local") return;
     const gen = this.currentGeneration;
+    // A cancelled turn is discarded by the server, so from here the turn on
+    // screen is no step: marked at once, because the actions that address "the
+    // last step" (rerun, undo) are offered again the moment the composer is
+    // released, and taken back below if the turn turns out to have been stored.
+    this.setTurnDiscarded(stoppedTurn, true);
     // The reply bubble Stop left on screen: replaced if the turn ran on.
     const last = this.state.messages[this.state.messages.length - 1];
     const partialId = last?.role === "agent" && last.kind !== "notice" ? last.id : null;
     let finished = false;
     // A new conversation, or a turn sent after Stop: neither is the turn stopped.
-    const moved = () => !this.isCurrent(gen) || this.turnsSent !== turns;
+    // Nor is anything once its question has left the screen (undone, dropped, or
+    // a transcript rebuilt by a history move): a step stored after that is not
+    // this turn's, however the follow would read it.
+    const stoppedId = stoppedTurn?.userMessageId ?? null;
+    const moved = () =>
+      !this.isCurrent(gen) ||
+      this.turnsSent !== turns ||
+      (stoppedId !== null && !this.state.messages.some((m) => m.id === stoppedId));
     // The step stored before the stopped turn: read as the turn was sent or,
     // for a turn this controller did not send (a host's own), now — before the
     // cancel. Any read issued after the send sees either the step before the
@@ -2108,8 +2331,11 @@ export class AgentConversation {
       if (statusOf(err) === 409) {
         // Nothing to cancel: the turn had already finished on the server.
         finished = true;
+        this.setTurnDiscarded(stoppedTurn, false);
       } else {
         console.error("Stop failed:", err);
+        // The cancel never arrived: the turn may well run on and be stored.
+        this.setTurnDiscarded(stoppedTurn, false);
         dispatch({ type: "ADD_MESSAGE", message: makeNotice(this.t("conversation.stop.unreachable")) });
         return;
       }
@@ -2120,6 +2346,7 @@ export class AgentConversation {
       partialId,
       baseline,
       stateBefore: stoppedTurn ? stoppedTurn.stateBeforeSend : null,
+      turn: stoppedTurn,
     });
   }
 
@@ -2150,11 +2377,17 @@ export class AgentConversation {
       baseline: Promise<string | null>;
       /** The state the stopped turn was sent in, when this controller sent it. */
       stateBefore: ConversationState | null;
+      /** The stopped turn, when this controller sent it. */
+      turn: TurnContext | null;
     },
   ): Promise<void> {
-    const { moved, finished, partialId, stateBefore } = stop;
+    const { moved, finished, partialId, stateBefore, turn } = stop;
     const delays = this.options.stopVerifyDelaysMs ?? [];
-    if (!delays.length) return;
+    if (!delays.length) {
+      // Nothing is re-read: the accepted cancel is all there is to go on.
+      if (!finished) this.confirmTurnDiscarded(turn);
+      return;
+    }
     const baseline = await stop.baseline;
     if (moved()) return;
     let running = false;
@@ -2174,6 +2407,8 @@ export class AgentConversation {
       const ownStep = baseline !== null && mark !== null && mark !== baseline;
       if (ownStep && state !== "IN_PROGRESS") {
         // It finished on the server — ENDED included: its reply replaces the part Stop left.
+        // It was stored after all, so it is a step like any other.
+        this.setTurnDiscarded(turn, false);
         this.dispatch({ type: "SET_CONVERSATION_STATE", state, endReason: snapshot?.endReason ?? null });
         if (partialId) {
           this.dispatch({ type: "REPLACE_MESSAGES", messages: this.state.messages.filter((m) => m.id !== partialId) });
@@ -2185,6 +2420,7 @@ export class AgentConversation {
       if (!ownStep && baseline !== null && STOPPED_STATES.has(state) && state !== stateBefore) {
         // Stop took (or the conversation was ended meanwhile): record what the server says.
         this.dispatch({ type: "SET_CONVERSATION_STATE", state, endReason: snapshot?.endReason ?? null });
+        this.confirmTurnDiscarded(turn);
         return;
       }
       // Not settled yet: the turn is still running, or nothing can be proven.
@@ -2192,9 +2428,120 @@ export class AgentConversation {
     }
     // The delays ran out on a turn still provably running: say so, rather than
     // leave "stopped" standing over a turn that may yet land its reply.
-    if (!finished && running && !moved()) {
+    if (moved() || finished) return;
+    if (running) {
+      // Not stopped as far as anyone can tell: its step may yet be stored.
+      this.setTurnDiscarded(turn, false);
       this.dispatch({ type: "ADD_MESSAGE", message: makeNotice(this.t("conversation.stop.stillRunning")) });
+    } else {
+      // The cancel was accepted and no read shows the turn alive or stored.
+      this.confirmTurnDiscarded(turn);
     }
+  }
+
+  /* ─── A turn the server discarded ───────────── */
+
+  /**
+   * The turn at the end of the transcript that was stopped and that the server
+   * did not store, or null. Its bubbles are still on screen (marked
+   * `discarded`), but the conversation's last step is the turn before it: a
+   * host that calls `/rerun` or `/undo` itself asks this first, and sends the
+   * turn again (`retry`), takes it off the screen (`dropDiscardedTurn`) or
+   * hands its text back (`withdrawDiscardedTurn`) instead.
+   */
+  get discardedTurn(): { userMessageId: string; text: string; isSecret: boolean } | null {
+    const record = this.discarded;
+    if (!record) return null;
+    const message = this.state.messages.find((m) => m.id === record.userMessageId);
+    // Gone with a rebuilt transcript (a reload, an undo), or stored after all.
+    if (!message?.discarded) return null;
+    return { userMessageId: record.userMessageId, text: record.input.text, isSecret: record.input.isSecret };
+  }
+
+  /** Mark a stopped turn's bubbles as not stored, or take the mark back. */
+  private setTurnDiscarded(turn: TurnContext | null, value: boolean): void {
+    const userMessageId = turn?.userMessageId;
+    if (!turn?.input || !userMessageId) return;
+    this.dispatch({ type: "SET_TURN_DISCARDED", userMessageId, value });
+    if (value) {
+      // Marked twice (a read after the one that proved it): the record, and the
+      // notice it may already have written, stay.
+      if (this.discarded?.userMessageId !== userMessageId) {
+        this.discarded = { userMessageId, input: turn.input, noticeId: null };
+      }
+    } else if (this.discarded?.userMessageId === userMessageId) {
+      this.discarded = null;
+    }
+  }
+
+  /** The stop is settled and the turn was not stored: say so, once. */
+  private confirmTurnDiscarded(turn: TurnContext | null): void {
+    const record = this.discarded;
+    if (!record || record.userMessageId !== turn?.userMessageId || record.noticeId) return;
+    if (!this.discardedTurn) return;
+    const notice = makeNotice(this.t("conversation.stop.discarded"));
+    record.noticeId = notice.id;
+    this.dispatch({ type: "ADD_MESSAGE", message: notice });
+  }
+
+  /** The transcript without the discarded turn's bubbles and its notice. */
+  private withoutDiscarded(record: DiscardedTurn, keepUserMessage: boolean): ConversationMessage[] {
+    return this.state.messages.filter((m) => {
+      if (m.id === record.noticeId) return false;
+      if (m.id === record.userMessageId) return keepUserMessage;
+      return !m.discarded;
+    });
+  }
+
+  /**
+   * Take the discarded turn off the screen. Nothing is asked of the server:
+   * it holds nothing of the turn.
+   *
+   * @returns false when the transcript does not end in a discarded turn.
+   */
+  dropDiscardedTurn(): boolean {
+    const record = this.discarded;
+    if (!record || !this.discardedTurn) return false;
+    this.discarded = null;
+    this.dispatch({ type: "REPLACE_MESSAGES", messages: this.withoutDiscarded(record, false) });
+    return true;
+  }
+
+  /**
+   * Take the discarded turn off the screen and hand its input back to the
+   * composer (`restoreDraft`, its files, secret mode for a secret), as for a
+   * refused turn. "Edit" on a stopped message is this, not `/undo`.
+   *
+   * @returns What the turn sent, or null when there is no discarded turn.
+   */
+  withdrawDiscardedTurn(): { text: string; isSecret: boolean } | null {
+    const record = this.discarded;
+    if (!record || !this.discardedTurn) return null;
+    this.discarded = null;
+    this.dispatch({ type: "REPLACE_MESSAGES", messages: this.withoutDiscarded(record, true) });
+    this.dispatch({
+      type: "WITHDRAW_LAST_USER_MESSAGE",
+      messageId: record.userMessageId,
+      draft: record.input.text,
+      attachments: record.input.composerAttachments,
+      wasSecret: record.input.isSecret,
+    });
+    return { text: record.input.text, isSecret: record.input.isSecret };
+  }
+
+  /** Send the discarded turn again, as the new turn it is for the server. */
+  private async resendDiscardedTurn(): Promise<void> {
+    const record = this.discarded;
+    if (!record || !this.discardedTurn) return;
+    if (this.state.isProcessing) return;
+    if (this.options.canSend && !this.options.canSend()) return;
+    this.discarded = null;
+    this.dispatch({ type: "REPLACE_MESSAGES", messages: this.withoutDiscarded(record, false) });
+    const { input } = record;
+    // Its composer files were cleared when it was first sent: staged again, they
+    // travel with the new turn.
+    for (const attachment of input.composerAttachments) this.dispatch({ type: "ADD_ATTACHMENT", attachment });
+    await this.send(input.text, input.isSecret, input.hostAttachments ? { attachments: input.hostAttachments } : {});
   }
 
   /* ─── Restart ───────────────────────────────── */
@@ -2209,6 +2556,8 @@ export class AgentConversation {
     this.generation += 1;
     this.submission = null;
     this.pendingTurns.clear();
+    this.discarded = null;
+    this.supersededDiscard = null;
     this.forgetSecrets();
     this.dispatch({ type: "CLEAR_MESSAGES" });
   }

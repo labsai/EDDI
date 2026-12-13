@@ -862,7 +862,15 @@ export class GroupDiscussion<A = unknown> {
 
     try {
       for await (const event of events) {
-        if (!sawEvent) setState((s) => (s.connected ? s : { ...s, connected: true }));
+        // A refusal is a first frame too: the streaming endpoints answer most of
+        // them (validation, team budget, attachment quota, no member, unknown
+        // group) as a `group_error` on a 200 stream. That frame is the server
+        // turning the request down, not taking it, so it does not count as
+        // connected: whenAccepted() then says false and the composer keeps what
+        // the user typed.
+        if (!sawEvent && event.type !== "group_error") {
+          setState((s) => (s.connected ? s : { ...s, connected: true }));
+        }
         sawEvent = true;
         const isDone = applyGroupStreamEvent(event, setState);
         if (isDone) {

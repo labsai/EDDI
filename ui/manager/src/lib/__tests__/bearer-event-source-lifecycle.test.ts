@@ -24,6 +24,31 @@ function stream(chunks: string[], onCancel?: () => void): ReadableStream<Uint8Ar
   });
 }
 
+/** A body that sends each chunk at its time (ms after the connection opened); null ends it. */
+function timedStream(signal: AbortSignal, plan: Array<[number, string | null]>): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      let open = true;
+      const timers = plan.map(([at, chunk]) =>
+        setTimeout(() => {
+          if (!open) return;
+          if (chunk === null) {
+            open = false;
+            controller.close();
+          } else controller.enqueue(encoder.encode(chunk));
+        }, at),
+      );
+      signal.addEventListener("abort", () => {
+        timers.forEach(clearTimeout);
+        if (!open) return;
+        open = false;
+        controller.error(new DOMException("aborted", "AbortError"));
+      });
+    },
+  });
+}
+
 describe("BearerEventSource lifecycle", () => {
   let fetchSpy: MockInstance<typeof fetch>;
 
@@ -213,6 +238,55 @@ describe("BearerEventSource lifecycle", () => {
     // Each attempt is cut by the 45 s inactivity timer, past the healthy uptime.
     for (let i = 0; i < SSE_RECONNECT_MAX_ATTEMPTS + 1 && exhausted.mock.calls.length === 0; i++) {
       await vi.advanceTimersByTimeAsync(45_000 + SSE_RECONNECT_MAX_DELAY_MS);
+    }
+    expect(exhausted).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls.length).toBe(SSE_RECONNECT_MAX_ATTEMPTS + 1);
+    es.close();
+  });
+
+  // An idle stream behind a proxy that cuts it between the 15 s heartbeat and the
+  // minimum uptime never refilled its budget and ended in onexhausted.
+  it("a connection that sent two heartbeats 10 s or more apart is healthy, even when it is cut before the minimum uptime", async () => {
+    fetchSpy.mockImplementation(
+      async (_url, init) =>
+        new Response(
+          timedStream((init as RequestInit).signal as AbortSignal, [
+            [0, ": keep-alive\n\n"],
+            [15_000, ": keep-alive\n\n"],
+            [20_000, null],
+          ]),
+          { status: 200 },
+        ),
+    );
+    const exhausted = vi.fn();
+    const es = new BearerEventSource("http://test/sse");
+    es.onexhausted = exhausted;
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < SSE_RECONNECT_MAX_ATTEMPTS * 2; i++) {
+      await vi.advanceTimersByTimeAsync(20_000 + SSE_RECONNECT_MAX_DELAY_MS);
+    }
+    expect(exhausted).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(SSE_RECONNECT_MAX_ATTEMPTS * 2);
+    es.close();
+  });
+
+  it("one heartbeat on a connection cut before the minimum uptime is no proof: it is given up on", async () => {
+    fetchSpy.mockImplementation(
+      async (_url, init) =>
+        new Response(
+          timedStream((init as RequestInit).signal as AbortSignal, [
+            [0, ": keep-alive\n\n"],
+            [20_000, null],
+          ]),
+          { status: 200 },
+        ),
+    );
+    const exhausted = vi.fn();
+    const es = new BearerEventSource("http://test/sse");
+    es.onexhausted = exhausted;
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < SSE_RECONNECT_MAX_ATTEMPTS * 2 && exhausted.mock.calls.length === 0; i++) {
+      await vi.advanceTimersByTimeAsync(20_000 + SSE_RECONNECT_MAX_DELAY_MS);
     }
     expect(exhausted).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls.length).toBe(SSE_RECONNECT_MAX_ATTEMPTS + 1);

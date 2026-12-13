@@ -1,5 +1,5 @@
-import { useCallback, useMemo } from "react";
-import { keepPreviousData, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo } from "react";
+import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   DISCUSSION_STYLES,
   type DiscussionStyle,
@@ -69,6 +69,45 @@ export function useEnrichedGroupDescriptors(limit = 20, index = 0, filter = "", 
     // instead of blanking the list to a skeleton on every search.
     placeholderData: keepPreviousData,
   });
+}
+
+/** Groups per page when every page is read (`useAllEnrichedGroupDescriptors`). */
+const ALL_GROUPS_PAGE_SIZE = 50;
+
+/**
+ * Every group, page after page, for a screen that shows all of them (the
+ * author dashboard). One page of 20 used to be the dashboard: task forces past
+ * it were missing, pins on them did not show, and bulk delete could not reach
+ * them. Pages are read until one comes back empty: a page is grouped by id, so
+ * a short page is not proof that it was the last.
+ */
+export function useAllEnrichedGroupDescriptors() {
+  const query = useInfiniteQuery({
+    queryKey: [...GROUPS_KEY, "enriched", "all-pages"],
+    queryFn: ({ pageParam = 0 }) => getEnrichedGroupDescriptors(ALL_GROUPS_PAGE_SIZE, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => {
+      if (lastPage.length === 0) return undefined;
+      // A page that brings nothing new ends it too: a server that ignored the
+      // index would otherwise be asked for page after page of the same groups.
+      const earlier = new Set(allPages.slice(0, -1).flat().map((g) => g.id));
+      return lastPage.some((g) => !earlier.has(g.id)) ? allPages.length : undefined;
+    },
+  });
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
+  // The page count is a dependency on purpose, as in useAllAgentDescriptors:
+  // after a page lands every other dependency can read as before.
+  const pageCount = query.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage({ cancelRefetch: false });
+  }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage, pageCount]);
+  const data = useMemo(() => {
+    if (!query.data) return undefined;
+    // A group modified while the pages were read can appear on two of them.
+    const seen = new Set<string>();
+    return query.data.pages.flat().filter((g) => (seen.has(g.id) ? false : (seen.add(g.id), true)));
+  }, [query.data]);
+  return { ...query, data, isComplete: query.isSuccess && !hasNextPage };
 }
 
 export function useGroup(id: string, version?: number) {
@@ -264,10 +303,15 @@ export function useDuplicateGroup() {
 
 // ─── Group Conversation Hooks ────────────────────────────────────
 
-export function useGroupConversations(groupId: string, limit = 20, index = 0) {
+/**
+ * @param mine Only the caller's own sessions. Without it an administrator's
+ *   listing holds every user's (RestGroupConversation), which is right for a
+ *   sessions panel and wrong for anything that acts on "my" discussion.
+ */
+export function useGroupConversations(groupId: string, limit = 20, index = 0, mine = false) {
   return useQuery({
-    queryKey: [...GROUP_CONVERSATIONS_KEY, groupId, { limit, index }],
-    queryFn: () => listGroupConversations(groupId, limit, index),
+    queryKey: [...GROUP_CONVERSATIONS_KEY, groupId, mine ? { limit, index, mine } : { limit, index }],
+    queryFn: () => listGroupConversations(groupId, limit, index, mine),
     enabled: !!groupId,
     // Asking for a longer list ("load more") keeps the shorter one on screen
     // until it lands, instead of blanking to a skeleton — but only within the

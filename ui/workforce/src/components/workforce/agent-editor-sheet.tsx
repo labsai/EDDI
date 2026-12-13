@@ -51,17 +51,6 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   // ── Data fetching ────────────────────────────────────────────
 
   const {
-    data: agent,
-    isLoading: agentLoading,
-    isError: agentError,
-    refetch: refetchAgent,
-  } = useQuery({
-    queryKey: ["agent", agentId],
-    queryFn: () => getAgent(agentId!),
-    enabled: !!agentId,
-  });
-
-  const {
     data: descriptors,
     isLoading: descriptorLoading,
     isError: descriptorError,
@@ -76,10 +65,28 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   const version = descriptor
     ? parseResourceUri(descriptor.resource).version
     : 1;
+
+  // Read at the version the editor saves against. The version-less
+  // GET /agentstore/agents/{id} answers 400 for every agent (the version is a
+  // required parameter), so the sheet never opened.
+  const {
+    data: agent,
+    isLoading: agentQueryLoading,
+    isError: agentError,
+    refetch: refetchAgent,
+  } = useQuery({
+    queryKey: ["agent", agentId, version],
+    queryFn: () => getAgent(agentId!, version),
+    enabled: !!agentId && !!descriptor,
+  });
+  // Waiting for the descriptor is loading too, not "no agent".
+  const agentLoading = agentQueryLoading || (!!agentId && !descriptor && descriptorLoading);
   const agentName = descriptor?.name ?? agentId ?? "";
 
   const isLoading = agentLoading || descriptorLoading;
-  const isError = agentError || descriptorError;
+  // No descriptor for this id: there is no version to read the agent at.
+  const notFound = !!descriptors && descriptors.length === 0;
+  const isError = agentError || descriptorError || notFound;
 
   // ── Local edit state ─────────────────────────────────────────
 
@@ -103,7 +110,10 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
 
   const [discardOpen, setDiscardOpen] = useState(false);
 
-  // Sync from fetched data
+  // Sync from fetched data. `syncedFrom` is the agent the fields hold: in the
+  // render where a (re)loaded agent arrives they still hold the previous one,
+  // and a click on Close in that moment read as unsaved changes.
+  const [syncedFrom, setSyncedFrom] = useState<typeof agent>(undefined);
   useEffect(() => {
     if (agent) {
       setDescription(agent.description ?? "");
@@ -111,13 +121,21 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
       setA2aEnabled(agent.a2aEnabled ?? false);
       setEnableMemoryTools(agent.enableMemoryTools ?? false);
     }
+    setSyncedFrom(agent);
   }, [agent]);
 
   // Prompt fetching
   const {
     data: promptData,
     isLoading: promptLoading,
-  } = useAgentPrompt(agentId, version);
+  } = useAgentPrompt(
+    agentId,
+    // Not before the descriptor: `version` is a stand-in 1 until it answers, and
+    // a prompt resolved at version 1 first was synced and kept as the one shown.
+    descriptor ? version : 0,
+  );
+  // Resolved, and the agent has no LLM step the editor can find: no prompt here.
+  const noPromptStep = !!descriptor && !promptLoading && promptData === null;
   const updatePromptMutation = useUpdateAgentPrompt();
 
   // Sync prompt from fetched data
@@ -137,6 +155,8 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   // agent you edited.
   useEffect(() => {
     setPromptSynced(false);
+    // The previous agent's prompt must not stand in for one this agent may not have.
+    setSystemPrompt("");
     setDiscardOpen(false);
     // A compatibility choice is about ONE agent's next version: ticked for agent A
     // and closed unsaved, it must not carry over and write B's version as compatible.
@@ -152,7 +172,7 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   // ── Dirty tracking ──────────────────────────────────────────
 
   const isDirty = (() => {
-    if (!agent) return false;
+    if (!agent || syncedFrom !== agent) return false;
     if (description !== (agent.description ?? "")) return true;
     if (a2aEnabled !== (agent.a2aEnabled ?? false)) return true;
     if (enableMemoryTools !== (agent.enableMemoryTools ?? false)) return true;
@@ -462,7 +482,8 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
                       "text-sm text-foreground placeholder:text-muted-foreground",
                       "resize-y min-h-[120px]",
                       "focus:outline-none focus:ring-2 focus:ring-ring",
-                      "transition-colors text-sm leading-relaxed"
+                      "transition-colors text-sm leading-relaxed",
+                      "disabled:cursor-not-allowed disabled:opacity-60"
                     )}
                     rows={6}
                     placeholder={t(
@@ -471,7 +492,18 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
                     )}
                     value={systemPrompt}
                     onChange={(e) => setSystemPrompt(e.target.value)}
+                    // Nothing typed here could be saved: there is no LLM step to write it to.
+                    disabled={noPromptStep}
+                    aria-describedby={noPromptStep ? "agent-system-prompt-none" : undefined}
                   />
+                )}
+                {noPromptStep && (
+                  <p id="agent-system-prompt-none" className="mt-1.5 text-xs text-muted-foreground" data-testid="agent-system-prompt-none">
+                    {t(
+                      "Workforce.agentEditor.noPromptStep",
+                      "This agent has no LLM step in its first workflow, so there is no system prompt to edit here.",
+                    )}
+                  </p>
                 )}
               </section>
 

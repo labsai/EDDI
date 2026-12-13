@@ -689,16 +689,27 @@ export function ChatPanel({
   }, [messages]);
   const lastUser = lastTurn.user >= 0 ? messages[lastTurn.user] : undefined;
   const turnIdle = Boolean(conversationId) && !isProcessing && !conversationBusy && !isPaused && !isLoadingConversation && !reviewPending;
+  // A stopped turn the server did not store: Edit and Regenerate of it ask
+  // nothing of the server (its last step is the turn before), so neither the
+  // agent's undo/redo controls nor `undoAvailable`, which describe stored
+  // steps, decide whether they are offered. What the controller holds decides,
+  // not the bubble's flag alone: a flagged turn it holds no record of would send
+  // both actions to /undo and /rerun, which act on the turn before, so a flag
+  // without a record offers neither.
+  const lastFlagged = lastUser?.discarded === true;
+  const lastDiscarded = lastFlagged && chatConversation.discardedTurn?.userMessageId === lastUser?.id;
+  const lastUnknown = lastFlagged && !lastDiscarded;
   const canEditLast =
-    controls.undo &&
+    !lastUnknown &&
+    (lastDiscarded || (controls.undo && undoAvailable)) &&
     turnIdle &&
-    undoAvailable &&
     !!lastUser &&
     !!lastUser.content.trim() &&
     lastUser.content !== MASKED_BUBBLE &&
     // Its files are not re-sent by an edit; say nothing that would lose them.
     !lastUser.attachments?.length;
-  const canRegenerate = controls.undo && controls.redo && turnIdle && lastTurn.reply >= 0;
+  const canRegenerate =
+    !lastUnknown && (lastDiscarded || (controls.undo && controls.redo)) && turnIdle && lastTurn.reply >= 0;
 
   // The tool calls of the turns this page watched (T1.9), and where their cards go.
   const toolTurns = useToolTurns(chatToolActivity, conversationId);
@@ -727,7 +738,10 @@ export function ChatPanel({
     const text = lastUser.content;
     // Read before the undo takes the turn off the screen: once the question
     // is back in the composer, the notice beside Edit is gone with it.
-    const ranTools = toolNames(toolTurns.get(lastStepIndex(messages) ?? -1));
+    // A stopped turn is no step, but its tools were filed under the step it
+    // would have been: the one after the last stored step.
+    const editedStep = lastUser.discarded ? (lastStepIndex(messages) ?? 0) + 1 : (lastStepIndex(messages) ?? -1);
+    const ranTools = toolNames(toolTurns.get(editedStep));
     // The conversation the Edit belongs to: one opened while the undo was in
     // flight must not get this conversation's message in its composer.
     const editedConversation = conversationId;
@@ -765,7 +779,9 @@ export function ChatPanel({
     // the server keeps the stored rating — no hook in the rerun path).
     const rerunStep = lastStepIndex(messages);
     rerunConversation.mutate(undefined, {
-      onSuccess: () => {
+      onSuccess: (snapshot) => {
+        // A stopped turn was sent again instead: no stored step was rerun.
+        if (snapshot === null) return;
         if (rerunStep !== null) clearRatedStep(rerunStep);
         toast.success(t("chat.retrySuccess", "Step re-executed"));
       },
