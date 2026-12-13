@@ -172,7 +172,8 @@ public class WebScraperTool {
      * Matched in the selector's syntax only (see {@link #syntaxOf}); the names are
      * case-sensitive, as jsoup's are.
      */
-    private static final Pattern SUBTREE_WALK_IN_HAS = Pattern.compile(":(has\\(|contains(?![\\w-])|containsWholeText(?![\\w-]))");
+    private static final Pattern SUBTREE_WALK_IN_HAS = Pattern
+            .compile(":(has\\(|contains(?![\\w-])|containsWholeText(?![\\w-])|containsData(?![\\w-]))");
 
     private final OutboundHttp http;
     private final HtmlToMarkdownConverter htmlToMarkdownConverter;
@@ -717,12 +718,15 @@ public class WebScraperTool {
         return syntax == null || POSITIONAL_PSEUDO.matcher(syntax).find();
     }
 
+    /** Stands for a skipped literal span in {@link #syntaxOf}. */
+    private static final char SKIPPED_SPAN = '\u0001';
+
     /**
      * {@code selector} with every span jsoup reads as a literal - a quoted string,
      * an attribute selector, the argument of a text or index pseudo - replaced by
-     * one space, so that what is left is selector syntax only: every pseudo name in
-     * it is one jsoup evaluates, and every parenthesis one that nests selectors.
-     * {@code null} when such a span is unterminated.
+     * one {@link #SKIPPED_SPAN}, so that what is left is selector syntax only:
+     * every pseudo name in it is one jsoup evaluates, and every parenthesis one
+     * that nests selectors. {@code null} when such a span is unterminated.
      */
     private static String syntaxOf(String selector) {
         StringBuilder syntax = new StringBuilder(selector.length());
@@ -745,7 +749,11 @@ public class WebScraperTool {
             if (next < 0) {
                 return null;
             }
-            syntax.append(' ');
+            // Not a space: a skipped span is part of its compound selector
+            // (div:has(a)[data-x].card), and a space would read as a descendant
+            // combinator. A control character is neither whitespace, a word
+            // character nor a combinator to any check made on the syntax.
+            syntax.append(SKIPPED_SPAN);
             i = next;
         }
         return syntax.toString();

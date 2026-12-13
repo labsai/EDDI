@@ -644,6 +644,12 @@ public final class HiddenContentFilter {
             } else if (c == '\\' && i + 1 < css.length()) {
                 out.append(c).append(css.charAt(i + 1));
                 i += 2;
+            } else if (c == '(' && unquotedUrlEnd(css, i) >= 0) {
+                // url(https://x/*) is one token: its "/*" is part of the address, not a
+                // comment that would swallow the declarations after it.
+                int end = unquotedUrlEnd(css, i);
+                out.append(css, i, end);
+                i = end;
             } else if (c == '/' && i + 1 < css.length() && css.charAt(i + 1) == '*') {
                 out.append(' ');
                 int close = css.indexOf("*/", i + 2);
@@ -713,11 +719,50 @@ public final class HiddenContentFilter {
         while (i < css.length()) {
             char c = css.charAt(i);
             if (c == '\\') {
-                i += 2;
+                // An escaped CRLF is one escaped newline.
+                i += i + 2 < css.length() && css.charAt(i + 1) == '\r' && css.charAt(i + 2) == '\n' ? 3 : 2;
             } else if (c == quote) {
                 return i + 1;
-            } else if (c == '\n') {
+            } else if (c == '\n' || c == '\r' || c == '\f') {
+                // CSS newlines: LF, CR, FF (CRLF is preprocessed to one). A bad string
+                // ends at the first, and what follows is read as CSS again.
                 return i;
+            } else {
+                i++;
+            }
+        }
+        return css.length();
+    }
+
+    /**
+     * The index after the {@code )} of the unquoted {@code url(} whose {@code (} is
+     * at {@code open}, or {@code -1} when that parenthesis is not one: another
+     * function, or {@code url(} with a quoted string, whose contents are scanned
+     * like any CSS. An unclosed one runs to the end, as in CSS.
+     */
+    static int unquotedUrlEnd(String css, int open) {
+        if (open < 3 || !css.regionMatches(true, open - 3, "url", 0, 3)) {
+            return -1;
+        }
+        if (open > 3) {
+            char before = css.charAt(open - 4);
+            if (Character.isLetterOrDigit(before) || before == '-' || before == '_' || before == '\\') {
+                return -1;
+            }
+        }
+        int i = open + 1;
+        while (i < css.length() && isCssWhitespace(css.charAt(i))) {
+            i++;
+        }
+        if (i >= css.length() || css.charAt(i) == '"' || css.charAt(i) == '\'') {
+            return -1;
+        }
+        while (i < css.length()) {
+            char c = css.charAt(i);
+            if (c == '\\') {
+                i += 2;
+            } else if (c == ')') {
+                return i + 1;
             } else {
                 i++;
             }
@@ -918,7 +963,9 @@ public final class HiddenContentFilter {
         }
         String arguments = cssTrim(value.substring(function.length() + 1, value.length() - 1));
         for (String item : ARGUMENT_SEPARATOR.split(arguments, -1)) {
-            if (!isZero(item)) {
+            // scale() takes numbers and percentages: scale(0px) is invalid and
+            // changes nothing, so it is not a zero scale.
+            if (!isZero(item) || function.equals("scale") && number(item) == null) {
                 return false;
             }
         }

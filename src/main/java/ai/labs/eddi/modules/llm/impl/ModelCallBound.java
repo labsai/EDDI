@@ -92,13 +92,6 @@ final class ModelCallBound {
     }
 
     /**
-     * The key the price catalog is looked up by, {@code "<type>/<model>"}, as
-     * metering builds it ({@code UsageNormalizer}). A bare model name matches no
-     * catalog entry, so a model priced only by the catalog bounded to {@code 0} and
-     * its turn reserved nothing against the tenant's ceiling. {@code null} without
-     * a model name.
-     */
-    /**
      * The model a cascade step runs: its own model name, or - when it names none
      * and keeps the task's provider - the task's, as the caller resolved it (a
      * {@code ${vars:...}} reference included). A step's own reference is not
@@ -114,6 +107,13 @@ final class ModelCallBound {
         return LlmTask.resolveModelName(stepParams, stepType);
     }
 
+    /**
+     * The key the price catalog is looked up by, {@code "<type>/<model>"}, as
+     * metering builds it ({@code UsageNormalizer}). A bare model name matches no
+     * catalog entry, so a model priced only by the catalog bounded to {@code 0} and
+     * its turn reserved nothing against the tenant's ceiling. {@code null} without
+     * a model name.
+     */
     static String pricingModel(String modelType, String modelName) {
         if (modelName == null || modelName.isBlank()) {
             return null;

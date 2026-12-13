@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.ConversationLog;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.ConversationSummaryConfig;
 import dev.langchain4j.data.message.*;
 import dev.langchain4j.model.TokenCountEstimator;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -651,7 +652,10 @@ class ConversationHistoryBuilder {
      * none ({@code <= 0}), is kept.
      */
     static int stepLimitWithSummary(int logSizeLimit, int recentWindowSteps) {
-        return logSizeLimit > 0 && logSizeLimit <= recentWindowSteps ? recentWindowSteps + 1 : logSizeLimit;
+        // The window the summarizer uses: it raises a value below 1 to the default
+        // (validate() on its own copy; the task's configuration is shared).
+        int window = recentWindowSteps < 1 ? ConversationSummaryConfig.DEFAULT_RECENT_WINDOW_STEPS : recentWindowSteps;
+        return logSizeLimit > 0 && logSizeLimit <= window ? window + 1 : logSizeLimit;
     }
 
     /**

@@ -41,6 +41,23 @@ class KnowledgeBaseStorageServerKeyTest {
         assertNotEquals(omitted, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("host", "db2"))));
     }
 
+    @Test
+    @DisplayName("a database name keeps its whitespace: the factory passes it unchanged, so 'kb' and 'kb ' can be two databases")
+    void databaseWhitespaceIsKept() {
+        String plain = KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("database", "kb")));
+        assertNotEquals(plain, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("database", "kb "))));
+        assertEquals(plain, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("database", "kb", "port", " 5432 "))));
+    }
+
+    @Test
+    @DisplayName("MongoDB proxy credentials are left out, the proxy destination and other options are kept")
+    void proxyCredentialsAreNotPartOfTheLocation() {
+        assertEquals("mongodb://h/db?proxyHost=p&proxyPort=1080&w=majority",
+                KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?proxyHost=p&proxyUsername=a&proxyPort=1080&PROXYPASSWORD=x&w=majority"));
+        assertEquals("mongodb://h/db", KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?proxyUsername=a&proxyPassword=b"));
+        assertEquals("mongodb://h/db?proxyHost=q", KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?proxyHost=q"));
+    }
+
     private static RagConfiguration pgvector(Map<String, String> parameters) {
         RagConfiguration config = new RagConfiguration();
         config.setName("kb");

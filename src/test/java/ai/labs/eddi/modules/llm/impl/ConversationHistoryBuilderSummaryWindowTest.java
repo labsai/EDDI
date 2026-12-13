@@ -76,6 +76,10 @@ class ConversationHistoryBuilderSummaryWindowTest {
         assertEquals(10, ConversationHistoryBuilder.stepLimitWithSummary(10, 5), "a limit that already fits is kept");
         assertEquals(-1, ConversationHistoryBuilder.stepLimitWithSummary(-1, 12), "no limit stays no limit");
         assertEquals(0, ConversationHistoryBuilder.stepLimitWithSummary(0, 12));
+        // A window below 1 is the default the summarizer uses (5), not no window.
+        assertEquals(6, ConversationHistoryBuilder.stepLimitWithSummary(5, 0));
+        assertEquals(6, ConversationHistoryBuilder.stepLimitWithSummary(3, -2));
+        assertEquals(10, ConversationHistoryBuilder.stepLimitWithSummary(10, 0));
     }
 
     @Test

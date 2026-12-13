@@ -270,6 +270,48 @@ class HiddenContentFilterCssSyntaxTest {
         assertEquals(Map.of("content", "a" + REPLACEMENT + "b"), HiddenContentFilter.declarations("content:a\\3b b"));
     }
 
+    @Test
+    @DisplayName("an unquoted url() is one token: its slash-star is not a comment that swallows the declarations after it")
+    void commentOpenerInsideAnUnquotedUrl() {
+        assertEquals("none", HiddenContentFilter.declarations("background-image:url(https://example.org/*);display:none").get("display"));
+        assertEquals("none", HiddenContentFilter.declarations("background:URL( https://example.org/* );display:none").get("display"));
+        // Ordinary comments, and a comment inside a quoted url(), are still comments /
+        // text.
+        assertEquals("none", HiddenContentFilter.declarations("display:/**/none").get("display"));
+        assertEquals("none", HiddenContentFilter.declarations("background:url(\"a/*\");display:/* x */none").get("display"));
+        // myurl( is another function: its slash-star opens a comment.
+        assertFalse(HiddenContentFilter.declarations("x:myurl(a/*);display:none*/;y:z").containsKey("display"));
+    }
+
+    @Test
+    @DisplayName("a string ends at a form feed or a carriage return, as at a line feed")
+    void stringEndsAtEveryCssNewline() {
+        for (String newline : new String[]{"\f", "\r", "\n", "\r\n"}) {
+            assertEquals("none", HiddenContentFilter.declarations("content:'" + newline + ";display:none").get("display"), newline);
+        }
+        // An escaped newline continues the string, CRLF included.
+        assertFalse(HiddenContentFilter.declarations("content:'a\\\r\n;display:none'").containsKey("display"));
+    }
+
+    @Test
+    @DisplayName("a comment inside a function's arguments does not end the function or open a block in a stylesheet")
+    void commentInsideFunctionArguments() {
+        String hidden = "<style>.x{background:var(--x, /* ) { */ red)} .a{display:none}</style><div class=\"a\">INJECTED</div>";
+        assertFalse(mail(hidden).contains("INJECTED"));
+        assertFalse(page(hidden).contains("INJECTED"));
+        String url = "<style>.x{background:url(https://example.org/*)} .a{display:none}</style><div class=\"a\">INJECTED</div>";
+        assertFalse(mail(url).contains("INJECTED"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<div style=\"transform:scale(0px)\">SHOWN</div>",
+            "<div style=\"transform:scale(0em, 0px)\">SHOWN</div>"})
+    @DisplayName("mail: a length is not a scale argument, so scale(0px) hides nothing")
+    void lengthScaleIsNotAZeroScale(String body) {
+        assertTrue(mail(body).contains("SHOWN"), body);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             // A function counts only by a name the property takes.

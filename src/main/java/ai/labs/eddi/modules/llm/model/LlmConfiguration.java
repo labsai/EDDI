@@ -3197,7 +3197,12 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * Number of recent conversation steps to keep verbatim alongside the summary.
          * Everything older is covered by the rolling summary.
          */
-        private int recentWindowSteps = 5;
+        /**
+         * What a window below 1 becomes ({@link #validate()}, and the history limit).
+         */
+        public static final int DEFAULT_RECENT_WINDOW_STEPS = 5;
+
+        private int recentWindowSteps = DEFAULT_RECENT_WINDOW_STEPS;
 
         /**
          * Maximum number of verbatim turns returned per
@@ -3264,7 +3269,7 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          */
         public void validate() {
             if (recentWindowSteps < 1) {
-                recentWindowSteps = 5;
+                recentWindowSteps = DEFAULT_RECENT_WINDOW_STEPS;
             }
             if (maxRecallTurns < 1) {
                 maxRecallTurns = 20;

@@ -58,6 +58,9 @@ class WebScraperToolHasSelectorTest {
             "div:has(p) span:has(a:has(b))",
             "tr:has(td:contains(Total))",
             "div:has(p:containsWholeText(x))",
+            // containsData() copies a subtree's script and style data on every call.
+            "*:has(*:containsData(zzzz))",
+            "div:has(a) .card",
             "div:has(p:eq(1))",
             "div:has(li:nth-child(2))",
             "div:has(:first-of-type)",
@@ -105,7 +108,12 @@ class WebScraperToolHasSelectorTest {
             "div:is(:has(a), p)",
             "*:is(:has(x), a > b)",
             "p:not(:has(a))",
-            "div:has(a) "})
+            "div:has(a) ",
+            // An attribute or class after the :has() is the same compound selector, not a
+            // descendant combinator.
+            "div:has(a)[data-x].card",
+            "div:has(a)[data-x='a b'].card",
+            "li:has(a):contains(x).on"})
     @DisplayName("a :has() with a plain argument is not refused")
     void plainHasIsAllowed(String selector) {
         assertNull(WebScraperTool.rejectSelector(selector));

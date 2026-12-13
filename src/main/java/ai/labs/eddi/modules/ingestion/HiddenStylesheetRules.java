@@ -451,7 +451,19 @@ final class HiddenStylesheetRules {
                 i += 2;
                 continue;
             }
+            if (c == '/' && i + 1 < css.length() && css.charAt(i + 1) == '*') {
+                // A comment holds no parenthesis: var(--x, /* ) { */ red) is one call.
+                int end = css.indexOf("*/", i + 2);
+                i = end < 0 ? css.length() : end + 2;
+                continue;
+            }
             if (c == '(') {
+                int url = HiddenContentFilter.unquotedUrlEnd(css, i);
+                if (url >= 0) {
+                    // An unquoted url( is one token: its "/*" is not a comment.
+                    i = url;
+                    continue;
+                }
                 depth++;
             } else if (c == ')' && --depth == 0) {
                 return i + 1;

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -146,7 +148,7 @@ public final class KnowledgeBaseStorage {
         for (String name : defaults.keySet().stream().sorted().toList()) {
             // As vectorSpaceLocation reads it: blank is the default, a port is a number.
             String value = given.get(name);
-            value = normalizedServerValue(name, value == null || value.isBlank() ? defaults.get(name) : value.trim());
+            value = normalizedServerValue(name, value == null || value.isBlank() ? defaults.get(name) : value);
             key.append('|').append(name).append('=').append(withoutUserInfo(value));
         }
         return key.toString();
@@ -174,7 +176,35 @@ public final class KnowledgeBaseStorage {
             }
         }
         int at = value.lastIndexOf('@', authorityEnd - 1);
-        return at < authorityStart ? value : value.substring(0, authorityStart) + value.substring(at + 1);
+        String stripped = at < authorityStart ? value : value.substring(0, authorityStart) + value.substring(at + 1);
+        return withoutProxyCredentials(stripped);
+    }
+
+    /**
+     * {@code url} without the {@code proxyUsername} and {@code proxyPassword}
+     * options of a MongoDB connection string: they are credentials, like the user
+     * info, and rotating one does not move the vectors. {@code proxyHost},
+     * {@code proxyPort} and every other option stay. Option names are
+     * case-insensitive.
+     */
+    private static String withoutProxyCredentials(String url) {
+        int query = url.indexOf('?');
+        if (query < 0) {
+            return url;
+        }
+        int fragment = url.indexOf('#', query);
+        String options = fragment < 0 ? url.substring(query + 1) : url.substring(query + 1, fragment);
+        List<String> kept = new ArrayList<>();
+        for (String option : options.split("&", -1)) {
+            int equals = option.indexOf('=');
+            String name = equals < 0 ? option : option.substring(0, equals);
+            if (!name.equalsIgnoreCase("proxyUsername") && !name.equalsIgnoreCase("proxyPassword")) {
+                kept.add(option);
+            }
+        }
+        String joined = String.join("&", kept);
+        String rest = fragment < 0 ? "" : url.substring(fragment);
+        return url.substring(0, query) + (joined.isEmpty() ? "" : "?" + joined) + rest;
     }
 
     /** Whether the configuration uses the per-id layout. */
@@ -345,7 +375,7 @@ public final class KnowledgeBaseStorage {
         new TreeMap<>(SERVER_PARAMETERS.getOrDefault(config.getStoreType(), Map.of())).forEach((key, fallback) -> {
             String value = given.get(key);
             location.append('|').append(key).append('=')
-                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim()));
+                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value));
         });
         return location.append('|').append(spaceLocationName(config.getStoreType(), physical)).toString();
     }
@@ -371,14 +401,21 @@ public final class KnowledgeBaseStorage {
      * left alone, and the factory refuses it when the store is built.
      */
     private static String normalizedServerValue(String key, String value) {
+        if ("database".equals(key)) {
+            // Kept as written: PostgreSQL allows a space in a quoted identifier and
+            // the factory passes the name unchanged, so "kb" and "kb " can be two
+            // databases.
+            return value;
+        }
+        String trimmed = value.trim();
         if ("port".equals(key)) {
             try {
-                return Integer.toString(Integer.parseInt(value));
+                return Integer.toString(Integer.parseInt(trimmed));
             } catch (NumberFormatException e) {
-                return value;
+                return trimmed;
             }
         }
-        return value;
+        return trimmed;
     }
 
     private static String physicalNameOrNull(String ragConfigId, RagConfiguration config) {

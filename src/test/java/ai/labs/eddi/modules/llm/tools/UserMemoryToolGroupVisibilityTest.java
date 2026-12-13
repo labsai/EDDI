@@ -66,6 +66,9 @@ class UserMemoryToolGroupVisibilityTest {
     void requestedGroupOutsideAGroupIsStoredAsSelf() throws Exception {
         // Only group is allowed: the narrowing must not be refused as "self is not
         // permitted", which would make every write of this agent fail one-to-one.
+        // The default is group as well, or allowedVisibilities() would add self
+        // and the test would pass with the check in the wrong place.
+        config.setDefaultVisibility("group");
         config.getGuardrails().setAllowedVisibilities(List.of("group"));
         var tool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of(), config);
 
