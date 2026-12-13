@@ -454,7 +454,7 @@ class KnowledgeBaseReembedServiceTest {
         assertEquals(KnowledgeBaseReembedService.CODE_TABLE_BUSY, refused.code());
         assertTrue(refused.getMessage().contains("Nothing was removed"), refused.getMessage());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
-        verify(guard).unmarkRebuilding(ID, knowledgeBase, "v1|openai|old|||");
+        verify(guard).unmarkRebuildingUnderClaim(ID, knowledgeBase, "v1|openai|old|||", "kb-claim");
         verify(guard, never()).reset(anyString(), any(), anyBoolean());
         verify(pipeline).releaseClaim(ID, web, "claim");
     }
@@ -491,7 +491,7 @@ class KnowledgeBaseReembedServiceTest {
         var incomplete = assertThrows(KnowledgeBaseReembedService.ReembedIncompleteException.class, () -> service.reembed(ID, knowledgeBase));
 
         assertEquals("db down", incomplete.getCause().getMessage());
-        verify(guard, never()).unmarkRebuilding(anyString(), any(), any());
+        verify(guard, never()).unmarkRebuildingUnderClaim(anyString(), any(), any(), any());
     }
 
     private static SecretResolver.SecretNotGrantedException storeRefused() {
@@ -536,7 +536,7 @@ class KnowledgeBaseReembedServiceTest {
 
         assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
 
-        verify(guard).unmarkRebuilding(ID, knowledgeBase, "before");
+        verify(guard).unmarkRebuildingUnderClaim(ID, knowledgeBase, "before", "kb-claim");
     }
 
     @Test
@@ -549,7 +549,7 @@ class KnowledgeBaseReembedServiceTest {
 
         assertInstanceOf(SecretResolver.SecretNotGrantedException.class, incomplete.getCause());
         verify(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
-        verify(guard, never()).unmarkRebuilding(anyString(), any(), any());
+        verify(guard, never()).unmarkRebuildingUnderClaim(anyString(), any(), any(), any());
     }
 
     @Test
@@ -589,7 +589,7 @@ class KnowledgeBaseReembedServiceTest {
 
         assertThrows(UnsupportedOperationException.class, () -> service.reembed(ID, knowledgeBase));
 
-        verify(guard).unmarkRebuilding(ID, knowledgeBase, "before");
+        verify(guard).unmarkRebuildingUnderClaim(ID, knowledgeBase, "before", "kb-claim");
     }
 
     @Test

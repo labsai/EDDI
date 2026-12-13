@@ -89,6 +89,17 @@ class MongoIngestionStatePrimaryReadsTest {
     }
 
     @Test
+    @DisplayName("the ownership read (activeRun) comes from the primary, so a lagging secondary cannot show a superseded run as running")
+    void activeRunReadsThePrimary() {
+        emptyFind(runsPrimary);
+
+        assertTrue(store.activeRun("src").isEmpty());
+
+        verify(runsPrimary).find(any(Bson.class));
+        verify(runs, never()).find(any(Bson.class));
+    }
+
+    @Test
     @DisplayName("the owed generation is read from the primary, for the cleanup decision and for the purge")
     void generationReadsThePrimary() {
         emptyFind(sourcesPrimary);

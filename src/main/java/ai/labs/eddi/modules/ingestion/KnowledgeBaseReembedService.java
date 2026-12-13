@@ -528,7 +528,12 @@ public class KnowledgeBaseReembedService {
                         + "re-embed that holds it", LogSanitizer.sanitize(ragConfigId));
                 return;
             }
-            vectorSpaceGuard.unmarkRebuilding(ragConfigId, knowledgeBase, recordBefore);
+            // Written under the claim, at the location this re-embed marked: a takeover
+            // between the check above and the write cannot have its mark cleared.
+            if (!vectorSpaceGuard.unmarkRebuildingUnderClaim(ragConfigId, knowledgeBase, recordBefore, knowledgeBaseClaim)) {
+                LOGGER.warnf("The rebuild mark of knowledge base %s was not taken back: its re-embed claim is no longer held",
+                        LogSanitizer.sanitize(ragConfigId));
+            }
         } catch (RuntimeException e) {
             // Safe as it is: the mark refuses the knowledge base until it is re-embedded.
             LOGGER.errorf("Could not take back the rebuild mark of knowledge base %s although nothing was removed; it is refused "

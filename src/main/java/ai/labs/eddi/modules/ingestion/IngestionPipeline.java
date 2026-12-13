@@ -2550,6 +2550,12 @@ public class IngestionPipeline {
                     // replacement removes what this run left behind.
                     stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
                 }
+                // The grant lookup and the content-version write above can outlast the
+                // claim: a file deleted meanwhile must not have its text published, and
+                // nothing removes it after addAll. Asked again, right before.
+                if (!stillOwnsRun(true)) {
+                    return -1;
+                }
                 embeddingStore.addAll(embeddings, textSegments);
                 published = true;
 

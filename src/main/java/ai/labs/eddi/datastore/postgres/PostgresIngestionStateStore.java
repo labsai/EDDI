@@ -824,10 +824,14 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     @Override
     public Optional<String> startRun(String sourceId, Instant staleAfter) {
         String runId = UUID.randomUUID().toString();
-        // The generation is derived in the statement that claims the run. Two
-        // claimants racing under READ COMMITTED can still read the same MAX and
-        // compute the same number, which is harmless: only one of them survives the
-        // partial unique index, so only one of them ever stamps anything.
+        // The generation is derived in the statement that claims the run, under a
+        // transaction-scoped advisory lock on the source: two claimants under READ
+        // COMMITTED would otherwise read the same MAX and compute one number, and the
+        // partial unique index only keeps them from being active together, not from
+        // sharing a number. A claim that stalled before its conflict check could then
+        // be admitted after another run with its number had finished, and a purge
+        // would treat that run's documents as already its own. Serialized, each claim
+        // reads every earlier one and numbers above it.
         String sql = """
                 INSERT INTO rag_ingestion_runs (run_id, source_id, status, generation, started_at, stale_after)
                 SELECT ?, ?, 'RUNNING', COALESCE(MAX(generation), 0) + 1, ?, ?
@@ -837,21 +841,36 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 """;
         try (Connection connection = connection()) {
             long generation;
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                statement.setString(1, runId);
-                statement.setString(2, sourceId);
-                statement.setTimestamp(3, Timestamp.from(Instant.now()));
-                statement.setTimestamp(4, staleAfter == null ? null : Timestamp.from(staleAfter));
-                statement.setString(5, sourceId);
-                try (ResultSet resultSet = statement.executeQuery()) {
-                    // No row means the partial unique index rejected it: a run is
-                    // already in flight for this source. Losing that race is expected,
-                    // not an error.
-                    if (!resultSet.next()) {
-                        return Optional.empty();
-                    }
-                    generation = resultSet.getLong(1);
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                try (PreparedStatement lock = connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))")) {
+                    lock.setString(1, "rag_ingestion_claim:" + sourceId);
+                    lock.execute();
                 }
+                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    statement.setTimestamp(3, Timestamp.from(Instant.now()));
+                    statement.setTimestamp(4, staleAfter == null ? null : Timestamp.from(staleAfter));
+                    statement.setString(5, sourceId);
+                    try (ResultSet resultSet = statement.executeQuery()) {
+                        // No row means the partial unique index rejected it: a run is
+                        // already in flight for this source. Losing that race is expected,
+                        // not an error.
+                        if (!resultSet.next()) {
+                            connection.rollback();
+                            return Optional.empty();
+                        }
+                        generation = resultSet.getLong(1);
+                    }
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
             }
             takeOwnership(connection, sourceId, runId, generation);
             return Optional.of(runId);

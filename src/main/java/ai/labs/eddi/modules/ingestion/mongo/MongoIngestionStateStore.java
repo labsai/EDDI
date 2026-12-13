@@ -828,7 +828,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     @Override
     public Optional<IngestionRun> activeRun(String sourceId) {
         return translating("read the active run", () -> {
-            Document found = runs.find(Filters.and(
+            // The primary, as runningClaim reads it: a run decides on this answer whether
+            // it still owns its source before deleting vectors, and a lagging secondary
+            // would still show a superseded run as RUNNING.
+            Document found = runs.withReadPreference(ReadPreference.primary()).find(Filters.and(
                     Filters.eq(FIELD_SOURCE_ID, sourceId),
                     Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first();
             return Optional.ofNullable(found).map(MongoIngestionStateStore::toRun);

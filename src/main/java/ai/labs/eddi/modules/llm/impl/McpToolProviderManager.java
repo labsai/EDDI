@@ -2083,7 +2083,7 @@ public class McpToolProviderManager {
                 throw new IllegalStateException("The credential revision of MCP server '" + sanitize(serverName)
                         + "' could not be read, so its results are not cached.");
             }
-            return revisions.isEmpty() ? binding : binding + "|rev:" + revisions;
+            return revisions.isEmpty() ? binding : binding + REVISIONS_MARKER + revisions;
         }
 
         @Override
@@ -2488,8 +2488,30 @@ public class McpToolProviderManager {
      */
     static String checkedFingerprint(String apiKey, String checkedBinding) {
         String prefix = apiKey + "|";
-        return apiKey != null && checkedBinding != null && checkedBinding.startsWith(prefix) ? checkedBinding.substring(prefix.length()) : null;
+        if (apiKey == null || checkedBinding == null || !checkedBinding.startsWith(prefix)) {
+            return null;
+        }
+        // The vault revisions that join the cache partition ("|rev:…", see
+        // GrantCheckedExecutor#requireGrant) are cache identity, not part of the
+        // connection document's fingerprint: compared as one, an unchanged connection
+        // would be refused as rebound.
+        String withoutRevisions = withoutRevisions(checkedBinding);
+        return withoutRevisions.length() < prefix.length() ? null : withoutRevisions.substring(prefix.length());
     }
+
+    /**
+     * {@code binding} without the {@code |rev:…} cache material that may follow it.
+     */
+    static String withoutRevisions(String binding) {
+        int at = binding.indexOf(REVISIONS_MARKER);
+        return at < 0 ? binding : binding.substring(0, at);
+    }
+
+    /**
+     * Separates a cache binding from the vault revisions appended to it for the
+     * result-cache partition.
+     */
+    static final String REVISIONS_MARKER = "|rev:";
 
     static String checkedBindingOf(McpCallContext callContext) {
         if (callContext == null || callContext.invocationContext() == null || callContext.invocationContext().invocationParameters() == null) {

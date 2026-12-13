@@ -727,7 +727,12 @@ public class RagSourceIngestionService {
                     .map(runId -> IngestionReport.started(runId, source.effectiveId()))
                     .orElseGet(() -> IngestionReport.alreadyRunning(source.effectiveId()));
         } catch (SourceCleanupPendingException e) {
-            return IngestionReport.failed(null, source.effectiveId(), e.getMessage());
+            // Skipped, not failed: the removal that is still owed is not this schedule's
+            // fault, and a failed fire counts toward dead-lettering the schedule, which
+            // then stays off until an operator requeues it, long after the removal
+            // finished. A skipped fire is a completed one; the next cron fire runs the
+            // source once the removal is done.
+            return IngestionReport.skipped(source.effectiveId(), e.getMessage());
         }
     }
 
@@ -1294,12 +1299,22 @@ public class RagSourceIngestionService {
             // Only a generation written at the destination this record owes: a run at
             // another destination since the save has its own state there, which a purge
             // of this record must never match (#1179).
-            String generation = vectorsRemoved
-                    ? null
-                    : stateStore.stateGeneration(IngestionPipeline.stateKey(ragConfigId, source))
+            String generation = null;
+            if (!vectorsRemoved) {
+                try {
+                    generation = stateStore.stateGeneration(IngestionPipeline.stateKey(ragConfigId, source))
                             .filter(state -> IngestionPipeline.compareDestinations(state.destination(),
                                     owedAt) == IngestionPipeline.DestinationMatch.SAME)
                             .map(IIngestionStateStore.StateGeneration::generation).orElse(null);
+                } catch (RuntimeException e) {
+                    // The debt is still recorded, at the destination known: the saved
+                    // configuration no longer lists the source, so a record that is not
+                    // written here is never asked for again. Without a generation it
+                    // authorizes no purge of state it could not read.
+                    LOGGER.warnf(e, "Could not read the state generation of source %s while recording its owed removal; "
+                            + "recording the removal without one", LogSanitizer.sanitize(source.getName()));
+                }
+            }
             String key = pendingCleanupKey(ragConfigId, knowledgeBase, source, destination);
             // A removal already owed under this key keeps what it owes: the record is an
             // upsert, and a second removal of the same id at the same store (an upload

@@ -161,10 +161,24 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             try {
                 seq = publish(copy);
             } catch (RuntimeException e) {
-                // Not published means not stored: leave no copy the caller was told does not
-                // exist.
-                deleteIfPresent(copy);
-                throw e;
+                // A failure is not proof the update was not applied (a write-concern
+                // timeout leaves an applied write in place, and a reader may already have
+                // taken the visible copy), so the outcome is read back by the copy's id
+                // before anything is deleted.
+                Document outcome = outcomeOf(copy);
+                if (outcome == PUBLICATION_UNKNOWN) {
+                    // Neither confirmed nor ruled out: the copy is left. Staged, it is
+                    // invisible and reclaimed once abandoned; published, it is a valid copy.
+                    throw e;
+                }
+                if (outcome == null || stagedIn(outcome)) {
+                    // Not published means not stored: leave no copy the caller was told
+                    // does not exist.
+                    deleteIfPresent(copy);
+                    throw e;
+                }
+                Document metadataOfCopy = outcome.get("metadata", Document.class);
+                seq = metadataOfCopy != null && metadataOfCopy.get(META_SEQ) instanceof Number n ? n.longValue() : 0L;
             }
             previous.forEach(this::deleteIfPresent);
             return new StoredFile(fileId, sourceKey, fileName, mimeType, content.length, hash, Instant.now(),
@@ -395,6 +409,26 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
         }
         afterStep(STEP_PUBLISHED, copy);
         return seq;
+    }
+
+    /** Marks an outcome that could not be read back. */
+    private static final Document PUBLICATION_UNKNOWN = new Document();
+
+    /**
+     * The stored row of {@code copy}, {@code null} when it is gone, or
+     * {@link #PUBLICATION_UNKNOWN} when it could not be read.
+     */
+    private Document outcomeOf(ObjectId copy) {
+        try {
+            return files.find(Filters.eq("_id", copy)).first();
+        } catch (RuntimeException readFailure) {
+            return PUBLICATION_UNKNOWN;
+        }
+    }
+
+    private static boolean stagedIn(Document row) {
+        Document metadata = row.get("metadata", Document.class);
+        return metadata != null && Boolean.TRUE.equals(metadata.get(META_STAGED));
     }
 
     /** Seam for tests to interleave another request; does nothing. */

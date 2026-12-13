@@ -520,6 +520,52 @@ class VectorSpaceGuardTest {
         assertFalse(records.containsKey(locationB), "the other location is not written");
     }
 
+    private void variableHost(AtomicReference<String> host) {
+        when(variables.resolveAll(any())).thenAnswer(call -> {
+            Map<String, String> params = new HashMap<>(call.<Map<String, String>>getArgument(0));
+            params.replaceAll((key, value) -> value.replace("${vars:store-host}", host.get()));
+            return params;
+        });
+    }
+
+    @Test
+    @DisplayName("reset clears the mark at the location that was marked, even when a store variable names another one by then")
+    void resetFollowsTheMarkedLocation() {
+        RagConfiguration config = qdrant("emb-8");
+        config.setStoreParameters(Map.of("host", "${vars:store-host}", "collectionName", "shared"));
+        var host = new AtomicReference<>("host-a");
+        variableHost(host);
+        guard.requireCompatible(ID, config);
+        String locationA = modelKeyAt("host-a");
+        String locationB = modelKeyAt("host-b");
+        guard.markRebuilding(ID, config);
+        assertTrue(records.get(locationA).startsWith(VectorSpaceGuard.REBUILDING_PREFIX), "A is marked");
+
+        host.set("host-b");
+        guard.reset(ID, config, false);
+
+        assertFalse(records.get(locationA).startsWith(VectorSpaceGuard.REBUILDING_PREFIX), "the marked location was cleared");
+        assertFalse(records.containsKey(locationB), "the other location is not written");
+    }
+
+    @Test
+    @DisplayName("a mark is taken back under the claim: a lost claim writes nothing and keeps the tracked location")
+    void unmarkUnderTheClaimIsFenced() {
+        RagConfiguration config = qdrant("emb-8");
+        guard.requireCompatible(ID, config);
+        String before = guard.markRebuilding(ID, config);
+        String key = modelKeyAt("qdrant.internal");
+        String marked = records.get(key);
+        when(stateStore.recordStoreFingerprintUnderClaim(anyString(), anyString(), anyString(), anyString())).thenReturn(false);
+
+        assertFalse(guard.unmarkRebuildingUnderClaim(ID, config, before, "claim"));
+        assertEquals(marked, records.get(key), "nothing was written without the claim");
+
+        when(stateStore.recordStoreFingerprintUnderClaim(anyString(), anyString(), anyString(), anyString())).thenReturn(true);
+        assertTrue(guard.unmarkRebuildingUnderClaim(ID, config, before, "claim"));
+        verify(stateStore, times(2)).recordStoreFingerprintUnderClaim(key, before, VectorSpaceGuard.reembedClaimKey(ID), "claim");
+    }
+
     /**
      * The record key the guard keeps a knowledge base under at {@code host}: the
      * location and the chunk tag.

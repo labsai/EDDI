@@ -642,6 +642,9 @@ public class A2AToolProviderManager {
         bound.setName(config.getName());
         bound.setSkillsFilter(config.getSkillsFilter());
         bound.setTimeoutMs(config.getTimeoutMs());
+        // The attachment policy travels with the peer: without it the peer is not
+        // eligible for file calls, and the model loses the attachments argument.
+        bound.setFiles(config.getFiles());
         bound.setApiKey(expanded);
         return bound;
     }
@@ -1198,7 +1201,13 @@ public class A2AToolProviderManager {
      */
     private static String checkedFingerprint(String apiKey, String checkedBinding) {
         String prefix = apiKey + "|";
-        return checkedBinding != null && checkedBinding.startsWith(prefix) ? checkedBinding.substring(prefix.length()) : null;
+        if (checkedBinding == null || !checkedBinding.startsWith(prefix)) {
+            return null;
+        }
+        // The vault revisions joined to the cache partition are not part of the
+        // connection fingerprint: see McpToolProviderManager#checkedFingerprint.
+        String withoutRevisions = McpToolProviderManager.withoutRevisions(checkedBinding);
+        return withoutRevisions.length() < prefix.length() ? null : withoutRevisions.substring(prefix.length());
     }
 
     /**
@@ -1481,7 +1490,7 @@ public class A2AToolProviderManager {
                 throw new IllegalStateException("The credential revision of the A2A agent at " + LogSanitizer.sanitize(config.getUrl())
                         + " could not be read, so its results are not cached.");
             }
-            return revisions.isEmpty() ? binding : binding + "|" + revisions;
+            return revisions.isEmpty() ? binding : binding + McpToolProviderManager.REVISIONS_MARKER + revisions;
         }
     }
 

@@ -1790,6 +1790,25 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a generation lookup that fails still records the owed removal, without a generation to purge")
+        void aFailedGenerationLookupStillRecordsTheDebt() throws Exception {
+            stateStore = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized Optional<StateGeneration> stateGeneration(String sourceId) {
+                    throw new IngestionStateStoreException("state store unwell", new IllegalStateException());
+                }
+            };
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            var source = crawlSource("src-web");
+            refusedOnce();
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+
+            assertFalse(owed().vectorsRemoved(), "the vectors are still owed");
+            assertNull(owed().stateGeneration(), "no purge is authorized for state that could not be read");
+        }
+
+        @Test
         @DisplayName("vectors removed and then the purge fails: the state no longer vouches for them (#1179)")
         void aFailedPurgeLeavesStateThatEmbedsAgain() throws Exception {
             stateStore = new InMemoryIngestionStateStore() {
@@ -2187,6 +2206,25 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a scheduled fire that finds a removal owed is skipped, not failed, so it cannot dead-letter the schedule")
+        void aScheduledFireWaitingForARemovalIsSkipped() throws Exception {
+            var upload = uploadSource("src-x");
+            fileStore.store(keyOf(upload), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            var crawl = crawlSource("src-x");
+            var current = knowledgeBase(crawl);
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
+            currentIs(current);
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(current);
+            var report = service.processScheduledFire(KB_ID, 1, "src-x");
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+        }
+
+        @Test
         @DisplayName("a replacement of the other kind cannot run, or be deleted, while the old source's removal is owed (#1179)")
         void aReplacementOfTheOtherKindWaitsForTheRemoval() throws Exception {
             var upload = uploadSource("src-x");
@@ -2351,7 +2389,7 @@ class RagSourceIngestionServiceTest {
 
             IngestionReport report = service.processScheduledFire(KB_ID, 4, "src-x");
 
-            assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
             assertTrue(report.message().contains("still owed a removal"), report.message());
         }
 

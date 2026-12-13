@@ -275,6 +275,25 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
     }
 
     @Test
+    @DisplayName("a publication whose outcome was lost after it was applied is kept, not rolled back")
+    void anAppliedPublicationIsNotRolledBack() {
+        var timingOut = new MongoIngestedFileStore(getDatabase()) {
+            @Override
+            protected void afterStep(String step, ObjectId copy) {
+                if (STEP_PUBLISHED.equals(step)) {
+                    // The update was applied; the acknowledgement is what failed.
+                    throw new IllegalStateException("write concern timed out");
+                }
+            }
+        };
+
+        var stored = timingOut.store(SOURCE, "handbook.pdf", "application/pdf", "one".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(1, store.list(SOURCE).size(), "the published copy is still there");
+        assertTrue(store.find(SOURCE, stored.fileId()).isPresent());
+    }
+
+    @Test
     @DisplayName("an expired upload admission is taken over; a released one leaves no lease behind")
     void anExpiredAdmissionIsTakenOver() {
         var admissions = getDatabase().getCollection("rag_ingested_files.admission");

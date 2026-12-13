@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
@@ -59,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -424,6 +426,20 @@ class SecretGrantCallSitesTest {
             peer.setUrl("https://peer.example.com");
             peer.setApiKey("${vars:outer}");
             assertEquals(REF, a2a.bindCredential(peer).getApiKey());
+            var files = new A2AFilesConfig();
+            peer.setFiles(files);
+            assertSame(files, a2a.bindCredential(peer).getFiles(), "the attachment policy survives the expansion");
+        }
+
+        @Test
+        @DisplayName("the vault revisions of a cache partition are not part of the connection fingerprint a call is bound to")
+        void revisionsStayOutOfTheConnectionFingerprint() {
+            String apiKey = "${connection:crm}";
+            String partition = apiKey + "|v1:abc" + McpToolProviderManager.REVISIONS_MARKER + "${vault:k}=r1\n";
+
+            assertEquals("v1:abc", McpToolProviderManager.checkedFingerprint(apiKey, partition));
+            assertEquals("v1:abc", McpToolProviderManager.checkedFingerprint(apiKey, apiKey + "|v1:abc"));
+            assertNull(McpToolProviderManager.checkedFingerprint(apiKey, "${connection:other}|v1:abc"));
         }
 
         @Test

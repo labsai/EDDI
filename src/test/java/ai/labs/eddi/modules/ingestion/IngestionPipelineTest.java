@@ -790,11 +790,12 @@ class IngestionPipelineTest {
             FakeSite first = new FakeSite().page(SITE + "/", seedPage("First version."));
             new IngestionPipeline(new WebCrawler(first), new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory,
                     storeFactory, new SimpleMeterRegistry()).run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
-            // The page changed. The ownership check after the embedding passes; the one
-            // before the superseded chunks are removed cannot be answered.
+            // The page changed. The ownership checks after the embedding and before the
+            // publication pass; the one before the superseded chunks are removed cannot
+            // be answered.
             doAnswer(invocation -> {
                 armed[0] = true;
-                passesLeft[0] = 1;
+                passesLeft[0] = 2;
                 List<TextSegment> segments = invocation.getArgument(0);
                 return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
             }).when(embeddingModel).embedAll(any());
@@ -807,6 +808,36 @@ class IngestionPipelineTest {
             assertTrue(report.segmentsStored() > 0, "the new chunks are stored and kept in the count");
             assertTrue(report.message() != null && report.message().contains("run again"), report.message());
             assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome());
+        }
+
+        @Test
+        @DisplayName("ownership is asked again after the grant lookup and before the publication, so a claim lost meanwhile publishes nothing")
+        void ownershipIsRecheckedRightBeforePublishing() {
+            var armed = new boolean[1];
+            var passesLeft = new int[1];
+            var flaky = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+                    if (armed[0] && passesLeft[0]-- <= 0) {
+                        throw new IngestionStateStoreException("database is unwell", new RuntimeException());
+                    }
+                    return super.activeRun(sourceId);
+                }
+            };
+            doAnswer(invocation -> {
+                armed[0] = true;
+                passesLeft[0] = 1; // the check after the embedding passes, the one before addAll cannot be
+                                   // answered
+                List<TextSegment> segments = invocation.getArgument(0);
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
+            }).when(embeddingModel).embedAll(any());
+
+            IngestionReport report = new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", seedPage("First version."))),
+                    new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory, storeFactory, new SimpleMeterRegistry())
+                    .run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
+
+            assertEquals(0, report.segmentsStored(), "nothing was published on an ownership that could not be verified");
+            assertEquals(0, report.documentsIngested());
         }
 
         @Test
@@ -2236,6 +2267,20 @@ class IngestionPipelineTest {
             assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(asAlice,
                     pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://alice:pw-a@cluster1.example.net/"))), "another cluster");
             assertEquals("mongodb://h1:27017,h2:27017", KnowledgeBaseStorage.mongoHosts("mongodb://u:p@w@H1:27017,h2:27017/db?x=1"));
+        }
+
+        @Test
+        @DisplayName("an SRV service name on the same host is another cluster; an omitted name is the explicit default")
+        void srvServiceNameIsPartOfTheDestination() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            String plain = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://u:p@cluster0.example.net/?retryWrites=true"));
+            String explicit = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://u:p@cluster0.example.net/?srvServiceName=mongodb"));
+            String other = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://u:p@cluster0.example.net/?srvServiceName=other"));
+
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(plain, explicit));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(plain, other));
         }
 
         @Test

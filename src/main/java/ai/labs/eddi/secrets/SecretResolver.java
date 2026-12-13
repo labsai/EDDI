@@ -1268,6 +1268,46 @@ public class SecretResolver {
         }
         SecretAccess asking = access != null ? access : SecretAccess.agent(null);
         boolean checksGrant = grantEnforcement != VaultGrantGate.Mode.OFF && asking.checksGrant();
+        if (!checksGrant) {
+            return bindOnce(reference, ref, asking, false, revisionCheck);
+        }
+        // As resolveReference: the grant and the value are bound to one state of the
+        // vault. A value read after an invalidation of this secret moved the
+        // generation is not released on the strength of a grant checked before it:
+        // the grant may have changed in between and left this caller out. Retried
+        // against the new state, and refused when the vault keeps changing.
+        String key = cacheKey(ref);
+        for (int attempt = 0; attempt < GRANT_BINDING_ATTEMPTS; attempt++) {
+            long generation = settledGenerationOf(key);
+            if (generation < 0) {
+                continue;
+            }
+            BoundValue bound;
+            try {
+                bound = bindOnce(reference, ref, asking, true, revisionCheck);
+            } catch (SecretNotGrantedException refused) {
+                if (generationOf(key) == generation) {
+                    throw refused;
+                }
+                continue;
+            }
+            if (generationOf(key) == generation) {
+                return bound;
+            }
+        }
+        if (grantEnforcement == VaultGrantGate.Mode.ENFORCE) {
+            LOGGER.warnf("Vault reference %s not resolved: the vault changed during each of %d attempts, so its grant could not be "
+                    + "bound to the value read", SecretReference.describe(reference), GRANT_BINDING_ATTEMPTS);
+            resolveErrorCounter.increment();
+            throw new SecretChangingException(SecretReference.describe(reference)
+                    + " is being changed, so its grant cannot be bound to the value read. Retry shortly.");
+        }
+        return bindOnce(reference, ref, asking, true, revisionCheck);
+    }
+
+    /** One grant check and one read of {@link #resolveWithBinding}. */
+    private BoundValue bindOnce(String reference, SecretReference ref, SecretAccess asking, boolean checksGrant,
+                                Consumer<SecretMetadata> revisionCheck) {
         // What the checks throw is their verdict and leaves unchanged; anything else
         // thrown out of the provider is a read that failed.
         AtomicReference<RuntimeException> refusal = new AtomicReference<>();

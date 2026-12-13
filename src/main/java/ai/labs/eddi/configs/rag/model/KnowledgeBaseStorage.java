@@ -424,7 +424,28 @@ public final class KnowledgeBaseStorage {
                 Arrays.stream(hosts.toLowerCase(Locale.ROOT).split(",")).map(String::trim)
                         .map(host -> defaultPort ? withDefaultMongoPort(host) : host)
                         .sorted().toList());
-        return schemeName + "://" + sorted;
+        String identity = schemeName + "://" + sorted;
+        if ("mongodb+srv".equals(schemeName)) {
+            // The SRV service name chooses which cluster the same host name resolves to,
+            // so two names on one host are two clusters. An omitted name is the driver's
+            // default, "mongodb".
+            identity += "|srv=" + srvServiceName(rest, end);
+        }
+        return identity;
+    }
+
+    private static String srvServiceName(String rest, int authorityEnd) {
+        int query = rest.indexOf('?', authorityEnd);
+        if (query >= 0) {
+            for (String option : rest.substring(query + 1).split("[&;]")) {
+                int eq = option.indexOf('=');
+                if (eq > 0 && "srvServiceName".equalsIgnoreCase(option.substring(0, eq).trim())) {
+                    String value = option.substring(eq + 1).trim().toLowerCase(Locale.ROOT);
+                    return value.isEmpty() ? "mongodb" : value;
+                }
+            }
+        }
+        return "mongodb";
     }
 
     private static String withDefaultMongoPort(String host) {

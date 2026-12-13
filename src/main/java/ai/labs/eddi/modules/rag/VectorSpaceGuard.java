@@ -130,7 +130,7 @@ public class VectorSpaceGuard {
      * at whatever the variable names by the time a refused re-embed takes the mark
      * back.
      */
-    private final Map<String, String> markedAt = new ConcurrentHashMap<>();
+    private final Map<String, Identity> markedAt = new ConcurrentHashMap<>();
 
     /**
      * The key of a knowledge base's re-embed claim in the state store's run table.
@@ -584,7 +584,14 @@ public class VectorSpaceGuard {
         if (identity == null) {
             return;
         }
-        markedAt.remove(ragConfigId);
+        // The location the mark was written at, not the one the configuration names
+        // now: a store variable changed since would otherwise clear the mark at a store
+        // that was not rebuilt, and leave the rebuilt one marked with nothing tracking
+        // it.
+        Identity marked = markedAt.remove(ragConfigId);
+        if (marked != null) {
+            identity = marked;
+        }
         VectorSpace configured = configured(config);
         // The size first, the model last: the model write is what removes the rebuild
         // mark, so a failure before it leaves the knowledge base refused until the
@@ -649,7 +656,7 @@ public class VectorSpaceGuard {
             }
             recorded.put(identity.modelKey(), marked);
         }
-        markedAt.put(ragConfigId, identity.modelKey());
+        markedAt.put(ragConfigId, identity);
         return held;
     }
 
@@ -661,11 +668,14 @@ public class VectorSpaceGuard {
         // The record that was marked, not the one the configuration names now: a store
         // variable changed meanwhile would otherwise leave the marked record rebuilding
         // and write the previous value over another knowledge base location's record.
-        String location = markedAt.remove(ragConfigId);
+        Identity marked = markedAt.remove(ragConfigId);
         if (previous == null) {
             return;
         }
-        if (location == null) {
+        String location;
+        if (marked != null) {
+            location = marked.modelKey();
+        } else {
             Identity identity = identityOf(variables, ragConfigId, config);
             if (identity == null) {
                 return;
@@ -673,6 +683,37 @@ public class VectorSpaceGuard {
             location = identity.modelKey();
         }
         write(location, previous);
+    }
+
+    /**
+     * {@link #unmarkRebuilding} for a re-embed that holds the knowledge base's
+     * claim: the previous record is written back only while {@code claim} is still
+     * the re-embed claim, in the state store's own write (see
+     * {@link #markRebuildingUnderClaim}), at the location this re-embed marked. The
+     * tracked entry is dropped only after that write succeeded, and only while it
+     * still names that location, so a re-embed that took the claim over and marked
+     * its own location keeps its mark.
+     *
+     * @return whether the record was put back; {@code false} when the claim is no
+     *         longer held (nothing was written and the tracked entry is kept) or
+     *         nothing is tracked
+     */
+    public boolean unmarkRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String previous, String claim) {
+        if (previous == null) {
+            markedAt.remove(ragConfigId);
+            return false;
+        }
+        Identity marked = markedAt.get(ragConfigId);
+        if (marked == null) {
+            return false;
+        }
+        String location = marked.modelKey();
+        if (!stateStore.recordStoreFingerprintUnderClaim(location, previous, reembedClaimKey(ragConfigId), claim)) {
+            return false;
+        }
+        recorded.put(location, previous);
+        markedAt.remove(ragConfigId, marked);
+        return true;
     }
 
     private static String rebuildingMessage(String ragConfigId) {
