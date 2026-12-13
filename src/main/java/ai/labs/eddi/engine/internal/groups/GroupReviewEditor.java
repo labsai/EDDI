@@ -56,7 +56,7 @@ final class GroupReviewEditor {
     private static final Logger LOGGER = Logger.getLogger(GroupReviewEditor.class);
 
     /** Speaker id prefix of a reviewer's transcript entry. */
-    static final String REVIEWER_SPEAKER_PREFIX = "hitl:";
+    static final String REVIEWER_SPEAKER_PREFIX = GroupConversation.REVIEWER_SPEAKER_PREFIX;
     /** {@code errorReason} marker of a reviewer's SYNTHESIS entry. */
     static final String REVIEWER_EDIT_MARKER = "reviewer-edit";
 
