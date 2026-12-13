@@ -571,12 +571,12 @@ class DiscordGroupThreadsTest {
             }
             return mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
         }).when(cache).replace(any(), any(), any());
-        when(cache.get(any())).thenAnswer(inv -> {
+        doAnswer(inv -> {
             if (linking.get()) {
                 throw new ClusterUnavailableException("NATS is down (test)");
             }
             return mapping.get(inv.getArgument(0));
-        });
+        }).when(cache).get(any());
         threads.run(THREAD, "g", USER, "q", posted::add);
         verify(groups, never()).cancelDiscussion(anyString(), any());
         assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);

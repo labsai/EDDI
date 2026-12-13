@@ -66,8 +66,8 @@ describe("DiscordPlatformFields — required fields and hints", () => {
     const invalid = screen.getByTestId("discord-hitlApproverUserIds");
     const ids = (invalid.getAttribute("aria-describedby") ?? "").split(" ");
     expect(ids).toHaveLength(2);
-    expect(document.getElementById(ids[0])).toHaveTextContent("Optional, comma-separated");
-    expect(document.getElementById(ids[1])).toBe(screen.getByTestId("discord-hitlApproverUserIds-invalid"));
+    expect(document.getElementById(ids[0]!)).toHaveTextContent("Optional, comma-separated");
+    expect(document.getElementById(ids[1]!)).toBe(screen.getByTestId("discord-hitlApproverUserIds-invalid"));
   });
 });
 
