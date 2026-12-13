@@ -71,10 +71,10 @@ class RequestRedactorTest {
          */
         @Test
         void aHeaderWhoseNameEndsInKeyIsRedacted() {
-            String hexKey = "0123456789abcdef0123456789abcdef";
-            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Ocp-Apim-Subscription-Key", hexKey));
-            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("X-Functions-Key", hexKey));
-            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("DD-APPLICATION-KEY", hexKey));
+            String shapeless = "fixturefixturefixturefixture";
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Ocp-Apim-Subscription-Key", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("X-Functions-Key", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("DD-APPLICATION-KEY", shapeless));
             assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Cookie", "session=abc"));
             assertEquals("order-42", redactor.redactHeaderValue("Idempotency-Key", "order-42"), "not a credential, stays visible");
         }
