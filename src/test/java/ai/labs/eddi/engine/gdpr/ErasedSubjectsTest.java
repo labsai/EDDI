@@ -177,4 +177,41 @@ class ErasedSubjectsTest {
             return tokens.stream().map(rows::get).filter(Objects::nonNull).max(Instant::compareTo);
         }
     }
+
+    @Test
+    @DisplayName("an erasure only the audit ledger recorded is found, and written to the store so it is found there from then on")
+    void erasureRecordedOnlyInTheLedgerIsSeeded() {
+        when(ledger.lastRecordedErasure("bob", List.of(token("bob")))).thenReturn(Optional.of(AT));
+
+        assertEquals(Optional.of(AT), subjects.erasedAt("bob"));
+        verify(store).record(token("bob"), AT);
+        // the positive answer is cached like one of the store's
+        assertTrue(subjects.covers("bob", AT.minusSeconds(10)));
+        verify(ledger, times(1)).lastRecordedErasure(eq("bob"), any());
+    }
+
+    @Test
+    @DisplayName("the ledger is not asked about a person the store knows, nor twice about one it holds no erasure for")
+    void ledgerIsAskedOnlyWhenTheStoreHasNoRow() {
+        when(store.erasedAt(List.of(token("carol")))).thenReturn(Optional.of(AT));
+        assertEquals(Optional.of(AT), subjects.erasedAt("carol"));
+        verify(ledger, never()).lastRecordedErasure(eq("carol"), any());
+
+        assertEquals(Optional.empty(), subjects.erasedAt("dave"));
+        assertFalse(subjects.covers("dave", AT));
+        verify(ledger, times(1)).lastRecordedErasure(eq("dave"), any());
+        // the store itself is read every time: its "not erased" is never cached
+        verify(store, times(2)).erasedAt(List.of(token("dave")));
+        verify(store, never()).record(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a ledger that cannot be read is an unknown answer: it propagates and is asked again")
+    void ledgerFailureIsNotANo() {
+        when(ledger.lastRecordedErasure(eq("erin"), any())).thenThrow(new IllegalStateException("audit store down"))
+                .thenReturn(Optional.of(AT));
+
+        assertThrows(IllegalStateException.class, () -> subjects.covers("erin", AT));
+        assertTrue(subjects.covers("erin", AT));
+    }
 }

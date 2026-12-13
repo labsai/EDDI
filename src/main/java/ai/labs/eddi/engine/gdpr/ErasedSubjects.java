@@ -38,11 +38,25 @@ import java.util.Optional;
  * — never the raw id. Rows are kept indefinitely: they are a few bytes each and
  * the ledger they guard is kept for years.
  * <p>
+ * <b>Erasures older than the record.</b> A release that kept no such record
+ * still wrote a {@code GDPR_ERASURE} compliance entry to the audit ledger,
+ * filed under the person's pseudonym. When the store has no row for an
+ * identity, the ledger is asked for such an entry
+ * ({@link AuditLedgerService#lastRecordedErasure}) and, when there is one, its
+ * time is recorded here, so the person is found in the store from then on.
+ * Without this, the first rebuild after an upgrade stored the raw id of a
+ * decider erased before it. Not found: an erasure whose entry was written under
+ * an audit signing key this deployment no longer holds.
+ * <p>
  * <b>Cache.</b> Only positive answers are cached (per node, bounded): an
  * erasure time only ever grows, so a cached one can be trusted for what it
- * covers. A "not erased" answer is never cached, and a cached time that does
- * not cover the record is re-read, so a stale answer can never let a raw id be
- * stored after another node's erasure.
+ * covers. A "not erased" answer of the store is never cached, and a cached time
+ * that does not cover the record is re-read, so a stale answer can never let a
+ * raw id be stored after another node's erasure. That the <em>ledger</em> holds
+ * no erasure entry for an identity is remembered for
+ * {@value #CACHE_TTL_MINUTES} minutes: every erasure by this release writes the
+ * store, so only one run meanwhile by a node still on an earlier release (a
+ * rolling upgrade) can be missed, and only for that long.
  * <p>
  * <b>Ordering against erasure.</b> The projector checks an identity before it
  * inserts and, for a row it inserted with an identity kept, again after (a
@@ -68,6 +82,9 @@ public class ErasedSubjects {
     private final AuditLedgerService ledger;
     /** Positive answers only: identity -> latest erasure time seen. */
     private final Cache<String, Instant> erased = Caffeine.newBuilder().maximumSize(CACHE_SIZE)
+            .expireAfterWrite(Duration.ofMinutes(CACHE_TTL_MINUTES)).build();
+    /** Identities the ledger holds no erasure entry for; see the class comment. */
+    private final Cache<String, Boolean> notInLedger = Caffeine.newBuilder().maximumSize(CACHE_SIZE)
             .expireAfterWrite(Duration.ofMinutes(CACHE_TTL_MINUTES)).build();
 
     @Inject
@@ -95,21 +112,44 @@ public class ErasedSubjects {
 
     /**
      * When {@code identity} was last erased, or empty when never, always read from
-     * the store. Identities that cannot be a person (null, {@code unknown},
-     * {@code anonymous}, {@code system:*}) or are already a pseudonym are answered
-     * without a read.
+     * the store — and, when the store has no row, from the audit ledger's erasure
+     * entries (see the class comment). Identities that cannot be a person (null,
+     * {@code unknown}, {@code anonymous}, {@code system:*}) or are already a
+     * pseudonym are answered without a read.
      *
      * @throws RuntimeException
-     *             the store or the token could not be read: the answer is unknown,
-     *             not "no"
+     *             the store, the ledger or the token could not be read: the answer
+     *             is unknown, not "no"
      */
     public Optional<Instant> erasedAt(String identity) {
         if (!isPersonalIdentity(identity)) {
             return Optional.empty();
         }
-        Optional<Instant> fresh = store.erasedAt(List.of(pseudonymizer.stableTokenFor(identity)));
+        String token = pseudonymizer.stableTokenFor(identity);
+        Optional<Instant> fresh = store.erasedAt(List.of(token));
+        if (fresh.isEmpty()) {
+            fresh = recordedInLedger(identity, token);
+        }
         fresh.ifPresent(at -> erased.put(identity, at));
         return fresh;
+    }
+
+    /**
+     * The erasure of {@code identity} the audit ledger recorded and the store does
+     * not know, written to the store before it is answered; empty when the ledger
+     * has none.
+     */
+    private Optional<Instant> recordedInLedger(String identity, String token) {
+        if (ledger == null || notInLedger.getIfPresent(identity) != null) {
+            return Optional.empty();
+        }
+        Optional<Instant> recorded = ledger.lastRecordedErasure(identity, List.of(token));
+        if (recorded == null || recorded.isEmpty()) {
+            notInLedger.put(identity, Boolean.TRUE);
+            return Optional.empty();
+        }
+        store.record(token, recorded.get());
+        return recorded;
     }
 
     /**

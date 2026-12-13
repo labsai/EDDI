@@ -153,14 +153,15 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     /** How soon a resync the full control lane refused is offered to it again. */
     static final long RESYNC_RETRY_MILLIS = 1_000L;
     /**
-     * Least time between two resyncs that nonce-capacity refusals ask for. A
-     * refused event's nonce is not remembered, so a copy of it replayed on the
-     * stream is refused for capacity again: without a bound, every replay would
+     * Least time between two resyncs that nonce-capacity or expiry refusals ask
+     * for. A refused event's nonce is not remembered, so a copy of it replayed on
+     * the stream is refused for capacity again: without a bound, every replay would
      * flush this node's caches.
      */
     static final long CAPACITY_RESYNC_MIN_INTERVAL_MILLIS = 30_000L;
     private static final String CAPACITY_RESYNC_REASON = "a signed event was refused because the nonce replay cache is full "
-            + "(eddi.cluster.signing.max-remembered-nonces): events were dropped";
+            + "(eddi.cluster.signing.max-remembered-nonces) or it predates this node's start or the signing window: "
+            + "events were dropped";
     /** {@link System#nanoTime} of the last capacity resync; 0 before the first. */
     private final AtomicLong lastCapacityResyncNanos = new AtomicLong();
     /** A capacity resync is scheduled for the end of the current interval. */
@@ -587,12 +588,17 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         // what it missed while disconnected; a replayed copy is refused by its nonce.
         ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, maxAge.plus(signer.maxAge()), true);
         if (!verdict.accepted()) {
-            if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY) {
+            if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY
+                    || verdict.rejection() == ClusterMessageSigner.Rejection.EXPIRED) {
                 // A genuine, correctly signed event refused only because this node's
-                // replay cache is full. Its stream sequence is already counted, so no
-                // gap will repair it: resync instead, or this node keeps whatever
-                // the event would have invalidated. A forged or replayed event is
-                // still dropped without one.
+                // replay cache is full, or because it was signed before this process
+                // started (a peer whose clock lags by more than the signing window,
+                // sending in the first seconds after boot) or is older than the
+                // window. Its stream sequence is already counted, so no gap will
+                // repair it: resync instead, or this node keeps whatever the event
+                // would have invalidated. A forged or unknown-key event fails the
+                // signature first and gets none; a replayed copy gets at most the
+                // rate-limited resync below, never one flush per copy.
                 resyncAfterCapacityRefusal();
             }
             return;

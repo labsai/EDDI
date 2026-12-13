@@ -15,7 +15,6 @@ import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter.Section;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -379,7 +378,7 @@ public class PdfStructureExtractor {
     }
 
     private static <T> T open(byte[] pdf, ExtractionLimits limits, Instant deadline, DocumentWork<T> work) {
-        try (PDDocument document = Loader.loadPDF(pdf, "", null, null,
+        try (PDDocument document = BoundedPdfLoader.load(pdf,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (document.isEncrypted()) {
                 throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
@@ -393,6 +392,8 @@ public class PdfStructureExtractor {
             // The periodic checks stop work early; this one stops a read the deadline
             // (or an interrupt) overtook in its last step from returning a result.
             requireBefore(deadline);
+            // PDFBox swallows a refusal raised inside a few of its own catch-alls.
+            BoundedPdfLoader.requireWithinCap(document);
             return result;
         } catch (InvalidPasswordException e) {
             throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.", e);

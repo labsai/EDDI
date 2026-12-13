@@ -71,7 +71,9 @@ narrowing only ever removes teams, and a creator who has not signed in since kee
 snapshot — EDDI has no live view of anybody's groups outside their own request. The same holds for
 an administrator: `creatorAdmin` is the role the creator's token carried at create time, and the
 directory records teams, not roles, so a creator who loses `eddi-admin` keeps an admin-created
-schedule firing until it is disabled or re-created. A fire whose creator
+schedule firing until it is disabled or re-created. An edit of an admin-created schedule by someone who
+is not an administrator that changes the agent or the message drops `creatorAdmin`: it is no longer the
+administrator's approval of what runs, so the schedule is then checked as any other. A fire whose creator
 lost access (grant revoked, agent unshared or unpublished) is recorded `FAILED` with the reason and
 the schedule is disabled (`disabledReason: "access-revoked"`); it does not come back on a redeploy —
 re-enable it once access is restored, and the next fire checks again. A team cadence is checked the
@@ -815,7 +817,7 @@ A continuation fire also checks that the schedule's `userId` owns the conversati
 otherwise (`owner_mismatch`); under enforced workspaces it re-checks that the owner may still `USE` the
 agent and stops the chain when not (`access_revoked`). That re-check skips three kinds of chain, so
 revoking the owner's access does not stop them: one an administrator booked in their own conversation
-(`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
+or a schedule an administrator created started (`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
 an inbound Slack, email or webhook channel owns — see [Long Jobs](long-jobs.md). A continuation the
 crash-recovery sweep arms carries the booking its deciding turn recorded; a recovered record without
 one, and a recovered link of a chain booked before the marker, are re-checked. A continuation is disabled by an

@@ -2393,6 +2393,68 @@ class ScheduleFireExecutorTest {
     }
 
     @Test
+    void adminCreatedSchedule_booksItsChainAsAnAdministrators_onlyWhereTheCreatorCheckApplies() {
+        var guard = mock(ResourceAccessGuard.class);
+        setField(executor, "resourceAccessGuard", guard);
+        var schedule = new ScheduleConfiguration();
+        schedule.setAgentId("agent-1");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatorTeams(List.of());
+        schedule.setCreatorAdmin(true);
+
+        assertTrue(executor.startedByAdminSchedule(schedule));
+
+        // A schedule anybody else created gains nothing, system:scheduler's included.
+        schedule.setCreatorAdmin(false);
+        assertFalse(executor.startedByAdminSchedule(schedule));
+        // Nor does a row the creator check does not judge: no access snapshot, no
+        // recorded creator.
+        schedule.setCreatorAdmin(true);
+        schedule.setCreatorTeams(null);
+        assertFalse(executor.startedByAdminSchedule(schedule));
+        schedule.setCreatorTeams(List.of());
+        schedule.setCreatedBy(null);
+        assertFalse(executor.startedByAdminSchedule(schedule));
+        verifyNoInteractions(guard);
+    }
+
+    @Test
+    void fire_ofAnAdministratorsSchedule_tellsTheTurnSo_andNoOtherFireDoes() throws Exception {
+        var guard = mock(ResourceAccessGuard.class);
+        setField(executor, "resourceAccessGuard", guard);
+        when(guard.checkPrincipalUse(any(), any(), any(), anyBoolean())).thenReturn(ResourceAccessGuard.UseCheck.ALLOWED);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-admin", null));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any(), anyBoolean()))
+                .thenReturn(new IConversationService.ConversationResult("conv-admin", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        var admins = makeCronSchedule("sched-admin", "new");
+        admins.setCreatedBy("alice");
+        admins.setCreatorTeams(List.of());
+        admins.setCreatorAdmin(true);
+        executor.fire(admins, "instance-1", 1);
+        var editors = makeCronSchedule("sched-editor", "new");
+        editors.setCreatedBy("bob");
+        editors.setCreatorTeams(List.of());
+        executor.fire(editors, "instance-1", 1);
+
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService, times(2)).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        // the startup turn is told too, or a continuation it arms stays an ordinary
+        // booking
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), any(), eq(true));
+        verify(conversationService, times(1)).startConversation(any(), eq("agent-1"), eq("system:scheduler"), any());
+        assertTrue(input.getAllValues().get(0).isStartedByAdminSchedule(), "the administrator's schedule");
+        assertFalse(input.getAllValues().get(1).isStartedByAdminSchedule(), "anybody else's");
+    }
+
+    @Test
     void fire_creatorAccessCheck_skipsRowsWithoutAnAccessSnapshot_butChecksAnEmptyOne() {
         var guard = mock(ResourceAccessGuard.class);
         setField(executor, "resourceAccessGuard", guard);

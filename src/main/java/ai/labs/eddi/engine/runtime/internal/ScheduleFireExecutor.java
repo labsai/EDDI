@@ -788,27 +788,54 @@ public class ScheduleFireExecutor {
      *         UNKNOWN when the descriptor store could not answer
      */
     ResourceAccessGuard.UseCheck creatorUseCheck(ScheduleConfiguration schedule) {
-        if (resourceAccessGuard == null || RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())) {
+        if (!creatorUseCheckApplies(schedule)) {
             return null;
         }
-        String creator = schedule.getCreatedBy();
-        // A team cadence runs its group's discussion as its creator, so it is checked
-        // against the group, as other schedules are checked against their agent.
-        String agentId = TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())
+        return resourceAccessGuard.checkPrincipalUse(creatorUseCheckResourceId(schedule), schedule.getCreatedBy(), currentCreatorTeams(schedule),
+                schedule.isCreatorAdmin());
+    }
+
+    /**
+     * The resource the creator is checked against: a team cadence runs its group's
+     * discussion as its creator, so it is checked against the group, as other
+     * schedules are checked against their agent.
+     */
+    private static String creatorUseCheckResourceId(ScheduleConfiguration schedule) {
+        return TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())
                 ? cadenceGroupId(schedule)
                 : schedule.getAgentId();
+    }
+
+    /** Whether {@link #creatorUseCheck} judges this schedule at all. */
+    private boolean creatorUseCheckApplies(ScheduleConfiguration schedule) {
+        if (resourceAccessGuard == null || RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())) {
+            return false;
+        }
+        String creator = schedule.getCreatedBy();
+        String agentId = creatorUseCheckResourceId(schedule);
         if (ScheduleOwnerScope.isShared(creator) || agentId == null || agentId.isBlank()) {
-            return null;
+            return false;
         }
         // No snapshot at all (null, as opposed to an empty list for "no teams") means
         // the row was created before the snapshot existed. Re-checking it with an
         // empty team set would refuse every schedule on a team-shared agent — and
         // every administrator's — on its first fire after an upgrade, so such a row
         // is left alone until it is next created afresh.
-        if (schedule.getCreatorTeams() == null) {
-            return null;
-        }
-        return resourceAccessGuard.checkPrincipalUse(agentId, creator, currentCreatorTeams(schedule), schedule.isCreatorAdmin());
+        return schedule.getCreatorTeams() != null;
+    }
+
+    /**
+     * Whether a continuation chain this fire's turn starts is an administrator's
+     * booking: the schedule's creator check applies and admits the fire by
+     * {@code creatorAdmin}. The turn runs with no caller in the conversation of the
+     * user the schedule runs as, so without this the chain's first continuation was
+     * re-checked against that user ({@code system:scheduler}, or whoever the
+     * schedule names) and stopped with {@code access_revoked} on an agent the
+     * schedule itself may fire on. A schedule a non-administrator created gains
+     * nothing: its chains stay re-checked against the conversation's owner.
+     */
+    boolean startedByAdminSchedule(ScheduleConfiguration schedule) {
+        return schedule.isCreatorAdmin() && creatorUseCheckApplies(schedule);
     }
 
     /**
@@ -1540,7 +1567,13 @@ public class ScheduleFireExecutor {
         // ... and under the sender role's tool ceiling it was booked under (§9).
         context = TurnToolCeiling.withCeiling(context, TurnToolCeiling.fromMetadata(schedule.getMetadata()));
 
-        var result = conversationService.startConversation(env, schedule.getAgentId(), userId, context);
+        // An administrator's schedule hands its authority to the startup turn too: a
+        // continuation CONVERSATION_START arms is booked as the administrator's, as the
+        // scheduled message's own is. Any other schedule starts as an
+        // ordinary booking.
+        var result = startedByAdminSchedule(schedule)
+                ? conversationService.startConversation(env, schedule.getAgentId(), userId, context, true)
+                : conversationService.startConversation(env, schedule.getAgentId(), userId, context);
 
         return result.conversationId();
     }
@@ -2116,6 +2149,7 @@ public class ScheduleFireExecutor {
 
     private InputData buildInputData(ScheduleConfiguration schedule) {
         InputData inputData = new InputData();
+        inputData.setStartedByAdminSchedule(startedByAdminSchedule(schedule));
 
         // For heartbeats, default message to "heartbeat" if unset
         String message = schedule.getMessage();

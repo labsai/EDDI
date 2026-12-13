@@ -10,10 +10,13 @@ import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * Puts a target's own secret values back into source content that the export's
@@ -132,10 +135,14 @@ final class ScrubbedSecrets {
         if (sourceNode instanceof Map<?, ?> sourceMap) {
             Map<?, ?> targetMap = targetNode instanceof Map<?, ?> map ? map : Map.of();
             boolean changed = destinationChanged || changesDestination(sourceMap, targetMap);
+            // An LLM task's cascade steps inherit its parameters, so the task's and the
+            // steps' credentials are judged on the model calls they really reach.
+            boolean modelsChanged = changed || changesInheritedDestination(sourceMap, targetMap);
             Map<String, Object> merged = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : sourceMap.entrySet()) {
                 String key = String.valueOf(entry.getKey());
-                merged.put(key, merge(entry.getValue(), targetMap.get(key), changed));
+                boolean subtreeChanged = "parameters".equals(key) || "modelCascade".equals(key) ? modelsChanged : changed;
+                merged.put(key, merge(entry.getValue(), targetMap.get(key), subtreeChanged));
             }
             return merged;
         }
@@ -198,6 +205,36 @@ final class ScrubbedSecrets {
         // was restored beside it.
         return CredentialDestinations.changesDestination(sourceMap, targetMap,
                 (source, target) -> isTargetBound(source) && keepsTarget(source, target));
+    }
+
+    /**
+     * Whether an LLM task (an object with {@code modelCascade}) moves a credential
+     * through its cascade: a step is built from the task's {@code parameters} with
+     * its own merged over them and the task's {@code type} when it names none
+     * ({@link CredentialDestinations#cascadeStepModel}). Judged object by object, a
+     * source that kept the {@code apiKey} placeholder and added a step with its own
+     * {@code baseUrl} changed no field of the task or of its parameters, so the
+     * target's key was restored and the upgrade sent it to the step's endpoint; and
+     * a changed task {@code baseUrl} reached a step's restored credential through
+     * inheritance. Either way the whole task keeps its placeholders.
+     */
+    static boolean changesInheritedDestination(Map<?, ?> sourceTask, Map<?, ?> targetTask) {
+        if (!(sourceTask.get("modelCascade") instanceof Map) && !(targetTask.get("modelCascade") instanceof Map)) {
+            return false;
+        }
+        BiPredicate<String, String> replacedByTarget = (source, target) -> isTargetBound(source) && keepsTarget(source, target);
+        Map<?, ?> sourceParameters = sourceTask.get("parameters") instanceof Map<?, ?> map ? map : Map.of();
+        Map<?, ?> targetParameters = targetTask.get("parameters") instanceof Map<?, ?> map ? map : Map.of();
+        if (CredentialDestinations.changesDestination(sourceParameters, targetParameters, replacedByTarget)) {
+            return true;
+        }
+        Set<String> boundKeys = new HashSet<>();
+        sourceParameters.forEach((key, value) -> {
+            if (value instanceof String text && isTargetBound(text)) {
+                boundKeys.add(String.valueOf(key));
+            }
+        });
+        return CredentialDestinations.changedCascadeDestination(sourceTask, targetTask, boundKeys, replacedByTarget) != null;
     }
 
     private static boolean isVaultReference(String text) {

@@ -638,5 +638,13 @@ class CacheFactoryTest {
             assertEquals(0, factory.maximumWeightFor("userConversations"));
             assertEquals(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, factory.maximumWeightFor("tool-results"));
         }
+
+        @Test
+        @DisplayName("the paginated tool responses, whole oversized results, are bounded by characters too")
+        void paginatedResponsesAreWeighed() {
+            assertEquals(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, factory.maximumWeightFor("paginated-tool-responses"));
+            assertTrue(((CacheImpl<?, ?>) factory.getCache("paginated-tool-responses")).backingCache().policy().eviction().orElseThrow()
+                    .isWeighted(), "bounded by weight, not by entry count");
+        }
     }
 }
