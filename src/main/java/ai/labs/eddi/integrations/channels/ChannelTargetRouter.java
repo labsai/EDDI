@@ -906,7 +906,14 @@ public class ChannelTargetRouter {
             }
         }
         ChannelTarget current = cache.get(lockKey);
-        return current != null ? current : target;
+        if (current != null) {
+            return current;
+        }
+        // The entry vanished (expired) after the lost races: a lock must still be
+        // stored
+        // for the answer to be shared, so claim it, or take the winner's.
+        ChannelTarget existing = cache.putIfAbsent(lockKey, target);
+        return existing != null ? existing : target;
     }
 
     /**

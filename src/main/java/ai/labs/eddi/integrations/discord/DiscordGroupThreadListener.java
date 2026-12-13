@@ -130,14 +130,17 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
 
     @Override
     public void onGroupComplete(GroupCompleteEvent event) {
-        if (event != null && event.synthesizedAnswer() != null && !event.synthesizedAnswer().isBlank()) {
+        DiscussionOutcome outcome = event == null ? null : event.outcome();
+        // A failed continuation can still carry the earlier round's synthesis: that is
+        // not the answer to the new question.
+        if (outcome != DiscussionOutcome.FAILED && event != null && event.synthesizedAnswer() != null
+                && !event.synthesizedAnswer().isBlank()) {
             post("**Synthesis**\n" + event.synthesizedAnswer());
             stop("completed");
             return;
         }
         // No answer was posted: say how the round ended (the state can still be
         // COMPLETED, e.g. a failed continuation of an answered discussion).
-        DiscussionOutcome outcome = event == null ? null : event.outcome();
         if (outcome == DiscussionOutcome.FAILED) {
             if (stopReason == null) {
                 // not repeated when onGroupError has already told the channel

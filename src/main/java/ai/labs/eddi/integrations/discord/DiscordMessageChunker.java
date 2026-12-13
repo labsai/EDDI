@@ -62,7 +62,8 @@ public final class DiscordMessageChunker {
             int cut = cutPoint(rest, budget - CLOSE_RESERVE);
             String body = rest.substring(0, cut);
             String piece = prefix + body;
-            String openInfo = openFenceAtEnd(piece, atLineStart ? -1 : prefix.isEmpty() ? 0 : 1);
+            boolean lastLineComplete = cut >= rest.length() || rest.charAt(cut) == '\n';
+            String openInfo = openFenceAtEnd(piece, atLineStart ? -1 : prefix.isEmpty() ? 0 : 1, lastLineComplete);
             if (openInfo != null) {
                 piece = stripTrailingNewline(piece) + "\n" + FENCE;
                 reopen = openInfo;
@@ -124,6 +125,15 @@ public final class DiscordMessageChunker {
      * cut is not a fence line, whatever it starts with.
      */
     static String openFenceAtEnd(String text, int skipLine) {
+        return openFenceAtEnd(text, skipLine, true);
+    }
+
+    /**
+     * As above; when {@code lastLineComplete} is false the final line of
+     * {@code text} is only the front of a longer source line, so it cannot close a
+     * fence (what follows the marker is not known to be whitespace).
+     */
+    static String openFenceAtEnd(String text, int skipLine, boolean lastLineComplete) {
         String open = null;
         String[] lines = text.split("\n", -1);
         for (int i = 0; i < lines.length; i++) {
@@ -138,7 +148,7 @@ public final class DiscordMessageChunker {
                 String info = trimmed.substring(FENCE.length()).trim();
                 // A language tag; anything longer is not one and is not repeated.
                 open = info.length() <= MAX_INFO_LENGTH && !info.contains("`") ? info : "";
-            } else if (trimmed.equals(FENCE)) {
+            } else if (trimmed.equals(FENCE) && (lastLineComplete || i < lines.length - 1)) {
                 open = null;
             }
         }

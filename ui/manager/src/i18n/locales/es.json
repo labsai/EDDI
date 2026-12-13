@@ -6637,7 +6637,7 @@
     "interactionsUrl": "URL del endpoint de interacciones",
     "interactionsUrlHint": "Pégala en Developer Portal → General Information → Interactions Endpoint URL. Una URL por aplicación; Discord la comprueba con un PING firmado.",
     "eventsUrl": "URL de eventos webhook (opcional)",
-    "eventsUrlHint": "Developer Portal → Webhooks. Suscríbete a Application Authorized para recibir un aviso cuando el bot se añada a un servidor fuera de la lista permitida.",
+    "eventsUrlHint": "Developer Portal → Webhooks. Suscríbete a Application Authorized para recibir un aviso cuando el bot se añada a un servidor fuera de la lista permitida. Obligatoria si el borrado automático está activado (eddi.discord.erase-on-deauthorize): suscríbete entonces también a Application Deauthorized.",
     "install": "Instalar el bot",
     "installLink": "Abrir el enlace de instalación",
     "installHint": "Instala la aplicación en un servidor con los scopes bot y applications.commands y los permisos de hilo que necesita. Desactiva User Install en el Developer Portal: se rechazan los comandos instalados por usuarios.",

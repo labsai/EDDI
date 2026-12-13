@@ -145,6 +145,24 @@ class DiscordGroupThreadListenerTest {
     }
 
     @Test
+    @DisplayName("a failed continuation does not post the earlier round's synthesis as its answer")
+    void aFailedContinuationDoesNotPostTheOldSynthesis() throws Exception {
+        listener.onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, "the old answer", DiscussionOutcome.FAILED, "x"));
+        assertEquals(List.of(DiscordGroupThreadListener.FAILED_NOTICE), posted);
+        assertEquals("failed", listener.awaitStop(Duration.ZERO));
+    }
+
+    @Test
+    @DisplayName("a human-input request on a fresh listener stops it with human_input")
+    void humanInputStopsAFreshListener() throws Exception {
+        var fresh = new DiscordGroupThreadListener(text -> {
+        }, DiscordGroupPauseNotices.PLAIN);
+        fresh.onGroupStart(new GroupStartEvent("gc-10", "g", "q", null, 1, List.of()));
+        fresh.onHumanInputRequested(new HumanInputRequestedEvent("m", "Dana", 1, "Decide"));
+        assertEquals("human_input", fresh.awaitStop(Duration.ZERO));
+    }
+
+    @Test
     void aFailureAlreadyReportedByOnGroupErrorIsNotRepeated() throws Exception {
         listener.onGroupError(new GroupErrorEvent("boom"));
         listener.onGroupComplete(new GroupCompleteEvent(GroupConversationState.FAILED, null, DiscussionOutcome.FAILED, "x"));

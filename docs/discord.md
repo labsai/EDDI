@@ -331,7 +331,7 @@ acknowledgement is sent when the erasure is queued, not when it has run: if the 
 background erasure runs, the user's data stays and no metric records it. Where you need certainty,
 check the user's data after a restart or run `DELETE /admin/gdpr/discord:<userId>` yourself. It is
 **off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
-so one application's deauthorization would erase what the user keeps with another.
+so one application's deauthorization would erase what the user keeps with another. The erasure also takes whatever `discord:<userId>` owns when the queued task runs, not only what existed at the deauthorization event: a conversation the user starts after reconnecting in that window is erased too.
 
 ### Identity-provider usernames starting with `discord:`
 

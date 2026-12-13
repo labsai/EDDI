@@ -11,6 +11,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("DiscordMessageChunker")
@@ -125,5 +126,12 @@ class DiscordMessageChunkerTest {
         chunks.forEach(c -> assertFalse(c.isBlank(), "blank chunk"));
         assertTrue(chunks.stream().anyMatch(c -> c.contains("start")));
         assertTrue(chunks.get(chunks.size() - 1).endsWith("end"));
+    }
+
+    @Test
+    @DisplayName("a source line that starts like a closing fence but continues is not a closing fence")
+    void aPartialSourceLineIsNotAClosingFence() {
+        assertEquals("java", DiscordMessageChunker.openFenceAtEnd("```java\ncode\n```\t", -1, false));
+        assertNull(DiscordMessageChunker.openFenceAtEnd("```java\ncode\n```", -1, true), "a cut exactly at the fence's newline still closes it");
     }
 }

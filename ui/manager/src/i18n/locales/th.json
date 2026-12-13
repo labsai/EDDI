@@ -6582,7 +6582,7 @@
     "interactionsUrl": "URL ปลายทางของ Interactions",
     "interactionsUrlHint": "วางลงใน Developer Portal → General Information → Interactions Endpoint URL หนึ่ง URL ต่อแอปพลิเคชัน Discord จะตรวจสอบด้วย PING ที่มีลายเซ็น",
     "eventsUrl": "Webhook Events URL (ไม่บังคับ)",
-    "eventsUrlHint": "Developer Portal → Webhooks สมัครรับ Application Authorized เพื่อรับคำเตือนเมื่อบอทถูกเพิ่มในเซิร์ฟเวอร์นอกรายการที่อนุญาต",
+    "eventsUrlHint": "Developer Portal → Webhooks สมัครรับ Application Authorized เพื่อรับคำเตือนเมื่อบอทถูกเพิ่มในเซิร์ฟเวอร์นอกรายการที่อนุญาต จำเป็นเมื่อเปิดการลบอัตโนมัติ (eddi.discord.erase-on-deauthorize): ให้สมัครรับ Application Deauthorized ด้วย",
     "install": "ติดตั้งบอท",
     "installLink": "เปิดลิงก์ติดตั้ง",
     "installHint": "ติดตั้งแอปในเซิร์ฟเวอร์ด้วยขอบเขต bot และ applications.commands และสิทธิ์เธรดที่จำเป็น ปิด User Install ใน Developer Portal: คำสั่งที่ผู้ใช้ติดตั้งจะถูกปฏิเสธ",

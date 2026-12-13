@@ -6582,7 +6582,7 @@
     "interactionsUrl": "URL des Interactions-Endpunkts",
     "interactionsUrlHint": "Im Developer Portal unter General Information → Interactions Endpoint URL einfügen. Eine URL pro Anwendung; Discord prüft sie mit einem signierten PING.",
     "eventsUrl": "URL für Webhook-Ereignisse (optional)",
-    "eventsUrlHint": "Developer Portal → Webhooks. Abonnieren Sie Application Authorized, um gewarnt zu werden, wenn der Bot einem Server außerhalb der erlaubten Liste hinzugefügt wird.",
+    "eventsUrlHint": "Developer Portal → Webhooks. Abonnieren Sie Application Authorized, um gewarnt zu werden, wenn der Bot einem Server außerhalb der erlaubten Liste hinzugefügt wird. Erforderlich, wenn die automatische Löschung aktiv ist (eddi.discord.erase-on-deauthorize): abonnieren Sie dann auch Application Deauthorized.",
     "install": "Bot installieren",
     "installLink": "Installationslink öffnen",
     "installHint": "Installiert die App in einem Server mit den Scopes bot und applications.commands und den nötigen Thread-Berechtigungen. Schalten Sie User Install im Developer Portal aus: von Nutzern installierte Befehle werden abgelehnt.",

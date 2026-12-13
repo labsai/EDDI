@@ -6582,7 +6582,7 @@
     "interactionsUrl": "インタラクションのエンドポイント URL",
     "interactionsUrlHint": "Developer Portal → General Information → Interactions Endpoint URL に貼り付けます。アプリケーションごとに 1 つの URL で、Discord は署名付き PING で確認します。",
     "eventsUrl": "Webhook Events URL（任意）",
-    "eventsUrlHint": "Developer Portal → Webhooks。Application Authorized を購読すると、許可リスト外のサーバーにボットが追加されたときに警告を受け取れます。",
+    "eventsUrlHint": "Developer Portal → Webhooks。Application Authorized を購読すると、許可リスト外のサーバーにボットが追加されたときに警告を受け取れます。自動消去が有効な場合 (eddi.discord.erase-on-deauthorize) は必須です。その場合は Application Deauthorized も購読してください。",
     "install": "ボットをインストール",
     "installLink": "インストールリンクを開く",
     "installHint": "bot と applications.commands のスコープ、および必要なスレッド権限でアプリをサーバーにインストールします。Developer Portal で User Install をオフにしてください。ユーザーがインストールしたコマンドは拒否されます。",

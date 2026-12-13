@@ -169,7 +169,7 @@ class DiscordHitlSupportTest {
 
     private HitlDecision resumedDecision() throws Exception {
         var captor = ArgumentCaptor.forClass(HitlDecision.class);
-        verify(conversations, timeout(2000)).resumeConversation(eq(CONV), captor.capture(), isNull());
+        verify(conversations, timeout(2000)).resumeConversation(eq(CONV), captor.capture(), any());
         return captor.getValue();
     }
 
@@ -364,7 +364,7 @@ class DiscordHitlSupportTest {
         @Test
         @DisplayName("a refused resume (the plan changed) corrects the card and frees the pause for a new card")
         void planChanged() throws Exception {
-            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
             verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
@@ -375,7 +375,7 @@ class DiscordHitlSupportTest {
         @DisplayName("the correction is written again after Discord's response window, so the click's own verdict cannot overwrite it")
         void correctionIsRepeated() throws Exception {
             hitl.correctionRepeat = Duration.ofMillis(50);
-            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
         }
@@ -384,7 +384,7 @@ class DiscordHitlSupportTest {
         @DisplayName("the decision's claim is released before the repeat, so a new card for the pause can be decided at once")
         void claimReleasedBeforeTheRepeat() throws Exception {
             hitl.correctionRepeat = Duration.ofSeconds(30);
-            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
             long until = System.currentTimeMillis() + 2000;
@@ -400,7 +400,7 @@ class DiscordHitlSupportTest {
         @DisplayName("a pause decided elsewhere in the meantime corrects the card and keeps the record")
         void decidedElsewhere() throws Exception {
             doThrow(new IConversationService.PauseMismatchException("other pause")).when(conversations).resumeConversation(eq(CONV), any(),
-                    isNull());
+                    any());
             handle(click(DiscordHitlCards.REJECT, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.DECIDED_ELSEWHERE));
             verify(records, after(200).never()).deleteCard(anyString(), anyString(), anyString(), anyString());
@@ -409,7 +409,7 @@ class DiscordHitlSupportTest {
         @Test
         @DisplayName("a plain conflict while still paused (agent not deployed) frees the pause for a new card")
         void notAppliedWhileStillPaused() throws Exception {
-            doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(NOT_APPLIED));
             verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
@@ -423,10 +423,23 @@ class DiscordHitlSupportTest {
                 ended.setConversationState(ConversationState.READY);
                 when(conversations.getConversationMemorySnapshot(CONV)).thenReturn(ended);
                 throw new IllegalStateException("not awaiting");
-            }).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            }).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.DECIDED_ELSEWHERE));
             verify(records, after(200).never()).deleteCard(anyString(), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("a resume the engine accepts and then drops (onSkipped, no exception) corrects the card and frees the pause")
+        void aSkippedResumeCorrectsTheCard() throws Exception {
+            doAnswer(inv -> {
+                IConversationService.ConversationResponseHandler handler = inv.getArgument(2);
+                handler.onSkipped(null);
+                return null;
+            }).when(conversations).resumeConversation(eq(CONV), any(), any());
+            handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(NOT_APPLIED));
+            verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
         }
 
         @Test
@@ -435,7 +448,7 @@ class DiscordHitlSupportTest {
             Map<String, String> pc = new HashMap<>(integration.getPlatformConfig());
             pc.put("commandName", "ask");
             integration.setPlatformConfig(pc);
-            doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             String notice = DiscordHitlSupport.NOT_APPLIED.formatted("ask");
             assertTrue(notice.contains("`/ask`"));
@@ -449,7 +462,7 @@ class DiscordHitlSupportTest {
             // id: the store removes nothing when a replacement card has been recorded for
             // the same pause (it answers false), however late that happened.
             when(records.deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD)).thenReturn(false);
-            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
             verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
@@ -460,7 +473,7 @@ class DiscordHitlSupportTest {
         @DisplayName("a correction Discord refuses is sent as a private follow-up instead, and counted")
         void aRefusedCorrectionIsSentAsAFollowup() throws Exception {
             when(api.editOriginal(any(), any(), anyString())).thenReturn(new DiscordResponse(404, mapper.createObjectNode(), 0));
-            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), any());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).followup(eq(integration), any(), eq(PLAN_CHANGED), eq(true));
             for (int i = 0; i < 200 && count("correction_failed") == 0; i++) {
@@ -502,7 +515,7 @@ class DiscordHitlSupportTest {
             doThrow(new IConversationService.PlanMismatchException("changed")).doAnswer(inv -> {
                 second.await(5, TimeUnit.SECONDS);
                 return null;
-            }).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            }).when(conversations).resumeConversation(eq(CONV), any(), any());
             try {
                 handle(click(DiscordHitlCards.APPROVE, APPROVER));
                 // The first worker has released its claim (the repeat's start) and is held
@@ -535,13 +548,13 @@ class DiscordHitlSupportTest {
             doAnswer(inv -> {
                 release.await(5, TimeUnit.SECONDS);
                 return null;
-            }).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            }).when(conversations).resumeConversation(eq(CONV), any(), any());
             assertEquals(7, handle(click(DiscordHitlCards.APPROVE, APPROVER)).path("type").asInt());
             JsonNode second = handle(click(DiscordHitlCards.REJECT, APPROVER));
             release.countDown();
             assertEquals(4, second.path("type").asInt());
             assertEquals(DiscordHitlSupport.BEING_DECIDED, second.path("data").path("content").asText());
-            verify(conversations, timeout(2000).times(1)).resumeConversation(eq(CONV), any(), isNull());
+            verify(conversations, timeout(2000).times(1)).resumeConversation(eq(CONV), any(), any());
             // once applied, the claim is released (waited for, bounded, not slept past)
             for (int i = 0; i < 200 && !hitl.deciding.isEmpty(); i++) {
                 Thread.sleep(10);

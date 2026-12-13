@@ -297,6 +297,7 @@ class RestDiscordWebhookTest {
             JsonNode body = mapper.readTree((String) interact(command).getEntity());
             assertEquals(4, body.path("type").asInt());
             assertEquals(DiscordInteractionHandler.BUSY_TEXT, body.path("data").path("content").asText());
+            assertEquals(64, body.path("data").path("flags").asInt(), "the busy answer is private");
         }
 
         @Test

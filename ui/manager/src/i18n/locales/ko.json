@@ -6582,7 +6582,7 @@
     "interactionsUrl": "인터랙션 엔드포인트 URL",
     "interactionsUrlHint": "Developer Portal → General Information → Interactions Endpoint URL에 붙여 넣으세요. 애플리케이션당 하나의 URL이며 Discord가 서명된 PING으로 확인합니다.",
     "eventsUrl": "Webhook Events URL(선택)",
-    "eventsUrlHint": "Developer Portal → Webhooks. Application Authorized를 구독하면 허용 목록 밖의 서버에 봇이 추가될 때 경고를 받습니다.",
+    "eventsUrlHint": "Developer Portal → Webhooks. Application Authorized를 구독하면 허용 목록 밖의 서버에 봇이 추가될 때 경고를 받습니다. 자동 삭제가 켜져 있으면(eddi.discord.erase-on-deauthorize) 필수입니다. 이 경우 Application Deauthorized도 구독하세요.",
     "install": "봇 설치",
     "installLink": "설치 링크 열기",
     "installHint": "bot 및 applications.commands 범위와 필요한 스레드 권한으로 앱을 서버에 설치합니다. Developer Portal에서 User Install을 끄세요. 사용자가 설치한 명령은 거부됩니다.",

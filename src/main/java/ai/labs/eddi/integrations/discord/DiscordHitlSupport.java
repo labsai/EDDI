@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -381,7 +382,7 @@ public class DiscordHitlSupport {
                 HitlDecision decision, Runnable release) {
         String correction;
         try {
-            conversationService.resumeConversation(subject, decision, null);
+            conversationService.resumeConversation(subject, decision, skippedHandler(integration, ref, key, subject, cardId, decision, release));
             return;
         } catch (IConversationService.PlanMismatchException e) {
             metrics.hitl("plan_changed");
@@ -402,6 +403,50 @@ public class DiscordHitlSupport {
                 forget(key, subject, decision.getPauseId(), cardId);
             }
         }
+        deliverCorrection(integration, ref, subject, correction, release);
+    }
+
+    /**
+     * What the engine does with a resume it accepted and then dropped (the cluster
+     * fence could not be raised: the pause is restored and only this handler hears
+     * of it, the call does not throw). A completed resume is announced by
+     * {@link DiscordHitlResumeObserver}, so {@code onComplete} does nothing here.
+     * The correction runs on this class's executor, not on the coordinator thread
+     * that calls the handler.
+     */
+    private IConversationService.ConversationResponseHandler skippedHandler(ChannelIntegrationConfiguration integration, InteractionRef ref,
+                                                                            String key, String subject, String cardId, HitlDecision decision,
+                                                                            Runnable release) {
+        return new IConversationService.ConversationResponseHandler() {
+            @Override
+            public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                // delivered by the resume observer
+            }
+
+            @Override
+            public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                try {
+                    executor.submit(OrgPropagation.wrap(() -> {
+                        ChatHitlNotices.PauseState pause = pauseOf(subject);
+                        if (pause.readable() && !pause.paused()) {
+                            // decided elsewhere: the observer posts that outcome
+                            return;
+                        }
+                        metrics.hitl("decision_failed");
+                        forget(key, subject, decision.getPauseId(), cardId);
+                        deliverCorrection(integration, ref, subject,
+                                NOT_APPLIED.formatted(DiscordChannelType.commandName(integration.getPlatformConfig())),
+                                release);
+                    }));
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("[DISCORD] Could not schedule the card correction for %s: %s", sanitize(subject), e.getMessage());
+                }
+            }
+        };
+    }
+
+    private void deliverCorrection(ChannelIntegrationConfiguration integration, InteractionRef ref, String subject, String correction,
+                                   Runnable release) {
         if (ref == null) {
             return;
         }

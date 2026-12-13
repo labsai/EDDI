@@ -91,6 +91,15 @@ public class DiscordMetrics {
             // The two erasure outcomes the recovery guide tells operators to monitor.
             meterRegistry.counter("eddi_discord_app_events_total", "event", "application_deauthorized", "outcome", "erasure_failed");
             meterRegistry.counter("eddi_discord_app_events_total", "event", "application_deauthorized", "outcome", "erasure_unproven");
+            // The bounded interaction outcomes and the failed card correction: a series
+            // that
+            // first appears already at 1 gives rate() nothing to subtract, so the first
+            // refusal would not show on the dashboard.
+            for (String outcome : new String[]{HANDLED, PING, DUPLICATE, GUILD_REFUSED, USER_INSTALL_REFUSED, DM_REFUSED, CHANNEL_NOT_SERVED,
+                    UNSUPPORTED_CHANNEL, UNKNOWN_COMMAND, UNSUPPORTED_TYPE, HELP, BUSY}) {
+                meterRegistry.counter("eddi_discord_interactions_total", "outcome", outcome);
+            }
+            meterRegistry.counter("eddi_discord_hitl_total", "outcome", "correction_failed");
         }
     }
 

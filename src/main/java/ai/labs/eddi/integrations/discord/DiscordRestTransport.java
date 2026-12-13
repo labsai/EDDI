@@ -169,7 +169,7 @@ public class DiscordRestTransport {
         // shows there, and an interaction-webhook call (its token in the path) still
         // works when the bot token does not.
         boolean botToken = credential != null;
-        if (botToken && !breaker.allows(call.breakerKey())) {
+        if (botToken && !breaker.admit(call.breakerKey())) {
             metrics.apiRequest(call.route(), "circuit_open");
             throw DiscordDeliveryException.circuitOpen(call.breakerKey());
         }

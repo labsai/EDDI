@@ -6582,7 +6582,7 @@
     "interactionsUrl": "Interactions Endpoint URL",
     "interactionsUrlHint": "Paste it into the Developer Portal → General Information → Interactions Endpoint URL. One URL per application; Discord checks it with a signed PING.",
     "eventsUrl": "Webhook Events URL (optional)",
-    "eventsUrlHint": "Developer Portal → Webhooks. Subscribe to Application Authorized to be warned when the bot is added to a server outside the allowed list.",
+    "eventsUrlHint": "Developer Portal → Webhooks. Subscribe to Application Authorized to be warned when the bot is added to a server outside the allowed list. Required when automatic erasure is on (eddi.discord.erase-on-deauthorize): then also subscribe to Application Deauthorized.",
     "install": "Install the bot",
     "installLink": "Open the install link",
     "installHint": "Installs the app in a server with the bot and applications.commands scopes and the thread permissions it needs. Turn off User Install in the Developer Portal: user-installed commands are refused.",

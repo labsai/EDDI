@@ -385,6 +385,19 @@ class ChannelTargetRouterTest {
         }
 
         @Test
+        @DisplayName("after three lost replacements and an expired entry, the proposed lock is stored, not just returned")
+        void replaceStoresALockWhenTheEntryExpired() {
+            var obsolete = route("old", "agent-old");
+            var proposed = route("a", "agent-a");
+            when(threadTargetLock.get("slack:C1:t1")).thenReturn(obsolete, obsolete, obsolete, null);
+            when(threadTargetLock.replace(eq("slack:C1:t1"), any(ChannelTarget.class), any(ChannelTarget.class))).thenReturn(false);
+            when(threadTargetLock.putIfAbsent("slack:C1:t1", proposed)).thenReturn(null);
+
+            assertSame(proposed, router.replaceThreadTarget("slack", "C1", "t1", route("old", "agent-old"), proposed));
+            verify(threadTargetLock).putIfAbsent("slack:C1:t1", proposed);
+        }
+
+        @Test
         @SuppressWarnings("unchecked")
         @DisplayName("a Discord claim during a cluster outage throws instead of answering from a node-local copy")
         void discordClaimFailsClosed() {

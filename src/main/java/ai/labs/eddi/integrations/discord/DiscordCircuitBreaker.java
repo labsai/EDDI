@@ -37,10 +37,17 @@ final class DiscordCircuitBreaker {
     static final int FAILURE_THRESHOLD = 5;
     static final Duration OPEN_FOR = Duration.ofMinutes(10);
 
+    /**
+     * How long the one recovery probe holds the circuit before another may go: a
+     * probe that fails with something other than 401/403 (or never answers) must
+     * not keep the integration shut for good.
+     */
+    static final Duration PROBE_LEASE = Duration.ofSeconds(30);
+
     /** The most integrations tracked; beyond it the oldest closed entries go. */
     static final int MAX_ENTRIES = 10_000;
 
-    private record State(int failures, Instant openUntil) {
+    private record State(int failures, Instant openUntil, boolean probing) {
     }
 
     private final ConcurrentHashMap<String, State> states = new ConcurrentHashMap<>();
@@ -58,6 +65,29 @@ final class DiscordCircuitBreaker {
         return state == null || state.openUntil() == null || !clock.instant().isBefore(state.openUntil());
     }
 
+    /**
+     * Admits one call for {@code key}: true while the circuit is closed, and for
+     * exactly one caller once the cooldown has passed (the probe, which holds the
+     * circuit for {@link #PROBE_LEASE}). The send path uses this; {@link #allows}
+     * stays a read-only check.
+     */
+    boolean admit(String key) {
+        boolean[] admitted = {false};
+        states.computeIfPresent(key, (k, current) -> {
+            Instant now = clock.instant();
+            if (current.openUntil() == null) {
+                admitted[0] = true;
+                return current;
+            }
+            if (now.isBefore(current.openUntil())) {
+                return current;
+            }
+            admitted[0] = true;
+            return new State(current.failures(), now.plus(PROBE_LEASE), true);
+        });
+        return admitted[0] || !states.containsKey(key);
+    }
+
     /** Records an answer for {@code key}. */
     void record(String key, int status) {
         if (status != 401 && status != 403) {
@@ -71,14 +101,17 @@ final class DiscordCircuitBreaker {
         if (states.size() >= MAX_ENTRIES && !states.containsKey(key)) {
             states.entrySet().removeIf(e -> e.getValue().openUntil() == null);
         }
-        boolean openBefore = !allows(key);
+        State before = states.get(key);
+        // a probe in flight does not count as the circuit being open: its failure
+        // re-opens it, and that is an opening
+        boolean openBefore = before != null && !before.probing() && !allows(key);
         State next = states.compute(key, (k, current) -> {
             int failures = (current == null ? 0 : current.failures()) + 1;
             boolean wasOpen = current != null && current.openUntil() != null;
             if (failures >= FAILURE_THRESHOLD || wasOpen) {
-                return new State(failures, clock.instant().plus(OPEN_FOR));
+                return new State(failures, clock.instant().plus(OPEN_FOR), false);
             }
-            return new State(failures, null);
+            return new State(failures, null, false);
         });
         if (next.openUntil() != null && !openBefore) {
             LOGGER.warnf("[DISCORD] Integration '%s' got %d consecutive 401/403 answers — pausing its Discord calls for %d minutes",

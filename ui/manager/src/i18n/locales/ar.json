@@ -6802,7 +6802,7 @@
     "interactionsUrl": "عنوان نقطة نهاية التفاعلات",
     "interactionsUrlHint": "الصقه في Developer Portal ← General Information ← Interactions Endpoint URL. عنوان واحد لكل تطبيق؛ يتحقق Discord منه بطلب PING موقّع.",
     "eventsUrl": "عنوان أحداث Webhook (اختياري)",
-    "eventsUrlHint": "Developer Portal ← Webhooks. اشترك في Application Authorized لتلقي تحذير عند إضافة البوت إلى خادم خارج القائمة المسموح بها.",
+    "eventsUrlHint": "Developer Portal ← Webhooks. اشترك في Application Authorized لتلقي تحذير عند إضافة البوت إلى خادم خارج القائمة المسموح بها. مطلوب عند تفعيل المسح التلقائي (eddi.discord.erase-on-deauthorize): اشترك حينها أيضًا في Application Deauthorized.",
     "install": "تثبيت البوت",
     "installLink": "فتح رابط التثبيت",
     "installHint": "يثبّت التطبيق في خادم مع النطاقين bot وapplications.commands وأذونات السلاسل اللازمة. عطّل User Install في Developer Portal: تُرفض الأوامر التي يثبّتها المستخدمون.",

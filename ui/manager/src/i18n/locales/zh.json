@@ -6582,7 +6582,7 @@
     "interactionsUrl": "交互端点 URL",
     "interactionsUrlHint": "粘贴到 Developer Portal → General Information → Interactions Endpoint URL。每个应用一个 URL；Discord 会用签名的 PING 检查它。",
     "eventsUrl": "Webhook 事件 URL（可选）",
-    "eventsUrlHint": "Developer Portal → Webhooks。订阅 Application Authorized，以便在机器人被添加到允许列表之外的服务器时收到警告。",
+    "eventsUrlHint": "Developer Portal → Webhooks。订阅 Application Authorized，以便在机器人被添加到允许列表之外的服务器时收到警告。启用自动删除（eddi.discord.erase-on-deauthorize）时必须填写，并且还要订阅 Application Deauthorized。",
     "install": "安装机器人",
     "installLink": "打开安装链接",
     "installHint": "以 bot 和 applications.commands 范围及所需的子区权限将应用安装到服务器。请在 Developer Portal 中关闭 User Install：用户安装的命令会被拒绝。",
