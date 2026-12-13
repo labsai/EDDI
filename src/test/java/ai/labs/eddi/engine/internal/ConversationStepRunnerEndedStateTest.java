@@ -52,6 +52,10 @@ class ConversationStepRunnerEndedStateTest {
         Field logger = ConversationService.class.getDeclaredField("contextLogger");
         logger.setAccessible(true);
         logger.set(service, mock(IContextLogger.class));
+        // A say reaches the HITL service through the field before the turn runs.
+        Field hitl = ConversationService.class.getDeclaredField("conversationHitlService");
+        hitl.setAccessible(true);
+        hitl.set(service, mock(ConversationHitlService.class));
         store = mock(IConversationMemoryStore.class);
         stateCache = mock(ICache.class);
         // agentTimeout 0: the watchdog gives up on a turn that has not finished at
