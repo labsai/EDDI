@@ -366,6 +366,12 @@ public class McpCallsTask implements ILifecycleTask {
                 if (refusedByEmailGate(memory, currentStep, mcpCall)) {
                     continue;
                 }
+                // And the agent's own tool approvals, as the call that runs applies them:
+                // a call that needs a human is DENIED, and its failure hook does not run.
+                if (refusedByApprovalGate(memory, currentStep, mcpCall,
+                        ToolExecutionRequest.builder().name(mcpCall.getToolName()).arguments("{}").build())) {
+                    continue;
+                }
                 // The failure hook sees what a tool failure's would: the properties the
                 // call's preRequest sets. The preRequest only prepares template data, so
                 // it runs ahead of the hook without sending anything, and one that fails
@@ -435,6 +441,28 @@ public class McpCallsTask implements ILifecycleTask {
         return true;
     }
 
+    /**
+     * Finding F14: whether {@code hitlConfig.toolApprovals} gates
+     * {@code toolRequest} for a rule-triggered call, in which case the
+     * {@code DENIED} entry is stored and the caller must run none of the call: not
+     * the tool, and not the failure hook either, whose {@code postResponse} would
+     * otherwise write properties for a call the gate refuses.
+     */
+    private boolean refusedByApprovalGate(IConversationMemory memory, IWritableConversationStep currentStep, McpCall mcpCall,
+                                          ToolExecutionRequest toolRequest) {
+        if (!isApprovalGated(memory, toolRequest)) {
+            return false;
+        }
+        String callName = mcpCall.getName() != null ? mcpCall.getName() : mcpCall.getToolName();
+        LOGGER.warnf("MCP call '%s' → tool '%s' matches hitlConfig.toolApprovals.requireApproval and was NOT executed: "
+                + "rule-triggered MCP calls cannot be human-approved. Remove the tool from requireApproval or "
+                + "drive it through an LLM task instead.", callName, toolRequest.name());
+        String deniedObjName = (mcpCall.getResponseObjectName() != null ? mcpCall.getResponseObjectName() : callName + "Response") + "Error";
+        prePostUtils.createMemoryEntry(currentStep, "DENIED: tool '" + toolRequest.name() + "' requires human approval", deniedObjName,
+                KEY_MCP_CALLS);
+        return true;
+    }
+
     private void executeMcpCall(IConversationMemory memory, IWritableConversationStep currentStep, McpCallsConfiguration config, McpCall mcpCall,
                                 McpToolProviderManager.McpToolsResult mcpTools, Set<String> allowedToolNames, Map<String, Object> templateDataObjects,
                                 LifecycleException discoveryFailed)
@@ -497,14 +525,7 @@ public class McpCallsTask implements ILifecycleTask {
             // tools the LLM loop reaches, so it must honour the SAME human-approval
             // gate. Without this, hitlConfig.toolApprovals gated LLM-initiated calls and
             // silently let rule-initiated ones through.
-            if (isApprovalGated(memory, toolRequest)) {
-                LOGGER.warnf("MCP call '%s' → tool '%s' matches hitlConfig.toolApprovals.requireApproval and was NOT executed: "
-                        + "rule-triggered MCP calls cannot be human-approved. Remove the tool from requireApproval or "
-                        + "drive it through an LLM task instead.", callName, toolName);
-                String deniedObjName = (mcpCall.getResponseObjectName() != null
-                        ? mcpCall.getResponseObjectName()
-                        : callName + "Response") + "Error";
-                prePostUtils.createMemoryEntry(currentStep, "DENIED: tool '" + toolName + "' requires human approval", deniedObjName, KEY_MCP_CALLS);
+            if (refusedByApprovalGate(memory, currentStep, mcpCall, toolRequest)) {
                 return;
             }
 

@@ -1174,6 +1174,10 @@ public class RagSourceIngestionService {
      */
     private void discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         boolean removed = false;
+        // The store failed (or the removal could not be confirmed): owed whatever the
+        // files
+        // say. A store that cannot delete at all is not this: its false is final.
+        boolean removalFailed = false;
         // The files this removal is for, listed before the vectors come out: a source
         // re-added by another update while that runs can take an upload, and deleting
         // "every file under the key" afterwards would delete it too. Only these, each
@@ -1214,6 +1218,7 @@ public class RagSourceIngestionService {
                             : "— and the removal could not be recorded for a retry, so it has to be repeated by hand.");
             return;
         } catch (RuntimeException e) {
+            removalFailed = true;
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
@@ -1231,6 +1236,11 @@ public class RagSourceIngestionService {
                 // deletes the files it lists itself, each in the version listed.
                 recordPendingCleanup(ragConfigId, knowledgeBase, source, false, null);
             }
+        } else if (removalFailed) {
+            // No file is owed (a crawl, or an upload with none left), but the vectors are:
+            // the saved configuration no longer lists the source, so without a record
+            // nothing would ever ask for them again once the store recovers.
+            recordPendingCleanup(ragConfigId, knowledgeBase, source, false, null);
         }
     }
 

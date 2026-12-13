@@ -34,7 +34,7 @@ public final class ConnectedPeers {
         }
         if (UrlValidationUtils.isPrivateAddress(peer)) {
             throw new OutboundBlockedException("Request refused: the connection reached " + peer.getHostAddress()
-                    + ", a private/internal address (the name resolved differently when it was validated)");
+                    + ", a private/internal address (the name resolved differently when it was validated)", true);
         }
     };
 
@@ -89,12 +89,12 @@ public final class ConnectedPeers {
     private static void requireReadable(InetAddress peer) {
         if (peer == null) {
             throw new OutboundBlockedException(
-                    "Request refused: the address the connection reached cannot be read, so it cannot be checked");
+                    "Request refused: the address the connection reached cannot be read, so it cannot be checked", true);
         }
     }
 
     private static OutboundBlockedException metadataRefusal(InetAddress peer) {
         return new OutboundBlockedException("Request refused: the connection reached " + peer.getHostAddress()
-                + ", a cloud instance-metadata or link-local address");
+                + ", a cloud instance-metadata or link-local address", true);
     }
 }

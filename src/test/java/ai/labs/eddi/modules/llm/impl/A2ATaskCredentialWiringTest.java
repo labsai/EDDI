@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -261,6 +262,26 @@ class A2ATaskCredentialWiringTest {
 
             assertThrows(ConnectionException.class, () -> gated.requireGrant());
             assertEquals(sentAtDiscovery, sent.size(), "the grant check sends nothing");
+        }
+
+        @Test
+        @DisplayName("a connection's vault secret replaced under the same reference is another result-cache partition; an unchanged one is the same")
+        void resultCachePartitionFollowsTheRevisionBehindAConnection() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A)))
+                    .thenReturn("STATIC|SERVICE|Authorization=Bearer ${vault:peer-key}");
+            var gated = assertInstanceOf(GrantCheckedToolExecutor.class,
+                    manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup"));
+
+            when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1");
+            String first = gated.requireGrant();
+            String again = gated.requireGrant();
+            when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r2");
+            String rotated = gated.requireGrant();
+
+            assertEquals(first, again);
+            assertNotEquals(first, rotated, "the same connection over a rotated secret must not hit the old entry");
         }
 
         @Test

@@ -396,7 +396,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     @Override
     public Optional<StateGeneration> stateGeneration(String sourceId) {
         return translating("read a source's state generation", () -> {
-            Document found = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            // From the primary, as the claim reads are: this decides whether an owed
+            // removal
+            // invalidates the content of a generation, and a lagging secondary would answer
+            // with an older one.
+            Document found = sources.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
             if (found == null || found.getString(FIELD_STATE_GENERATION) == null) {
                 return Optional.<StateGeneration>empty();
             }
@@ -482,7 +486,9 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             if (claim == null) {
                 return PurgeOutcome.CLAIM_LOST;
             }
-            Document row = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            // The primary: a secondary behind it would report an older generation as "not
+            // current", and the caller would acknowledge a removal that is still owed.
+            Document row = sources.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
             String current = row == null ? null : row.getString(FIELD_STATE_GENERATION);
             if (!Objects.equals(current, expectedGeneration)) {
                 return PurgeOutcome.NOT_CURRENT;
@@ -545,8 +551,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     private Document runningClaim(String sourceId, String claimId) {
-        return runs.find(Filters.and(Filters.eq(FIELD_RUN_ID, claimId), Filters.eq(FIELD_SOURCE_ID, sourceId),
-                Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first();
+        // The primary: a secondary that has not applied the run's insert would answer
+        // "no
+        // claim" and stop a run that holds it.
+        return runs.withReadPreference(ReadPreference.primary()).find(Filters.and(Filters.eq(FIELD_RUN_ID, claimId),
+                Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first();
     }
 
     @Override
@@ -646,7 +655,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     private List<PendingCleanup> readPendingCleanups(Bson filter, Bson sort, int limit) {
         List<PendingCleanup> found = new ArrayList<>();
-        for (Document row : pendingCleanups.find(filter).sort(sort).limit(limit)) {
+        // The primary: the admission check for a source at a destination whose removal
+        // is still
+        // owed reads these, and a secondary that has not applied the record would admit
+        // it.
+        for (Document row : pendingCleanups.withReadPreference(ReadPreference.primary()).find(filter).sort(sort).limit(limit)) {
             Date recordedAt = row.getDate(FIELD_RECORDED_AT);
             Date lastAttemptAt = row.getDate(FIELD_LAST_ATTEMPT_AT);
             Number attempts = row.get(FIELD_ATTEMPTS, Number.class);

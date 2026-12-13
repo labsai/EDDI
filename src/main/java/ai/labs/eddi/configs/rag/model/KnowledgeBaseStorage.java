@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
@@ -482,13 +484,37 @@ public final class KnowledgeBaseStorage {
                 // from either spelling is the same one.
                 lower = lower.substring(1, lower.length() - 1);
             }
-            return forAddress ? withoutTrailingDots(lower) : lower;
+            return forAddress ? canonicalIpv6(withoutTrailingDots(lower)) : lower;
         }
         if (forAddress && ("serverUrl".equals(key) || "baseUrl".equals(key))) {
             return normalizedUrl(value);
         }
         return value;
     }
+
+    /**
+     * An IPv6 literal in one spelling: {@code 2600:1f18::10} and
+     * {@code 2600:1f18:0:0:0:0:0:10} are one address, and a store whose host is
+     * respelled while a removal is owed must still be the destination that owes it.
+     * Only a string made of hex digits, colons and dots is parsed, so no name is
+     * ever looked up; anything else (a DNS name, a literal with a zone) is returned
+     * as written. Different addresses stay different.
+     */
+    static String canonicalIpv6(String host) {
+        if (host.indexOf(':') < 0 || !IPV6_LITERAL.matcher(host).matches()) {
+            return host;
+        }
+        try {
+            // Bracketed, so the JDK parses it as an IPv6 literal or refuses it, and never
+            // falls
+            // back to resolving the text as a name.
+            return InetAddress.getByName("[" + host + "]").getHostAddress();
+        } catch (UnknownHostException | RuntimeException e) {
+            return host;
+        }
+    }
+
+    private static final Pattern IPV6_LITERAL = Pattern.compile("[0-9a-f:.]+");
 
     private static String withoutTrailingDots(String host) {
         int end = host.length();
@@ -523,7 +549,11 @@ public final class KnowledgeBaseStorage {
             while (path.endsWith("/")) {
                 path = path.substring(0, path.length() - 1);
             }
-            return scheme + "://" + withoutTrailingDots(uri.getHost().toLowerCase(Locale.ROOT)) + (port >= 0 ? ":" + port : "") + path;
+            String host = withoutTrailingDots(uri.getHost().toLowerCase(Locale.ROOT));
+            if (host.length() > 2 && host.startsWith("[") && host.endsWith("]")) {
+                host = "[" + canonicalIpv6(host.substring(1, host.length() - 1)) + "]";
+            }
+            return scheme + "://" + host + (port >= 0 ? ":" + port : "") + path;
         } catch (URISyntaxException e) {
             return value;
         }

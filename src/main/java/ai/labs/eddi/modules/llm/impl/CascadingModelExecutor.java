@@ -724,6 +724,11 @@ class CascadingModelExecutor {
                 // configured timeout, capped by the remaining duration budget (the loop's
                 // pre-step ceiling check already bails out when the budget is fully spent).
                 long stepTimeout;
+                // The buffered step's own deadline, absolute: what the streaming lookup above
+                // took is already gone from it, and measuring the step's remainder against a
+                // timeout that was itself capped by the cascade's remainder would take that
+                // time off twice.
+                long stepDeadline = lookupStart + (step.getTimeoutMs() != null ? step.getTimeoutMs() : 30000L);
                 if (streamingModel != null) {
                     stepTimeout = resolveStreamingStepTimeoutMs(task);
                 } else {
@@ -746,8 +751,7 @@ class CascadingModelExecutor {
                 long remainingForStep = maxTotalDurationMs == null ? Long.MAX_VALUE : maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
                 long lookupBudgetMs = streamingModel != null
                         ? remainingForStep
-                        : Math.min(stepTimeout - (clock.getAsLong() - lookupStart),
-                                remainingForStep);
+                        : Math.min(stepDeadline - clock.getAsLong(), remainingForStep);
                 ChatModel chatModel = lookupWithin(lookupBudgetMs == Long.MAX_VALUE ? null : lookupBudgetMs,
                         () -> registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory)));
                 if (streamingModel == null) {
@@ -755,7 +759,7 @@ class CascadingModelExecutor {
                     long afterLookups = maxTotalDurationMs == null
                             ? Long.MAX_VALUE
                             : maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
-                    stepTimeout = Math.max(1L, Math.min(stepTimeout - (clock.getAsLong() - lookupStart), afterLookups));
+                    stepTimeout = Math.max(1L, Math.min(stepDeadline - clock.getAsLong(), afterLookups));
                 }
                 // The two grant lookups above can wait on a metadata read: a turn that was
                 // cancelled, or whose deadline passed, meanwhile starts no provider request

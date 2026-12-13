@@ -33,6 +33,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -337,6 +338,38 @@ class ConversationServiceTest {
             // Assert
             assertNotNull(result);
             assertEquals(CONVERSATION_ID, result.conversationId());
+        }
+
+        @Test
+        @DisplayName("an administrator schedule's startup turn records an administrator booking; the plain start does not")
+        void startOfAnAdminSchedule_recordsTheAdministratorBooking() throws Exception {
+            for (boolean adminSchedule : new boolean[]{true, false}) {
+                IAgent agent = mock(IAgent.class);
+                IConversation conversation = mock(IConversation.class);
+                IConversationMemory memory = mock(IConversationMemory.class);
+                var step = mock(IConversationMemory.IWritableConversationStep.class);
+
+                doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+                doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+                doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+                doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+                doReturn(conversation).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+                doReturn(memory).when(conversation).getConversationMemory();
+                doReturn(step).when(memory).getCurrentStep();
+                doReturn(ConversationState.READY).when(memory).getConversationState();
+                doReturn(new Stack<>()).when(memory).getRedoCache();
+                doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+                doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+                doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null, adminSchedule);
+
+                var stored = ArgumentCaptor.forClass(IData.class);
+                verify(step, atLeastOnce()).storeData(stored.capture());
+                var booking = stored.getAllValues().stream().filter(d -> ConversationContinuations.STEP_BOOKED_BY_ADMIN.equals(d.getKey()))
+                        .findFirst();
+                assertEquals(adminSchedule, booking.isPresent() && Boolean.TRUE.equals(booking.get().getResult()));
+            }
         }
 
         @Test

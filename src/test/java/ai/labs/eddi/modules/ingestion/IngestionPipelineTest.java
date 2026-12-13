@@ -772,6 +772,44 @@ class IngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("a replacement whose superseded chunks could not be removed is reported as incomplete, not as an ingested document")
+        void incompleteReplacementIsNotCountedAsIngested() {
+            var armed = new boolean[1];
+            var passesLeft = new int[1];
+            var flaky = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+                    if (armed[0]) {
+                        if (passesLeft[0]-- <= 0) {
+                            throw new IngestionStateStoreException("database is unwell", new RuntimeException());
+                        }
+                    }
+                    return super.activeRun(sourceId);
+                }
+            };
+            FakeSite first = new FakeSite().page(SITE + "/", seedPage("First version."));
+            new IngestionPipeline(new WebCrawler(first), new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory,
+                    storeFactory, new SimpleMeterRegistry()).run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
+            // The page changed. The ownership check after the embedding passes; the one
+            // before the superseded chunks are removed cannot be answered.
+            doAnswer(invocation -> {
+                armed[0] = true;
+                passesLeft[0] = 1;
+                List<TextSegment> segments = invocation.getArgument(0);
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
+            }).when(embeddingModel).embedAll(any());
+
+            IngestionReport report = new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", seedPage("Second version."))),
+                    new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory, storeFactory, new SimpleMeterRegistry())
+                    .run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
+
+            assertEquals(0, report.documentsIngested(), "the replacement did not finish");
+            assertTrue(report.segmentsStored() > 0, "the new chunks are stored and kept in the count");
+            assertTrue(report.message() != null && report.message().contains("run again"), report.message());
+            assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome());
+        }
+
+        @Test
         @DisplayName("embeddings discarded for lost ownership still count against the segment budget")
         void discardedEmbeddingsAreCharged() {
             var armed = new boolean[1];

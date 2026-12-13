@@ -50,6 +50,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -440,9 +441,21 @@ class ClassifierGuardrailTest {
     @DisplayName("a model lookup slower than timeoutMs counts against it: the guardrail is undecided and the provider is never called")
     void aSlowModelLookupCountsAgainstTheTimeout() throws Exception {
         StubModel model = StubModel.answering("No");
+        var lookupEntered = new CountDownLatch(1);
+        var releaseLookup = new CountDownLatch(1);
+        var lookupReturned = new CountDownLatch(1);
         when(registry.getOrCreate(eq("ollama"), any(), any())).thenAnswer(invocation -> {
-            // The vault's grant metadata read, slower than the guardrail's whole budget.
-            Thread.sleep(2_000);
+            // The vault's grant metadata read, slower than the guardrail's whole budget:
+            // held until the test lets it go, and returning the model even when the
+            // timeout interrupts the wait, so the late completion really happens.
+            lookupEntered.countDown();
+            try {
+                releaseLookup.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                // cancelled by the timeout; the lookup still completes below
+            } finally {
+                lookupReturned.countDown();
+            }
             return model;
         });
         long start = System.nanoTime();
@@ -451,8 +464,11 @@ class ClassifierGuardrailTest {
 
         long tookMs = (System.nanoTime() - start) / 1_000_000;
         assertEquals(ClassifierGuardrail.REASON_UNAVAILABLE, ex.reason());
+        assertTrue(lookupEntered.await(5, TimeUnit.SECONDS), "the lookup was started");
         assertTrue(tookMs < 1_500, "the caller was not held for the lookup: " + tookMs + "ms");
-        Thread.sleep(2_200);
+        // Let the lookup complete late, and wait for it to have done so before looking.
+        releaseLookup.countDown();
+        assertTrue(lookupReturned.await(5, TimeUnit.SECONDS), "the lookup completed after the guardrail gave up");
         assertTrue(model.requests.isEmpty(), "a lookup that completes late starts no provider request");
     }
 

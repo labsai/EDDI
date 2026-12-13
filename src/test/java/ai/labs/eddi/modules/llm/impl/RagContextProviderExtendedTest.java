@@ -216,6 +216,29 @@ class RagContextProviderExtendedTest {
         }
 
         @Test
+        @DisplayName("a grant revoked while the store is opened stops the held model before it embeds the query")
+        void grantRevokedWhileStoreOpenedStopsEmbedding() {
+            var ref = new KnowledgeBaseReference();
+            ref.setName("product-docs");
+
+            var task = new LlmConfiguration.Task();
+            task.setId("task1");
+            task.setKnowledgeBases(List.of(ref));
+
+            setupWorkflowWithSuccessfulRetrieval("product-docs", "Relevant content about products");
+            EmbeddingModel held = embeddingModelFactory.getOrCreate(null, EmbeddingInputType.QUERY, null);
+            doThrow(new IllegalStateException("grant revoked")).when(embeddingModelFactory).requireGranted(any(), any(), any());
+
+            String result = ragContextProvider.retrieveContext(memory, task, "what is the refund policy?");
+
+            assertNull(result);
+            var order = inOrder(embeddingStoreFactory, embeddingModelFactory);
+            order.verify(embeddingStoreFactory).getOrCreate(anyString(), any(), eq(SecretAccess.agent("agent-1")));
+            order.verify(embeddingModelFactory).requireGranted(any(), any(), eq(SecretAccess.agent("agent-1")));
+            verify(held, never()).embed(anyString());
+        }
+
+        @Test
         @DisplayName("KB ref with custom maxResults and minScore overrides")
         void kbRefWithOverrides() {
             var ref = new KnowledgeBaseReference();

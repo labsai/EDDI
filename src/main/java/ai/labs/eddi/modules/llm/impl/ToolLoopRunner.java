@@ -1251,6 +1251,7 @@ class ToolLoopRunner {
                 trace.add(step);
             } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
                 // Equally certain: execution refuses the same arguments before sending.
+                ToolArgumentBodyEscaper.countRefusal(refused);
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: its arguments cannot be placed in the request.",
                         sanitize(req.name()));
                 addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);

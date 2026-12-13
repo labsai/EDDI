@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.shared.CallCancelledException;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
@@ -13,6 +14,7 @@ import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -390,7 +392,19 @@ public class ToolResponseTruncator {
             // Acquired inside each attempt: a retry after a backoff re-checks the
             // caller's grant instead of sending with the instance held from the first.
             var response = RetryConfiguration.executeWithDefaultRetry(
-                    () -> chatModelRegistry.getOrCreate(type, summarizerParams, access).chat(ChatRequest.builder().messages(messages).build()),
+                    () -> {
+                        ChatModel summarizer = chatModelRegistry.getOrCreate(type, summarizerParams, access);
+                        // Acquiring the model can wait on the vault's grant metadata, and a retry
+                        // starts after a backoff: a turn stopped (cancelled, past its deadline,
+                        // interrupted) or a spend ceiling reached meanwhile sends nothing. Thrown
+                        // as a cancellation, which the retry loop never repeats; the result is
+                        // then truncated locally.
+                        if (!spend.admit()) {
+                            throw new CallCancelledException("The turn stopped or its spend limit was reached while the summarizer model was "
+                                    + "acquired");
+                        }
+                        return summarizer.chat(ChatRequest.builder().messages(messages).build());
+                    },
                     "Tool response summarization");
             // Paid whatever happens to the summary below.
             if (response.tokenUsage() != null) {

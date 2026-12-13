@@ -957,7 +957,10 @@ public class McpToolProviderManager {
                     // contains, not remove: every discovery waiting on the same build
                     // rethrows the same exception, and each of them must skip it. The
                     // weak set forgets it once nothing holds it.
-                    if (!buildFailures.contains(e)) {
+                    // A vault that could not be read (a probe's grant check reaches this catch
+                    // without passing through buildInto) says nothing about the server either:
+                    // reported to the caller, never counted.
+                    if (!buildFailures.contains(e) && countsTowardsCircuit(e)) {
                         recordFailure(circuitKey);
                     }
                     count("failure");
@@ -2059,17 +2062,18 @@ public class McpToolProviderManager {
         public String requireGrant() {
             String binding = grantedBinding(config, access);
             String apiKey = config.getApiKey();
-            if (binding == null || isNullOrEmpty(apiKey) || ConnectionResolver.containsReference(apiKey)
-                    || CallerIdentityResolver.containsReference(apiKey)) {
+            if (binding == null || isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)) {
                 return binding;
             }
-            // A direct vault reference names the secret, not its value: replaced by the
-            // key of another remote account under the same reference, the result cache
-            // would still answer with the old account's result. The value's revision
-            // joins the partition; one that cannot be read bypasses the cache.
+            // A vault reference names the secret, not its value: replaced by the key of
+            // another remote account under the same reference, the result cache would
+            // still answer with the old account's result. A connection's binding names
+            // the references behind it (its fingerprint holds them), so the same holds
+            // for ${connection:...}. The value's revision joins the partition; one that
+            // cannot be read bypasses the cache.
             StringBuilder revisions = new StringBuilder();
             try {
-                for (String reference : new TreeSet<>(VaultHostAllowlist.referencesIn(List.of(apiKey)))) {
+                for (String reference : new TreeSet<>(VaultHostAllowlist.referencesIn(List.of(binding)))) {
                     String revision = secretResolver.grantRevision(reference);
                     if (revision != null) {
                         revisions.append(reference).append('=').append(revision).append('\n');
@@ -2184,7 +2188,7 @@ public class McpToolProviderManager {
         } catch (ConnectionException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
-        return binding == null ? config : boundTo(config, binding);
+        return binding == null ? config : boundTo(config, binding, access);
     }
 
     /**
@@ -2333,17 +2337,36 @@ public class McpToolProviderManager {
      * and the test probes), so they find the entries discovery made.
      */
     private McpServerConfig keyedAsNow(McpServerConfig config) {
-        String apiKey = config.getApiKey();
-        if (config instanceof ConnectionBoundConfig || connectionResolver == null || isNullOrEmpty(apiKey)
-                || CallerIdentityResolver.containsReference(apiKey) || !ConnectionResolver.containsReference(apiKey)) {
-            return config;
+        if (config instanceof ConnectionBoundConfig) {
+            return config; // already bound: keeps the fingerprint it was checked with
+        }
+        // A ${vars:...} that expands to ${connection:...} is keyed as discovery keys
+        // it: on
+        // the expansion, with the connection's binding. Looked up on the variable
+        // expression, the breaker and waiter queries found no entry for a server
+        // discovery
+        // had already keyed (and skipped).
+        McpServerConfig expanded;
+        try {
+            expanded = bindCredential(config);
+        } catch (IllegalArgumentException e) {
+            return config; // refused by discovery before it keys anything
+        }
+        String apiKey = expanded.getApiKey();
+        if (connectionResolver == null || isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)
+                || !ConnectionResolver.containsReference(apiKey)) {
+            return expanded;
         }
         String binding = connectionResolver.bindingFingerprint(apiKey);
-        return binding == null ? config : boundTo(config, binding);
+        return binding == null ? expanded : boundTo(expanded, binding);
     }
 
     private static McpServerConfig boundTo(McpServerConfig config, String binding) {
-        var bound = new ConnectionBoundConfig(binding);
+        return boundTo(config, binding, null);
+    }
+
+    private static McpServerConfig boundTo(McpServerConfig config, String binding, SecretAccess grantedTo) {
+        var bound = new ConnectionBoundConfig(binding, grantedTo);
         bound.setUrl(config.getUrl());
         bound.setName(config.getName());
         bound.setTransport(config.getTransport());
@@ -2360,13 +2383,23 @@ public class McpToolProviderManager {
      */
     static final class ConnectionBoundConfig extends McpServerConfig {
         private final String connectionBinding;
+        private final SecretAccess grantedTo;
 
-        ConnectionBoundConfig(String connectionBinding) {
+        ConnectionBoundConfig(String connectionBinding, SecretAccess grantedTo) {
             this.connectionBinding = connectionBinding;
+            this.grantedTo = grantedTo;
         }
 
         String connectionBinding() {
             return connectionBinding;
+        }
+
+        /**
+         * The access whose grant admitted this config, read again by the handshake (not
+         * part of the cache key); {@code null} when none was checked.
+         */
+        SecretAccess grantedTo() {
+            return grantedTo;
         }
     }
 
@@ -3002,8 +3035,12 @@ public class McpToolProviderManager {
                 // rebound since then is refused here, unsent, rather than establishing
                 // a session (and a tool list) on a credential no grant check covered.
                 String expectedBinding = config instanceof ConnectionBoundConfig bound ? bound.connectionBinding() : null;
+                // And the grant of the agent that admitted it, read again on that document:
+                // MCP_SESSION is outside agent grants, so a grant narrowed after tool
+                // assembly would otherwise still let the handshake carry the credential.
+                SecretAccess initiating = config instanceof ConnectionBoundConfig bound ? bound.grantedTo() : null;
                 var discovery = connectionResolver.resolveForDiscovery(configuredKey, URI.create(config.getUrl()), MCP_SESSION,
-                        expectedBinding);
+                        expectedBinding, initiating);
                 if (discovery.isEmpty()) {
                     // The ACTUAL binding, not an assumed PER_USER: CALLER_SUPPLIED is
                     // withheld for the same reason, and a warning that names the wrong

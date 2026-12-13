@@ -1185,6 +1185,30 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a vector store that failed removing a crawl source owes the removal, though no file is owed")
+        void aFailedVectorRemovalWithNoFilesIsStillOwed() throws Exception {
+            var crawl = crawlSource("src-web");
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new IngestionPipeline.VectorRemovalFailedException("store timed out"));
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+
+            var record = owed();
+            assertFalse(record.vectorsRemoved(), "the vectors are still owed");
+        }
+
+        @Test
+        @DisplayName("a store that cannot delete at all owes nothing: its false is final")
+        void anUnsupportedStoreOwesNothing() throws Exception {
+            var crawl = crawlSource("src-web");
+            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(false);
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
         @DisplayName("a refused cleanup is recorded and retried on the next update, once the grant allows (#1179)")
         void refusedCleanupIsRetriedOnTheNextUpdate() throws Exception {
             var source = uploadSource("src-files");
@@ -2225,7 +2249,7 @@ class RagSourceIngestionServiceTest {
                 retried.set(true);
                 return true;
             });
-            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
+            doReturn(true).when(pipeline).forgetSource(eq(KB_ID), any(), any());
             // Without the running source until the retry has happened, with it after.
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(9));
             when(ragStore.read(eq(KB_ID), eq(9))).thenAnswer(invocation -> retried.get() ? knowledgeBase(running) : knowledgeBase());

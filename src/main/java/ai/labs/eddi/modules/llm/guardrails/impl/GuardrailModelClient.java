@@ -198,8 +198,12 @@ final class GuardrailModelClient {
             // to it, like the task's own.
             // One deadline for the lookup and the call: acquiring the model can read the
             // vault's grant metadata, and that wait counts against the guardrail's own
-            // timeout and the turn's deadline instead of coming on top of them.
-            long endNanos = started + TimeUnit.MILLISECONDS.toNanos(Math.max(0, budgetMs(context, call.defaultTimeoutMs())));
+            // timeout and the turn's deadline instead of coming on top of them. Built from
+            // the
+            // guardrail's own timeout alone: the turn's deadline is applied at each wait
+            // (remainingMs), and budgetMs already reads what is left of it now, so using it
+            // here would take the time message preparation spent off a second time.
+            long endNanos = started + TimeUnit.MILLISECONDS.toNanos(Math.max(0, timeoutMs(context, call.defaultTimeoutMs())));
             ChatModel model = acquireModel(provider.trim(), modelParameters, context, call.defaultTimeoutMs(), endNanos);
             providerTag = provider.trim();
             // strict pricing mode: an unpriced guardrail call is "could not decide", so

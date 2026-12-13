@@ -956,6 +956,10 @@ public class IngestionPipeline {
      * @throws ForgetRefusedException
      *             when the vault grant refuses the removal, with the destination it
      *             addressed
+     * @throws VectorRemovalFailedException
+     *             when the store failed (a timeout, an outage): the chunks are
+     *             still there, the source's state is kept, and the removal is worth
+     *             trying again, unlike a store that cannot delete at all
      */
     public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         return forgetSourceChecked(ragConfigId, knowledgeBase, source);
@@ -1006,6 +1010,20 @@ public class IngestionPipeline {
         }
     }
 
+    /**
+     * The vector store failed while removing a source's chunks
+     * ({@link #forgetSource}): they are still retrievable and the removal is owed,
+     * as opposed to a store that cannot delete by metadata, which
+     * {@code forgetSource} reports by returning false.
+     */
+    public static class VectorRemovalFailedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        VectorRemovalFailedException(String message) {
+            super(message);
+        }
+    }
+
     private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         String sourceKey = stateKey(ragConfigId, source);
         // One expansion of the store parameters: the destination, the grant check and
@@ -1018,11 +1036,14 @@ public class IngestionPipeline {
         } catch (SecretResolver.SecretNotGrantedException e) {
             throw new ForgetRefusedException(e, pinned.destination());
         }
-        if (removal != VectorRemoval.FAILED) {
-            // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
-            // chunks through this source again, and its state must not outlive it.
-            stateStore.purgeSource(sourceKey);
+        if (removal == VectorRemoval.FAILED) {
+            // Not a "false": that says the store cannot delete, and nothing is owed. The
+            // chunks are still there, so the caller records the removal for a retry.
+            throw new VectorRemovalFailedException("The vector store failed while removing the chunks of source " + sourceKey);
         }
+        // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
+        // chunks through this source again, and its state must not outlive it.
+        stateStore.purgeSource(sourceKey);
         return removal == VectorRemoval.REMOVED;
     }
 
@@ -1614,6 +1635,12 @@ public class IngestionPipeline {
          * content version stays cleared so the next run finishes the replacement.
          */
         private boolean replacementIncomplete;
+        /**
+         * Documents whose new chunks were stored while the superseded ones could not be
+         * removed: not counted as ingested, and reported so the operator knows another
+         * run is needed.
+         */
+        private int incompleteReplacements;
         /** Documents this run could not confirm as seen: never counted as missed. */
         private final Set<String> unverifiedDocuments = new HashSet<>();
         private boolean tombstoningSkipped;
@@ -2240,16 +2267,19 @@ public class IngestionPipeline {
                 return;
             }
             segments += stored;
-            ingested++;
             meterRegistry.counter("eddi.ingestion.segments.stored", metricTags).increment(stored);
 
             // Only now, with the vectors safely stored. Recording before this — or
             // while deciding whether to ingest, as the draft did — means one
             // provider timeout marks a page done forever. Not when the superseded chunks
-            // could not be removed: the row stays cleared and the next run replaces them.
+            // could not be removed: the row stays cleared and the next run replaces them,
+            // and the document is not counted as ingested until it has: the report says
+            // another run is needed instead of a completed document.
             if (replacementIncomplete) {
                 replacementIncomplete = false;
+                incompleteReplacements++;
             } else {
+                ingested++;
                 stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId);
             }
 
@@ -2454,7 +2484,13 @@ public class IngestionPipeline {
             // reverted was reported "unchanged" for ever with nothing in the store. A
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
-            var embeddings = model().embedAll(textSegments).content();
+            // The instance that embeds is the one whose vector space is read below: asking
+            // the
+            // pipeline for the model again would read the grant a second time, and a grant
+            // narrowed in between would fail the run after the embedding was already paid
+            // for.
+            EmbeddingModel embedder = model();
+            var embeddings = embedder.embedAll(textSegments).content();
             try {
                 // The store's grant, after the embedding call and before anything below
                 // records the knowledge base's model or vector size: a grant narrowed
@@ -2469,21 +2505,27 @@ public class IngestionPipeline {
                 throw e;
             }
             if (!dimensionChecked && vectorSpaceGuard != null && !embeddings.isEmpty()) {
-                // The size is only known now. Checked before anything is written, so a
-                // model of another size is refused with a message instead of a driver
-                // error from the first INSERT.
-                // The model is recorded here, for a knowledge base with none: an
-                // embedding came back, so a failure before this point leaves no record
-                // that would refuse a corrected model. Its size is checked before that,
-                // recording nothing, so an embedding of the wrong size does not leave a
-                // model recorded either.
-                vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), false);
-                // The space the model that made these vectors was built in, not the
-                // configuration resolved again now: a ${vars:...} changed meanwhile
-                // must not be recorded over vectors of the model it used to name.
-                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(model()));
-                vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), true);
-                dimensionChecked = true;
+                try {
+                    // The size is only known now. Checked before anything is written, so a
+                    // model of another size is refused with a message instead of a driver
+                    // error from the first INSERT.
+                    // The model is recorded here, for a knowledge base with none: an
+                    // embedding came back, so a failure before this point leaves no record
+                    // that would refuse a corrected model. Its size is checked before that,
+                    // recording nothing, so an embedding of the wrong size does not leave a
+                    // model recorded either.
+                    vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), false);
+                    // The space the model that made these vectors was built in, not the
+                    // configuration resolved again now: a ${vars:...} changed meanwhile
+                    // must not be recorded over vectors of the model it used to name.
+                    vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(embedder));
+                    vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), true);
+                    dimensionChecked = true;
+                } catch (RuntimeException e) {
+                    // A refusal here, after the provider answered, discards what was paid for.
+                    discardedSegments += textSegments.size();
+                    throw e;
+                }
             }
             // Ownership is asked again after the provider answers. An embedding call
             // can stall past the claim's deadline; meanwhile the run is reaped and
@@ -2559,6 +2601,13 @@ public class IngestionPipeline {
             if (error == null && storeRefused != null) {
                 error = storeRefused;
             }
+            // Not a failure, but not complete either: the message is what tells an operator
+            // of a source with no schedule that the run has to be started again.
+            String message = error;
+            if (message == null && incompleteReplacements > 0) {
+                message = incompleteReplacements + " document(s) were stored but their earlier version could not be removed, because the "
+                        + "run could not confirm it still owns its source. Both versions stay retrievable until the source is run again.";
+            }
             return new IngestionReport(
                     runId,
                     source.effectiveId(),
@@ -2571,7 +2620,7 @@ public class IngestionPipeline {
                     replaceUnsupported, tombstoningSkipped,
                     stopReason,
                     Duration.between(startedAt, Instant.now()),
-                    error);
+                    message);
         }
     }
 

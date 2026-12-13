@@ -229,8 +229,10 @@ A tool opted into result caching (`toolCacheScopes`) is answered from the cache 
 while the grant still admits the agent: the grant is read before the cache is consulted,
 so a success cached before a revocation is not served after it, and the call goes to the
 tool, which refuses it. Cached results are also kept apart by the credential binding the
-grant was checked for, so a server rebound to another secret or connection is not answered
-with a result obtained under the old one. A turn whose deadline passes during that grant
+grant was checked for and by the revision of each vault secret behind it (a direct `${vault:…}`
+key or a `${connection:…}` one alike), so a server rebound to another secret or connection, or
+whose secret was replaced under the same reference, is not answered with a result obtained
+under the old one. A revision that cannot be read bypasses the cache for that call. A turn whose deadline passes during that grant
 read is neither answered from the cache nor sent. The error entry of a failed discovery names the server by its
 configured `name`, or else by the scheme, host and port of its URL, and carries the
 failure kind only: never the URL's userinfo, path or query, nor the provider's own

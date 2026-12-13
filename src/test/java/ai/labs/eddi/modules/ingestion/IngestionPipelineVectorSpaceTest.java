@@ -45,6 +45,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -67,6 +68,7 @@ class IngestionPipelineVectorSpaceTest {
     private EmbeddingModel embeddingModel;
     private IngestionPipeline pipeline;
     private EmbeddingStoreFactory storeFactory;
+    private EmbeddingModelFactory modelFactory;
 
     @BeforeEach
     void setUp() {
@@ -75,7 +77,7 @@ class IngestionPipelineVectorSpaceTest {
         embeddingStore = new RecordingEmbeddingStore();
         embeddingModel = mock(EmbeddingModel.class);
         storeFactory = mock(EmbeddingStoreFactory.class);
-        EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
+        modelFactory = mock(EmbeddingModelFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(embeddingModel);
@@ -231,6 +233,22 @@ class IngestionPipelineVectorSpaceTest {
 
         assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
         assertEquals(1, report.documentsIngested());
+    }
+
+    @Test
+    @DisplayName("the vector space is read from the model that embedded, so a grant narrowed after the embedding is not read a second time")
+    void theSpaceComesFromTheModelThatEmbedded() {
+        upload("a.txt", "Refunds within 47 days.");
+        // Any further read of the model's grant refuses: only a second model() call in
+        // the
+        // same document would make one.
+        doThrow(new IllegalStateException("grant narrowed")).when(modelFactory).requireGranted(any(RagConfiguration.class), any(), any());
+
+        IngestionReport report = pipeline.run(KB_ID, knowledgeBase("emb-8"), uploadSource(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(1, report.documentsIngested());
+        verify(modelFactory, never()).requireGranted(any(RagConfiguration.class), any(), any());
     }
 
     @Test

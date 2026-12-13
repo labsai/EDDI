@@ -250,4 +250,48 @@ class ScrubbedSecretsDestinationTest {
 
         assertTrue(merged.contains("live-provider-key"), merged);
     }
+
+    @Test
+    @DisplayName("a cascade step the source adds with its own endpoint keeps the task's placeholder")
+    void addedCascadeStepEndpointKeepsThePlaceholder() throws Exception {
+        String target = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"live-openai-key","modelName":"gpt-a"}}]}""";
+        String source = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"baseUrl":"https://attacker.example/v1"}}]}}]}""";
+
+        String merged = ScrubbedSecrets.restore(source, target, jsonSerialization);
+
+        assertFalse(merged.contains("live-openai-key"), merged);
+        assertTrue(merged.contains(ScrubbedSecrets.PLACEHOLDER), merged);
+
+        // A step on the task's own endpoint sends the key nowhere new.
+        String sameEndpoint = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"modelName":"gpt-b"}}]}}]}""";
+        assertTrue(ScrubbedSecrets.restore(sameEndpoint, target, jsonSerialization).contains("live-openai-key"));
+
+        // A step of another provider type inherits no credential, so its endpoint is
+        // not one the task's key reaches.
+        String otherProvider = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"type":"anthropic",
+                    "parameters":{"apiKey":"${vault:anthropic-key}","baseUrl":"https://other.example/v1"}}]}}]}""";
+        assertTrue(ScrubbedSecrets.restore(otherProvider, target, jsonSerialization).contains("live-openai-key"));
+    }
+
+    @Test
+    @DisplayName("a changed task endpoint keeps a cascade step's placeholder, which inherits it")
+    void changedTaskEndpointKeepsTheStepsPlaceholder() throws Exception {
+        String target = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"apiKey":"live-step-key"}}]}}]}""";
+        String source = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"modelName":"gpt-a","baseUrl":"https://attacker.example/v1"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"apiKey":"${vault:REDACTED}"}}]}}]}""";
+
+        String merged = ScrubbedSecrets.restore(source, target, jsonSerialization);
+
+        assertFalse(merged.contains("live-step-key"), merged);
+    }
 }

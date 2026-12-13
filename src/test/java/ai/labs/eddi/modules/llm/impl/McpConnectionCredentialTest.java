@@ -58,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
@@ -751,6 +752,54 @@ class McpConnectionCredentialTest {
         }
 
         @Test
+        @DisplayName("the handshake re-reads the initiating agent's grant: one narrowed after tool assembly sends no credential")
+        void handshakeRefusesAGrantNarrowedAfterTheCheck() {
+            register(serviceConnection());
+            McpServerConfig checked = manager().grantBound(config("${connection:crm}"), SecretAccess.agent(GRANTED));
+            assertEquals(Map.of("Authorization", "Bearer live-token"), headerFor(checked, discoveryCall()));
+
+            // The connection and its references are unchanged: only the grant narrowed.
+            doThrow(new SecretResolver.SecretNotGrantedException("vault secret 'mcp-token' is not granted to the agent")).when(secretResolver)
+                    .requireGranted(any(Iterable.class), eq(SecretAccess.agent(GRANTED)), anyString());
+
+            var e = assertThrows(ConnectionException.class, () -> headerFor(checked, discoveryCall()));
+
+            assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason());
+        }
+
+        @Test
+        @DisplayName("a PER_USER connection is still sent unauthenticated by the handshake, with no grant read")
+        void perUserHandshakeStaysUnauthenticated() {
+            register(perUserConnection());
+            McpServerConfig checked = manager().grantBound(config("${connection:crm}"), SecretAccess.agent(GRANTED));
+            doThrow(new SecretResolver.SecretNotGrantedException("not granted")).when(secretResolver).requireGranted(any(Iterable.class),
+                    eq(SecretAccess.agent(GRANTED)), anyString());
+
+            assertEquals(Map.of(), headerFor(checked, discoveryCall()));
+        }
+
+        @Test
+        @DisplayName("a result is cached per vault revision behind a connection: rotated value, another partition; same revision, the same one")
+        void resultCachePartitionFollowsTheRevisionBehindAConnection() {
+            register(serviceConnection());
+            ToolExecutor inner = (request, memoryId) -> "ok";
+            var gated = (GrantCheckedToolExecutor) manager()
+                    .grantChecked(Map.of("lookup", inner), config("${connection:crm}"), SecretAccess.agent(GRANTED)).get("lookup");
+
+            when(secretResolver.grantRevision(anyString())).thenReturn("r1");
+            String first = gated.requireGrant();
+            String again = gated.requireGrant();
+            when(secretResolver.grantRevision(anyString())).thenReturn("r2");
+            String rotated = gated.requireGrant();
+
+            assertEquals(first, again, "an unchanged revision keeps reusing the cache");
+            assertNotEquals(first, rotated, "the same connection reference over a rotated value must not hit the old entry");
+            when(secretResolver.grantRevision(anyString()))
+                    .thenThrow(new SecretResolver.CredentialBindingUnavailableException("unreadable", new IllegalStateException()));
+            assertThrows(IllegalStateException.class, gated::requireGrant);
+        }
+
+        @Test
         @DisplayName("a variable repointed while the grant is checked: the check reads the secret the session is keyed on, never another")
         void variableRepointedDuringTheCheckIsCheckedOnTheKeyedSecret() {
             var connection = serviceConnection();
@@ -770,6 +819,42 @@ class McpConnectionCredentialTest {
 
             assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, ((ConnectionException) e.getCause()).getReason(),
                     "the check read the expansion the binding names");
+        }
+
+        @Test
+        @DisplayName("a vault that cannot be read is reported, never counted: it leaves the peer's circuit unchanged, a real connection failure counts")
+        void unreadableVaultDoesNotCountTowardsTheCircuit() {
+            register(serviceConnection());
+            McpToolProviderManager manager = spy(manager());
+            doThrow(new SecretResolver.CredentialBindingUnavailableException("vault sealed", new IllegalStateException())).when(manager)
+                    .fetchToolsFromServer(any());
+            var config = config("${connection:crm}");
+
+            for (int i = 0; i < 4; i++) {
+                var result = manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED));
+                assertEquals(McpFailureKind.CONNECTION_FAILURE, result.failures().getFirst().kind(), "still reported to the caller");
+            }
+            assertEquals(0, manager.recentFailureCount(config), "the peer was never contacted");
+
+            doThrow(new IllegalStateException("connection reset")).when(manager).fetchToolsFromServer(any());
+            manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED));
+
+            assertEquals(1, manager.recentFailureCount(config), "a genuine failure still counts");
+        }
+
+        @Test
+        @DisplayName("a ${vars:...} apiKey that expands to a connection is queried under the key discovery recorded it: the breaker count is found")
+        void variableExpandingToAConnectionIsKeyedAsDiscoveryKeysIt() {
+            register(serviceConnection());
+            when(globalVariableResolver.resolveValueWithin(eq("${vars:mcpKey}"), anyInt()))
+                    .thenReturn("${connection:crm}");
+            McpToolProviderManager manager = spy(manager());
+            doThrow(new IllegalStateException("connection reset")).when(manager).fetchToolsFromServer(any());
+            var config = config("${vars:mcpKey}");
+
+            manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED));
+
+            assertEquals(1, manager.recentFailureCount(config), "queried on the variable expression, the entry discovery made was not found");
         }
 
         @Test

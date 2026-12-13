@@ -11,6 +11,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -145,16 +146,47 @@ public class CredentialReferenceResolver {
                             + "credential may only live in the vault: store it with PUT /secretstore/secrets/{tenantId}/{keyName} and let "
                             + "the variable hold the ${vault:…} reference.");
         }
-        requireDestinationAllowed(expanded, destination, connectionName, what);
         String resolved;
         try {
-            resolved = secretResolver.resolveValue(expanded, access);
+            if (destination != null && vaultHostAllowlist != null && expanded != null
+                    && !VaultHostAllowlist.referencesIn(List.of(expanded)).isEmpty()) {
+                // The host policy and the value come from one read of each secret's record:
+                // a rotation that replaced the value and narrowed allowedHosts between a
+                // check made beforehand and the read would otherwise release the new value
+                // to a host its own record refuses.
+                resolved = resolveOnTheirRecords(expanded, destination, connectionName, what, access);
+            } else {
+                requireDestinationAllowed(expanded, destination, connectionName, what);
+                resolved = secretResolver.resolveValue(expanded, access);
+            }
+        } catch (VaultHostAllowlist.HostNotAllowedException e) {
+            throw new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED, e.getMessage(), e);
         } catch (SecretResolver.SecretNotGrantedException e) {
             throw new ConnectionException(reasonOf(e),
                     "The " + what + " for connection '" + connectionName + "': " + e.getMessage(), e);
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The " + what + " for connection '"
+                    + connectionName + "' could not be read from the vault. The next request will retry.", e);
         }
         requireUsable(resolved, connectionName, what);
         return resolved;
+    }
+
+    /**
+     * {@code expanded} with each vault reference replaced by the value of the
+     * record it was read from, that record's {@code allowedHosts} checked against
+     * {@code destination} before anything is decrypted
+     * ({@link #resolveVaultBackedWithBindingFor} does the same for one reference).
+     * The literal text around the references is kept.
+     */
+    private String resolveOnTheirRecords(String expanded, URI destination, String connectionName, String what, SecretAccess access) {
+        String target = destination.toString();
+        String usedFor = "The " + what + " for connection '" + connectionName + "'";
+        return SecretReference.scanner().replaceAll(expanded, match -> {
+            String reference = match.text();
+            Consumer<SecretMetadata> hostCheck = metadata -> vaultHostAllowlist.requireAllowed(reference, metadata, target, usedFor);
+            return secretResolver.resolveWithBinding(reference, access, hostCheck).value();
+        });
     }
 
     /**

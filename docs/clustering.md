@@ -297,7 +297,10 @@ SHA-256 of the body. A receiving node:
   replayed. Each nonce is remembered exactly until its message expires and never forgotten
   earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
   (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
-  than evict one whose message could still be replayed. A cluster event refused for that
+  than evict one whose message could still be replayed. Events may fill only nine tenths
+  of that capacity: an event's nonce is kept for the whole event retention, an RPC's for
+  its 60-second window, so the last tenth is kept for RPCs and a busy event stream cannot
+  leave an admin drain or a GDPR stop refused. A cluster event refused for that
   reason was genuine, so the node also runs a full cache resync, as it does for a gap in the
   event stream, instead of keeping whatever the event would have invalidated; at most one
   such resync runs per 30 seconds, plus one at the end of that interval for the refusals
@@ -307,6 +310,14 @@ SHA-256 of the body. A receiving node:
   nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more
   than the window refuses its peers' messages as expired until its clock catches up, or
   until it restarts. Run NTP;
+- refuses as expired any message signed more than `eddi.cluster.signing.max-age` before the
+  node's process started. Remembered nonces live in memory and die with a restart, so
+  without this a restarted node accepted a captured event again for the rest of its hour.
+  A starting node subscribes to events from then on and loads its state from the database,
+  so it needs none of them; a node that only reconnects to NATS keeps its nonces. The
+  allowance is the clock skew the RPC window already tolerates: a peer whose clock is
+  further behind than that has its events refused by a freshly started node until its
+  clock passes that node's start, as its RPCs are refused at any time. Run NTP;
 - drops a reply that is not signed over the nonce of the request it answers.
 
 A refused request gets no reply; the caller sees what an unreachable node looks like.

@@ -486,6 +486,34 @@ class CascadingModelExecutorCoverageTest {
     }
 
     @Test
+    @DisplayName("a streaming lookup that finds no streaming model is not subtracted twice: the buffered model still gets the rest of the budget")
+    void streamingLookupTimeIsTakenOffTheBufferedStepOnce() throws Exception {
+        var clock = new AtomicLong(1_000_000L);
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("none");
+        cascade.setMaxTotalDurationMs(1_000L);
+        var only = new CascadeStep();
+        only.setType("only");
+        only.setTimeoutMs(30_000L);
+        cascade.setSteps(List.of(only));
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        // 600 of the 1000 ms are spent finding out that the provider cannot stream.
+        when(registry.getOrCreateStreaming(eq("only"), anyMap(), any())).thenAnswer(inv -> {
+            clock.addAndGet(600L);
+            return null;
+        });
+        when(registry.getOrCreate(eq("only"), anyMap(), any())).thenReturn(modelReturning("A complete answer from the buffered model."));
+        var executor = executor(registry, null);
+        executor.setClock(clock::get);
+
+        var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(mock(ConversationEventSink.class)),
+                mock(AgentOrchestrator.class), Map.of(), false, false, true);
+
+        assertEquals("A complete answer from the buffered model.", result.response(), "400 ms were left, not -200");
+    }
+
+    @Test
     @DisplayName("duration ceiling — a slow first step exhausts the budget, best is returned")
     void durationCeiling_returnsBest() throws Exception {
         var clock = new AtomicLong(1_000_000L);

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -653,6 +654,38 @@ class ToolResponseTruncatorExtendedTest {
             assertTrue(result.contains("[TRUNCATED:"), result);
             verifyNoInteractions(chatModelRegistry);
             assertNull(spend.charged);
+        }
+
+        @Test
+        @DisplayName("a turn that stops while the summarizer model is acquired sends nothing and is not retried: the result is truncated")
+        void turnStoppedDuringModelAcquisitionTruncates() {
+            ChatModel model = mock(ChatModel.class);
+            var acquisitions = new AtomicInteger();
+            when(chatModelRegistry.getOrCreate(anyString(), anyMap(), any())).thenAnswer(invocation -> {
+                acquisitions.incrementAndGet();
+                return model;
+            });
+            // Admitted before the call, refused once the model is in hand: the deadline
+            // passed meanwhile.
+            var admissions = new AtomicInteger();
+            ToolResponseTruncator.SummarizerSpend spend = new ToolResponseTruncator.SummarizerSpend() {
+                @Override
+                public boolean admit() {
+                    return admissions.incrementAndGet() == 1;
+                }
+
+                @Override
+                public void charge(Map<String, Object> tokenUsage) {
+                    throw new AssertionError("nothing was sent, so nothing is charged");
+                }
+            };
+
+            String result = truncator.truncateIfNeeded(null, "testTool", "A".repeat(1000), summarizeLimits(), TASK_TYPE, new HashMap<>(TASK_PARAMS),
+                    spend, SecretAccess.outsideAgentGrants("test"));
+
+            assertTrue(result.contains("[TRUNCATED:"), result);
+            verify(model, never()).chat(any(ChatRequest.class));
+            assertEquals(1, acquisitions.get(), "a stopped turn is not retried");
         }
 
         @Test

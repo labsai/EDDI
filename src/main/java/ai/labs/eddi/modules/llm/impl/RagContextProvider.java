@@ -248,6 +248,10 @@ public class RagContextProvider {
                 SecretAccess access = SecretAccess.agent(memory.getAgentId());
                 EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
+                // The model is held across opening the store, which can read vault grant
+                // metadata: a grant revoked in that window must stop the embedding call that
+                // would still send the key resolved when the model was built.
+                embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(embeddingModel), access);
 
                 var retrieverBuilder = EmbeddingStoreContentRetriever.builder().embeddingStore(store).embeddingModel(embeddingModel)
                         .maxResults(maxResults).minScore(minScore);

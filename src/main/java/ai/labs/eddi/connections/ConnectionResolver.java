@@ -218,7 +218,14 @@ public class ConnectionResolver {
             // result fetched under another header name is not the same call's answer.
             fingerprint.append('|').append(sendsCredential ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getValueTemplate()) : "")
                     .append('|')
-                    .append(sendsLogin ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getUsername()) : "").append('|')
+                    // The username as stored too, not only as expanded: the BASIC header encodes
+                    // the
+                    // stored text, so "buildbot" changed to a ${vars:login} that expands to
+                    // "buildbot" is another credential sent, and must not match the old binding.
+                    .append(sendsLogin
+                            ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getUsername()) + "~" + staticAuth.getUsername()
+                            : "")
+                    .append('|')
                     .append(sendsLogin ? expansion.of(staticAuth.getPasswordRef()) : "");
         }
         if (mintsTokens(connection)) {
@@ -1176,6 +1183,27 @@ public class ConnectionResolver {
      *             as {@link #resolveForDiscovery(String, URI, SecretAccess)}
      */
     public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding) {
+        return resolveForDiscovery(reference, targetUrl, access, expectedBinding, null);
+    }
+
+    /**
+     * {@link #resolveForDiscovery(String, URI, SecretAccess, String)} that also
+     * reads the grant of {@code grantedTo}, the agent whose check produced
+     * {@code expectedBinding}, on the document the credential is resolved from. The
+     * fingerprint binds the connection and the references behind it, not the vault
+     * grant in force: a grant narrowed after the check leaves it unchanged, and
+     * {@code access} (a session's, outside agent grants) would send the credential
+     * anyway. A connection withheld from discovery is still sent unauthenticated,
+     * with no grant read.
+     *
+     * @param grantedTo
+     *            the access to check, or {@code null} for none
+     * @throws ConnectionException
+     *             {@code SECRET_NOT_GRANTED} when {@code grantedTo} is no longer
+     *             admitted
+     */
+    public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding,
+                                                            SecretAccess grantedTo) {
         ConnectionConfiguration connection = load(reference);
         Expansion expansion = new Expansion();
         if (expectedBinding != null) {
@@ -1183,6 +1211,9 @@ public class ConnectionResolver {
         }
         if (connection != null && isWithheldFromDiscovery(connection.getBinding())) {
             return Optional.empty();
+        }
+        if (grantedTo != null) {
+            requireCredentialsGranted(connection, expansion, grantedTo);
         }
         // Through the expansion just compared: the credential is the one the checked
         // fingerprint names, not whatever a variable holds by the time it is read.

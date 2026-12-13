@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -256,7 +257,10 @@ public class RagIngestionService {
         String ingestionId = UUID.randomUUID().toString();
         ingestionState.put(statusKey(ragConfigId, ingestionId), "pending");
 
-        Thread.startVirtualThread(() -> processIngestion(ragConfigId, kbId, ingestionId, documentContent, documentName, ragConfig, replace));
+        // The ingestion writes the knowledge base's stores under the org of the request
+        // that started it, not on the virtual thread's own (unbound) one.
+        Thread.startVirtualThread(OrgPropagation
+                .wrap(() -> processIngestion(ragConfigId, kbId, ingestionId, documentContent, documentName, ragConfig, replace)));
 
         return ingestionId;
     }
@@ -874,15 +878,22 @@ public class RagIngestionService {
                 embeddingModelFactory.requireGranted(ragConfig, modelBinding, KNOWLEDGE_BASE_INGESTION);
                 Response<List<Embedding>> embedded = model.embedAll(textSegments);
                 tokenUsage = embedded.tokenUsage();
-                requireHeld(lease, documentId, "storing its chunks");
                 // The store's grant again, against the binding it was built with: the
                 // embedding call can take long enough for the grant to be narrowed (#1179).
+                // Before the lease check, which stays immediately ahead of the write: the
+                // lookup can wait on a metadata read, and a lease lost meanwhile must stop
+                // the write, not be discovered after it.
                 embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+                requireHeld(lease, documentId, "storing its chunks");
                 store.addAll(embedded.content(), textSegments);
             }
             IngestionResult result = new IngestionResult(tokenUsage);
-            requireHeld(lease, documentId, "removing its previous chunks");
+            // The grant first, then the lease right before the delete: a lease lost while
+            // the
+            // lookup waited would otherwise let this delete match a successor's chunks (its
+            // filter excludes only this ingestion's id).
             embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+            requireHeld(lease, documentId, "removing its previous chunks");
             try {
                 store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
             } catch (UnsupportedOperationException | UnsupportedFeatureException e) {

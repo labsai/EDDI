@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -821,6 +822,24 @@ class A2ACredentialTest {
         assertNull(manager.cachedCard("http://stale/0"), "an expired card was kept");
         assertNotNull(manager.cachedCard("http://fresh/" + (A2AToolProviderManager.MAX_CACHED_CARDS + 19)), "the newest card must survive");
         assertNull(manager.cachedCard("http://fresh/0"), "the oldest fresh card is the one dropped");
+    }
+
+    @Test
+    @DisplayName("eviction removes only the card it selected: one a concurrent discovery replaced meanwhile is kept")
+    void evictionKeepsAReplacedCard() {
+        var cache = new ConcurrentHashMap<String, A2AToolProviderManager.CachedAgentInfo>();
+        var old = new A2AToolProviderManager.CachedAgentInfo(Map.of(), 1L);
+        var other = new A2AToolProviderManager.CachedAgentInfo(Map.of(), 2L);
+        cache.put("http://peer/a", old);
+        cache.put("http://peer/b", other);
+        var selected = List.of(Map.entry("http://peer/a", old), Map.entry("http://peer/b", other));
+        var fresh = new A2AToolProviderManager.CachedAgentInfo(Map.of(), 3L);
+        cache.put("http://peer/a", fresh); // replaced after the selection
+
+        A2AToolProviderManager.removeUnchanged(cache, selected);
+
+        assertEquals(fresh, cache.get("http://peer/a"), "the fresh card was removed with the old one");
+        assertNull(cache.get("http://peer/b"), "a card still as selected is removed");
     }
 
     private static ConnectionResolver.DiscoveryCredential bound(String token, String fingerprint) {

@@ -225,6 +225,23 @@ class KnowledgeBaseStorageTest {
     }
 
     @Test
+    @DisplayName("compressed and expanded spellings of one IPv6 host are one address, the stored-record location keeps the host as written, and another address is not")
+    void ipv6SpellingsAreOneAddress() {
+        var compressed = kb("a", "pgvector", "id");
+        compressed.setStoreParameters(Map.of("table", "shared", "host", "2600:1f18:abcd:1::10"));
+        var expanded = kb("b", "pgvector", "id");
+        expanded.setStoreParameters(Map.of("table", "shared", "host", "[2600:1F18:ABCD:1:0:0:0:10]"));
+        var other = kb("c", "pgvector", "id");
+        other.setStoreParameters(Map.of("table", "shared", "host", "2600:1f18:abcd:1::11"));
+
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, compressed), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, expanded));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, compressed), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, other));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, compressed), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, expanded),
+                "stored records keep the host as it was written");
+        assertEquals("db.example.test", KnowledgeBaseStorage.canonicalIpv6("db.example.test"), "a name is never looked up");
+    }
+
+    @Test
     @DisplayName("spellings of one server URL, and a trailing dot on a host, are one address; another port or host is not")
     void serverUrlSpellingsAreOneAddress() {
         var es = kb("a", "elasticsearch", "id");

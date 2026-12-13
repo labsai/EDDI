@@ -76,12 +76,24 @@ request worker fetching them one by one.
 
 **And their total.** Every document a sync reads is kept until it ends, so the
 per-response cap times the request budget was the only bound on the heap one sync took.
-`eddi.backup.sync.max-total-response-bytes` (default `268435456`, 256 MiB) caps the UTF-8
+`eddi.backup.sync.max-total-response-bytes` caps the UTF-8
 response-body bytes one sync preview or sync reads from the source, all responses together,
-error bodies included; past it the sync fails with `502` naming the property. A batch
+error bodies included; past it the sync fails with `502` naming the property. Unset, it is
+256 MiB or one thirty-second of the JVM's maximum heap, whichever is lower (never below
+16 MiB): a node runs several of these at once and holds the documents decoded and parsed,
+so a fixed 256 MiB each was more than a small heap has. A batch
 preview shares one such budget across all its mappings, since it keeps every preview until
 it answers; once the budget is spent, the remaining mappings come back as error rows. The
 archive a first-time sync downloads is capped at the lower of this budget and 256 MiB.
+
+**And how long it takes.** A sync holds one of the node's import slots
+(`eddi.backup.max-concurrent-operations`) for as long as it runs, and how long that is used
+to be the source's to decide: up to `max-requests` reads of up to 30 seconds each. One sync
+preview, batch preview or sync now reads its source for at most
+`eddi.backup.sync.max-duration` (default `PT10M`), counted from when it starts; past that no
+further request is sent, a request in flight is cut off at the deadline, and the sync fails
+with `502` naming the property. A batch preview shares the deadline across its mappings like
+the byte budget.
 
 **And how many run at once.** A node runs at most `eddi.backup.max-concurrent-operations`
 (default `4`) imports, import previews, syncs and sync previews (listing a source's agents

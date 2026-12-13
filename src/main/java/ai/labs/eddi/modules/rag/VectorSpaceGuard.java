@@ -123,6 +123,14 @@ public class VectorSpaceGuard {
      * clear the flag the other still relies on.
      */
     private final Map<String, Integer> underMaintenance = new ConcurrentHashMap<>();
+    /**
+     * Where each knowledge base's rebuild mark was written, by knowledge base id:
+     * the location a {@code ${vars:…}} store parameter resolved to when the mark
+     * was set. {@link #unmarkRebuilding} puts the previous record back there, not
+     * at whatever the variable names by the time a refused re-embed takes the mark
+     * back.
+     */
+    private final Map<String, String> markedAt = new ConcurrentHashMap<>();
 
     /**
      * The key of a knowledge base's re-embed claim in the state store's run table.
@@ -576,6 +584,7 @@ public class VectorSpaceGuard {
         if (identity == null) {
             return;
         }
+        markedAt.remove(ragConfigId);
         VectorSpace configured = configured(config);
         // The size first, the model last: the model write is what removes the rebuild
         // mark, so a failure before it leaves the knowledge base refused until the
@@ -640,6 +649,7 @@ public class VectorSpaceGuard {
             }
             recorded.put(identity.modelKey(), marked);
         }
+        markedAt.put(ragConfigId, identity.modelKey());
         return held;
     }
 
@@ -648,11 +658,21 @@ public class VectorSpaceGuard {
      * for a re-embed that was refused before a single vector was removed.
      */
     public void unmarkRebuilding(String ragConfigId, RagConfiguration config, String previous) {
-        Identity identity = identityOf(variables, ragConfigId, config);
-        if (identity == null || previous == null) {
+        // The record that was marked, not the one the configuration names now: a store
+        // variable changed meanwhile would otherwise leave the marked record rebuilding
+        // and write the previous value over another knowledge base location's record.
+        String location = markedAt.remove(ragConfigId);
+        if (previous == null) {
             return;
         }
-        write(identity.modelKey(), previous);
+        if (location == null) {
+            Identity identity = identityOf(variables, ragConfigId, config);
+            if (identity == null) {
+                return;
+            }
+            location = identity.modelKey();
+        }
+        write(location, previous);
     }
 
     private static String rebuildingMessage(String ragConfigId) {

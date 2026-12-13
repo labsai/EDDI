@@ -268,6 +268,27 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a BASIC username changed from a literal to a variable that expands to it is another binding: the stored text is what is sent")
+    void basicUsernameAsStoredIsPartOfTheFingerprint() {
+        var connection = staticHeader();
+        connection.setAuthType(AuthType.BASIC);
+        connection.getStaticAuth().setUsername("buildbot");
+        connection.getStaticAuth().setPasswordRef("${vault:token}");
+        register(connection);
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> inv.<String>getArgument(0).replace("${vars:login}", "buildbot"));
+        var expanding = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+
+        String literal = expanding.bindingFingerprint("${connection:crm}");
+        assertEquals(literal, expanding.bindingFingerprint("${connection:crm}"), "an unchanged literal username still matches");
+        connection.getStaticAuth().setUsername("${vars:login}");
+        String viaVariable = expanding.bindingFingerprint("${connection:crm}");
+
+        assertFalse(literal.equals(viaVariable), "the same expansion, another stored username");
+    }
+
+    @Test
     @DisplayName("a credential variable repointed to another secret changes the binding fingerprint, so a cached card is not reused")
     void fingerprintFollowsTheVariable() {
         var connection = staticHeader();

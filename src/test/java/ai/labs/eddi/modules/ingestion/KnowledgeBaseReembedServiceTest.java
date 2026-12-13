@@ -49,6 +49,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -184,7 +185,7 @@ class KnowledgeBaseReembedServiceTest {
         }
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
     }
 
     @Test
@@ -352,7 +353,7 @@ class KnowledgeBaseReembedServiceTest {
         var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
 
         assertEquals(KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, refused.code());
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
         verify(stateStore, never()).invalidateContent(anyString());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
         // The source claims taken meanwhile are given back.
@@ -506,7 +507,7 @@ class KnowledgeBaseReembedServiceTest {
         var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
 
         assertSame(refusal, thrown, "the grant's own reason, for the REST layer to map to its status");
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
         verify(stateStore, never()).invalidateContent(anyString());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
         // Refused first: no store read (sharer scan, size probe) and no claim was
@@ -522,7 +523,7 @@ class KnowledgeBaseReembedServiceTest {
 
         assertSame(refusal, assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase)));
 
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
         verify(pipeline).releaseClaim(ID, web, "claim");
         verify(pipeline).releaseClaim(ID, upload, "claim");
     }
@@ -563,7 +564,7 @@ class KnowledgeBaseReembedServiceTest {
 
         assertSame(refusal, thrown, "not STORE_CANNOT_CHANGE_SIZE, which tells the operator to recreate the collection");
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
     }
 
     @Test
@@ -577,7 +578,7 @@ class KnowledgeBaseReembedServiceTest {
         var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
 
         assertSame(changing, thrown, "not STORE_PROBE_FAILED: the REST layer answers 503 for a secret that is changing");
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
     }
 
     @Test
@@ -604,7 +605,7 @@ class KnowledgeBaseReembedServiceTest {
         assertEquals(KnowledgeBaseReembedService.CODE_STORE_PROBE_FAILED, refused.code());
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
         verify(stateStore, never()).invalidateContent(anyString());
-        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), anyString());
+        verify(guard, never()).markRebuildingUnderClaim(anyString(), any(), nullable(String.class));
     }
 
     @Test
