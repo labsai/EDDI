@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -110,6 +111,20 @@ class RestRagStoreEmbeddingSpaceWarningTest {
         assertThrows(OperatorFailureException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
 
         verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
+    }
+
+    @Test
+    @DisplayName("an explicit historical version records no space: the store refuses that write, so the old model must not be pinned")
+    void historicalVersionRecordsNothing() throws Exception {
+        var guard = mock(VectorSpaceGuard.class);
+        restRagStore.vectorSpaceGuard = guard;
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(3);
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(current);
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
+
+        verifyNoInteractions(guard);
     }
 
     @Test

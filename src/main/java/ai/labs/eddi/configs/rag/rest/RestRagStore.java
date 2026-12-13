@@ -231,7 +231,10 @@ public class RestRagStore implements IRestRagStore {
         // without a record of the previous space the first use would adopt the new
         // model
         // and mix its vectors with the old ones.
-        if (embeddingSpaceChanges(id, previous, ragConfiguration) && vectorSpaceGuard != null) {
+        // Only for the current version: a historical version is refused by the store
+        // (409) after this point, and its model is not the one the vectors were
+        // embedded with, so recording it would pin the wrong space.
+        if (embeddingSpaceChanges(id, previous, ragConfiguration) && vectorSpaceGuard != null && !isHistoricalVersion(id, version)) {
             vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
         }
         Set<String> previousSourceIds = sourceIdsOf(previous);
@@ -421,6 +424,16 @@ public class RestRagStore implements IRestRagStore {
      * for two billion reads (CodeQL flagged the arithmetic; the loop was the real
      * problem).
      */
+    /** Whether {@code version} is known to be older than the current one. */
+    private boolean isHistoricalVersion(String id, Integer version) {
+        try {
+            IResourceId current = restVersionInfo.getCurrentResourceId(id);
+            return current != null && current.getVersion() != null && version != null && !current.getVersion().equals(version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
+    }
+
     private boolean hasCurrentVersion(String id) {
         try {
             return restVersionInfo.getCurrentResourceId(id) != null;

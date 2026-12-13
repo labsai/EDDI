@@ -742,10 +742,54 @@ public class SlackInteractivityHandler {
                 : "⛔ Rejected" + suffix + " by <@" + slackUserId + ">";
         try {
             if (slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text)) && card != null) {
+                settleOlderGroupCards(auth, card);
                 forgetCard(card);
             }
         } catch (SlackDeliveryException e) {
             LOGGER.warnf("Failed to update HITL approval message %s: %s", sanitize(messageTs), e.getMessage());
+        }
+    }
+
+    /**
+     * Before a decided group card's record goes: the sweep reads the records of
+     * LATER pauses as proof that an older pause was approved
+     * ({@code SlackPauseNotifier#movedOnSince}), and this record is about to be
+     * deleted. A group can only have a later pause because the older one was
+     * approved, so a card still tracked for an older pause is settled here with the
+     * "decided" text instead of being left for a sweep that would no longer know.
+     * An older card whose update fails keeps its record and is settled by the sweep
+     * as before (only an unreadable transcript and a failed update together can
+     * then mislabel it).
+     */
+    private void settleOlderGroupCards(String auth, SlackApprovalRecord card) {
+        if (card.subject() == null || !card.subject().startsWith(SlackHitlSupport.GROUP_VALUE_PREFIX)) {
+            return;
+        }
+        try {
+            long epoch = Long.parseLong(card.pauseEpoch());
+            for (SlackApprovalRecord older : approvalRecords.findBySubject(card.integrationName(), card.subject())) {
+                if (older.messageTs() == null || older.approvalChannelId() == null || older.pauseEpoch() == null) {
+                    continue;
+                }
+                long olderEpoch;
+                try {
+                    olderEpoch = Long.parseLong(older.pauseEpoch());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                if (olderEpoch >= epoch) {
+                    continue;
+                }
+                try {
+                    slackApi.updateMessage(auth, older.approvalChannelId(), older.messageTs(), SlackPauseNotifier.GROUP_DECIDED_TEXT,
+                            SlackHitlSupport.buildResolvedBlocks(SlackPauseNotifier.GROUP_DECIDED_TEXT));
+                    forgetCard(older);
+                } catch (SlackDeliveryException e) {
+                    LOGGER.debugf("Could not settle the older Slack approval card for %s: %s", sanitize(card.subject()), e.getMessage());
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Older Slack approval cards of %s not settled: %s", sanitize(card.subject()), e.getMessage());
         }
     }
 
