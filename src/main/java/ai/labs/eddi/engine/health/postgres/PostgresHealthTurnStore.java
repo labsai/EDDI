@@ -199,13 +199,28 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     static final String BY_CONVERSATION_STEPS = SELECT
             + "WHERE conversation_id = ? AND step_index >= ? AND step_index < ? AND recorded_at_ms IS NOT NULL ORDER BY step_index, recorded_at_ms "
             + "LIMIT ?";
-    static final String CONVERSATIONS_UPDATED_BETWEEN = "SELECT conversation_id, MAX(updated_at_ms) AS last FROM health_turns "
-            + "WHERE updated_at_ms >= ? AND updated_at_ms < ? AND recorded_at_ms IS NOT NULL GROUP BY conversation_id "
-            + "ORDER BY last, conversation_id LIMIT ?";
+    /**
+     * A row's activity for the outcome feed: the later of its capture
+     * ({@code updated_at_ms}) and its late-write stamp ({@code written_at_ms},
+     * {@code NULL} on an on-time row, which {@code GREATEST} ignores). A row
+     * written long after its capture is found by when it was written, which the
+     * feed's cursor has not passed yet, not by a capture time already behind it.
+     */
+    private static final String ACTIVITY = "GREATEST(updated_at_ms, written_at_ms)";
+    /**
+     * The range of {@link #ACTIVITY} as two bounded index ranges, one per column —
+     * a row whose capture or stamp lies in the window — and the exact upper bound
+     * on the later of the two (a row captured in the window but written after it is
+     * the next window's).
+     */
+    private static final String ACTIVE_FROM = "((updated_at_ms >= ? AND updated_at_ms < ?) OR (written_at_ms >= ? AND written_at_ms < ?)) AND "
+            + ACTIVITY + " < ? ";
+    static final String CONVERSATIONS_UPDATED_BETWEEN = "SELECT conversation_id, MAX(" + ACTIVITY + ") AS last FROM health_turns WHERE "
+            + ACTIVE_FROM + "AND recorded_at_ms IS NOT NULL GROUP BY conversation_id ORDER BY last, conversation_id LIMIT ?";
     /** As above, after the pair (since, conversation id) in its order. */
-    static final String CONVERSATIONS_UPDATED_AFTER = "SELECT conversation_id, MAX(updated_at_ms) AS last FROM health_turns "
-            + "WHERE updated_at_ms >= ? AND updated_at_ms < ? AND recorded_at_ms IS NOT NULL GROUP BY conversation_id "
-            + "HAVING MAX(updated_at_ms) > ? OR (MAX(updated_at_ms) = ? AND conversation_id > ?) ORDER BY last, conversation_id LIMIT ?";
+    static final String CONVERSATIONS_UPDATED_AFTER = "SELECT conversation_id, MAX(" + ACTIVITY + ") AS last FROM health_turns WHERE "
+            + ACTIVE_FROM + "AND recorded_at_ms IS NOT NULL GROUP BY conversation_id HAVING MAX(" + ACTIVITY + ") > ? OR (MAX(" + ACTIVITY
+            + ") = ? AND conversation_id > ?) ORDER BY last, conversation_id LIMIT ?";
     static final String BY_AGENT_DAYS = SELECT + "WHERE agent_id = ? AND day >= ? AND day <= ? ORDER BY day, recorded_at_ms LIMIT ?";
     static final String BY_AGENT_DAY = SELECT + "WHERE agent_id = ? AND day = ?";
     static final String BY_USER = SELECT + "WHERE user_id = ? AND recorded_at_ms IS NOT NULL ORDER BY recorded_at_ms DESC LIMIT ?";
@@ -469,7 +484,11 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
                 PreparedStatement statement = connection
                         .prepareStatement(afterConversationId == null ? CONVERSATIONS_UPDATED_BETWEEN : CONVERSATIONS_UPDATED_AFTER)) {
             int i = 1;
+            // The capture range, the stamp range, then the bound on the later of the two.
             statement.setLong(i++, since.toEpochMilli());
+            statement.setLong(i++, until.toEpochMilli());
+            statement.setLong(i++, since.toEpochMilli());
+            statement.setLong(i++, until.toEpochMilli());
             statement.setLong(i++, until.toEpochMilli());
             if (afterConversationId != null) {
                 statement.setLong(i++, since.toEpochMilli());

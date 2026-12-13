@@ -23,6 +23,7 @@ import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
+import com.mongodb.client.model.Field;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Sorts;
@@ -524,10 +525,19 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
 
     @Override
     public List<ConversationActivity> conversationsUpdatedBetween(Instant since, String afterConversationId, Instant until, int limit) {
+        // A row's activity is the later of its capture (updatedAt) and its late-write
+        // stamp (writtenAt): a row written long after its capture is found by when it
+        // was written, which the cursor has not passed yet, not by a capture time
+        // already behind it. The or() is two bounded ranges on the indexed fields (a
+        // capture or a stamp in the window), so a page never scans up to now; the
+        // stage after it bounds the later of the two exactly.
         List<Bson> pipeline = new ArrayList<>(List.of(
-                Aggregates.match(and(gte(FIELD_UPDATED, date(since)), lt(FIELD_UPDATED, date(until)), ne(FIELD_CONVERSATION, null),
-                        ne(FIELD_TIMESTAMP, null))),
-                Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.max("last", "$" + FIELD_UPDATED))));
+                Aggregates.match(and(
+                        or(and(gte(FIELD_UPDATED, date(since)), lt(FIELD_UPDATED, date(until))),
+                                and(gte(FIELD_WRITTEN_LATE, date(since)), lt(FIELD_WRITTEN_LATE, date(until)))),
+                        ne(FIELD_CONVERSATION, null), ne(FIELD_TIMESTAMP, null))),
+                Aggregates.addFields(new Field<>("activity", new Document("$max", List.of("$" + FIELD_UPDATED, "$" + FIELD_WRITTEN_LATE)))),
+                Aggregates.match(lt("activity", date(until))), Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.max("last", "$activity"))));
         if (afterConversationId != null) {
             // After the pair (since, afterConversationId) in the sort order below.
             pipeline.add(Aggregates.match(or(gt("last", date(since)), and(eq("last", date(since)), gt("_id", afterConversationId)))));

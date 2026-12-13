@@ -96,7 +96,7 @@ class HealthAlertEvaluatorTest {
     static Assessment assessment(String status, List<Measure> measures, List<HealthTurnAggregate> rows, EffectiveHealthProfile profile) {
         Verdict verdict = new Verdict(status, List.of(new Reason("agentFailureRate", "RED", "Agent-caused failures 8 % (target ≤ 1 %)", null),
                 new Reason("resolutionRate", "INFO", "Resolution rests mostly on silence", null)), 0);
-        return new Assessment(new AgentRef("a", null), profile, verdict, measures, List.of(), 10L, null, null, 10, rows);
+        return new Assessment(new AgentRef("a", null), profile, verdict, measures, List.of(), 10L, null, null, 10, rows, true, false);
     }
 
     static Assessment assessment(String status) {
@@ -158,6 +158,16 @@ class HealthAlertEvaluatorTest {
             AlertRule onlyRed = rule(List.of(HealthTrigger.STATUS_CHANGE), List.of("NEEDS_ATTENTION"));
             assertTrue(run(onlyRed, assessment("WATCH"), state("HEALTHY", List.of())).isEmpty());
             assertEquals(1, run(onlyRed, assessment("NEEDS_ATTENTION"), state("WATCH", List.of())).size());
+        }
+
+        @Test
+        @DisplayName("a recovery within the watched statuses is recorded but does not page; entering one from outside does")
+        void recovery() {
+            assertTrue(run(rule, assessment("WATCH"), state("NEEDS_ATTENTION", List.of())).isEmpty(), "NEEDS_ATTENTION → WATCH is better");
+            assertEquals("WATCH", lastState.status(), "the new status is remembered, so a relapse pages again");
+            assertEquals(1, run(rule, assessment("NEEDS_ATTENTION"), lastState).size());
+            AlertRule onlyHealthy = rule(List.of(HealthTrigger.STATUS_CHANGE), List.of("HEALTHY"));
+            assertEquals(1, run(onlyHealthy, assessment("HEALTHY"), state("WATCH", List.of())).size(), "a rule that watches HEALTHY asked for it");
         }
     }
 
@@ -232,6 +242,39 @@ class HealthAlertEvaluatorTest {
             HealthProfile loose = new HealthProfile("a", null, null, null, null, new Slo(0.95, null, null), null, null, null, null);
             assertTrue(run(rule, assessment("WATCH", List.of(), rows, EffectiveHealthProfile.of(loose, "support", TODAY)), null).isEmpty());
         }
+
+        @Test
+        @DisplayName("while outcomes are still being evaluated the burn still alerts; the status and the trends keep what the rule saw")
+        void outcomesPending() {
+            AlertRule all = rule(List.of(HealthTrigger.STATUS_CHANGE, HealthTrigger.BURN_RATE, HealthTrigger.CRITICAL_TREND), null);
+            List<HealthTurnAggregate> rows = List.of(day(TODAY.minusDays(2), 100, 3), day(TODAY.minusDays(1), 100, 2), day(TODAY, 100, 4));
+            Assessment fresh = assessment("NEEDS_ATTENTION", List.of(), rows, EffectiveHealthProfile.ofPreset("support"));
+            Assessment pending = new Assessment(fresh.agent(), fresh.profile(), fresh.verdict(), fresh.measures(), fresh.keyMeasures(),
+                    fresh.sessions(), fresh.sessionsDelta(), fresh.hint(), fresh.traffic(), fresh.rows(), true, true);
+
+            List<Fired> fired = run(all, pending, state("HEALTHY", List.of("trend:resolutionRate")));
+
+            assertEquals(List.of("burn"), fired.stream().map(Fired::condition).toList());
+            assertEquals("HEALTHY", lastState.status(), "a partial status is not remembered");
+            assertTrue(lastState.active().contains("trend:resolutionRate"), "nor is a trend that only looks over");
+        }
+
+        @Test
+        @DisplayName("an ongoing burn does not alert again after midnight UTC: too few turns today is unknown, not ended")
+        void acrossMidnight() {
+            EffectiveHealthProfile p = EffectiveHealthProfile.ofPreset("support");
+            // Just after midnight: yesterday burned, today has 5 turns.
+            List<HealthTurnAggregate> early = List.of(day(TODAY.minusDays(2), 100, 5), day(TODAY.minusDays(1), 100, 5), day(TODAY, 5, 1));
+            assertTrue(run(rule, assessment("WATCH", List.of(), early, p), state("WATCH", List.of("burn"))).isEmpty());
+            assertEquals(List.of("burn"), lastState.active(), "still active while undecided");
+            // Later that day, still burning: no second alert.
+            List<HealthTurnAggregate> later = List.of(day(TODAY.minusDays(2), 100, 5), day(TODAY.minusDays(1), 100, 5), day(TODAY, 100, 5));
+            assertTrue(run(rule, assessment("WATCH", List.of(), later, p), lastState).isEmpty());
+            // Enough turns and no burn: ended.
+            List<HealthTurnAggregate> calm = List.of(day(TODAY.minusDays(2), 100, 0), day(TODAY.minusDays(1), 100, 0), day(TODAY, 100, 0));
+            run(rule, assessment("WATCH", List.of(), calm, p), lastState);
+            assertTrue(lastState.active().isEmpty());
+        }
     }
 
     @Nested
@@ -295,6 +338,28 @@ class HealthAlertEvaluatorTest {
             verify(stateStore).write(states.capture());
             assertEquals("NEEDS_ATTENTION", states.getValue().iterator().next().status());
             verify(stateStore, never()).read(eq("r2"), any());
+        }
+
+        @Test
+        @DisplayName("an assessment on degraded reads is not acted on: no fire, the stored state stays; one rule's failure spares the others")
+        void degradedAndIsolated() {
+            AlertRule health = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            when(ruleStore.findEnabled()).thenReturn(List.of(health));
+            Assessment good = assessment("NEEDS_ATTENTION");
+            Assessment degraded = new Assessment(good.agent(), good.profile(), good.verdict(), good.measures(), good.keyMeasures(), good.sessions(),
+                    good.sessionsDelta(), good.hint(), good.traffic(), good.rows(), false, false);
+            when(portfolio.assess(any(), any())).thenReturn(Map.of("a", degraded));
+            assertTrue(evaluator.evaluateRules().isEmpty());
+            verify(stateStore, never()).read(any(), any());
+            verify(stateStore, never()).write(any());
+
+            AlertRule other = new AlertRule("r0", "Health", true, new AlertScope(false, List.of("a")), AlertSource.HEALTH,
+                    AlertCondition.health(List.of(HealthTrigger.STATUS_CHANGE), null), List.of(), null, null, "admin", NOW, "admin", NOW);
+            when(ruleStore.findEnabled()).thenReturn(List.of(other, health));
+            when(portfolio.assess(any(), any())).thenReturn(Map.of("a", good));
+            when(stateStore.read(eq("r0"), any())).thenThrow(new IllegalStateException("state store down"));
+            when(stateStore.read(eq("r1"), any())).thenReturn(Map.of());
+            assertEquals(1, evaluator.evaluateRules().size(), "r1 still runs");
         }
 
         @Test

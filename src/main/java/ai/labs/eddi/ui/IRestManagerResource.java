@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.ui;
 
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.annotation.security.PermitAll;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.resteasy.reactive.Cache;
@@ -39,6 +41,29 @@ public interface IRestManagerResource {
     @Produces("application/javascript")
     @Operation(hidden = true)
     Response fetchAuthConfig();
+
+    /**
+     * The Agent Health owner report page — the Manager shell with
+     * {@code Referrer-Policy: no-referrer}. The page reads its token from the URL
+     * fragment and is routed outside the Manager's sign-in.
+     */
+    @GET
+    @Cache(noCache = true, mustRevalidate = true)
+    @Path("/manage/health-report")
+    @Produces(MediaType.TEXT_HTML)
+    @Operation(hidden = true)
+    Response fetchOwnerReportPage(@Context HttpServerRequest request);
+
+    /**
+     * Anything below the owner report page: the same shell and headers, so a
+     * mistyped link never reaches the signed-in Manager.
+     */
+    @GET
+    @Cache(noCache = true, mustRevalidate = true)
+    @Path("/manage/health-report/{rest:.*}")
+    @Produces(MediaType.TEXT_HTML)
+    @Operation(hidden = true)
+    Response fetchOwnerReportSubPage(@PathParam("rest") String rest, @Context HttpServerRequest request);
 
     @GET
     @Cache(noCache = true, mustRevalidate = true)

@@ -6629,5 +6629,61 @@
     "maxPerDomain": "Höchstens pro Absenderdomain und Tag",
     "reviewers": "Prüfer",
     "reviewersHint": "Zusätzlich zu den Bearbeitern dieser Integration: role:eddi-approver, role:eddi-editor oder role:eddi-admin, oder Benutzer-IDs von Personen mit einer dieser Rollen. Leer: eddi-approver. Ausführen und zulassen braucht immer Bearbeitungsrechte."
+  },
+  "ownerReport": {
+    "title": "Bericht zur Agent-Gesundheit",
+    "loading": "Bericht wird geladen…",
+    "noToken": {
+      "title": "Dieser Link ist unvollständig",
+      "text": "Öffnen Sie den vollständigen Link, den Sie erhalten haben: Er endet mit einem langen Code nach einem #-Zeichen."
+    },
+    "notFound": {
+      "title": "Dieser Bericht ist nicht verfügbar",
+      "text": "Der Link ist abgelaufen oder wurde widerrufen. Bitten Sie die Person, die ihn geschickt hat, um einen neuen."
+    },
+    "busy": {
+      "title": "Der Bericht ist ausgelastet",
+      "text": "Gerade zu viele Anfragen. Versuchen Sie es in einer Minute erneut."
+    },
+    "error": {
+      "title": "Der Bericht konnte nicht geladen werden",
+      "text": "Auf dem Server ist etwas schiefgelaufen. Versuchen Sie es später erneut."
+    },
+    "retry": "Erneut versuchen",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Daten bis {{date}}",
+    "reasons": "Warum dieser Status",
+    "checks": "Prüfungen",
+    "expires": "Dieser Link ist gültig bis {{date}}.",
+    "column": {
+      "measure": "Kennzahl",
+      "value": "Wert",
+      "band": "Bewertung"
+    },
+    "status": {
+      "healthy": "Gesund",
+      "watch": "Beobachten",
+      "needsAttention": "Handlungsbedarf",
+      "notEnoughData": "Zu wenig Daten"
+    },
+    "band": {
+      "green": "Gut",
+      "amber": "Beobachten",
+      "red": "Schlecht",
+      "grey": "Zu wenig Daten"
+    },
+    "section": {
+      "reliability": "Zuverlässigkeit",
+      "effectiveness": "Wirksamkeit",
+      "quality": "Qualität",
+      "efficiency": "Effizienz",
+      "adoption": "Nutzung",
+      "business": "Geschäft"
+    },
+    "check": {
+      "pass": "Bestanden",
+      "fail": "Fehlgeschlagen",
+      "unknown": "Noch nicht ausgeführt"
+    }
   }
 }

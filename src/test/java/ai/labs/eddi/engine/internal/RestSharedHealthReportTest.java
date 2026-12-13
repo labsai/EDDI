@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -111,6 +113,22 @@ class RestSharedHealthReportTest {
     }
 
     @Test
+    @DisplayName("a store that cannot be read is a 503, never cached, never handed to the default failure handler (which logs the URI)")
+    void storeFailure() {
+        when(links.resolveHash(HASH)).thenThrow(new IllegalStateException("connection pool timeout"));
+        Response r = rest.readSharedReport(TOKEN, "h", null);
+        assertEquals(503, r.getStatus());
+        assertEquals("60", String.valueOf(r.getHeaderString("Retry-After")));
+        assertNoStore(r);
+
+        doReturn(Optional.of(link)).when(links).resolveHash(HASH);
+        when(links.authorized(link)).thenThrow(new IllegalStateException("agent store down"));
+        Response checked = rest.readSharedReport(TOKEN, "h", null);
+        assertEquals(503, checked.getStatus());
+        assertNoStore(checked);
+    }
+
+    @Test
     @DisplayName("a live link answers 200 with the report, never cached; the lookup charge is given back")
     void ok() {
         SharedHealthReport report = new SharedHealthReport("Support", null, null, "HEALTHY", List.of(), "support", null, null, Map.of(), List.of(),
@@ -162,6 +180,30 @@ class RestSharedHealthReportTest {
         for (int i = 0; i < 20; i++) {
             assertEquals(200, rest.readSharedReport(TOKEN, "h", null).getStatus(), "read " + i + " of the real link");
         }
+    }
+
+    @Test
+    @DisplayName("junk sent again is a 404 from memory: one lookup per token, and the replay does not drain the shared lookup bucket")
+    void replayedJunkIsAnsweredFromMemory() {
+        HealthReportRateLimiter real = new HealthReportRateLimiter();
+        rest = new RestSharedHealthReport(links, real, mock(HealthAccess.class), mock(BrandingService.class));
+        when(links.resolveHash(anyString())).thenReturn(Optional.empty());
+        when(links.resolveHash(HASH)).thenReturn(Optional.of(link));
+        when(links.render(any(), any(), any())).thenReturn(Optional.of(new SharedHealthReport("S", null, null, "HEALTHY", List.of(), null, null,
+                null, Map.of(), List.of(), null, null)));
+        List<String> junk = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            junk.add(String.format("%043d", i).replace('0', 'C'));
+        }
+        for (int round = 0; round < 200; round++) {
+            for (String token : junk) {
+                assertEquals(404, rest.readSharedReport(token, "h", null).getStatus(), "round " + round);
+            }
+        }
+        for (String token : junk) {
+            verify(links, times(1)).resolveHash(HealthReportLinks.hash(token));
+        }
+        assertEquals(200, rest.readSharedReport(TOKEN, "h", null).getStatus(), "the first read of a real link still gets its lookup");
     }
 
     @Test

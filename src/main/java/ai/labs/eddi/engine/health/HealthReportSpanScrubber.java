@@ -16,14 +16,16 @@ import java.util.List;
 
 /**
  * Keeps owner report tokens out of traces. The token of an owner report link is
- * the credential, and it is in the request path — of the report
- * ({@code /health/reports/<token>}) and of the Manager page the link's URL
- * names ({@code /manage/health-report/<token>}, served by EDDI as well); the
- * server span of such a request would carry it in {@code url.path} (and, with
- * older semantic conventions, {@code http.target} / {@code http.url}) to
- * whatever collector the traces go to. This processor — a CDI bean, which
- * Quarkus registers with the tracer — rewrites the token segment of those
- * attributes to {@code {token}} as the span starts.
+ * the credential. A link names the Manager page with the token in its fragment
+ * ({@code /manage/health-report#<token>}), which no browser sends; but the
+ * page's read of the report has it in the request path
+ * ({@code /health/reports/<token>}), and a token pasted into the page's path
+ * ({@code /manage/health-report/<token>}, served by EDDI as the same page)
+ * would be too. The server span of such a request would carry it in
+ * {@code url.path} (and, with older semantic conventions, {@code http.target} /
+ * {@code http.url}) to whatever collector the traces go to. This processor — a
+ * CDI bean, which Quarkus registers with the tracer — rewrites the token
+ * segment of those attributes to {@code {token}} as the span starts.
  * <p>
  * Access logs of a reverse proxy in front of EDDI see the path too; that is the
  * proxy's to scrub (see {@code docs/security.md}).
@@ -34,7 +36,7 @@ public class HealthReportSpanScrubber implements SpanProcessor {
     static final String PREFIX = "/health/reports/";
     static final String TEMPLATE = PREFIX + "{token}";
     /** The paths whose next segment is a token, at the root of the path. */
-    static final List<String> PREFIXES = List.of(PREFIX, HealthReportLinks.UI_PATH);
+    static final List<String> PREFIXES = List.of(PREFIX, HealthReportLinks.UI_PATH + "/");
     static final List<AttributeKey<String>> PATH_KEYS = List.of(AttributeKey.stringKey("url.path"), AttributeKey.stringKey("http.target"),
             AttributeKey.stringKey("http.route"), AttributeKey.stringKey("url.full"), AttributeKey.stringKey("http.url"));
 

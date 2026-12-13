@@ -6629,5 +6629,61 @@
     "maxPerDomain": "每个发件域每天最多",
     "reviewers": "审核人",
     "reviewersHint": "除本集成的编辑者外：role:eddi-approver、role:eddi-editor 或 role:eddi-admin，或拥有其中一个角色的用户 ID。留空：eddi-approver。运行并允许始终需要编辑权限。"
+  },
+  "ownerReport": {
+    "title": "智能体健康报告",
+    "loading": "正在加载报告…",
+    "noToken": {
+      "title": "此链接不完整",
+      "text": "请打开您收到的完整链接：它以 # 号后的一长串代码结尾。"
+    },
+    "notFound": {
+      "title": "此报告不可用",
+      "text": "链接已过期或已被撤销。请向发送者索取新链接。"
+    },
+    "busy": {
+      "title": "报告繁忙",
+      "text": "当前请求过多。请一分钟后重试。"
+    },
+    "error": {
+      "title": "无法加载报告",
+      "text": "服务器出现问题。请稍后重试。"
+    },
+    "retry": "重试",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "数据截至 {{date}}",
+    "reasons": "此状态的原因",
+    "checks": "检查",
+    "expires": "此链接有效期至 {{date}}。",
+    "column": {
+      "measure": "指标",
+      "value": "数值",
+      "band": "评级"
+    },
+    "status": {
+      "healthy": "健康",
+      "watch": "观察",
+      "needsAttention": "需要关注",
+      "notEnoughData": "数据不足"
+    },
+    "band": {
+      "green": "良好",
+      "amber": "观察",
+      "red": "较差",
+      "grey": "数据不足"
+    },
+    "section": {
+      "reliability": "可靠性",
+      "effectiveness": "有效性",
+      "quality": "质量",
+      "efficiency": "效率",
+      "adoption": "使用情况",
+      "business": "业务"
+    },
+    "check": {
+      "pass": "通过",
+      "fail": "失败",
+      "unknown": "尚未运行"
+    }
   }
 }

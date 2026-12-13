@@ -4,8 +4,13 @@
  */
 package ai.labs.eddi.ui;
 
+import io.vertx.core.MultiMap;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpServerResponse;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.Path;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -14,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +27,8 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link RestManagerResource}. Tests directory traversal
@@ -404,6 +412,66 @@ class RestManagerResourceTest {
             } catch (Exception e) {
                 // Expected
             }
+        }
+    }
+
+    // ==================== Owner report page ====================
+
+    /**
+     * The Agent Health owner report page is the Manager shell, but no referrer
+     * leaves it and it is never indexed: the page holds a report link's token in
+     * its URL fragment.
+     */
+    @Nested
+    @DisplayName("Owner report page")
+    class OwnerReportPage {
+
+        @Test
+        @DisplayName("is the Manager shell, with no-referrer replacing the deployment-wide value on the Vert.x response")
+        void replacesReferrerPolicy() throws Exception {
+            HttpServerRequest request = mock(HttpServerRequest.class);
+            HttpServerResponse vertx = mock(HttpServerResponse.class);
+            MultiMap headers = MultiMap.caseInsensitiveMultiMap().add("Referrer-Policy", "strict-origin-when-cross-origin");
+            when(request.response()).thenReturn(vertx);
+            when(vertx.headers()).thenReturn(headers);
+
+            Response response = resource.fetchOwnerReportPage(request);
+
+            assertEquals(200, response.getStatus());
+            assertEquals(readEntity(resource.fetchManagerResources("manage.html")), readEntity(response));
+            assertEquals(List.of("no-referrer"), headers.getAll("Referrer-Policy"), "exactly one, the strict one");
+            assertEquals(List.of("noindex, nofollow"), headers.getAll("X-Robots-Tag"));
+            assertNull(response.getHeaderString("Referrer-Policy"), "not on the JAX-RS response as well");
+        }
+
+        @Test
+        @DisplayName("anything below it is the same page with the same headers, never a file")
+        void subPathsToo() throws Exception {
+            for (String rest : new String[]{"", "x", "AAAA/BBBB", "../robots.txt"}) {
+                Response response = resource.fetchOwnerReportSubPage(rest, null);
+                assertEquals(200, response.getStatus(), rest);
+                assertEquals("no-referrer", response.getHeaderString("Referrer-Policy"), rest);
+                assertEquals("noindex, nofollow", response.getHeaderString("X-Robots-Tag"), rest);
+                assertEquals(readEntity(resource.fetchManagerResources("manage.html")), readEntity(response), rest);
+            }
+        }
+
+        @Test
+        @DisplayName("the generic /manage/{path} route does not set them (they belong to this page only)")
+        void otherPagesKeepTheDeploymentValue() {
+            Response response = resource.fetchManagerResources("agents");
+            assertNull(response.getHeaderString("Referrer-Policy"));
+        }
+
+        @Test
+        @DisplayName("both routes are hidden from the OpenAPI document and sit on /manage/health-report")
+        void routes() throws Exception {
+            Method page = IRestManagerResource.class.getMethod("fetchOwnerReportPage", HttpServerRequest.class);
+            Method sub = IRestManagerResource.class.getMethod("fetchOwnerReportSubPage", String.class, HttpServerRequest.class);
+            assertEquals("/manage/health-report", page.getAnnotation(Path.class).value());
+            assertEquals("/manage/health-report/{rest:.*}", sub.getAnnotation(Path.class).value());
+            assertTrue(page.getAnnotation(Operation.class).hidden());
+            assertTrue(sub.getAnnotation(Operation.class).hidden());
         }
     }
 

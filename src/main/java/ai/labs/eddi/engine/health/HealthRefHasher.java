@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -23,39 +25,55 @@ import java.util.HexFormat;
  * HMAC-SHA256 of {@code name NUL value} under a per-deployment random salt,
  * hex-encoded.
  * <p>
- * The salt is kept in the vault's metadata store the way
- * {@code VaultSaltManager} keeps the KEK salt and {@code GdprPseudonymizer} its
- * pseudonym salt — an insert-if-absent under {@value #SALT_META_KEY}, so every
- * replica agrees on one salt — and is read once per node. Without it (no
- * metadata store, or it cannot be read) {@link #hash} answers {@code null}: the
- * caller then records nothing rather than the plain value (fail closed), and
- * tries again on the next turn. The salt is never exported or logged; a
- * deployment whose metadata store is reset gets a new salt, after which
- * references hashed before no longer match (counted as unmatched events).
+ * The salt is the HMAC key, so it is kept <em>sealed</em> in the secrets vault
+ * as a system value ({@link ISecretProvider#pinSystemValue}, under
+ * {@value #SALT_NAME}), the way the audit ledger keeps its HMAC key: a database
+ * dump or backup alone does not hold it, so it cannot be used to try
+ * low-entropy references (phone numbers, order numbers) offline. The pin is an
+ * insert-if-absent, so every replica agrees on one salt, and it is read once
+ * per node. Without it (no vault, the vault unavailable, or the pin failing)
+ * {@link #hash} answers {@code null}: the caller then records nothing rather
+ * than the plain value (fail closed), and tries again on the next turn. The
+ * salt is never exported or logged; a deployment whose vault metadata is reset
+ * gets a new salt, after which references hashed before no longer match
+ * (counted as unmatched events).
+ * <p>
+ * Builds before the sealed salt kept theirs in the vault's metadata under
+ * {@value #LEGACY_SALT_META_KEY}. The sealed salt is a new value, not seeded
+ * from it, so that row is of no further use: once this node has its sealed salt
+ * it deletes the row, once per node; an absent row is not an error, and a
+ * failed delete is logged and retried on the next start, never a reason to stop
+ * hashing.
  */
 @ApplicationScoped
 public class HealthRefHasher {
 
     private static final Logger LOGGER = Logger.getLogger(HealthRefHasher.class);
 
-    /** Metadata key of the per-deployment reference salt. */
-    static final String SALT_META_KEY = "health-ref-salt";
+    /** System-value name of the per-deployment reference salt. */
+    static final String SALT_NAME = "health-ref-salt";
 
-    private static final int SALT_LENGTH = 32;
+    /** Metadata key of the salt of earlier builds, deleted once replaced. */
+    static final String LEGACY_SALT_META_KEY = "health-ref-salt";
+
+    static final int SALT_LENGTH = 32;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final long RETRY_AFTER_MS = 60_000L;
 
+    private final Instance<ISecretProvider> secrets;
     private final Instance<ISecretPersistence> persistence;
     private volatile byte[] salt;
     private volatile long lastFailure;
 
     @Inject
-    public HealthRefHasher(Instance<ISecretPersistence> persistence) {
+    public HealthRefHasher(Instance<ISecretProvider> secrets, Instance<ISecretPersistence> persistence) {
+        this.secrets = secrets;
         this.persistence = persistence;
     }
 
     /** With a fixed salt — for tests. */
     HealthRefHasher(byte[] salt) {
+        this.secrets = null;
         this.persistence = null;
         this.salt = salt == null ? null : salt.clone();
     }
@@ -100,23 +118,45 @@ public class HealthRefHasher {
                 return salt;
             }
             try {
-                if (persistence == null || !persistence.isResolvable()) {
-                    fail("no metadata store to keep the reference salt in");
+                if (secrets == null || !secrets.isResolvable()) {
+                    fail("no secrets vault to keep the reference salt in");
+                    return null;
+                }
+                ISecretProvider provider = secrets.get();
+                if (!provider.isAvailable()) {
+                    fail("the secrets vault is not available");
                     return null;
                 }
                 byte[] candidate = new byte[SALT_LENGTH];
                 SECURE_RANDOM.nextBytes(candidate);
-                String stored = persistence.get().setMetaValueIfAbsent(SALT_META_KEY, Base64.getEncoder().encodeToString(candidate));
-                if (stored == null) {
-                    fail("the metadata store kept no reference salt");
+                String stored = provider.pinSystemValue(SALT_NAME, Base64.getEncoder().encodeToString(candidate));
+                byte[] pinned = stored == null ? null : Base64.getDecoder().decode(stored);
+                if (pinned == null || pinned.length < SALT_LENGTH) {
+                    fail("the secrets vault kept no usable reference salt");
                     return null;
                 }
-                salt = Base64.getDecoder().decode(stored);
+                salt = pinned;
+                deleteLegacySalt();
                 return salt;
-            } catch (RuntimeException e) {
-                fail("the reference salt could not be read or created (" + e.getMessage() + ")");
+            } catch (SecretProviderException | RuntimeException e) {
+                fail("the reference salt could not be read or created (" + e.getClass().getSimpleName() + ")");
                 return null;
             }
+        }
+    }
+
+    /**
+     * Deletes the salt of earlier builds. Never throws: the sealed salt is already
+     * in use, and the row is retried on the next start.
+     */
+    private void deleteLegacySalt() {
+        try {
+            if (persistence != null && persistence.isResolvable()) {
+                persistence.get().deleteMetaValue(LEGACY_SALT_META_KEY);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Agent Health: could not delete the reference salt of an earlier version from the vault metadata (%s); "
+                    + "the next start tries again", e.getClass().getSimpleName());
         }
     }
 

@@ -14,7 +14,7 @@ them — and marks what is still coming.
 | H2b — Series & compare | Daily rollups, trends, version-to-version compare, change markers, REST/MCP | **Available** |
 | H3 — Outcomes | Sessions, engagement, resolved / escalated / abandoned, coverage, drill-down | **Available** |
 | H4 — Status | Health profiles, presets, status with reasons, `HEALTH` alerts | **Available** |
-| H4b — Owner report | Read-only, branded report links for people without Manager access | **Available over REST** — the Manager's owner report page and link screens are not built yet |
+| H4b — Owner report | Read-only, branded report links for people without Manager access | **Available** — the owner report page is in the Manager; links are created, listed and revoked over REST (the Manager's link screens are not built yet) |
 | H5 — Business join | Outcome events from other systems matched by the agent's own references | Coming |
 
 The design and the decisions behind it are in
@@ -338,7 +338,13 @@ until it succeeds, so no restart is needed once the store is back.
 
 `dataThrough` in a report is the day before the earliest day of the agent that
 has waited for the rollup longer than one rollup interval, else today: a day
-marked a moment ago is waiting for the next pass, not behind. **Today's numbers
+that became dirty a moment ago is waiting for the next pass, not behind. The
+wait counts from when the day first became dirty, so neither a new write to it
+nor a failed rollup of it makes it look recent again; the
+`eddi_health_rollup_lag_seconds` gauge counts the same way. A failed rollup pass
+re-arms the `health-rollup` schedule at its next heartbeat instead of climbing
+the retry ladder to a dead letter, and a start re-arms one an earlier version
+dead-lettered. **Today's numbers
 normally trail by about one rollup interval** — that is the cadence, not a
 bound: a day whose rollup failed waits for a later pass, a pass stops after 90
 seconds with the rest still queued, and the views cache what they read for
@@ -360,7 +366,18 @@ empty (`null`) load is not cached — the callers waiting on it see that one
 outcome, and the next caller retries. The portfolio's batch reads over many
 agents are shared the same way between identical requests. The portfolio
 counts every listed agent's traffic, now and in the baseline, in one pass over
-the turn rows (indexed by `(agentId, day)`).
+the turn rows (indexed by `(agentId, day)`). The judged portfolio itself — one
+row per agent with its status, and the platform incidents — is kept as well,
+per set of viewable agents and period, so the next page, another sort or
+another status filter of the same listing does not judge every agent again. It
+holds no daily rows, so it fits the 5,000-agent cap of the listing, which the
+per-agent read cache (5,000 entries for all views) does not; the kept
+portfolios together hold at most 50,000 rows (one per agent), however many
+periods are asked for. A portfolio judged while an input could not be read (the
+outcomes or the stored profiles) is shown but not kept, so the next page judges
+again.
+A profile saved or deleted on a node is judged by that node's next page at
+once; another node sees it within the same TTL as the profile cache.
 A change that alters how stored turns are counted (later phases) marks a whole
 range dirty through `HealthDirtyDays.markRange`. An outcome mapping is not such
 a change: it is versioned, and sessions are judged by the version they ended
@@ -405,6 +422,17 @@ retention removes it with its day. To rebuild those days:
 Days whose turn rows are already past `eddi.health.facts-retention` cannot be
 rebuilt. PostgreSQL needs no step: `health_daily` keeps its layout and
 `health_daily_fence` is created when the store starts.
+
+**Turn rows recorded before the daily rollup existed are not rolled up.** The
+self-heal's first pass, with no watermark yet, looks back one day only, and
+nothing else marks older days dirty. So turn rows a build wrote that recorded
+turns (#1386) but had no rollup (#1388) never become daily rows, so every
+measure read from the daily rows shows those days as empty. No release carries such a
+build; only deployments that ran such a `main` build have these rows. To roll
+them up, move the self-heal watermark back to before that build started — on
+MongoDB as in step 3 above, on PostgreSQL with
+`INSERT INTO health_rollup_state (name, at_ms) VALUES ('self-heal', <epoch ms>) ON CONFLICT (name) DO UPDATE SET at_ms = EXCLUDED.at_ms`.
+Days already past `eddi.health.facts-retention` cannot be rebuilt.
 
 ## Conversation outcomes
 
@@ -613,7 +641,10 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
      are ordered by *capture* time, set on the turn's node before the row waits
      on that node's health queue, so a row can reach the store after the
      watermark passed it; the replay catches it — the price is re-judging those
-     conversations (the evaluation is idempotent). It gets at most half of the
+     conversations (the evaluation is idempotent). A row later than that is
+     **written late** (see the rollup above): it is fed by the time it was
+     written, which the watermark has not passed yet, so the forward feed
+     reaches it however long it waited on its node's queue. It gets at most half of the
      pass's time and conversations; what it does not reach it resumes next pass
      from its own position, instead of skipping it;
    - the **forward feed** then reads on from the watermark. While a replay is
@@ -644,7 +675,9 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    the meantime: a session is never judged under default settings, or as
    silence, because its configuration or ratings were unavailable. The first pass starts at the turn-row retention, so turns
    recorded before outcomes existed are judged too, up to 5,000 conversations
-   per pass; while it catches up, every outcome-based measure (effectiveness,
+   per pass, and each query of the forward feed reads at most one day of turn
+   rows (the next day follows within the same pass while it has time), so a feed far behind costs each page one day of rows
+   rather than everything up to now; while it catches up, every outcome-based measure (effectiveness,
    sessions, engaged sessions, turns and cost per session, rating response, cost
    per resolved session) carries the hint "Outcomes are still being evaluated
    (through <day>)", and the portfolio's `sessionsDelta` is `null`.
@@ -681,13 +714,23 @@ reaches a health row.
 **Privacy.** References are **plain by default** (decision 6): a plain `orderId`
 is what an export can join on, and a reference to a business object is not a
 person. Names that look like personal identifiers — `email`, `phone`, `mobile`,
-`iban`, `ssn`, `passport`, `address`, `first_name`, … matched as whole words, so
-`customerEmail` and `customerIPAddress` are refused and `addressable` is not — are refused at save unless
+`iban`, `ssn`, `passport`, `address`, `first_name`, `customerName`,
+`user_id`, `customer_no`, `accountNumber`, `cardNo`, … matched as whole words, so
+`customerEmail` and `customerIPAddress` are refused and `addressable` is not;
+`name`, `account` and `card` only as the whole name, so `productName`,
+`accountId` and `cardType` are allowed — are refused at save unless
 the agent sets **`hashRefs: true`**: references are then stored and matched only
-as `name#<HMAC-SHA256>` under a per-deployment random salt kept in the vault's
-metadata store (`health-ref-salt`), and nothing in Agent Health holds the value.
-Without a salt (no metadata store) a reference meant to be hashed is not
-recorded at all — never in plain. Rows carrying references are personal data
+as `name#<HMAC-SHA256>` under a per-deployment random salt kept **sealed** in the
+secrets vault (a system value, `health-ref-salt`, like the audit ledger's key; a
+database dump alone does not hold it), and nothing in Agent Health holds the value.
+Without a salt (no vault master key, or the vault unavailable) a reference meant to be hashed is not
+recorded at all — never in plain — and a `health-outcomes` event for such an
+agent is refused (`hashing_unavailable`). **Upgrading from a `main` build
+from before the sealed salt** (no release carries one): the sealed salt is a
+new one, so references hashed before the upgrade no longer match — an event sent
+after it does not find a session hashed before it, and expires unmatched. This
+is a one-time split; the earlier build's salt row (`health-ref-salt` in the
+vault metadata) is deleted once the new salt is in use. Rows carrying references are personal data
 like every health row: erased and exported with the user ([GDPR](#gdpr)).
 
 ### Sending events — the `health-outcomes` webhook target
@@ -735,7 +778,10 @@ that:
   sessions of its conversation — and of those, the one that started last at or
   before `at` (plus the skew): the most recent conversation about that business
   object before the event happened. A plain event reference also finds sessions
-  that recorded it hashed, so switching `hashRefs` on loses no match. A
+  that recorded it hashed, so switching `hashRefs` **off** loses no match.
+  Switching it **on** applies from then on: the ingest takes the form from the
+  agent's newest saved version (deployed or not) and stores the event hashed
+  only, so switch it on before the agent records references. A
   `longTerm` reference is loaded into every later conversation of the user: the
   latest one then matches — use conversation or step scope for references.
 
@@ -811,7 +857,7 @@ at the moment of the change; nothing in it ever fails the change itself:
 
 | Kind | Written when | Concerns |
 | --- | --- | --- |
-| `DEPLOYMENT` | a deploy reached `READY` and actually deployed (re-deploying a version that was already up records nothing) — "v8 deployed (production)" | the agent |
+| `DEPLOYMENT` | a deploy to `production` reached `READY` and actually deployed: neither a version that was already up on that node nor one the deployment store already listed as deployed records anything, and deploys to `test` (agent-test runs) never do — "v8 deployed (production)" | the agent |
 | `GLOBAL_VARIABLE_CHANGE` | a global variable was written or deleted — "Global variables changed" | the agents of the variable's tenant: `default` concerns every agent, a space's tenant the agents of that space |
 | `SNIPPET_CHANGE` | a prompt snippet was created, updated or deleted — "Prompt snippets changed" | every agent (snippets are not tenant-scoped) |
 | `VERSION_FIRST_TURN` | derived, not stored: the first day a version has a daily row of a real origin — `agent-test` only when asked for, so a golden-suite run before going live does not count ("First turn on v8", at 00:00 UTC of that day). The version compare's windows use the same day | the agent |
@@ -1125,7 +1171,15 @@ Rules are evaluated **after each rollup pass**, never in a turn, by
 `HealthAlertEvaluator` under the rollup's schedule claim. Each condition fires
 when it **starts** — what a rule last saw of an agent is kept per rule and agent
 (`healthalertstate`) — not again while it lasts; states not refreshed for 30
-days (a rule deleted or narrowed) are dropped. Alerts go through the existing
+days (a rule deleted or narrowed) are dropped. A status that improves within
+`healthStatuses` (`NEEDS_ATTENTION` to `WATCH`) is remembered but does not
+alert. A burn stays active while a window has too few turns to tell (today,
+just after midnight UTC), so an ongoing burn alerts once, not once a day. An
+agent is not judged while a day of its windows still waits for the rollup, or
+while its assessment rests on unreadable outcomes or profiles; it keeps what the
+rule last saw of it. While outcomes are still being evaluated (a backfill, or a
+feed more than about an hour behind) only `BURN_RATE`, which reads daily rows, is
+judged; the status and the trends keep what the rule saw. Alerts go through the existing
 engine: deduplicated per rule, agent, condition and throttle window, throttled
 and digested like every other source, delivered to the inbox, Slack or a
 webhook. The alert's `match` carries `healthStatus`, `previousHealthStatus`,
@@ -1137,18 +1191,17 @@ alerts** — it never rolls back, pauses or changes an agent (plan decision 7).
 A business owner without a Manager account gets a read-only, branded link to an
 agent's health.
 
-> **Not yet available in the Manager — REST only for now.** The owner report
-> page at `/manage/health-report/<token>` and the screens to create, list and
-> revoke links follow in a later release. Until then a link's URL leads to a
-> Manager route that does not render it, and the report itself is the JSON of
-> `GET /health/reports/{token}`.
+> **Links are made over REST for now.** The owner opens the link in the
+> Manager's owner report page, which needs no sign-in. The Manager screens to
+> create, list and revoke links follow in a later release; until then use the
+> endpoints below.
 
 ```http
 POST /agents/{agentId}/health/reports
 { "expiresInDays": 30, "sections": ["reliability", "effectiveness", "efficiency", "adoption"], "period": "30d" }
 
-201 { "id": "r-…", "url": "https://eddi.example.com/manage/health-report/<token>",
-      "path": "/manage/health-report/<token>", "expiresAt": "…", "sections": […], "period": "30d" }
+201 { "id": "r-…", "url": "https://eddi.example.com/manage/health-report#<token>",
+      "path": "/manage/health-report#<token>", "expiresAt": "…", "sections": […], "period": "30d" }
 ```
 
 - `expiresInDays` 1–90 (default 30); `sections` any of the six (default all but
@@ -1160,9 +1213,13 @@ POST /agents/{agentId}/health/reports
   creator reached EDDI at; behind a proxy, the forwarded one where
   `quarkus.http.proxy.*` trusts it — never `eddi.self.base-url`, which is where
   EDDI reaches itself and is often internal), plus
-  `/manage/health-report/<token>` — the route the Manager will render without
-  sign-in (not built yet, see above); it reads the report from
-  `GET /health/reports/{token}`.
+  `/manage/health-report#<token>`. The **token is the URL fragment**, which a
+  browser never sends to a server: the request for the page, and any referrer,
+  name `/manage/health-report` alone. The Manager renders that page
+  outside its sign-in (no Keycloak redirect, no account needed), with
+  `Referrer-Policy: no-referrer`, and reads the report once from
+  `GET /health/reports/{token}` without credentials. That read does carry the
+  token in its path; see the security notes below.
 - `GET …/health/reports` lists the live links — id, expiry, sections, period,
   creator — **never** a token; `DELETE …/health/reports/{id}` revokes one and
   `DELETE …/health/reports` all of them. Expired links are deleted by the rollup
@@ -1221,21 +1278,28 @@ everything under `/agents` stay authenticated).
   client only with `quarkus.http.proxy.proxy-address-forwarding` and the proxy in
   `quarkus.http.proxy.trusted-proxies` — a raw `X-Forwarded-For` is never read.
   Behind an unconfigured proxy every client shares one address, which only
-  tightens the unknown-token limit. A scan can therefore delay the *first* read
-  of a link on a node for a minute, never a link already being read.
+  tightens the unknown-token limit. The lookup limit for all clients is shared
+  per node: while it is used up, the first read on that node of a link not read
+  there in the last 10 minutes can get `429` too; a link already being read is
+  not affected.
 - Every answer is `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the
-  token is in the page's URL; it replaces the deployment-wide
+  token is in the request's URL; it replaces the deployment-wide
   `strict-origin-when-cross-origin` rather than adding a second header) and
   `X-Robots-Tag: noindex`. No cookie, no CORS of its own — `quarkus.http.cors.*`
   applies as to any endpoint.
-- **The token is in the URL path**, so whatever logs paths sees it. EDDI's own
+- **The page keeps the token in its fragment; the report read has it in its
+  path.** The request for the page itself carries no token: the Manager page
+  (`/manage/health-report`) answers with `Referrer-Policy: no-referrer` and
+  `X-Robots-Tag: noindex`, and its route never starts the sign-in, so the
+  identity provider never sees the address. The page's one read,
+  `GET /health/reports/<token>`, does put the token in a URL path, so whatever
+  logs paths sees it. EDDI's own
   traces do not: `HealthReportSpanScrubber` rewrites `url.path`, `http.target`,
   `http.route`, `url.full` and `http.url` of a span to `/health/reports/{token}`
-  as it starts, and the same for the Manager page the link's URL names,
-  `/manage/health-report/{token}` — EDDI serves that path too, so the token
-  reaches it even before the page is built. A reverse proxy's or load
-  balancer's access log is outside EDDI — exclude both `/health/reports/` and
-  `/manage/health-report/` from it, or mask the token segment there.
+  as it starts, and the same for a token pasted into the page's path,
+  `/manage/health-report/{token}` (EDDI serves the same page there). A reverse
+  proxy's or load balancer's access log is outside EDDI — exclude
+  `/health/reports/` from it, or mask the token segment there.
 - Creating and revoking links, and saving or deleting a profile, are logged
   (`[HEALTH]`) and recorded in the [audit ledger](audit-ledger.md)
   (`HEALTH_REPORT_LINK_CREATED`, `HEALTH_REPORT_LINK_REVOKED`,

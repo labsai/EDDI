@@ -6684,5 +6684,61 @@
     "maxPerDomain": "No máximo por domínio remetente e dia",
     "reviewers": "Revisores",
     "reviewersHint": "Além dos editores desta integração: role:eddi-approver, role:eddi-editor ou role:eddi-admin, ou IDs de usuários que tenham um desses papéis. Vazio: eddi-approver. Executar e permitir sempre exige permissão de edição."
+  },
+  "ownerReport": {
+    "title": "Relatório de saúde do agente",
+    "loading": "A carregar o relatório…",
+    "noToken": {
+      "title": "Este link está incompleto",
+      "text": "Abra o link completo que recebeu: termina com um código longo depois de um sinal #."
+    },
+    "notFound": {
+      "title": "Este relatório não está disponível",
+      "text": "O link expirou ou foi revogado. Peça um novo à pessoa que o enviou."
+    },
+    "busy": {
+      "title": "O relatório está ocupado",
+      "text": "Demasiados pedidos neste momento. Tente novamente dentro de um minuto."
+    },
+    "error": {
+      "title": "Não foi possível carregar o relatório",
+      "text": "Algo correu mal no servidor. Tente novamente mais tarde."
+    },
+    "retry": "Tentar novamente",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Dados até {{date}}",
+    "reasons": "Porquê este estado",
+    "checks": "Verificações",
+    "expires": "Este link funciona até {{date}}.",
+    "column": {
+      "measure": "Indicador",
+      "value": "Valor",
+      "band": "Avaliação"
+    },
+    "status": {
+      "healthy": "Saudável",
+      "watch": "Em observação",
+      "needsAttention": "Requer atenção",
+      "notEnoughData": "Dados insuficientes"
+    },
+    "band": {
+      "green": "Bom",
+      "amber": "Em observação",
+      "red": "Mau",
+      "grey": "Dados insuficientes"
+    },
+    "section": {
+      "reliability": "Fiabilidade",
+      "effectiveness": "Eficácia",
+      "quality": "Qualidade",
+      "efficiency": "Eficiência",
+      "adoption": "Adoção",
+      "business": "Negócio"
+    },
+    "check": {
+      "pass": "Aprovado",
+      "fail": "Falhou",
+      "unknown": "Ainda não executado"
+    }
   }
 }

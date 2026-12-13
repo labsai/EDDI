@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +98,31 @@ class HealthRollupScheduleTest {
 
         new HealthRollupSchedule(schedules, every(Duration.ofMinutes(10))).ensure();
         verify(schedules, never()).createSchedule(any());
+    }
+
+    @Test
+    @DisplayName("re-arms an installed schedule that was dead-lettered or disabled, and leaves a healthy one alone")
+    void reArmsDeadLettered() throws Exception {
+        ScheduleConfiguration installed = new ScheduleConfiguration();
+        installed.setId("s1");
+        installed.setName(HealthSchedules.SCHEDULE_NAME);
+        installed.setMetadata(Map.of(HealthSchedules.METADATA_TYPE_KEY, HealthSchedules.METADATA_TYPE_ROLLUP));
+        installed.setHeartbeatIntervalSeconds(300L);
+        installed.setEnabled(true);
+        installed.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
+        when(schedules.readScheduleByName(HealthSchedules.SCHEDULE_NAME)).thenReturn(Optional.of(installed));
+
+        new HealthRollupSchedule(schedules, every(Duration.ofMinutes(5))).ensure();
+        verify(schedules).setScheduleEnabled(eq("s1"), eq(true), any(Instant.class));
+
+        installed.setFireStatus(ScheduleConfiguration.FireStatus.PENDING);
+        installed.setEnabled(false);
+        new HealthRollupSchedule(schedules, every(Duration.ofMinutes(5))).ensure();
+        verify(schedules, times(2)).setScheduleEnabled(eq("s1"), eq(true), any(Instant.class));
+
+        installed.setEnabled(true);
+        new HealthRollupSchedule(schedules, every(Duration.ofMinutes(5))).ensure();
+        verify(schedules, times(2)).setScheduleEnabled(eq("s1"), eq(true), any(Instant.class));
     }
 
     @Test

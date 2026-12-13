@@ -189,6 +189,15 @@ public class HealthAlertEvaluator {
                 portfolio.assess(agentIds.stream().map(id -> new AgentRef(id, null)).toList(), window));
         assessed.values().removeIf(a -> !countedUnderProfile(a));
         Instant now = clock.instant();
+        // An assessment on degraded reads (outcomes or profiles unreadable, a backfill
+        // pending) is not acted on: its agent keeps the state it had, so neither a
+        // judgement on missing data nor the recovery from it pages anyone.
+        assessed.values().removeIf(a -> {
+            if (!a.complete()) {
+                LOGGER.debugf("HEALTH alerts of agent %s wait for complete inputs", sanitize(a.agent().agentId()));
+            }
+            return !a.complete();
+        });
         for (AlertRule rule : rules) {
             List<String> covered = rule.scope().allAgents()
                     ? List.copyOf(assessed.keySet())
@@ -196,13 +205,19 @@ public class HealthAlertEvaluator {
             if (covered.isEmpty()) {
                 continue;
             }
-            Map<String, HealthAlertState> before = stateStore.read(rule.id(), covered);
-            List<HealthAlertState> after = new ArrayList<>();
-            for (String agentId : covered) {
-                Assessment a = assessed.get(agentId);
-                after.add(evaluate(rule, a, before.get(agentId), today, now, fired));
+            try {
+                Map<String, HealthAlertState> before = stateStore.read(rule.id(), covered);
+                List<HealthAlertState> after = new ArrayList<>();
+                for (String agentId : covered) {
+                    Assessment a = assessed.get(agentId);
+                    after.add(evaluate(rule, a, before.get(agentId), today, now, fired));
+                }
+                stateStore.write(after);
+            } catch (RuntimeException e) {
+                // One rule's state store failure does not keep the other rules from running.
+                LOGGER.warnf("The HEALTH alerts of rule %s failed; the next rollup pass tries again: %s", sanitize(rule.id()),
+                        sanitize(e.getMessage()));
             }
-            stateStore.write(after);
         }
         try {
             stateStore.deleteEvaluatedBefore(now.minus(STATE_RETENTION));
@@ -296,13 +311,25 @@ public class HealthAlertEvaluator {
         // so the retry computes the same transition identity as this attempt (an
         // insert that succeeded before the failure is then a duplicate).
         boolean[] unrecorded = {false};
+        // While outcomes are still being evaluated, the status and the effectiveness
+        // measures are partial: what they say is neither alerted nor remembered, and
+        // what the rule saw stays. The burn reads only daily rows and runs as always.
+        boolean partial = a.outcomesPending();
+        if (partial) {
+            status = before == null ? null : before.status();
+            wasActive.stream().filter(key -> key.startsWith(CONDITION_TREND)).forEach(active::add);
+        }
 
-        if (triggers.contains(HealthTrigger.STATUS_CHANGE)) {
+        if (!partial && triggers.contains(HealthTrigger.STATUS_CHANGE)) {
             List<String> statuses = rule.condition().healthStatuses() == null
                     ? AlertRuleValidator.HEALTH_STATUSES
                     : rule.condition().healthStatuses();
             String previous = before == null ? null : before.status();
-            if (status != null && statuses.contains(status) && !status.equals(previous)) {
+            // Entering a watched status, or a worse one among them; a recovery within
+            // them (NEEDS_ATTENTION to WATCH) is recorded but does not page.
+            boolean worse = previous == null || !statuses.contains(previous)
+                    || HealthStatusRules.Verdict.rank(status) > HealthStatusRules.Verdict.rank(previous);
+            if (status != null && statuses.contains(status) && !status.equals(previous) && worse) {
                 List<String> matched = new ArrayList<>();
                 matched.add("status " + (previous == null ? "" : previous + " → ") + status);
                 a.verdict().reasons().stream().filter(r -> !"INFO".equals(r.severity())).limit(2).map(Reason::text).forEach(matched::add);
@@ -323,9 +350,13 @@ public class HealthAlertEvaluator {
                 } else {
                     unrecorded[0] = true;
                 }
+            } else if (burn.undecided() && wasActive.contains(CONDITION_BURN)) {
+                // Too few turns in a window to tell: an ongoing burn stays active, so it
+                // does not page again once the window has enough turns (after midnight UTC).
+                active.add(CONDITION_BURN);
             }
         }
-        if (triggers.contains(HealthTrigger.CRITICAL_TREND)) {
+        if (!partial && triggers.contains(HealthTrigger.CRITICAL_TREND)) {
             for (Measure m : a.measures()) {
                 if (!m.critical() || a.profile().ignored(m.id()) != null || !HealthStatusRules.worsened(m)) {
                     continue;
@@ -394,6 +425,15 @@ public class HealthAlertEvaluator {
             // 2x, but 1 - 0.99 is a hair above 0.01 in floating point.
             return longTurns >= floor && shortTurns >= floor && l != null && s != null && l >= BURN_FACTOR - BURN_EPSILON
                     && s >= BURN_FACTOR - BURN_EPSILON;
+        }
+
+        /**
+         * Too few turns to tell — today's after midnight UTC, typically. Unknown is not
+         * "ended": a burn already alerted stays active instead of alerting again once
+         * the day has enough turns.
+         */
+        boolean undecided() {
+            return longTurns < floor || shortTurns < floor;
         }
 
         String describe(EffectiveHealthProfile profile) {

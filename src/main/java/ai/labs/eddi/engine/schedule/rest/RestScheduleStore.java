@@ -1231,17 +1231,40 @@ public class RestScheduleStore implements IRestScheduleStore {
      * and a same-named row without the marker would pass for the real one by name.
      */
     private Response rejectAlertBody(ScheduleConfiguration schedule, String operation) {
-        if (schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())
-                || HitlAutonomySchedules.claims(schedule) || HealthSchedules.claims(schedule))) {
-            LOGGER.warnf("Refused %s of a schedule whose body declares %s — alert schedules are minted internally only", operation,
-                    AlertSchedules.METADATA_TYPE_KEY);
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity("Schedules named " + AlertSchedules.SCHEDULE_NAME + " or marked as alert maintenance (metadata "
-                            + AlertSchedules.METADATA_TYPE_KEY + ") cannot be created or updated via this API. The server manages the "
-                            + AlertSchedules.SCHEDULE_NAME + " schedule itself.")
-                    .build();
+        if (schedule == null) {
+            return null;
         }
-        return null;
+        String name;
+        String key;
+        if (HealthSchedules.claims(schedule)) {
+            name = HealthSchedules.SCHEDULE_NAME;
+            key = HealthSchedules.METADATA_TYPE_KEY;
+        } else if (HitlAutonomySchedules.claims(schedule)) {
+            name = HitlAutonomySchedules.SCHEDULE_NAME;
+            key = HitlAutonomySchedules.METADATA_TYPE_KEY;
+        } else if (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())) {
+            name = AlertSchedules.SCHEDULE_NAME;
+            key = AlertSchedules.METADATA_TYPE_KEY;
+        } else {
+            return null;
+        }
+        LOGGER.warnf("Refused %s of a schedule claiming the reserved name %s or metadata %s — the server mints that schedule itself",
+                operation, name, key);
+        return Response.status(Response.Status.BAD_REQUEST)
+                .entity("Schedules named " + name + " or carrying the metadata key " + key + " cannot be created or updated via this API. "
+                        + "The server manages the " + name + " schedule itself (" + purposeOf(name) + ").")
+                .build();
+    }
+
+    /** What a system schedule does, for the refusals that name it. */
+    private static String purposeOf(String systemScheduleName) {
+        if (HealthSchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it rolls up the Agent Health daily rows";
+        }
+        if (HitlAutonomySchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it runs the HITL earned-autonomy maintenance";
+        }
+        return "it runs alert retries, digests and retention";
     }
 
     /**
@@ -1285,8 +1308,19 @@ public class RestScheduleStore implements IRestScheduleStore {
         return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(ErrorResponses.body(SYSTEM_SCHEDULE,
                         "The " + stored.getName() + " schedule is managed by the server and cannot be changed or deleted (" + operation
-                                + "). It runs alert retries, digests and retention."))
+                                + "): " + purposeOf(systemNameOf(stored)) + "."))
                 .build();
+    }
+
+    /** Which system schedule a stored row is, by its marker. */
+    private static String systemNameOf(ScheduleConfiguration stored) {
+        if (HealthSchedules.isSystem(stored)) {
+            return HealthSchedules.SCHEDULE_NAME;
+        }
+        if (HitlAutonomySchedules.isSystem(stored)) {
+            return HitlAutonomySchedules.SCHEDULE_NAME;
+        }
+        return AlertSchedules.SCHEDULE_NAME;
     }
 
     /** Error code of a refused change to a system-managed schedule. */

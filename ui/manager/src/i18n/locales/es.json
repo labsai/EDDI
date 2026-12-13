@@ -6684,5 +6684,61 @@
     "maxPerDomain": "Como máximo por dominio remitente y día",
     "reviewers": "Revisores",
     "reviewersHint": "Además de los editores de esta integración: role:eddi-approver, role:eddi-editor o role:eddi-admin, o IDs de usuarios que tengan uno de esos roles. Vacío: eddi-approver. Ejecutar y permitir siempre requiere permiso de edición."
+  },
+  "ownerReport": {
+    "title": "Informe de salud del agente",
+    "loading": "Cargando el informe…",
+    "noToken": {
+      "title": "Este enlace está incompleto",
+      "text": "Abre el enlace completo que recibiste: termina con un código largo después de un signo #."
+    },
+    "notFound": {
+      "title": "Este informe no está disponible",
+      "text": "El enlace ha caducado o se ha revocado. Pide uno nuevo a la persona que te lo envió."
+    },
+    "busy": {
+      "title": "El informe está ocupado",
+      "text": "Demasiadas solicitudes en este momento. Vuelve a intentarlo en un minuto."
+    },
+    "error": {
+      "title": "No se pudo cargar el informe",
+      "text": "Algo salió mal en el servidor. Vuelve a intentarlo más tarde."
+    },
+    "retry": "Reintentar",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Datos hasta el {{date}}",
+    "reasons": "Por qué este estado",
+    "checks": "Comprobaciones",
+    "expires": "Este enlace funciona hasta el {{date}}.",
+    "column": {
+      "measure": "Indicador",
+      "value": "Valor",
+      "band": "Valoración"
+    },
+    "status": {
+      "healthy": "Saludable",
+      "watch": "En observación",
+      "needsAttention": "Requiere atención",
+      "notEnoughData": "Datos insuficientes"
+    },
+    "band": {
+      "green": "Bueno",
+      "amber": "En observación",
+      "red": "Malo",
+      "grey": "Datos insuficientes"
+    },
+    "section": {
+      "reliability": "Fiabilidad",
+      "effectiveness": "Eficacia",
+      "quality": "Calidad",
+      "efficiency": "Eficiencia",
+      "adoption": "Adopción",
+      "business": "Negocio"
+    },
+    "check": {
+      "pass": "Superado",
+      "fail": "Fallido",
+      "unknown": "Aún no ejecutado"
+    }
   }
 }

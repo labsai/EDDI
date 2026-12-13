@@ -6629,5 +6629,61 @@
     "maxPerDomain": "Per sender domain and day at most",
     "reviewers": "Reviewers",
     "reviewersHint": "Besides this integration's editors: role:eddi-approver, role:eddi-editor or role:eddi-admin, or user ids of people who hold one of those roles. Empty: eddi-approver. Run and allow always needs edit access."
+  },
+  "ownerReport": {
+    "title": "Agent health report",
+    "loading": "Loading the report…",
+    "noToken": {
+      "title": "This link is incomplete",
+      "text": "Open the whole link you were sent: it ends in a long code after a # sign."
+    },
+    "notFound": {
+      "title": "This report is not available",
+      "text": "The link has expired or was revoked. Ask the person who sent it for a new one."
+    },
+    "busy": {
+      "title": "The report is busy",
+      "text": "Too many requests right now. Try again in a minute."
+    },
+    "error": {
+      "title": "The report could not be loaded",
+      "text": "Something went wrong on the server. Try again later."
+    },
+    "retry": "Try again",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Data through {{date}}",
+    "reasons": "Why this status",
+    "checks": "Checks",
+    "expires": "This link works until {{date}}.",
+    "column": {
+      "measure": "Measure",
+      "value": "Value",
+      "band": "Rating"
+    },
+    "status": {
+      "healthy": "Healthy",
+      "watch": "Watch",
+      "needsAttention": "Needs attention",
+      "notEnoughData": "Not enough data"
+    },
+    "band": {
+      "green": "Good",
+      "amber": "Watch",
+      "red": "Poor",
+      "grey": "Not enough data"
+    },
+    "section": {
+      "reliability": "Reliability",
+      "effectiveness": "Effectiveness",
+      "quality": "Quality",
+      "efficiency": "Efficiency",
+      "adoption": "Adoption",
+      "business": "Business"
+    },
+    "check": {
+      "pass": "Passed",
+      "fail": "Failed",
+      "unknown": "Not run yet"
+    }
   }
 }

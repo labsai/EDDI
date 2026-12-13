@@ -16,12 +16,13 @@ import java.util.List;
 /**
  * Builds indexes that arrive after a table already holds rows with
  * {@code CREATE INDEX CONCURRENTLY}, which does not block writes, the way
- * {@code PostgresAuditStore} builds its late indexes. Each build holds a
- * session advisory lock, so replicas starting together do not build the same
- * index twice; an index an interrupted build left INVALID is dropped and
- * rebuilt, and a build that ends INVALID is retried rather than trusted.
+ * {@code PostgresAuditStore} builds its late indexes. Used by the email ledger
+ * and the Agent Health event store. Each build holds a session advisory lock,
+ * so replicas starting together do not build the same index twice; an index an
+ * interrupted build left INVALID is dropped and rebuilt, and a build that ends
+ * INVALID is retried rather than trusted.
  */
-final class PostgresLateIndexes {
+public final class PostgresLateIndexes {
 
     private static final Logger LOGGER = Logger.getLogger(PostgresLateIndexes.class);
 
@@ -29,7 +30,7 @@ final class PostgresLateIndexes {
     static final long[] RETRY_DELAYS_MILLIS = {30_000L, 120_000L, 600_000L};
 
     @FunctionalInterface
-    interface ConnectionSource {
+    public interface ConnectionSource {
         Connection get() throws SQLException;
     }
 
@@ -40,7 +41,7 @@ final class PostgresLateIndexes {
      * Builds every {@code {name, "table (columns)"}} entry, retrying with back-off;
      * logs and gives up after the last retry (the next restart tries again).
      */
-    static void buildWithRetries(ConnectionSource connections, int lockClass, List<String[]> indexes, String what, String withoutThem) {
+    public static void buildWithRetries(ConnectionSource connections, int lockClass, List<String[]> indexes, String what, String withoutThem) {
         for (int attempt = 0;; attempt++) {
             try {
                 build(connections, lockClass, indexes);
@@ -63,7 +64,7 @@ final class PostgresLateIndexes {
         }
     }
 
-    static void build(ConnectionSource connections, int lockClass, List<String[]> indexes) throws SQLException {
+    public static void build(ConnectionSource connections, int lockClass, List<String[]> indexes) throws SQLException {
         try (Connection conn = connections.get()) {
             conn.setAutoCommit(true); // CREATE INDEX CONCURRENTLY refuses to run inside a transaction
             for (String[] index : indexes) {
@@ -95,7 +96,7 @@ final class PostgresLateIndexes {
     /**
      * Whether a relation (table or index) of that name exists in the search path.
      */
-    static boolean exists(Connection conn, String relation) throws SQLException {
+    public static boolean exists(Connection conn, String relation) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
             ps.setString(1, relation);
             try (ResultSet rs = ps.executeQuery()) {
@@ -124,7 +125,7 @@ final class PostgresLateIndexes {
      * {@code indexName}. Not {@code to_regclass(indexName)}: that also finds a
      * same-named index of another schema's table.
      */
-    static boolean hasIndex(Connection conn, String table, String indexName) throws SQLException {
+    public static boolean hasIndex(Connection conn, String table, String indexName) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass(?) AND c.relname = ?")) {
             ps.setString(1, table);
@@ -139,7 +140,7 @@ final class PostgresLateIndexes {
      * {@code pg_index.indisvalid} of {@code table}'s index named {@code indexName},
      * or null when that table has none.
      */
-    static Boolean isValid(Connection conn, String table, String indexName) throws SQLException {
+    public static Boolean isValid(Connection conn, String table, String indexName) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass(?) AND c.relname = ?")) {
             ps.setString(1, table);

@@ -15,7 +15,9 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 
 /**
  * A short-lived cache of what the health views read from the stores — the turn
@@ -37,7 +39,10 @@ import java.util.function.Supplier;
  * {@link AsyncCache}, run on the first caller's thread; the map is only touched
  * to insert the future, so a slow query never holds a lock other keys need. A
  * query that fails, or answers {@code null}, is removed when it completes: its
- * waiters see that one outcome, and the next caller runs the query afresh.
+ * waiters see that one outcome, and the next caller runs the query afresh. So
+ * is a result its caller says not to keep
+ * ({@link #get(Object, Supplier, Predicate)}), such as one computed on reads
+ * that failed.
  */
 final class HealthQueryCache {
 
@@ -48,15 +53,51 @@ final class HealthQueryCache {
     private final ConcurrentMap<Object, CompletableFuture<Object>> batches = new ConcurrentHashMap<>();
 
     HealthQueryCache(Duration ttl, Clock clock) {
-        if (ttl == null || ttl.isZero() || ttl.isNegative()) {
+        this(ttl, clock, MAX_ENTRIES, 0, null);
+    }
+
+    private HealthQueryCache(Duration ttl, Clock clock, long maxEntries, long maxWeight, ToIntFunction<Object> weigher) {
+        if (ttl == null || ttl.isZero() || ttl.isNegative() || clock == null) {
             this.cache = null;
         } else {
             Ticker ticker = () -> TimeUnit.MILLISECONDS.toNanos(clock.millis());
-            this.cache = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterWrite(ttl).ticker(ticker).buildAsync();
+            Caffeine<Object, Object> builder = Caffeine.newBuilder().expireAfterWrite(ttl).ticker(ticker);
+            if (weigher == null) {
+                builder.maximumSize(Math.max(1, maxEntries));
+            } else {
+                // A query still running weighs nothing; its result is weighed once it
+                // completes.
+                builder.maximumWeight(Math.max(1, maxWeight)).weigher((Object key, Object value) -> Math.max(1, weigher.applyAsInt(value)));
+            }
+            this.cache = builder.buildAsync();
         }
     }
 
+    /**
+     * Bounded by weight rather than by entries — for entries of very different
+     * sizes (the computed portfolio of an agent set: one row per agent, from one
+     * agent to {@link HealthAccess#MAX_AGENTS}). Every entry weighs at least 1.
+     *
+     * @param maxWeight
+     *            the most weight kept at once; an entry heavier than that is not
+     *            kept
+     * @param weigher
+     *            the weight of a cached value
+     */
+    static HealthQueryCache weighed(Duration ttl, Clock clock, long maxWeight, ToIntFunction<Object> weigher) {
+        return new HealthQueryCache(ttl, clock, 0, maxWeight, weigher);
+    }
+
     <T> T get(Object key, Supplier<T> loader) {
+        return get(key, loader, value -> true);
+    }
+
+    /**
+     * As {@link #get(Object, Supplier)}, but a result {@code keep} refuses is
+     * handed to this call and its waiters and then dropped, like a {@code null}:
+     * the next caller runs the loader again.
+     */
+    <T> T get(Object key, Supplier<T> loader, Predicate<? super T> keep) {
         if (cache == null) {
             return loader.get();
         }
@@ -65,8 +106,8 @@ final class HealthQueryCache {
         if (inFlight == null) {
             try {
                 T value = loader.get();
-                if (value == null) {
-                    // A null is never cached.
+                if (value == null || !keep.test(value)) {
+                    // A null, or a result not to keep, is never cached.
                     cache.asMap().remove(key, mine);
                 }
                 mine.complete(value);
@@ -131,6 +172,15 @@ final class HealthQueryCache {
         }
         CompletableFuture<Object> entry = cache.getIfPresent(key);
         return entry != null && entry.isDone() && !entry.isCompletedExceptionally() ? (T) entry.join() : null;
+    }
+
+    /**
+     * Runs pending evictions now — for tests: Caffeine evicts asynchronously.
+     */
+    void cleanUp() {
+        if (cache != null) {
+            cache.synchronous().cleanUp();
+        }
     }
 
     void put(Object key, Object value) {

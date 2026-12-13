@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -184,6 +185,30 @@ class HealthQueryCacheTest {
         assertEquals(2, loads.get());
         cache.put("key", "value");
         assertNull(cache.peek("key"));
+    }
+
+    @Test
+    void aWeighedCacheKeepsAtMostItsWeightOfLoadedValues() {
+        HealthQueryCache cache = HealthQueryCache.weighed(Duration.ofSeconds(60), CLOCK, 10, value -> ((List<?>) value).size());
+        for (int i = 0; i < 5; i++) {
+            List<Integer> rows = List.of(1, 2, 3, 4);
+            assertSame(rows, cache.get("key" + i, () -> rows));
+        }
+        cache.cleanUp();
+        long kept = IntStream.range(0, 5).filter(i -> cache.peek("key" + i) != null).count();
+        // Weighed once each load completed: in flight, a value weighs nothing.
+        assertTrue(kept <= 2, "at most 10 rows of 4-row values are kept, found " + kept + " values");
+        assertTrue(kept >= 1, "a value lighter than the bound is kept");
+    }
+
+    @Test
+    void aResultNotToKeepIsReturnedButNotCached() {
+        HealthQueryCache cache = new HealthQueryCache(Duration.ofSeconds(60), CLOCK);
+        AtomicInteger loads = new AtomicInteger();
+        assertEquals(1, (int) cache.get("key", loads::incrementAndGet, value -> false));
+        assertEquals(2, (int) cache.get("key", loads::incrementAndGet, value -> value > 1));
+        assertEquals(2, (int) cache.get("key", loads::incrementAndGet, value -> true), "the kept result is served");
+        assertEquals(2, loads.get());
     }
 
     @Test
