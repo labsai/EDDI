@@ -390,6 +390,41 @@ class AuditCheckpointServiceTest {
         }
 
         /**
+         * Two valid ML-DSA-87 keys that are not a pair would sign checkpoints nobody
+         * can verify.
+         */
+        @Test
+        void aVaultRecordWhoseHalvesAreNotAPair_isRefused() throws Exception {
+            Map<String, String> vaultValues = new ConcurrentHashMap<>();
+            new AuditCheckpointKeys(CheckpointTestSupport.vault(vaultValues)).signingKey(1);
+            String recordKey = vaultValues.keySet().iterator().next();
+            String[] parts = vaultValues.get(recordKey).split(":");
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("ML-DSA-87");
+            String foreignPublic = Base64.getEncoder().encodeToString(generator.generateKeyPair().getPublic().getEncoded());
+            vaultValues.put(recordKey, parts[0] + ":" + parts[1] + ":" + foreignPublic);
+
+            AuditCheckpointKeys.CheckpointKeyException refused = assertThrows(AuditCheckpointKeys.CheckpointKeyException.class,
+                    () -> new AuditCheckpointKeys(CheckpointTestSupport.vault(vaultValues)).signingKey(1));
+
+            assertTrue(refused.getMessage().contains("matching key pair"), refused.getMessage());
+        }
+
+        /**
+         * {@code Duration.toMillis()} throws for the largest durations; settings are
+         * pulled back to a usable bound.
+         */
+        @Test
+        void aPeriodTooLongForMilliseconds_isPulledBack() {
+            Duration huge = Duration.ofSeconds(10_000_000_000_000_000L);
+            AuditCheckpointSettings settings = new AuditCheckpointSettings(true, huge, huge, huge, 100, 1);
+
+            assertEquals(AuditCheckpointSettings.MAX_DURATION, settings.interval());
+            assertEquals(AuditCheckpointSettings.MAX_DURATION, settings.settleDelay());
+            assertEquals(AuditCheckpointSettings.MAX_DURATION, settings.lookback());
+            assertTrue(settings.interval().toMillis() > 0);
+        }
+
+        /**
          * A warm node must not sign from its decoded cache once the vault record is
          * gone: a cold node refuses the same run.
          */

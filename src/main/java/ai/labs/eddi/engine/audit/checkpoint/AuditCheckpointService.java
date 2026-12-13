@@ -502,11 +502,14 @@ public class AuditCheckpointService {
         long cursor = fromMs;
         int limit = PAGE;
         while (cursor < toMs) {
-            List<AuditEntryRef> page = auditStore.getEntryRefsByTimeRange(Instant.ofEpochMilli(cursor), Instant.ofEpochMilli(toMs), limit);
+            // At the cap, ask for one row more: a group of exactly MAX_PAGE rows fills the
+            // page but is complete, and only a MAX_PAGE + 1st row proves it is too large.
+            int queryLimit = limit >= MAX_PAGE ? MAX_PAGE + 1 : limit;
+            List<AuditEntryRef> page = auditStore.getEntryRefsByTimeRange(Instant.ofEpochMilli(cursor), Instant.ofEpochMilli(toMs), queryLimit);
             if (page.isEmpty()) {
                 return toMs;
             }
-            boolean full = page.size() >= limit;
+            boolean full = page.size() >= queryLimit;
             long next = toMs;
             List<AuditEntryRef> whole = page;
             if (full) {
@@ -620,8 +623,10 @@ public class AuditCheckpointService {
         if (signed.isPresent() && (held.isEmpty() || !held.get().keyId().equals(signed.get().keyId()))) {
             throw new CheckpointKeyException("Checkpoint " + signed.get().number() + " was signed with key version " + version + " (key id "
                     + signed.get().keyId() + "), and the vault " + (held.isEmpty() ? "holds no key of that version" : "holds another key under it")
-                    + ". No new key is created under a version that has signed checkpoints. Restore the vault's system values, or set "
-                    + "eddi.audit.checkpoints.key-version to an unused version and pin the new public key.", null);
+                    + ". No new key is created under a version that has signed checkpoints. Restore the vault's system values: the head "
+                    + "checkpoint can only be extended while its own key is held, so another key version does not recover this. A new "
+                    + "key version (eddi.audit.checkpoints.key-version, with its public key pinned) is for rotation while the old key is intact.",
+                    null);
         }
         return held;
     }
@@ -682,8 +687,9 @@ public class AuditCheckpointService {
         }
         Long nextFrom = null;
         if (!results.isEmpty()) {
-            long after = results.getLast().number() + 1;
-            if (truncated || checkpointStore.latest().map(AuditCheckpoint::number).orElse(-1L) >= after) {
+            long last = results.getLast().number();
+            long after = last == Long.MAX_VALUE ? last : last + 1;
+            if (last != Long.MAX_VALUE && (truncated || checkpointStore.latest().map(AuditCheckpoint::number).orElse(-1L) >= after)) {
                 nextFrom = after;
             }
         }

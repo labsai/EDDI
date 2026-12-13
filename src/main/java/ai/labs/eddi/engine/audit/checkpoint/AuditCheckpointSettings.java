@@ -22,6 +22,12 @@ public class AuditCheckpointSettings {
     /** Shortest period between two checkpoint runs. */
     static final Duration MIN_INTERVAL = Duration.ofMinutes(1);
 
+    /**
+     * Longest accepted period. {@code Duration.toMillis()} throws beyond about 292
+     * million years, which would fail every scheduled run.
+     */
+    static final Duration MAX_DURATION = Duration.ofDays(3650);
+
     /** Bounds of {@code max-entries}. */
     static final int MIN_MAX_ENTRIES = 1;
     static final int MAX_MAX_ENTRIES = 100_000;
@@ -47,11 +53,15 @@ public class AuditCheckpointSettings {
             @ConfigProperty(name = "eddi.audit.checkpoints.max-entries", defaultValue = "10000") int maxEntries,
             @ConfigProperty(name = "eddi.audit.checkpoints.key-version", defaultValue = "1") int keyVersion) {
         this.enabled = enabled;
-        this.interval = interval == null || interval.compareTo(MIN_INTERVAL) < 0 ? MIN_INTERVAL : interval;
-        this.settleDelay = settleDelay == null || settleDelay.isNegative() ? Duration.ZERO : settleDelay;
-        this.lookback = lookback == null || lookback.isNegative() ? Duration.ZERO : lookback;
+        this.interval = interval == null || interval.compareTo(MIN_INTERVAL) < 0 ? MIN_INTERVAL : cap(interval);
+        this.settleDelay = settleDelay == null || settleDelay.isNegative() ? Duration.ZERO : cap(settleDelay);
+        this.lookback = lookback == null || lookback.isNegative() ? Duration.ZERO : cap(lookback);
         this.maxEntries = Math.clamp(maxEntries, MIN_MAX_ENTRIES, MAX_MAX_ENTRIES);
         this.keyVersion = Math.clamp(keyVersion, 1, MAX_KEY_VERSION);
+    }
+
+    private static Duration cap(Duration value) {
+        return value.compareTo(MAX_DURATION) > 0 ? MAX_DURATION : value;
     }
 
     /** Whether the scheduled job writes checkpoints. Off by default. */

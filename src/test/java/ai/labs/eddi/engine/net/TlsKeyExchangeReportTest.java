@@ -103,8 +103,12 @@ class TlsKeyExchangeReportTest {
 
         report.report();
 
-        String[] groups = SSLContext.getDefault().getDefaultSSLParameters().getNamedGroups();
-        int expected = TlsKeyExchangeReport.hybridGroups(groups == null ? List.of() : List.of(groups)).isEmpty() ? 0 : 1;
+        var parameters = SSLContext.getDefault().getDefaultSSLParameters();
+        String[] groups = parameters.getNamedGroups();
+        String[] protocols = parameters.getProtocols();
+        boolean hybrid = !TlsKeyExchangeReport.hybridGroups(groups == null ? List.of() : List.of(groups)).isEmpty();
+        boolean tls13 = protocols != null && List.of(protocols).contains("TLSv1.3");
+        int expected = hybrid && tls13 ? 1 : 0;
         assertEquals(expected, (int) gauge(registry));
     }
 }

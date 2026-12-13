@@ -86,11 +86,12 @@ public class TlsKeyExchangeReport {
         List<String> hybrid = hybridGroups(groups);
         // Hybrid key exchange exists only in TLS 1.3: a default context that does not
         // offer it cannot use a hybrid group, whatever the group list says.
-        hybridAvailable.set(hybrid.isEmpty() || !protocols.contains("TLSv1.3") ? 0 : 1);
+        boolean offered = !hybrid.isEmpty() && protocols.contains("TLSv1.3");
+        hybridAvailable.set(offered ? 1 : 0);
 
         String configured = System.getProperty(NAMED_GROUPS_PROPERTY);
         String source = configured == null || configured.isBlank() ? "JDK default" : NAMED_GROUPS_PROPERTY + "=" + configured;
-        if (hybrid.isEmpty()) {
+        if (!offered) {
             LOGGER.warnf("TLS defaults: named groups %s (%s); protocols %s; hybrid post-quantum key exchange: NOT offered. "
                     + "Outbound TLS uses classical key exchange only, which traffic recorded today does not survive. "
                     + "Run on a JDK that offers X25519MLKEM768 (the production image does), and keep it first in any "

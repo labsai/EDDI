@@ -423,9 +423,13 @@ public interface AuditCheckpointStoreContract {
                     };
                     runs.add(pool.submit(run));
                 }
+                boolean created = false;
                 for (Future<RunResult> run : runs) {
-                    run.get(60, TimeUnit.SECONDS);
+                    // The other node may be IDLE or LOST_RACE: the barrier does not make both read
+                    // the same head.
+                    created |= run.get(60, TimeUnit.SECONDS).outcome() == Outcome.CREATED;
                 }
+                assertTrue(created, "round " + round + " committed no checkpoint");
                 // The next round has new entries to fight over.
                 clock.advance(Duration.ofHours(1));
                 for (int i = 0; i < 10; i++) {

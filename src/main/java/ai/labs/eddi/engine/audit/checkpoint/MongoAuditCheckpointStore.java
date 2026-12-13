@@ -16,6 +16,7 @@ import com.mongodb.client.model.Indexes;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.bson.BsonType;
 import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -211,7 +212,8 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
         // bound needs the
         // checkpoint's leaf count and is applied below.
         Map<String, List<Document>> leavesByCheckpoint = new LinkedHashMap<>();
-        for (Document doc : leaves.find(Filters.and(Filters.in(L_ENTRY_ID, new ArrayList<>(entryIds)), SIGNABLE_INDEX))
+        for (Document doc : leaves.find(Filters.and(Filters.in(L_ENTRY_ID, new ArrayList<>(entryIds)), SIGNABLE_INDEX,
+                Filters.type(F_CHECKPOINT_ID, BsonType.STRING), Filters.type(L_ENTRY_ID, BsonType.STRING)))
                 .projection(new Document(L_ENTRY_ID, 1).append(F_CHECKPOINT_ID, 1).append(L_INDEX, 1))) {
             leavesByCheckpoint.computeIfAbsent(doc.getString(F_CHECKPOINT_ID), k -> new ArrayList<>()).add(doc);
         }

@@ -80,6 +80,19 @@ class MongoAuditCheckpointStoreIT extends MongoTestBase implements AuditCheckpoi
     }
 
     /**
+     * A database writer can plant a leaf row whose checkpoint id is not a string.
+     * Reading it as one would throw out of every checkpoint run; it is left out of
+     * the coverage candidates instead.
+     */
+    @Test
+    void aLeafRowWithANonStringCheckpointId_isIgnored_notThrownOn() {
+        getDatabase().getCollection("audit_checkpoint_leaves")
+                .insertOne(new Document("checkpointId", 7).append("index", 0L).append("entryId", "pending-entry").append("leafHash", "00"));
+
+        assertTrue(checkpointStore.coveringCheckpoints(List.of("pending-entry")).isEmpty());
+    }
+
+    /**
      * MongoDB takes any type as {@code _id} and sorts a string above every number.
      * A hand-written row with a text id must not be read as the newest checkpoint:
      * the next number would then be computed from it, and every run would lose its

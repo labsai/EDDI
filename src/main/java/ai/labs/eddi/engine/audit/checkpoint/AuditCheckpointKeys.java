@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import java.nio.charset.StandardCharsets;
 import java.security.AsymmetricKey;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -269,6 +270,23 @@ public class AuditCheckpointKeys {
                 + base64.encodeToString(pair.getPublic().getEncoded());
     }
 
+    /**
+     * Signs a fixed challenge and verifies it: the two halves must belong together.
+     */
+    private static void requirePair(int version, PrivateKey privateKey, PublicKey publicKey) throws GeneralSecurityException {
+        byte[] challenge = "eddi-audit-checkpoint-key-pair-check".getBytes(StandardCharsets.UTF_8);
+        Signature signer = Signature.getInstance("ML-DSA-87");
+        signer.initSign(privateKey);
+        signer.update(challenge);
+        byte[] signature = signer.sign();
+        Signature verifier = Signature.getInstance("ML-DSA-87");
+        verifier.initVerify(publicKey);
+        verifier.update(challenge);
+        if (!verifier.verify(signature)) {
+            throw new CheckpointKeyException("Checkpoint key version " + version + " in the vault is not a matching key pair", null);
+        }
+    }
+
     private static CheckpointKey decode(int version, String stored) {
         String[] parts = stored == null ? new String[0] : stored.split(VALUE_SEPARATOR);
         if (parts.length != 3 || !ALGORITHM.equals(parts[0])) {
@@ -281,6 +299,7 @@ public class AuditCheckpointKeys {
             PublicKey publicKey = factory.generatePublic(new X509EncodedKeySpec(spki));
             requireParameterSet(version, privateKey);
             requireParameterSet(version, publicKey);
+            requirePair(version, privateKey, publicKey);
             return new CheckpointKey(version, AuditCheckpointFormat.sha256Hex(spki), publicKey, privateKey);
         } catch (GeneralSecurityException | IllegalArgumentException e) {
             throw new CheckpointKeyException("Checkpoint key version " + version + " in the vault cannot be read: " + e.getMessage(), e);

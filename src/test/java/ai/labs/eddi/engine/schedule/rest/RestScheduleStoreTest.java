@@ -1199,6 +1199,9 @@ class RestScheduleStoreTest {
     void enableSchedule_ofTheAuditCheckpointSchedule_requiresAdmin() throws Exception {
         asEditor("editor-1");
         var stored = makeCronSchedule("cp1");
+        // Owned by the caller, so the ordinary ownership check admits them and only the
+        // checkpoint-specific admin check can refuse.
+        stored.setUserId("editor-1");
         stored.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
         when(scheduleStore.readSchedule("cp1")).thenReturn(stored);
         var guard = mock(ResourceAccessGuard.class);
