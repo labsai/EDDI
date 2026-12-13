@@ -59,6 +59,12 @@ public final class PdfDecodeBudget {
      */
     static final long MAX_PREDICTOR_ROW_BYTES = 4L * 1024 * 1024;
 
+    /** PDFBox's CCITT filter, which is package-private. */
+    private static final String CCITT_FILTER_CLASS = "org.apache.pdfbox.filter.CCITTFaxFilter";
+
+    /** {@code CCITTFaxFilter}'s default {@code /Columns}. */
+    private static final int CCITT_DEFAULT_COLUMNS = 1728;
+
     private static volatile boolean installed;
 
     private PdfDecodeBudget() {
@@ -193,6 +199,7 @@ public final class PdfDecodeBudget {
         public DecodeResult decode(InputStream encoded, OutputStream decoded, COSDictionary parameters, int index)
                 throws IOException {
             requireSensiblePredictor(parameters, index);
+            requireCcittBufferWithinBudget(parameters, index);
             return delegate.decode(encoded, counting(decoded), parameters, index);
         }
 
@@ -201,7 +208,51 @@ public final class PdfDecodeBudget {
                                    DecodeOptions options)
                 throws IOException {
             requireSensiblePredictor(parameters, index);
+            requireCcittBufferWithinBudget(parameters, index);
             return delegate.decode(encoded, counting(decoded), parameters, index, options);
+        }
+
+        /**
+         * Refuses a CCITT stage whose decode buffer is more than the budget has left,
+         * before PDFBox allocates it.
+         *
+         * <p>
+         * {@code CCITTFaxFilter} allocates {@code (Columns + 7) / 8 × rows} bytes from
+         * the decode parameters before it reads a byte, and writes all of them out, so
+         * the counter would see them only after the allocation. Checked here, the bound
+         * holds for every CCITT stage of every stream — an image, its masks, a second
+         * CCITT filter in a chain — at exactly the index PDFBox passes, and the rows
+         * are read as the filter reads them.
+         */
+        private void requireCcittBufferWithinBudget(COSDictionary parameters, int index) throws IOException {
+            if (parameters == null || !CCITT_FILTER_CLASS.equals(delegate.getClass().getName())) {
+                return;
+            }
+            long remaining = remaining();
+            if (remaining < 0) {
+                return;
+            }
+            COSDictionary decodeParams = getDecodeParams(parameters, index);
+            long columns = decodeParams == null
+                    ? CCITT_DEFAULT_COLUMNS
+                    : decodeParams.getInt(COSName.COLUMNS, CCITT_DEFAULT_COLUMNS);
+            long rows = decodeParams == null ? 0 : decodeParams.getInt(COSName.ROWS, 0);
+            long height = parameters.getInt(COSName.HEIGHT, COSName.H, 0);
+            rows = rows > 0 && height > 0 ? height : Math.max(rows, height);
+            if (columns <= 0 || rows <= 0) {
+                return; // the filter refuses these itself, before allocating
+            }
+            long bytes;
+            try {
+                bytes = Math.multiplyExact((columns + 7) / 8, rows);
+            } catch (ArithmeticException overflow) {
+                bytes = Long.MAX_VALUE;
+            }
+            if (bytes > remaining) {
+                // One byte past what is left marks the budget spent and throws, without
+                // adding a sum that could wrap the counter
+                charge(remaining + 1);
+            }
         }
 
         /**
