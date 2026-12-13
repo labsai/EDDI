@@ -629,6 +629,12 @@ tool, a decision rule of a tainted discussion — is stored with the taint, in M
 later edit removes it. A cadence run that pulls a tainted task starts a tainted discussion, even though the cadence's
 schedule itself is not tainted, and the results such a run writes back taint the tasks they land on.
 
+**Persistent memory carries it as well.** A `longTerm` property, a `rememberFact`, or a RETRO lesson a tainted
+conversation or discussion writes is stored with `origin: "email"` on the memory entry, in MongoDB and PostgreSQL
+alike, and a conversation no mail started is not shown it — not loaded as a property, not recalled, not quoted into
+another team's RETRO. An untainted write of the same key clears it. Details in
+[user memory](user-memory.md#data-model).
+
 **Going through EDDI's own API does not shed it.** Every HTTP request a tainted turn sends carries
 `X-Eddi-Turn-Origin: email`: `httpcalls` (set after the configured headers, so a configuration cannot replace it),
 the built-in tools on the outbound client (on every redirect hop), MCP calls (`mcpcalls` and LLM MCP tools) and the
@@ -690,7 +696,10 @@ refused above. Refused unless approved:
   not its workspace) and `/groupstore/templates`, and the legacy store names `LegacyPathRewriteFilter` still
   accepts — and to deploy, undeploy, the setup endpoints under `/administration/agents` and `/backup/import`.
 
-An approved call passes because a person saw it. For an `httpcalls` tool whose request resolves ahead of execution,
+An approved call passes because a person saw it. A tool-approval timeout that approves on its own (`timeoutPolicy:
+AUTO_APPROVE`, decided by `system:timeout`) is not a person: the call still runs, as that policy says, but for a
+mail-started turn a configuration write inside it is refused like an unapproved one, and the request is sent with
+`X-Eddi-Approved-Call: false`. For an `httpcalls` tool whose request resolves ahead of execution,
 the approval card shows the request the call will send, and the approval is
 [pinned](hitl.md#request-pinning--approval-binds-to-a-request-not-a-tool-name) to it as for any other conversation; an
 MCP tool has no request to resolve and is approved on its name and arguments. In

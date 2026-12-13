@@ -482,7 +482,11 @@ class ToolLoopResumer {
                 // checked above, which preRequest property instructions can change.
                 // A mandatory call's attribution is bound around it, so a record the call
                 // creates can store who approved it and on whose behalf.
-                String result = ApprovedCallScope.run(protection, conversationId, attribution,
+                // An automated approval (a timeout's AUTO_APPROVE, system:timeout) binds
+                // the scope too, so those restrictions hold, but grants nothing: nobody
+                // saw the call, so it unlocks no configuration write of a mail-started
+                // turn and is not stated as approved to a receiving side.
+                String result = ApprovedCallScope.run(protection, conversationId, attribution, decidedByPerson(decision),
                         () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeSingleToolCallResult(req, memory, trace,
                                 toolExecutors, toolRateLimits, toolCanonicalNames, toolSources, defaultRateLimit, maxBudget, conversationId,
                                 enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs)));
@@ -768,6 +772,16 @@ class ToolLoopResumer {
      * {@code system:group}).
      */
     private static final String AUTOMATED_DECIDER_PREFIX = "system:";
+
+    /**
+     * Whether a person made {@code decision}: every decider but the automated ones
+     * ({@code system:*}). An unnamed decider is a person, as everywhere else — an
+     * automated path always names itself.
+     */
+    static boolean decidedByPerson(HitlDecision decision) {
+        String decidedBy = decision != null ? decision.getDecidedBy() : null;
+        return decidedBy == null || !decidedBy.startsWith(AUTOMATED_DECIDER_PREFIX);
+    }
 
     /** Instruction when a person rejected the call and left a note. */
     static final String NOTE_INSTRUCTION = "The user did not approve this call and left a note. "

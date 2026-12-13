@@ -84,6 +84,14 @@ public class UserMemoryTool {
      */
     private final Consumer<String> keyWritten;
 
+    /**
+     * The origin taint of the conversation this tool serves
+     * ({@code TurnOrigin#ofConversation}), {@code null} when no mail started it.
+     * Every fact it writes carries it, and an untainted conversation is shown no
+     * tainted entry.
+     */
+    private final String origin;
+
     public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
             AgentConfiguration.UserMemoryConfig config) {
         this(store, userId, agentId, conversationId, groupIds, config, () -> false);
@@ -145,6 +153,19 @@ public class UserMemoryTool {
     public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
             AgentConfiguration.UserMemoryConfig config, BooleanSupplier turnDiscarded, TurnCounter writesThisTurn,
             Consumer<String> keyWritten, boolean peerVerification) {
+        this(store, userId, agentId, conversationId, groupIds, config, turnDiscarded, writesThisTurn, keyWritten, peerVerification, null);
+    }
+
+    /**
+     * @param origin
+     *            the origin taint of the conversation
+     *            ({@code TurnOrigin#ofConversation}, computed on the turn's
+     *            thread), {@code null} when no mail started it
+     */
+    public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
+            AgentConfiguration.UserMemoryConfig config, BooleanSupplier turnDiscarded, TurnCounter writesThisTurn,
+            Consumer<String> keyWritten, boolean peerVerification, String origin) {
+        this.origin = origin == null || origin.isBlank() ? null : origin;
         this.peerVerification = peerVerification;
         this.keyWritten = keyWritten != null ? keyWritten : key -> {
         };
@@ -239,7 +260,10 @@ public class UserMemoryTool {
             if (existing != null && existing.assessment() == UserMemoryEntry.Assessment.ACCEPTED && Objects.equals(existing.value(), value)
                     && Objects.equals(existing.category(), normalizedCategory)
                     && existing.visibility() == vis
-                    && (vis != Visibility.group || Set.copyOf(existing.groupIds()).equals(Set.copyOf(groupIds)))) {
+                    && (vis != Visibility.group || Set.copyOf(existing.groupIds()).equals(Set.copyOf(groupIds)))
+                    // An untainted conversation re-stating a value a mail-started one wrote
+                    // confirms it: that write clears the taint (UserMemoryEntry#origin).
+                    && !(existing.isTainted() && origin == null)) {
                 return "✅ Already remembered (unchanged): %s = %s [%s, %s]".formatted(trimmedKey, value, normalizedCategory, vis);
             }
 
@@ -283,7 +307,7 @@ public class UserMemoryTool {
             }
 
             UserMemoryEntry entry = UserMemoryEntry.fromToolCall(userId, agentId, conversationId, groupIds, trimmedKey, value, normalizedCategory,
-                    vis);
+                    vis).withOrigin(origin);
             // Checked again right before the write: the reads above take time, and a
             // GDPR erasure that started meanwhile has already signalled this turn.
             if (turnDiscarded.getAsBoolean()) {
@@ -359,9 +383,19 @@ public class UserMemoryTool {
         try {
             // An agent that requires peer verification is shown no memory another agent
             // wrote; the store leaves those out before the recall limit.
-            List<UserMemoryEntry> entries = peerVerification
-                    ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries())
-                    : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries());
+            // An untainted conversation is shown no tainted entry; the store leaves those
+            // out before the recall limit as well.
+            List<UserMemoryEntry> entries;
+            if (origin != null) {
+                entries = peerVerification
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries(),
+                                true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries(), true);
+            } else {
+                entries = peerVerification
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries())
+                        : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries());
+            }
 
             if (entries.isEmpty()) {
                 return "No memories found for this user.";
@@ -671,6 +705,11 @@ public class UserMemoryTool {
      */
     private boolean isVisibleToThisAgent(UserMemoryEntry entry) {
         if (entry == null || !readableUnderPeerVerification(entry)) {
+            return false;
+        }
+        // What a mail-started conversation wrote is not shown to one no mail started —
+        // not by search, and not as a key to forget either.
+        if (origin == null && entry.isTainted()) {
             return false;
         }
         if (agentId != null && agentId.equals(entry.sourceAgentId())) {

@@ -522,9 +522,17 @@ Each memory entry contains:
   "accessCount": 12,
   "createdAt": "2026-01-15T10:30:00Z",
   "updatedAt": "2026-03-29T14:22:00Z",
-  "lastWriterAgentId": "agent-789"
+  "lastWriterAgentId": "agent-789",
+  "origin": null
 }
 ```
+
+`origin` is the origin taint of the write that produced the value: `"email"` when a conversation or group discussion a mail started wrote it (see [A mail cannot change its own rules](email-integration.md#a-mail-cannot-change-its-own-rules)), `null` otherwise. Every value write sets it to the writer's taint — a `longTerm` property a mail-started conversation persists, its `rememberFact`, an undo or redo in it, a RETRO lesson of a mail-started discussion, a REST or MCP write made by a request that carries the taint header. A conversation no mail started is **not shown** a tainted entry: neither loaded as a property nor returned by `recallMemories`, `searchMemory` or `forgetFact`, and a team's tainted lessons are not quoted into another team's RETRO. The store leaves them out in the query, before `maxRecallEntries`. A tainted conversation reads everything. Consequences to know:
+
+- A tainted write to an existing key hides that key from untainted conversations until something untainted writes it again: an untainted conversation's write of the key, or an administrator's (an MCP write, or a REST write whose body has no `origin`), replaces the value and clears the taint. The REST body does not decide the origin otherwise: an administrator's `PUT` that echoes `"origin": "email"` keeps it, and anyone else's REST write — `PUT …/memories` or a flat property merge — keeps the taint of the entry it replaces, so an ordinary user can neither set nor clear it by writing over the value. Deleting the entry and writing it anew stores it untainted. An `origin` longer than 32 characters is refused (`400`).
+- Dream holds tainted entries back from consolidation and from contradiction resolution (a summary built with one would be tainted, and so hide every untainted fact it merged), and a team's lesson consolidation leaves tainted lessons out of its run. Should a derived value still be built from a tainted entry, it is tainted; a tainted entry never supersedes an untainted one.
+- Entries stored before the field existed are untainted: MongoDB documents lack the field, and PostgreSQL adds the `origin` column on startup with no value. Any value the field holds counts as tainted, one this version does not know included.
+- The admin views — `GET /usermemorystore/memories/{userId}` and its search, key and category reads, the GDPR export — show every entry with its `origin`; the team lessons endpoints list every lesson, tainted ones included. `GET …/visible` and the MCP `get_visible_memories` answer what an untainted conversation is shown.
 
 `sourceAgentId` is the agent that created the entry, and a `global` entry keeps it when another agent writes the key. `lastWriterAgentId` is the agent whose write produced the value the entry holds now (here another agent overwrote `agent-456`'s fact), `null` when the user or an admin wrote it. An undo or redo records the conversation's agent, whose value it puts back, and a Dream merge the writer described under `crossAgentMaintenance`. A REST `PUT` stores the `lastWriterAgentId` its body names, and `sourceAgentId` when the body names none. An entry stored before the field existed reads back with its owner as writer. An agent that requires peer verification goes by this field (see [Visibility scopes](#visibility-scopes)).
 

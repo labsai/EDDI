@@ -3460,6 +3460,9 @@ public class ConversationService implements IConversationService, UserErasurePar
         String conversationId = memory.getConversationId();
         AgentConfiguration.UserMemoryConfig config = memory.getUserMemoryConfig();
         List<String> groupIds = ConversationGroups.resolveGroupIds(memory, groupMembershipCheck());
+        // What an undo or redo writes back is this conversation's value, with its taint
+        // (UserMemoryEntry#origin), as the turn itself would have written it.
+        String origin = TurnOrigin.ofConversation(memory.getOrigin(), userId);
         changes.forEach((key, beforeAfter) -> {
             Property stored = revert ? beforeAfter[1] : beforeAfter[0];
             Property target = revert ? beforeAfter[0] : beforeAfter[1];
@@ -3498,12 +3501,13 @@ public class ConversationService implements IConversationService, UserErasurePar
                         Object value = UserMemoryEntry.fromProperty(target, userId, agentId, null, Visibility.self).value();
                         userMemoryStore.upsert(new UserMemoryEntry(current.id(), userId, key, value, current.category(), visibility,
                                 current.sourceAgentId(), groups, conversationId, false, current.accessCount(), current.createdAt(),
-                                current.updatedAt(), agentId));
+                                current.updatedAt(), agentId).withOrigin(origin));
                     } else if (sameKey.stream().noneMatch(e -> (e.visibility() == Visibility.global) == (visibility == Visibility.global))) {
                         // The entry moves between the shared global row and this agent's
                         // row, which are different documents.
                         userMemoryStore.deleteEntry(current.id());
-                        userMemoryStore.upsert(UserMemoryEntry.fromProperty(target, userId, agentId, conversationId, visibility, groups));
+                        userMemoryStore.upsert(UserMemoryEntry.fromProperty(target, userId, agentId, conversationId, visibility, groups)
+                                .withOrigin(origin));
                     }
                     // else: an entry this step did not write already sits where the value
                     // would go — leave both rather than overwrite it.
@@ -3512,7 +3516,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                     // nothing has taken its place.
                     Visibility visibility = restoredVisibility(target, config, groupIds, Visibility.self);
                     userMemoryStore.upsert(UserMemoryEntry.fromProperty(target, userId, agentId, conversationId, visibility,
-                            visibility == Visibility.group ? groupIds : List.of()));
+                            visibility == Visibility.group ? groupIds : List.of()).withOrigin(origin));
                 }
             } catch (Exception e) {
                 LOGGER.warnf("Could not %s long-term property '%s' for conversation %s: %s", revert ? "revert" : "re-apply",
