@@ -132,8 +132,8 @@ class RagIngestionServiceTest {
     @Test
     void ingest_runsTheVirtualThreadUnderTheOrgOfTheRequestThatStartedIt() throws Exception {
         CompletableFuture<Optional<OrgId>> seenByTheStoreFactory = new CompletableFuture<>();
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenAnswer(invocation -> {
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenAnswer(invocation -> {
             seenByTheStoreFactory.complete(OrgContext.current());
             return embeddingStore;
         });
