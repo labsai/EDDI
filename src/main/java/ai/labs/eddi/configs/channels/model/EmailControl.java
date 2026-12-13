@@ -228,7 +228,9 @@ public class EmailControl {
         FIRST_CONTACT("firstContact"),
         /**
          * A reply whose recipient is outside {@code internalDomains} waits; with no
-         * internal domains, every reply.
+         * internal domains, every reply. Under {@code replyAudience: thread} a reply
+         * also waits when the mail names an address outside {@code internalDomains} in
+         * To or Cc (other than the mailbox itself), since it can be copied to it.
          */
         EXTERNAL("external");
 

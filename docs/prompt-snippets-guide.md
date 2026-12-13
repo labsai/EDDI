@@ -64,8 +64,8 @@ With workspaces enforced, snippets are injected **by name, automatically**, so
 sharing a snippet would push it into other teams' prompts without their say. A
 render therefore gets only snippets from sources the agent's own side controls:
 
-1. **Snippets filed in the agent's space** that the space may use (a teammate's
-   `private` snippet in the same space is not included).
+1. **Snippets filed in the agent's space**, whatever their visibility (`space`, `internal`,
+   `published`) — except a teammate's `private` snippet in the same space.
 2. **The owner's own snippets — for an agent in a personal space only.** An agent
    in a team space does not carry its creator's private snippets or snippets
    granted to the creator personally: every editor in the team can change that

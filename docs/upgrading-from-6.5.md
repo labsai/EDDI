@@ -235,7 +235,9 @@ every new field is optional and absent on existing documents. What an existing d
   thus escalation rates) can shift.
 - **Imports and syncs are counted.** A node runs at most four agent imports, import previews and
   syncs at once (`eddi.backup.max-concurrent-operations`); one more gets `429` with `Retry-After`.
-  One sync reads at most 256 MiB from its source in all (`eddi.backup.sync.max-total-response-bytes`).
+  One sync reads at most 256 MiB from its source in all, less on a heap under 8 GiB — one
+  thirty-second of the maximum heap, 64 MiB at 2 GiB (`eddi.backup.sync.max-total-response-bytes`;
+  set it to keep a fixed budget) — and for at most ten minutes (`eddi.backup.sync.max-duration`).
 - **The tool-result cache is bounded by size.** It holds at most 64 Mi characters
   (`eddi.tools.cache.max-total-chars`), and a result over 262,144 characters
   (`eddi.tools.cache.max-entry-chars`) is not cached, so such a call runs again instead of being

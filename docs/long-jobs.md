@@ -328,12 +328,18 @@ webhook channel minted for its sender: that id is no signed-in user, and the int
 passed a `USE` check on its targets when it was configured, so a re-check of the owner would only stop
 every channel chain on its first link. A chain started by a turn with no caller in any other
 conversation — a schedule fire, including one that runs as `system:scheduler` — is re-checked against
-its owner like any other. A continuation the [recovery sweep](#crash-recovery) arms carries the
-booking its deciding turn recorded in the outbox record (`booking`: `admin`, `person` or `channel`),
-so it is re-checked exactly when the turn's own arm would have been; a record without a booking
-(written before it existed) is re-checked, and so is a link of a chain booked before `bookedByAdmin`
-existed — the one case where a recovered link is checked although the turn's own arm would not have
-been. A `channel` booking stays exempt only while the conversation's owner is a channel user.
+its owner like any other, with one exception: a fire of a schedule an administrator created
+(`creatorAdmin`, which is what the schedule's own fire-time `USE` check admits it by) books its chain
+as an administrator's (`bookedByAdmin`), so the chain is held to the principal that admitted its
+first fire. Re-checked against the user such a schedule runs as, it stopped at its first continuation
+on any agent that user may not use, while the schedule itself went on firing there. A schedule
+anybody else created gains nothing from this. A continuation the [recovery sweep](#crash-recovery)
+arms carries the booking its deciding turn recorded in the outbox record (`booking`: `admin`,
+`person` or `channel`; the turn of an administrator's schedule records `admin`), so it is re-checked
+exactly when the turn's own arm would have been; a record without a booking (written before it
+existed) is re-checked, and so is a link of a chain booked before `bookedByAdmin` existed — the one
+case where a recovered link is checked although the turn's own arm would not have been. A `channel`
+booking stays exempt only while the conversation's owner is a channel user.
 
 ### Once only
 

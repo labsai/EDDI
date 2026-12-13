@@ -133,6 +133,16 @@ class McpConversationToolsAttachmentsTest {
     }
 
     @Test
+    void chatWithAgentRefusesAStorageRefForAConversationItWouldCreate() {
+        // A new conversation owns no file and holds no grant: the file would be
+        // dropped while the turn ran without it.
+        String result = tools.chatWithAgent(AGENT_ID, "Read this", null, "production", "[{\"storageRef\":\"" + STORAGE_REF + "\"}]");
+
+        assertTrue(result.contains("BAD_REQUEST") && result.contains("conversationId"), result);
+        verifyNoInteractions(conversationService);
+    }
+
+    @Test
     void chatWithAgentSendsTheFilesIntoTheConversationItCreates() throws Exception {
         when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), any(), any()))
                 .thenReturn(new ConversationResult(CONV_ID, URI.create("eddi://conv/" + CONV_ID)));

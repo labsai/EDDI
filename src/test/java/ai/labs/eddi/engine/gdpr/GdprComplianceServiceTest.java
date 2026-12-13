@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
@@ -2059,7 +2060,7 @@ class GdprComplianceServiceTest {
     class ErasedSubjectRecord {
 
         @Test
-        @DisplayName("erasure records the user at the start and again just before the participants pseudonymise the stored rows")
+        @DisplayName("erasure records the user at the start, just before the participants pseudonymise the stored rows, and after them")
         void recordedBeforeParticipants() throws Exception {
             var erasedSubjects = mock(ErasedSubjects.class);
             service.erasedSubjects = erasedSubjects;
@@ -2079,7 +2080,9 @@ class GdprComplianceServiceTest {
             var order = inOrder(erasedSubjects, participant);
             order.verify(erasedSubjects, times(2)).record(eq("alice"), any(Instant.class));
             order.verify(participant).erase("alice");
-            verify(erasedSubjects, times(2)).record(anyString(), any());
+            // and once more after them, so a decision stamped while they ran is covered
+            order.verify(erasedSubjects).record(eq("alice"), any(Instant.class));
+            verify(erasedSubjects, times(3)).record(anyString(), any());
             assertTrue(result.complete(), result.failedSteps().toString());
         }
 
@@ -2182,6 +2185,46 @@ class GdprComplianceServiceTest {
             verify(directory, never()).erase(anyString());
             assertFalse(result.complete());
             assertTrue(result.failedSteps().contains("databaseLogs"), result.failedSteps().toString());
+            assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
+        }
+
+        @Test
+        @DisplayName("a LAST participant is kept when the final erased-subject record fails, so a retry still finds the account")
+        void lastParticipantIsKeptWhenTheFinalRecordFails() throws Exception {
+            var ledger = participant("emailLedger", 1, null);
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(directory, ledger);
+            var erasedSubjects = mock(ErasedSubjects.class);
+            // the records before the participants succeed; the one after the ledger fails
+            doAnswer(invocation -> null).doAnswer(invocation -> null).doThrow(new IllegalStateException("down")).when(erasedSubjects)
+                    .record(anyString(), any());
+            service.erasedSubjects = erasedSubjects;
+
+            GdprDeletionResult result = service.deleteUserData("ann@example.com");
+
+            verify(ledger).erase("ann@example.com");
+            verify(directory, never()).erase(anyString());
+            assertFalse(result.complete());
+            assertTrue(result.failedSteps().contains("erasedSubjectRecord"), result.failedSteps().toString());
+            assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
+        }
+
+        @Test
+        @DisplayName("a LAST participant is kept when the pending-removal check fails, so a retry still finds the account")
+        void lastParticipantIsKeptWhenThePendingRemovalCheckFails() throws Exception {
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(directory);
+            var guard = mock(ErasureGuard.class);
+            doThrow(new IllegalStateException("a removal is pending")).when(guard).verifyNoPendingRemovals(anyString());
+            service.erasureGuard = guard;
+
+            GdprDeletionResult result = service.deleteUserData("ann@example.com");
+
+            verify(directory, never()).erase(anyString());
+            assertFalse(result.complete());
+            assertTrue(result.failedSteps().contains("asyncWritePending"), result.failedSteps().toString());
             assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
         }
 

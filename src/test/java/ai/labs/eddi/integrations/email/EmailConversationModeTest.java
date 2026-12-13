@@ -328,6 +328,22 @@ class EmailConversationModeTest {
     }
 
     @Test
+    @DisplayName("an address that was sent only the pause notice may not continue the thread; one sent the continuation may")
+    void pauseNoticeDoesNotAuthorize() {
+        Instant start = Instant.now().minus(Duration.ofDays(1));
+        ledger.put(new LedgerEntry("first", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-pause", "imap:INBOX:1:0",
+                "in:first", ALICE, State.DONE, 1, null, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("notice", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.n@contoso.com>", "conv-pause", "first|pause|p-1",
+                "reply:notice", "carol@supplier.com", State.SENT, 1, start, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("resume", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.r@contoso.com>", "conv-pause", "first|resume|d-1",
+                "reply:resume", "dave@supplier.com", State.SENT, 1, start, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        var any = context(Map.of("honorReplyTo", "true", "threadParticipants", "anyAuthenticatedParticipant")).settings();
+
+        assertFalse(processor.participantOf("conv-pause", any, "carol@supplier.com"), "the notice says the turn waits, nothing more");
+        assertTrue(processor.participantOf("conv-pause", any, "dave@supplier.com"), "sent the continuation");
+    }
+
+    @Test
     @DisplayName("anyAuthenticatedParticipant admits an address EDDI's reply went to (honorReplyTo), and still nobody else")
     void participants() throws Exception {
         Map<String, String> extra = Map.of("honorReplyTo", "true", "threadParticipants", "anyAuthenticatedParticipant");

@@ -390,6 +390,26 @@ class AttachmentForwarderPartsTest {
             verify(store, never()).load(any(), any());
             assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
         }
+
+        @Test
+        void namingThePartAgainOnALaterTurnStillSendsNothing() throws Exception {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "report.pdf", pdf.length, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            // The turn that named the part first and was told the file is withheld: an
+            // accepted turn, which must not release the file for the next one.
+            attach(part("3-5"));
+            memory.startNextStep();
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+            assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
     }
 
     @Nested

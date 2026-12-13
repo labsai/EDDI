@@ -213,7 +213,7 @@ A `self` or `group` write never touches the shared `global` entry with the same 
 
 ### Group Memory
 
-When agents participate in a [Group Conversation](group-conversations.md), the `groupId` is automatically injected into the conversation context. Memories stored with `group` visibility are visible to all agents in that group — whether written by `rememberFact` or by a `longTerm` property with `"visibility": "group"`, both of which stamp the conversation's group id on the entry. A `group` property in a conversation that belongs to no group is stored as `self`: without a group id no reader could ever match it, and `self` keeps it reachable without widening it.
+When agents participate in a [Group Conversation](group-conversations.md), the `groupId` is automatically injected into the conversation context. Memories stored with `group` visibility are visible to all agents in that group — whether written by `rememberFact` or by a `longTerm` property with `"visibility": "group"`, both of which stamp the conversation's group id on the entry. A `group` property in a conversation that belongs to no group is stored as `self`: without a group id no reader could ever match it, and `self` keeps it reachable without widening it. `rememberFact` follows the same rule, whether `group` came from the model or from `defaultVisibility`; the tool's answer names the scope that was stored. `group` must still be allowed for the tool (`allowedVisibilities`, or as the default), and `self` need not be.
 
 The group is taken only from that injected context value. A client cannot supply
 `groupId` in its own request context (see [Reserved Context Keys](passing-context-information.md#reserved-context-keys)),

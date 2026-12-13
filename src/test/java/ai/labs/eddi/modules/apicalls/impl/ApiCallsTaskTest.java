@@ -579,6 +579,33 @@ class ApiCallsTaskTest {
         assertEquals(List.of(), ApiCallsTask.rawAliasFindings(call));
     }
 
+    /**
+     * An LLM task's httpCallRag runs the call with the user's input bound as
+     * {@code userInput} and no escaper. Declaring that name as a parameter used to
+     * silence the warning for the one path it is about.
+     */
+    @Test
+    void unescapedSplices_keepTheRagInputEvenWhenDeclared() {
+        ApiCall call = jsonCall("{\"query\":\"{userInput}\",\"lang\":\"{lang}\"}", "application/json");
+        call.setParameters(Map.of("userInput", "search terms", "lang", "language"));
+
+        assertEquals(List.of("{userInput}"), ApiCallsTask.unescapedSplices(call));
+    }
+
+    /**
+     * The content type the wire carries may come from the headers, with
+     * {@code contentType} left empty.
+     */
+    @Test
+    void unescapedSplices_readTheContentTypeFromTheHeadersToo() {
+        ApiCall call = jsonCall("{\"a\":\"{name}\",\"b\":\"{properties.p}\"}", "");
+        call.setParameters(Map.of("name", "the name"));
+        assertEquals(2, ApiCallsTask.unescapedSplices(call).size(), "no JSON content type anywhere: nothing is escaped");
+
+        call.getRequest().setHeaders(new HashMap<>(Map.of("Content-Type", "application/json")));
+        assertEquals(List.of("{properties.p}"), ApiCallsTask.unescapedSplices(call));
+    }
+
     @Test
     void toolArgumentFindings_nameTheConstructsCheckedPerCall() {
         ApiCall call = jsonCall("{\"ids\":[{id ?: 0}],\"n\":{id}}", "application/json");

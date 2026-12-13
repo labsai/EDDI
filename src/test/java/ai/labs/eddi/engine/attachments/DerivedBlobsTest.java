@@ -95,4 +95,13 @@ class DerivedBlobsTest {
         assertEquals(OwnerScope.TEAM, OwnerScope.fromStored("team"));
         assertThrows(IllegalArgumentException.class, () -> OwnerScope.fromStored("GALAXY"));
     }
+
+    @Test
+    void aValueALaterReleaseWroteReadsAsUnknownWhereFailingIsWorse() {
+        assertNull(OwnerScope.fromStoredOrNull("GALAXY"));
+        assertEquals(OwnerScope.CONVERSATION, OwnerScope.fromStoredOrNull(null));
+        assertNull(Kind.fromStoredOrNull("OCR_TEXT"));
+        assertEquals(Kind.IMAGE, Kind.fromStoredOrNull("image"));
+        assertEquals(false, DerivedCaps.countsTowardOwnerQuota(Kind.fromStoredOrNull("OCR_TEXT")));
+    }
 }

@@ -357,6 +357,7 @@ public interface IRestRagIngestion {
     @Produces(MediaType.APPLICATION_JSON)
     @APIResponse(responseCode = "202", description = "The vectors were removed and a run of every enabled source was started; "
             + "follow each run with GET /{id}/sources/{sourceId}/runs.")
+    @APIResponse(responseCode = "403", description = "A source names a connection the caller may not use; nothing was changed.")
     @APIResponse(responseCode = "409", description = "A run is in flight for one of the sources; nothing was changed.")
     @Operation(summary = "Re-embed a knowledge base",
                description = "Removes every vector of this knowledge base from its vector store, records the embedding model it is "
