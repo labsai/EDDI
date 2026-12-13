@@ -138,12 +138,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      */
     private static final char FORMAT_FILTER_SEPARATOR = ';';
 
-    /**
-     * How many times a folder whose listing keeps coming back empty is confirmed
-     * before it counts as unconfirmed.
-     */
-    private static final int MAX_EMPTY_CHECKS = 3;
-
     /** How long a fetch may spend waiting on Drive's rate limit. */
     private static final Duration FETCH_RETRY_WINDOW = Duration.ofMinutes(2);
 
@@ -226,7 +220,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             // has had: an empty answer is judged once the listing ends, not on its first
             // page, because an empty page may carry a token to pages that are not.
             int filesSeen = 0;
-            int emptyChecks = 0;
             boolean replacementListing = false;
             Set<String> tokensSeen = new HashSet<>();
             do {
@@ -273,11 +266,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         complete = false;
                         incompleteReason = unconfirmed;
                     }
-                } else if (folder.listable() && emptyListing && emptyChecks >= MAX_EMPTY_CHECKS) {
-                    complete = false;
-                    incompleteReason = "the listing of " + folder.label() + " stayed empty but could not be confirmed";
                 } else if (folder.listable() && emptyListing) {
-                    emptyChecks++;
                     // A removed member, a moved folder or a revoked share lists nothing
                     // rather than failing, and an empty listing believed deletes what was
                     // indexed from the folder. So access is confirmed, the folder listed
@@ -575,6 +564,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         // and once per opener, so a run of openers is not rescanned.
         int altEnd = -1;
         int altFor = -1;
+        int scanned = 0;
+        int depth = 0;
         int nextOpener = line.indexOf("![");
         while ((marker = indexOfDataDestination(line, from)) >= 0) {
             int end = line.indexOf(')', marker);
@@ -589,7 +580,22 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             // closes an earlier construct, and the prose after that is not ours to cut.
             if (start >= 0 && altFor != start) {
                 altFor = start;
-                altEnd = altTextEnd(line, start);
+                scanned = start + 2;
+                depth = 1;
+                altEnd = -1;
+            }
+            // Brackets are counted once, resuming where the last marker's check ended,
+            // so the line is scanned a single time however many markers it holds.
+            while (start >= 0 && altEnd < 0 && scanned <= marker) {
+                char c = line.charAt(scanned);
+                if (c == '\\') {
+                    scanned++;
+                } else if (c == '[') {
+                    depth++;
+                } else if (c == ']' && --depth == 0) {
+                    altEnd = scanned;
+                }
+                scanned++;
             }
             if (start < copied || altEnd != marker) {
                 // A data link that is not an image: leave it, and look further on.
@@ -607,27 +613,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             return line;
         }
         return out.append(line, copied, line.length()).toString();
-    }
-
-    /**
-     * The index of the {@code ]} that closes the alt text of the image opened at
-     * {@code opener} (brackets inside it nest), or -1. A {@code ![alt][ref]} closes
-     * its alt text before a later link's {@code ](}, so the link is not the image's
-     * destination.
-     */
-    private static int altTextEnd(String line, int opener) {
-        int depth = 1;
-        for (int i = opener + 2; i < line.length(); i++) {
-            char c = line.charAt(i);
-            if (c == '\\') {
-                i++;
-            } else if (c == '[') {
-                depth++;
-            } else if (c == ']' && --depth == 0) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     /** The index of {@code ](data:} (any case) at or after {@code from}, or -1. */

@@ -594,6 +594,13 @@ class GoogleDriveSourceConnectorTest {
             assertEquals("![logo][ref] Keep this [link](data:text/plain,hi)",
                     GoogleDriveSourceConnector.withoutEmbeddedImages(
                             "![logo][ref] Keep this [link](data:text/plain,hi)"));
+            // A long line of unclosed openers and data links is handled in one pass: the
+            // timeout fails a scan that rescans the line for every marker.
+            String hostile = "![[ x](data:a) ".repeat(20_000) + "![i](data:image/png;base64,AA) end";
+            String cleaned = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> GoogleDriveSourceConnector.withoutEmbeddedImages(hostile));
+            assertTrue(cleaned.endsWith(" end"));
+            assertFalse(cleaned.contains("base64"));
             // Several images on one line, in any case, are all removed in one pass.
             assertEquals("a  b  c",
                     GoogleDriveSourceConnector.withoutEmbeddedImages(
