@@ -63,6 +63,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -340,7 +341,9 @@ public class IngestionPipeline {
                 runId = claimed.get();
             }
         } else {
-            runId = "preview";
+            // Unique per execution: a connector keys per-run state (a rate-limit
+            // cooldown) by it, and two previews of one source must not share it.
+            runId = "preview-" + UUID.randomUUID();
         }
 
         Instant startedAt = Instant.now();
@@ -1484,7 +1487,14 @@ public class IngestionPipeline {
             String documentId = known.documentId();
             if (known.citationHash() == null) {
                 if (mode == Mode.INGEST) {
-                    stateStore.recordCitation(sourceKey, documentId, runId, current);
+                    try {
+                        stateStore.recordCitation(sourceKey, documentId, runId, current);
+                    } catch (RuntimeException e) {
+                        // The row keeps no fingerprint and the next run records it; a failed
+                        // write must not end the discovery of the rest of the run.
+                        LOGGER.warnf(e, "Could not record the citation of document '%s' of source '%s'",
+                                LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+                    }
                 }
                 return CitationCheck.CURRENT;
             }
@@ -1549,7 +1559,8 @@ public class IngestionPipeline {
                 updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
                         documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
-                restoreCitation(documentId, known);
+                // The row stays pending: the re-embedding records the new fingerprint, and
+                // a failed write there leaves nothing that matches the old title.
                 return CitationCheck.REEMBED;
             } catch (RuntimeException e) {
                 // An exception does not say the chunks are unchanged: the update can be
@@ -1566,11 +1577,19 @@ public class IngestionPipeline {
                 // re-cited or replaced them meanwhile. Embedding again is correct for the
                 // first and, for the second, fenced like every write of a run that no
                 // longer owns its source.
-                restoreCitation(documentId, known);
+                // The row stays pending, for the reason above.
                 return CitationCheck.REEMBED;
             }
-            // A failure here leaves the row pending: the next run embeds again.
-            stateStore.recordCitation(sourceKey, documentId, runId, current);
+            // A failure here leaves the row pending: the next run embeds again. It must
+            // not leave discovery, which would stop the rest of the run.
+            try {
+                stateStore.recordCitation(sourceKey, documentId, runId, current);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not record the updated citation of document '%s' of source '%s'; it is "
+                        + "embedded again on the next run", LogSanitizer.sanitize(documentId),
+                        LogSanitizer.sanitize(source.getName()));
+                return CitationCheck.PENDING;
+            }
             LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
                     updated, LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
             return CitationCheck.UPDATED;
@@ -2010,20 +2029,6 @@ public class IngestionPipeline {
             }
             stateStore.markTombstoned(sourceKey, List.of(documentId));
             tombstoned++;
-        }
-
-        /**
-         * Puts back the citation fingerprint a refresh marked pending, when the chunks
-         * are known not to have changed. A failure leaves the row pending, which only
-         * costs one more embedding of the document.
-         */
-        private void restoreCitation(String documentId, DocumentState known) {
-            try {
-                stateStore.recordCitation(sourceKey, documentId, runId, known.citationHash());
-            } catch (RuntimeException e) {
-                LOGGER.debugf(e, "Could not restore the citation fingerprint of document %s",
-                        LogSanitizer.sanitize(documentId));
-            }
         }
 
         private void restoreContentVersion(String documentId, DocumentState known) {

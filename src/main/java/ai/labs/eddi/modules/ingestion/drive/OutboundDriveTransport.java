@@ -80,7 +80,11 @@ public class OutboundDriveTransport implements DriveTransport {
                     return DriveResponse.ofTooLarge(status);
                 }
                 try {
-                    byte[] bytes = body.readAllBytes();
+                    // An error body is read to the error allowance only, whatever the file cap.
+                    byte[] bytes = success ? body.readAllBytes() : body.readNBytes((int) ERROR_BODY_BYTES + 1);
+                    if (!success && bytes.length > ERROR_BODY_BYTES) {
+                        return new DriveResponse(status, response.headers(), new byte[0], false);
+                    }
                     if (success && bytes.length > maxBytes) {
                         // Read under the error allowance, which can be larger than the cap.
                         return DriveResponse.ofTooLarge(status);

@@ -230,6 +230,8 @@ class RagSourceScopeChangeCleanupTest {
             IngestionSource upper = driveSource(drive -> drive.setExcludeNamePatterns(List.of("*DRAFT*")));
             assertTrue(upper.sameScopeAs(driveSource(drive -> drive.setExcludeNamePatterns(List.of("*draft*")))));
             assertFalse(upper.sameScopeAs(driveSource(drive -> drive.setExcludeNamePatterns(List.of("*final*")))));
+            // A run of stars matches what one does.
+            assertTrue(upper.sameScopeAs(driveSource(drive -> drive.setExcludeNamePatterns(List.of("**draft***")))));
         }
 
         @Test

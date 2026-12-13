@@ -88,6 +88,20 @@ class OutboundDriveTransportTest {
         assertEquals(SourceError.Kind.AUTH, DriveApi.classify(response).error().kind());
     }
 
+    @Test
+    @DisplayName("with a file cap larger than the error allowance, an error body is still cut at the allowance")
+    void errorBodyIsCutAtItsAllowanceUnderALargeFileCap() throws Exception {
+        ScriptedEngine engine = new ScriptedEngine().respond(503, Map.of(),
+                bytes((int) OutboundDriveTransport.ERROR_BODY_BYTES * 4));
+
+        DriveResponse response = new OutboundDriveTransport(TestOutbound.facade(engine)).get(FILE, CREDENTIAL,
+                OutboundDriveTransport.ERROR_BODY_BYTES * 64);
+
+        assertEquals(503, response.status());
+        assertFalse(response.tooLarge());
+        assertEquals(0, response.body().length, "an over-allowance error body is discarded, not retained");
+    }
+
     private static InputStream failingBody() {
         return new InputStream() {
             @Override

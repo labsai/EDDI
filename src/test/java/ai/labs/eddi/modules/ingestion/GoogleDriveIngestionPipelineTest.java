@@ -200,6 +200,22 @@ class GoogleDriveIngestionPipelineTest {
     }
 
     @Test
+    @DisplayName("a citation state write that fails does not stop the rest of the run's documents")
+    void citationStateWriteFailureDoesNotStopDiscovery() {
+        drive.file("f0", "first.txt", "text/plain", DRIVE, "The first document.");
+        drive.file("f2", "last.txt", "text/plain", DRIVE, "The last document.");
+        run(Mode.INGEST);
+        drive.file("f0", "first-renamed.txt", "text/plain", DRIVE, "The first document.");
+        drive.file("f2", "last-renamed.txt", "text/plain", DRIVE, "The last document.");
+        stateStore.failCitations = true;
+
+        run(Mode.INGEST);
+
+        assertEquals("first-renamed.txt", titleOf("f0"));
+        assertEquals("last-renamed.txt", titleOf("f2"), "the failed write did not end discovery");
+    }
+
+    @Test
     @DisplayName("a rename whose citation is written to the chunks but not to the state is not believed when renamed back")
     void citationStateWriteFailureIsRecoveredOnARenameBack() {
         run(Mode.INGEST);

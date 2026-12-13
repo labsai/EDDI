@@ -227,6 +227,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             // page, because an empty page may carry a token to pages that are not.
             int filesSeen = 0;
             int emptyChecks = 0;
+            boolean replacementListing = false;
+            Set<String> tokensSeen = new HashSet<>();
             do {
                 if (context.isCancelled()) {
                     stopReason = StopReason.CANCELLED;
@@ -262,7 +264,16 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     incompleteReason = "Google Drive reported an incomplete listing";
                 }
                 boolean emptyListing = page.nextPageToken() == null && filesSeen == 0 && page.files().isEmpty();
-                if (folder.listable() && emptyListing && emptyChecks >= MAX_EMPTY_CHECKS) {
+                if (folder.listable() && emptyListing && replacementListing) {
+                    // The listing made after the confirmation ended empty too, on a later
+                    // page: access is checked once more rather than the listing restarted
+                    // again, which a Drive that keeps answering this shape never ends.
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    if (unconfirmed != null) {
+                        complete = false;
+                        incompleteReason = unconfirmed;
+                    }
+                } else if (folder.listable() && emptyListing && emptyChecks >= MAX_EMPTY_CHECKS) {
                     complete = false;
                     incompleteReason = "the listing of " + folder.label() + " stayed empty but could not be confirmed";
                 } else if (folder.listable() && emptyListing) {
@@ -296,6 +307,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                             unconfirmed = "a folder of the drive could not be listed: " + e.error().reason();
                             page = new Page(List.of(), null, false);
                         }
+                        replacementListing = true;
+                        tokensSeen.clear();
                         if (page.incompleteSearch()) {
                             complete = false;
                             incompleteReason = "Google Drive reported an incomplete listing";
@@ -333,6 +346,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     }
                 }
                 pageToken = page.nextPageToken();
+                if (pageToken != null && !tokensSeen.add(pageToken)) {
+                    // Drive answered with a continuation token this listing already
+                    // followed: asking again hears the same, until the budget is gone.
+                    complete = false;
+                    incompleteReason = "Google Drive repeated a page token while listing " + folder.label();
+                    break;
+                }
             } while (pageToken != null);
         }
 
@@ -551,6 +571,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         // The latest image opener before the marker, kept by one forward scan: a
         // backwards search from every marker would rescan a long line of links.
         int start = -1;
+        // The end of the alt text of the opener at altFor, found when a marker needs it
+        // and once per opener, so a run of openers is not rescanned.
+        int altEnd = -1;
+        int altFor = -1;
         int nextOpener = line.indexOf("![");
         while ((marker = indexOfDataDestination(line, from)) >= 0) {
             int end = line.indexOf(')', marker);
@@ -563,7 +587,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             // The opener must own this destination: a "](" between it and the marker
             // closes an earlier construct, and the prose after that is not ours to cut.
-            if (start < copied || line.indexOf("](", start) != marker) {
+            if (start >= 0 && altFor != start) {
+                altFor = start;
+                altEnd = altTextEnd(line, start);
+            }
+            if (start < copied || altEnd != marker) {
                 // A data link that is not an image: leave it, and look further on.
                 from = marker + 1;
                 continue;
@@ -579,6 +607,27 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             return line;
         }
         return out.append(line, copied, line.length()).toString();
+    }
+
+    /**
+     * The index of the {@code ]} that closes the alt text of the image opened at
+     * {@code opener} (brackets inside it nest), or -1. A {@code ![alt][ref]} closes
+     * its alt text before a later link's {@code ](}, so the link is not the image's
+     * destination.
+     */
+    private static int altTextEnd(String line, int opener) {
+        int depth = 1;
+        for (int i = opener + 2; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /** The index of {@code ](data:} (any case) at or after {@code from}, or -1. */
@@ -747,7 +796,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             // was moved out while the run listed it, and its emptiness says nothing.
             return outOfScope(folder, outOfScope);
         }
-        if (!meta.path("capabilities").path("canListChildren").asBoolean(false)
+        if (!meta.path("capabilities").path("canListChildren").isBoolean()
+                || !meta.path("capabilities").path("canListChildren").booleanValue()
                 || meta.path("trashed").asBoolean(false)) {
             return "the service account cannot confirm it can list " + folder.label();
         }
@@ -802,7 +852,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             throw new SourceException(new SourceError.Rejected("Folder " + folderId + " is not in Shared Drive "
                     + drive.getSharedDriveId()));
         }
-        if (!folder.path("capabilities").path("canListChildren").asBoolean(false)) {
+        JsonNode canList = folder.path("capabilities").path("canListChildren");
+        if (!canList.isBoolean() || !canList.booleanValue()) {
             throw new SourceException(new SourceError.Auth("The service account cannot list the children of folder "
                     + folderId + ": Drive shows it but lists it as empty. Share the folder with the account."));
         }

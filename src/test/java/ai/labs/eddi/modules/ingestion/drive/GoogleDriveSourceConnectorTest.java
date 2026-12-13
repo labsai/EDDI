@@ -213,6 +213,49 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a listing answer with a second JSON value after the first is malformed, not a complete listing")
+        void trailingJsonIsNotAListing() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a");
+            fake.script("/files?", new DriveTransport.DriveResponse(200, Map.of(),
+                    "{\"files\":[{\"id\":\"f1\",\"name\":\"a.txt\",\"mimeType\":\"text/plain\"}]} {\"incompleteSearch\":true}"
+                            .getBytes(StandardCharsets.UTF_8),
+                    false));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("a repeated continuation token ends the folder's listing as partial instead of looping")
+        void repeatedPageTokenStopsTheListing() throws SourceException {
+            byte[] page = "{\"files\":[{\"id\":\"f1\",\"name\":\"a.txt\",\"mimeType\":\"text/plain\"}],\"nextPageToken\":\"t1\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+            var answer = new DriveTransport.DriveResponse(200, Map.of(), page, false);
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a");
+            fake.script("/files?", answer, answer, answer, answer, answer);
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(2, fake.countRequests("/files?"), "the second answer repeats t1, so no third request");
+        }
+
+        @Test
+        @DisplayName("folder metadata that names another file is rejected, not taken as the folder's access check")
+        void mismatchedFolderMetadataIsRejected() {
+            fake.folder("fa", "A", DRIVE);
+            config.setFolderIds(List.of("fa"));
+            byte[] other = ("{\"id\":\"someone-else\",\"mimeType\":\"application/vnd.google-apps.folder\","
+                    + "\"driveId\":\"" + DRIVE + "\",\"trashed\":false,"
+                    + "\"capabilities\":{\"canListChildren\":true}}").getBytes(StandardCharsets.UTF_8);
+            fake.script("/files/fa?", new DriveTransport.DriveResponse(200, Map.of(), other, false));
+
+            assertThrows(SourceException.class,
+                    () -> connector.verifyAccess(context(false), new Partition(DRIVE, null)));
+        }
+
+        @Test
         @DisplayName("an empty folder reached by a shortcut before its own entry is verified, and not believed when unlistable")
         void shortcutToUnlistableEmptyFolder() throws SourceException {
             fake.shortcut("s0", "alias", DRIVE, "fx", FakeDrive.FOLDER).folder("fx", "Locked", DRIVE).unlistable("fx");
@@ -547,6 +590,10 @@ class GoogleDriveSourceConnectorTest {
                     GoogleDriveSourceConnector.withoutEmbeddedImages("pre ![x](data:image/png;base64,AAAA) post"));
             assertEquals("![x](a.png) keep this [data](data:text/plain,hi)",
                     GoogleDriveSourceConnector.withoutEmbeddedImages("![x](a.png) keep this [data](data:text/plain,hi)"));
+            // A reference image does not claim the data link after it.
+            assertEquals("![logo][ref] Keep this [link](data:text/plain,hi)",
+                    GoogleDriveSourceConnector.withoutEmbeddedImages(
+                            "![logo][ref] Keep this [link](data:text/plain,hi)"));
             // Several images on one line, in any case, are all removed in one pass.
             assertEquals("a  b  c",
                     GoogleDriveSourceConnector.withoutEmbeddedImages(
@@ -903,15 +950,24 @@ class GoogleDriveSourceConnectorTest {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");
             Recorder listing = new Recorder(context(false));
             listing.result = connector.discover(listing);
-            Instant now = Instant.now();
-            connector.clock = () -> now;
-            var run = new SourceContext(source, "kb/handbook", "run-1", false, credentials, now.plus(Duration.ofHours(1)));
+            Instant[] now = {Instant.now()};
+            connector.clock = () -> now[0];
+            // A wait moves the clock, so the time a request is sent at is observable.
+            connector.sleeper = wait -> {
+                waits.add(wait);
+                now[0] = now[0].plus(wait);
+            };
+            var run = new SourceContext(source, "kb/handbook", "run-1", false, credentials,
+                    now[0].plus(Duration.ofHours(1)));
             DriveTransport.DriveResponse throttled = FakeDrive.error(429, "rateLimitExceeded", "Rate Limit Exceeded",
                     "10");
             fake.script("f1?alt=media", throttled, throttled, throttled, throttled);
 
             assertThrows(SourceException.class, () -> connector.fetch(listing.item("f1"), run));
             waits.clear();
+            Instant cooldownEnds = now[0].plusSeconds(10);
+            fake.beforeRequest = () -> assertFalse(now[0].isBefore(cooldownEnds),
+                    "the request is sent only after the cooldown has expired");
             connector.fetch(listing.item("f2"), run);
 
             assertEquals(List.of(Duration.ofSeconds(10)), waits);

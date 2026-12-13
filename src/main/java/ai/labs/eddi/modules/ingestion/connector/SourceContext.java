@@ -19,7 +19,7 @@ import java.util.Objects;
  *            the state key of the source within its knowledge base — what its
  *            stored files, document state and chunks are all keyed by
  * @param runId
- *            the run's id, or {@code "preview"} for a preview
+ *            the run's id, or a unique {@code "preview-…"} id for a preview
  * @param preview
  *            the run only reports what would change; a connector must not write
  *            anything to the provider in either mode, and in a preview it

@@ -11,7 +11,9 @@ import ai.labs.eddi.modules.ingestion.connector.SourceError;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.ingestion.drive.DriveTransport.DriveResponse;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 
 import java.io.IOException;
 import java.net.URI;
@@ -75,6 +77,7 @@ final class DriveApi {
     static final String EXPORT_TOO_LARGE = "exportSizeLimitExceeded";
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader JSON_STRICT = JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** Waits between retries; replaced in tests so nothing actually sleeps. */
     @FunctionalInterface
@@ -162,8 +165,16 @@ final class DriveApi {
 
     /** {@code files.get} for metadata only. */
     JsonNode getFile(String fileId) throws SourceException {
-        return json(call(BASE + "/files/" + fileId + "?supportsAllDrives=true&fields="
+        JsonNode file = json(call(BASE + "/files/" + fileId + "?supportsAllDrives=true&fields="
                 + encode("id,name,mimeType,driveId,trashed,capabilities(canListChildren)"), MAX_JSON_BYTES));
+        JsonNode id = file.path("id");
+        if (!id.isTextual() || !fileId.equals(id.asText())) {
+            // Metadata of another file proves nothing about this one: an empty listing
+            // confirmed by it could reconcile documents away.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a file lookup that does not "
+                    + "name the requested file"));
+        }
+        return file;
     }
 
     /**
@@ -330,11 +341,13 @@ final class DriveApi {
                 sleeper.sleep(wait);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw failure;
+                // Records the Retry-After hint, so the run's next request does not start
+                // inside it.
+                throw givingUp(failure);
             }
             if (!clock.get().isBefore(deadline)) {
                 // The sleep overran: no budget is left for another request.
-                throw failure;
+                throw givingUp(failure);
             }
         }
     }
@@ -495,7 +508,9 @@ final class DriveApi {
                     + MAX_JSON_BYTES + " bytes"));
         }
         try {
-            JsonNode node = JSON.readTree(response.body());
+            // Strict: a second value after the first object is a malformed body, not a
+            // listing that may be trusted as complete.
+            JsonNode node = JSON_STRICT.readTree(response.body());
             if (node == null || !node.isObject()) {
                 throw new IOException("not a JSON object");
             }

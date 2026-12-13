@@ -775,7 +775,9 @@ public class IngestionSource {
         private Set<String> foldedPatterns() {
             Set<String> folded = new LinkedHashSet<>();
             for (String pattern : excludeNamePatterns) {
-                folded.add(pattern == null ? null : pattern.toLowerCase(Locale.ROOT));
+                // Runs of '*' match what one does: "draft**" excludes the same names as
+                // "draft*".
+                folded.add(pattern == null ? null : pattern.toLowerCase(Locale.ROOT).replaceAll("\\*{2,}", "*"));
             }
             return folded;
         }
