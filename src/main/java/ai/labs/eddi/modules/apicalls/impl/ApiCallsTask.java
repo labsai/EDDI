@@ -278,8 +278,11 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         for (ApiCall call : httpCallsConfig.getHttpCalls()) {
             Request request = call.getRequest();
-            if (request == null || request.getBody() == null || request.getContentType() == null
-                    || !request.getContentType().toLowerCase(Locale.ROOT).contains("json")) {
+            // By the header as well: a Content-Type among the headers is what the wire
+            // carries, whatever contentType says (or leaves empty).
+            boolean jsonByContentType = request != null && request.getContentType() != null
+                    && request.getContentType().toLowerCase(Locale.ROOT).contains("json");
+            if (request == null || request.getBody() == null || !jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
                 continue;
             }
             List<String> spliced = unescapedSplices(call);
@@ -314,7 +317,7 @@ public class ApiCallsTask implements ILifecycleTask {
      * JSON content type by the escaper's own predicate.
      */
     private static boolean escapesArguments(ApiCall call) {
-        return call.escapesToolArguments() && ToolArgumentBodyEscaper.isJsonContentType(call.getRequest().getContentType());
+        return call.escapesToolArguments() && ToolArgumentBodyEscaper.sendsJsonBody(call.getRequest());
     }
 
     /**
@@ -334,11 +337,19 @@ public class ApiCallsTask implements ILifecycleTask {
             return spliced.stream().map(Splice::expression).toList();
         }
         Set<String> declared = declaredArgumentNames(call);
+        // An LLM task's httpCallRag runs a call by name with the user's input bound
+        // as `userInput`, without the escaper and whatever the call declares. Whether
+        // a task names this call is not known here, so that one name keeps its
+        // warning even when it is a declared argument.
+        declared.remove(RAG_INPUT_NAME);
         return spliced.stream()
                 .filter(splice -> splice.scoped() || !ToolArgumentBodyEscaper.isArgumentExpression(splice.expression(), declared))
                 .map(Splice::expression)
                 .toList();
     }
+
+    /** The template-data key {@code LlmTask}'s httpCallRag binds the input as. */
+    static final String RAG_INPUT_NAME = "userInput";
 
     /**
      * The constructs of the call's body that read a tool argument outside a JSON

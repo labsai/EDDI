@@ -107,6 +107,14 @@ public class GroupConversation {
      * documents it exists for.
      */
     public static final int LEGACY_SCHEMA_VERSION = 1;
+
+    /**
+     * Speaker id prefix of a reviewer's transcript entry (a SYNTHESIS edit made
+     * while approving a phase); the reviewer's id follows. Written by
+     * {@code GroupReviewEditor} and read back by the GDPR export, which keeps the
+     * subject's own edit as theirs.
+     */
+    public static final String REVIEWER_SPEAKER_PREFIX = "hitl:";
     /**
      * The shape this specific document was last written in. Checked before a
      * resume: newer than {@link #CURRENT_SCHEMA_VERSION} refuses (this deployment

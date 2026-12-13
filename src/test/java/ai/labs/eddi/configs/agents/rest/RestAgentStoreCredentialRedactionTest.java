@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -29,6 +30,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -106,6 +108,25 @@ class RestAgentStoreCredentialRedactionTest {
         assertEquals("https://llm.internal.example/v1", read.getUserMemoryConfig().getDream().getParameters().get("baseUrl"));
         assertEquals("C0123", read.getChannels().get(0).getConfig().get("channelId"));
         assertEquals(1, read.getWorkflows().size());
+    }
+
+    @Test
+    @DisplayName("review reason codes and capability attributes are labels: a credential-sounding key is not redacted")
+    void labelMapsAreNotRedacted() throws Exception {
+        AgentConfiguration labelled = mapper.readValue("""
+                {"workflows":[],
+                 "hitlConfig":{"review":{"reasonCodes":{"LEAKED_SECRET":"Answer discloses a secret","FALSE_CLAIM":"Untrue"}}},
+                 "capabilities":[{"skill":"billing","attributes":{"authToken":"oauth2 bearer","region":"eu"}}]}
+                """, AgentConfiguration.class);
+        when(agentStore.read(ID, 1)).thenReturn(labelled);
+        when(accessGuard.isAdmin()).thenReturn(false);
+
+        AgentConfiguration read = rest.readAgent(ID, 1);
+
+        assertEquals("Answer discloses a secret", read.getHitlConfig().getReview().getReasonCodes().get("LEAKED_SECRET"));
+        assertEquals("oauth2 bearer", read.getCapabilities().get(0).getAttributes().get("authToken"));
+        // An editor's save of what they read carries no marker, so it is not refused.
+        assertDoesNotThrow(() -> RedactionMarkerGuard.requireNone(read));
     }
 
     @Test

@@ -565,9 +565,15 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     @ConfigProperty(name = TOOL_RESULTS_MAX_CHARS_PROPERTY, defaultValue = "67108864")
     long toolResultsMaxChars = DEFAULT_TOOL_RESULTS_MAX_CHARS;
 
-    /** The weight bound of {@code cacheName}, or 0 when it is bounded by count. */
+    /**
+     * The weight bound of {@code cacheName}, or 0 when it is bounded by count. The
+     * paginated tool responses hold the same kind of content as the tool results,
+     * whole (up to 500,000 characters each), so they get the same character bound
+     * of their own; counted, their 1,000 entries could pin about half a billion
+     * characters for their 15-minute TTL.
+     */
     long maximumWeightFor(String cacheName) {
-        if (!"tool-results".equals(cacheName)) {
+        if (!"tool-results".equals(cacheName) && !"paginated-tool-responses".equals(cacheName)) {
             return 0;
         }
         return toolResultsMaxChars > 0 ? toolResultsMaxChars : DEFAULT_TOOL_RESULTS_MAX_CHARS;

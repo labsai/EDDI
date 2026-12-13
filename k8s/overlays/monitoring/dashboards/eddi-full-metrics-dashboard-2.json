@@ -2904,9 +2904,9 @@
 ,{
 "id":479
 ,"type":"timeseries"
-,"title":"A2A files taken in"
+,"title":"A2A files in and out"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"description":"`eddi_a2a_files_total` by `direction` — files stored from inbound A2A file parts (`eddi.a2a.files.inbound`); zero while it is `off`."
+,"description":"`eddi_a2a_files_total` by `direction` — `inbound`: files stored from inbound A2A file parts (`eddi.a2a.files.inbound`), zero while it is `off`; `outbound`: files sent to peers after a `file-egress` approval (`a2aAgents[].files`)."
 ,"gridPos":{"h":7,"w":12,"x":0,"y":95}
 ,"targets":[
 {
@@ -3584,10 +3584,43 @@
 ,{
 "id":489
 ,"type":"timeseries"
+,"title":"Email thread replies: recipients per reply, copies capped"
+,"datasource":{"type":"prometheus","uid":"${datasource}"}
+,"gridPos":{"h":7,"w":24,"x":0,"y":102}
+,"targets":[
+{
+"datasource":{"type":"prometheus","uid":"${datasource}"}
+,"expr":"sum(rate(eddi_email_outbound_recipients_sum{job=~\"$job\"}[5m])) / sum(rate(eddi_email_outbound_recipients_count{job=~\"$job\"}[5m]))"
+,"legendFormat":"mean envelope recipients per sent reply"
+,"refId":"A"
+}
+,{
+"datasource":{"type":"prometheus","uid":"${datasource}"}
+,"expr":"sum(increase(eddi_email_outbound_cc_capped_total{job=~\"$job\"}[1h]))"
+,"legendFormat":"replies answered to the sender alone (too many copies), per hour"
+,"refId":"B"
+}
+]
+,"fieldConfig":{
+"defaults":{
+"unit":"short"
+,"color":{"mode":"palette-classic"}
+}
+,"overrides":[]
+}
+,"options":{
+"legend":{"displayMode":"list","placement":"bottom"}
+,"tooltip":{"mode":"multi","sort":"desc"}
+}
+,"description":"Mean envelope recipients of a sent conversation-mode reply (1, or 1 plus its copies under replyAudience: thread), and how many thread replies were sent to the sender alone because they had more than maxReplyRecipients copies. A sustained rise in the second series means threads regularly exceed the cap."
+}
+,{
+"id":490
+,"type":"timeseries"
 ,"title":"Discord interactions"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
 ,"description":"Verified Discord interactions by outcome (`eddi_discord_interactions_total`: handled, ping, duplicate, guild_refused, user_install_refused, dm_refused, channel_not_served, unsupported_channel, unknown_command, unsupported_type, help, busy = a command refused because the concurrent-turn limit was reached) and requests refused before the request was acted on (`eddi_discord_requests_refused_total` by reason: bad_signature, missing_header, malformed, stale_timestamp, unknown_application, application_mismatch, too_large, cluster_unavailable = refused fail-closed while the shared dedup store was unreachable). A steady bad_signature rate is usually Discord's own probing, but any unsigned or wrongly signed request counts; a burst of guild_refused is a server outside allowedGuildIds."
-,"gridPos":{"h":7,"w":12,"x":0,"y":102}
+,"gridPos":{"h":7,"w":12,"x":0,"y":109}
 ,"targets":[
 {
 "refId":"A"
@@ -3642,12 +3675,12 @@
 }
 }
 ,{
-"id":490
+"id":491
 ,"type":"timeseries"
 ,"title":"Discord delivery"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
 ,"description":"Outbound Discord calls by route and outcome (`eddi_discord_api_requests_total`; circuit_open = not sent because the integration's breaker is open), breakers opened after five 401/403 answers without a 2xx in between (`eddi_discord_circuit_opened_total`), threads by source (`eddi_discord_thread_created_total`: deferred_response, own_message, existing, failed), webhook events (`eddi_discord_app_events_total`) and applications whose integrations disagree on the public key (`eddi_discord_key_disagreement_total`). Group discussions in a thread by outcome (`eddi_discord_group_runs_total`: started, continued, busy, not_owner, failed, start_failed, timeout, superseded, cluster_unavailable). Approval cards by outcome (`eddi_discord_hitl_total`: card_posted, modal_opened, decision_accepted, decision_refused, plan_changed, decision_failed, correction_failed)."
-,"gridPos":{"h":7,"w":12,"x":12,"y":102}
+,"gridPos":{"h":7,"w":12,"x":12,"y":109}
 ,"targets":[
 {
 "refId":"A"
