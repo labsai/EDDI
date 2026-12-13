@@ -138,6 +138,26 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("a hidden math run in a Strict Open XML document is left out too")
+        void hiddenStrictMathRunsAreLeftOut() {
+            byte[] file = OfficeFixtures.zip(Map.of("word/document.xml",
+                    """
+                            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                            <w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"
+                                        xmlns:m="http://purl.oclc.org/ooxml/officeDocument/math">
+                              <w:body>
+                                <w:p><m:oMath><m:r><w:rPr><w:vanish/></w:rPr><m:t>HIDDEN-MATH</m:t></m:r><m:r><m:t>SHOWN-MATH</m:t></m:r></m:oMath></w:p>
+                              </w:body>
+                            </w:document>
+                            """));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("HIDDEN"), text);
+            assertTrue(text.contains("SHOWN-MATH"), text);
+        }
+
+        @Test
         @DisplayName("webHidden hides a run like vanish does; specVanish alone hides nothing, as in Word")
         void otherHidingToggles() {
             byte[] file = docx("""

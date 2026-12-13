@@ -135,6 +135,10 @@ class SlackThreadParticipationTest {
 
         handler.handleEventAsync(id(), mention, BOT, origin());
         verify(groupService, timeout(2000)).startAndDiscussAsync(eq(GROUP), eq("plan the launch"), anyString(), any());
+        // The mapping is stored after the start call returns: wait for it, or the reply
+        // can overtake it.
+        waitFor(() -> "gc-1".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "300.1"))));
 
         when(router.resolveThreadTarget("slack", CHANNEL, "300.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
         handler.handleEventAsync(id(), threadReply("300.1", "300.5", "and the budget?"), BOT, origin());
@@ -157,6 +161,8 @@ class SlackThreadParticipationTest {
         mention.remove("thread_ts");
         handler.handleEventAsync(id(), mention, BOT, origin());
         verify(groupService, timeout(2000)).startAndDiscussAsync(any(), any(), any(), any());
+        waitFor(() -> "gc-2".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "400.1"))));
 
         when(router.resolveThreadTarget("slack", CHANNEL, "400.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
         handler.handleEventAsync(id(), threadReply("400.1", "400.5", "status?"), BOT, origin());
@@ -179,6 +185,8 @@ class SlackThreadParticipationTest {
         mention.remove("thread_ts");
         handler.handleEventAsync(id(), mention, BOT, origin());
         verify(groupService, timeout(2000)).startAndDiscussAsync(any(), any(), any(), any());
+        waitFor(() -> "gc-old".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "600.1"))));
 
         var replacement = new ChannelIntegrationConfiguration();
         replacement.setName("int-b");
@@ -237,6 +245,8 @@ class SlackThreadParticipationTest {
         handler.handleEventAsync(id(), mention, BOT, dmOrigin);
         verify(groupService, timeout(2000)).startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any());
         verify(groupService, never()).continueDiscussion(anyString(), anyString(), any());
+        var dmKey = SlackEventHandler.threadDiscussionKey("int-a", GROUP, "D0DM", "500.1");
+        waitFor(() -> "gc-dm-new".equals(cache.get(dmKey)));
 
         cache.put(SlackEventHandler.threadDiscussionKey("int-a", GROUP, "D0DM", "500.1"), "gc-dm-old");
         handler.handleEventAsync(id(), dmReply("500.1", "500.6", "and the budget?"), BOT, dmOrigin);

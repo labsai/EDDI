@@ -127,13 +127,15 @@ public class WordTextExtractor implements DocumentTextExtractor {
 
     /** Office Math (OMML), whose {@code m:r} run holds Word's {@code w:rPr}. */
     private static final String MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    private static final String MATH_STRICT_NS = "http://purl.oclc.org/ooxml/officeDocument/math";
 
     /**
      * Whether the current {@code r} element is a run that owns a formatting frame:
      * a Word run or a math run.
      */
     private static boolean isTextRun(XMLStreamReader xml) {
-        return isWordprocessing(xml) || MATH_NS.equals(xml.getNamespaceURI());
+        String namespace = xml.getNamespaceURI();
+        return isWordprocessing(xml) || MATH_NS.equals(namespace) || MATH_STRICT_NS.equals(namespace);
     }
 
     /**
