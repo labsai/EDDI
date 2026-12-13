@@ -278,7 +278,14 @@ public class A2AToolProviderManager {
      * designer config. Recorded in the same pass that registers the tool's
      * executor, so a tool name always maps to the peer that executor calls.
      */
-    record PeerBinding(RemoteEndpoint endpoint, A2AAgentConfig config) {
+    record PeerBinding(RemoteEndpoint endpoint, A2AAgentConfig config, SecretAccess access) {
+
+        /**
+         * A binding with no access of its own: the call resolves as the peer session.
+         */
+        PeerBinding(RemoteEndpoint endpoint, A2AAgentConfig config) {
+            this(endpoint, config, null);
+        }
     }
 
     /**
@@ -725,7 +732,7 @@ public class A2AToolProviderManager {
             toolSpecs.add(spec);
             executors.put(toolName, createA2AToolExecutor(endpoint, config, access));
             requestResolvers.put(toolName, RemoteToolRequestResolvers.forA2A(endpoint.url(), !isNullOrEmpty(config.getApiKey())));
-            peers.put(toolName, new PeerBinding(endpoint, config));
+            peers.put(toolName, new PeerBinding(endpoint, config, access));
             return fetched;
         }
 
@@ -788,7 +795,7 @@ public class A2AToolProviderManager {
             toolSpecs.add(spec);
             executors.put(toolName, createA2AToolExecutor(endpoint, config, access));
             requestResolvers.put(toolName, RemoteToolRequestResolvers.forA2A(endpoint.url(), !isNullOrEmpty(config.getApiKey())));
-            peers.put(toolName, new PeerBinding(endpoint, config));
+            peers.put(toolName, new PeerBinding(endpoint, config, access));
             admitted++;
         }
         if (duplicates > 0) {
@@ -1585,7 +1592,7 @@ public class A2AToolProviderManager {
 
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
         String message = (String) args.getOrDefault("message", "");
-        return send(endpoint, config, message, List.of(), new boolean[1]);
+        return send(endpoint, config, message, List.of(), new boolean[1], access, checkedBinding);
     }
 
     /**
@@ -1659,7 +1666,8 @@ public class A2AToolProviderManager {
         }
         boolean[] sent = new boolean[1];
         try {
-            return new FileCallResult(send(peer.endpoint(), peer.config(), message == null ? "" : message, files, sent), sent[0]);
+            return new FileCallResult(send(peer.endpoint(), peer.config(), message == null ? "" : message, files, sent, peer.access(), null),
+                    sent[0]);
         } catch (Exception e) {
             LOGGER.errorf("A2A tool execution with files failed for %s: %s", peer.endpoint().url(), e.getClass().getSimpleName());
             return new FileCallResult("Error calling A2A agent: the request could not be completed. See the server log for details.",
@@ -1673,7 +1681,8 @@ public class A2AToolProviderManager {
      * sends nothing and leaves it false.
      */
     @SuppressWarnings("unchecked")
-    private String send(RemoteEndpoint endpoint, A2AAgentConfig config, String message, List<EgressGate.ClearedFile> files, boolean[] sent)
+    private String send(RemoteEndpoint endpoint, A2AAgentConfig config, String message, List<EgressGate.ClearedFile> files, boolean[] sent,
+                        SecretAccess access, String checkedBinding)
             throws Exception {
         String agentUrl = endpoint.url();
 
