@@ -143,10 +143,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
     /** A Markdown image reference definition holding a data URI. */
     private static final Pattern DATA_URI_DEFINITION = Pattern.compile(
-            "^\\s{0,3}\\[[^\\]\\n]{1,200}\\]:\\s{0,10}<?data:", Pattern.CASE_INSENSITIVE);
+            "^\\s{0,3}\\[([^\\]\\n]{1,200})\\]:\\s{0,10}<?data:", Pattern.CASE_INSENSITIVE);
 
     /** An image that points at a reference ({@code ![][image1]}). */
-    private static final Pattern REFERENCED_IMAGE = Pattern.compile("!\\[[^\\]\\n]{0,200}\\]\\[[^\\]\\n]{1,200}\\]");
+    private static final Pattern REFERENCED_IMAGE = Pattern.compile("!\\[[^\\]\\n]{0,200}\\]\\[([^\\]\\n]{1,200})\\]");
 
     private final DriveTransport transport;
     private final DocumentExtractors extractors;
@@ -533,8 +533,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      */
     static String withoutEmbeddedImages(String markdown) {
         StringBuilder kept = new StringBuilder(markdown.length());
+        Set<String> dropped = new HashSet<>();
         for (String line : markdown.split("\n", -1)) {
-            if (DATA_URI_DEFINITION.matcher(line).find()) {
+            Matcher definition = DATA_URI_DEFINITION.matcher(line);
+            if (definition.find()) {
+                dropped.add(definition.group(1).trim().toLowerCase(Locale.ROOT));
                 continue;
             }
             kept.append(removeInlineDataImages(line)).append('\n');
@@ -543,7 +546,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             kept.setLength(kept.length() - 1);
         }
         Matcher referenced = REFERENCED_IMAGE.matcher(kept);
-        return referenced.replaceAll("");
+        // Only a reference image whose definition was dropped goes with it; one that
+        // points at a real URL is content.
+        return referenced.replaceAll(
+                match -> dropped.contains(match.group(1).trim().toLowerCase(Locale.ROOT)) ? "" : Matcher.quoteReplacement(match.group()));
     }
 
     /**
