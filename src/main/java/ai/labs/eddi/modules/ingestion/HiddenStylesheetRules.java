@@ -461,6 +461,9 @@ final class HiddenStylesheetRules {
                 int url = HiddenContentFilter.unquotedUrlEnd(css, i);
                 if (url >= 0) {
                     // An unquoted url( is one token: its "/*" is not a comment.
+                    if (depth == 0) {
+                        return url;
+                    }
                     i = url;
                     continue;
                 }
