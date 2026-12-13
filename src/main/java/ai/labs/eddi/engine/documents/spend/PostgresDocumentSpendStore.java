@@ -175,13 +175,16 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
 
     @Override
     public List<DaySpend> findBySubject(SubjectKind kind, String subject, int max) {
+        if (max <= 0) {
+            return List.of();
+        }
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement("SELECT day, spent_usd, calls FROM document_spend_days "
                         + "WHERE subject_kind = ? AND subject = ? ORDER BY day DESC LIMIT ?")) {
             statement.setString(1, kind.name());
             statement.setString(2, subject);
-            statement.setInt(3, Math.max(0, max));
+            statement.setInt(3, max);
             List<DaySpend> found = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {

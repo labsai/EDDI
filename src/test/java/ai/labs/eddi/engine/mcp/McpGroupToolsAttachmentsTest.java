@@ -76,7 +76,7 @@ class McpGroupToolsAttachmentsTest {
     @Test
     void aStorageRefNextToAnInlineFileStillRefusesTheCall() {
         String result = tools.discuss_with_group(GROUP_ID, "Review this", null,
-                "[{\"data\":\"QUJDRA==\",\"mimeType\":\"application/pdf\"},{\"storageRef\":\"" + STORAGE_REF + "\"}]");
+                "[{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\"},{\"storageRef\":\"" + STORAGE_REF + "\"}]");
 
         assertTrue(result.contains("BAD_REQUEST") && result.contains("attachments[1]"), result);
         verifyNoInteractions(groupConversationService);
@@ -88,7 +88,7 @@ class McpGroupToolsAttachmentsTest {
                 .thenReturn(new GroupConversation());
 
         String result = tools.discuss_with_group(GROUP_ID, "Review this", null,
-                "[{\"data\":\"QUJDRA==\",\"mimeType\":\"application/pdf\",\"fileName\":\"a.pdf\"},"
+                "[{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\",\"fileName\":\"a.pdf\"},"
                         + "{\"url\":\"https://example.com/b.png\",\"mimeType\":\"image/png\"}]");
 
         assertEquals("{\"id\":\"gc1\"}", result);
@@ -99,7 +99,7 @@ class McpGroupToolsAttachmentsTest {
 
         List<Attachment> attachments = shared.getValue();
         assertEquals(2, attachments.size());
-        assertEquals("QUJDRA==", attachments.get(0).getBase64Data());
+        assertEquals("JVBERi0xLjQK", attachments.get(0).getBase64Data());
         assertEquals("application/pdf", attachments.get(0).getMimeType());
         assertEquals("a.pdf", attachments.get(0).getFileName());
         assertEquals("https://example.com/b.png", attachments.get(1).getUrl());
@@ -121,7 +121,7 @@ class McpGroupToolsAttachmentsTest {
         tools.maxAttachmentsPerConversation = 1;
 
         String result = tools.discuss_with_group(GROUP_ID, "Q?", null,
-                "[{\"data\":\"QUJDRA==\",\"mimeType\":\"application/pdf\"},{\"data\":\"QUJDRA==\",\"mimeType\":\"application/pdf\"}]");
+                "[{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\"},{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\"}]");
 
         assertTrue(result.contains("BAD_REQUEST") && result.contains("at most 1 inline"), result);
         verifyNoInteractions(groupConversationService);
@@ -132,7 +132,7 @@ class McpGroupToolsAttachmentsTest {
         when(groupConversationService.discuss(any(), any(), any(), anyInt(), any(), anyList()))
                 .thenThrow(new GroupAttachmentRejectedException("user", "store detail that must not leak", null));
 
-        String result = tools.discuss_with_group(GROUP_ID, "Q?", null, "[{\"data\":\"QUJDRA==\",\"mimeType\":\"application/pdf\"}]");
+        String result = tools.discuss_with_group(GROUP_ID, "Q?", null, "[{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\"}]");
 
         assertTrue(result.contains("BAD_REQUEST") && result.contains("per-user attachment quota"), result);
         assertFalse(result.contains("must not leak"), result);

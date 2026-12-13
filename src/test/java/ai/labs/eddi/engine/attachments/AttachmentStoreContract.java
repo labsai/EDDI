@@ -633,12 +633,53 @@ public interface AttachmentStoreContract {
     }
 
     @Test
+    default void aSliceReusedByItsBytesCountsAsRecentlyUsed() throws Exception {
+        setDerivedLimits(new DerivedCaps.Limits(0, 0, 2, 0, 0));
+        String root = upload(OWNER, "root").storageRef();
+        String first = derive(root, Derivation.Kind.PDF_SLICE, "p1-2", pdf("first"), "application/pdf", OWNER).storageRef();
+        Thread.sleep(20);
+        String second = derive(root, Derivation.Kind.PDF_SLICE, "p3-4", pdf("second"), "application/pdf", OWNER).storageRef();
+        Thread.sleep(20);
+        String again = derive(root, Derivation.Kind.PDF_SLICE, "p1-2", pdf("first"), "application/pdf", OWNER).storageRef();
+        Thread.sleep(20);
+
+        derive(root, Derivation.Kind.PDF_SLICE, "p5-6", pdf("third"), "application/pdf", OWNER);
+
+        assertEquals(first, again, "the same bytes are the same slice");
+        assertArrayEquals(pdf("first"), store().load(first, OWNER), "the slice just reused is not the one evicted");
+        assertThrows(AttachmentNotFoundException.class, () -> store().load(second, OWNER));
+    }
+
+    @Test
+    default void rewritingAKeyReplacesItsOlderVersionWhichCountsTowardNoCap() throws Exception {
+        long versionBytes = text("version 1").length;
+        setDerivedLimits(new DerivedCaps.Limits(1, 0, 0, 0, versionBytes));
+        String root = upload(OWNER, "root").storageRef();
+        String oldText = deriveText(root, "u1", "version 1", OWNER).storageRef();
+        String oldImage = derive(root, Derivation.Kind.IMAGE, "i1", png("image 1"), "image/png", OWNER).storageRef();
+
+        String newText = deriveText(root, "u1", "version 2", OWNER).storageRef();
+        String newImage = derive(root, Derivation.Kind.IMAGE, "i1", png("image 2"), "image/png", OWNER).storageRef();
+
+        assertEquals(newText, store().findDerived(root, Derivation.Kind.TEXT_PART, "u1", OWNER).orElseThrow().storageRef());
+        assertEquals(newImage, store().findDerived(root, Derivation.Kind.IMAGE, "i1", OWNER).orElseThrow().storageRef());
+        assertThrows(AttachmentNotFoundException.class, () -> store().load(oldText, OWNER));
+        assertThrows(AttachmentNotFoundException.class, () -> store().load(oldImage, OWNER));
+        assertEquals(2, lineageRows(root), "one version per key");
+        assertThrows(IAttachmentStore.AttachmentDerivedCapException.class, () -> deriveText(root, "u2", "version 3", OWNER),
+                "another key still meets the cap");
+    }
+
+    @Test
     default void deletingAViewDeletesThatViewOnlyAndAnnouncesNothing() throws Exception {
         String root = upload(OWNER, "kept").storageRef();
         String one = deriveText(root, "u1", "one", OWNER).storageRef();
         String sibling = deriveText(root, "u2", "two", OWNER).storageRef();
 
-        assertThrows(AttachmentAccessDeniedException.class, () -> store().delete(one, GRANTEE));
+        // Not the owner: a view is "not found", never "denied" — its reference must be
+        // no oracle for whether it exists. It is still there afterwards.
+        assertFalse(store().delete(one, GRANTEE));
+        assertArrayEquals(text("one"), store().load(one, OWNER));
         assertTrue(store().delete(one, OWNER));
 
         assertEquals(1, lineageRows(root));

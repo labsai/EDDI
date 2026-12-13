@@ -1631,7 +1631,7 @@ The three counts have operator bounds (`eddi.documents.sharing.*`, see the [conf
 The rules the tool follows:
 
 - **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
-- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it refused the input), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
+- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it blocked the input or did not screen it; a redaction alone does not withhold the current turn's files), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it, with each candidate's type and size — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
 - **Only to a conversation this one started.** Files go to the conversation the call starts, or to one this conversation started earlier with `converse_with_agent` (recorded on its own steps under `delegation:started` while `sharing.delegation` is on). Continuing any other conversation — even one of the same user — delivers the message but no file, and the result says why.
 - **The result says what happened**: which files were shared, which were refused and why, then the delegate's answer.
 - **Depth travels with the files** in the reserved context key `attachmentShareDepth`, and the hop limit with it in `attachmentShareDepthMax` (the sharing agent's effective `maxDepth`; the receiver takes the stricter of it and its own, and the strictest a conversation ever received), which clients cannot set ([reserved context keys](passing-context-information.md#reserved-context-keys)). An operator who lists it in `eddi.conversation.client-context.permitted-reserved-keys` lets clients reset it — the warning on that property applies.
@@ -2756,8 +2756,12 @@ work's own per-document ceiling. Work whose estimate would take the day's spend 
 not started, and the refusal names the ceiling, the spend so far and the estimate. `0` refuses all
 such work; a negative value means no ceiling; an unpriced model's estimate is $0, so it runs until
 a ceiling is reached and its calls are counted. A counter that cannot be read refuses (fail
-closed). Admission is a pre-flight check, not a reservation: work admitted at the same moment can
-together pass a ceiling by what it then spends. Every charge also reaches the tenant's monthly
+closed). While either ceiling is set, work that names neither a user nor a team library is
+refused, since no daily counter could bound it. The daily ceilings are a pre-flight check, not a
+reservation: work admitted at the same moment can together pass a ceiling by what it then spends.
+When the deployment holds the tenant's hard ceiling with cost reservations, a caller that passes
+its holds has the estimate held against the tenant's budget instead of read against it, and gives
+the hold back once the work is charged. Every charge also reaches the tenant's monthly
 budget and the spend sinks as a `DOCUMENT` event ([model-pricing.md](model-pricing.md)).
 
 The day buckets are kept for `eddi.documents.spend.retention-days` (35) and erased with the user
