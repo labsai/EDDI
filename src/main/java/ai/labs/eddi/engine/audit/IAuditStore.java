@@ -85,6 +85,23 @@ public interface IAuditStore {
     List<AuditEntry> getEntries(String conversationId, int skip, int limit);
 
     /**
+     * A conversation's entries in chain order — sequence descending, the newest
+     * position first — for verifying the chain.
+     * <p>
+     * {@link #getEntries} orders by timestamp, which is floored to milliseconds:
+     * entries of one turn's fast tasks share it, and a window that cut through such
+     * a tie group kept some of its sequences and dropped others, which the chain
+     * check then reported as a deleted entry in an intact conversation. Ordered by
+     * sequence, every window is a contiguous stretch of the chain.
+     * <p>
+     * The default falls back to {@link #getEntries}, for stores that keep no
+     * sequence.
+     */
+    default List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        return getEntries(conversationId, skip, limit);
+    }
+
+    /**
      * Retrieve audit entries for a specific Agent version, ordered by timestamp
      * descending.
      *

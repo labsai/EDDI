@@ -668,4 +668,17 @@ configuration would break every shared agent.
    endpoint, then optionally move to `legacy-visibility=admin-only`.
 
 Rolling back is setting the flag to `false`. The recorded ownership is inert
-while enforcement is off.
+while enforcement is off, with one exception: **sharing writes** (grant, revoke,
+publish, move to a space) stay the owner's or an administrator's in both states.
+The sharing state written while enforcement is off is recorded and becomes
+authoritative the moment it is switched on. Decided by the off-state "everyone
+may do everything", any editor could otherwise grant themselves ownership of
+somebody else's resource before the switch and keep it afterwards. A resource
+without an owner stays the administrator's to share, as under enforcement.
+
+Releases before 6.8 did not apply that rule while enforcement was off, and
+grants written then are kept as they are. Before switching enforcement on in a
+deployment that ran one, read the grant list of the resources that matter
+(`GET /descriptorstore/descriptors/{id}/shares`) and revoke every grant whose
+`grantedBy` is neither the resource's owner nor an administrator; check the
+visibility and the space of those resources too.

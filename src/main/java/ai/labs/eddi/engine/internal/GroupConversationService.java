@@ -13,6 +13,8 @@ import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.userevents.GroupUserEvents;
@@ -221,6 +223,72 @@ public class GroupConversationService implements IGroupConversationService, User
     private final IJsonSerialization jsonSerialization;
     private final int maxDepth;
     private final CallerIdentityContext callerIdentityContext;
+
+    /**
+     * Decides whether a group's member turns carry the chatting user's credentials.
+     * Field-injected; null in services built by hand in tests, where every group
+     * releases them as before.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
+    /**
+     * Whether member turns of {@code groupId} may carry the chatting user's token
+     * and connection credentials: only when an author saved the group
+     * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}). Otherwise they
+     * run with them withheld, and a member's {@code ${caller:token}} call fails
+     * closed.
+     */
+    public boolean releasesCallerTokens(String groupId) {
+        return callerTokenChainPolicy == null || callerTokenChainPolicy.groupReleasesCallerTokens(groupId);
+    }
+
+    /**
+     * {@link #releasesCallerTokens(String)} for a running discussion: the agents
+     * that joined it at runtime (created, recruited, dynamic members) read its
+     * transcript too, so their current versions must be author-written as well.
+     */
+    public boolean releasesCallerTokens(GroupConversation gc) {
+        if (callerTokenChainPolicy == null || gc == null) {
+            return true;
+        }
+        boolean releases = callerTokenChainPolicy.groupReleasesCallerTokens(gc.getGroupId(), runtimeAgentIds(gc));
+        if (!releases && withheldGroupsLogged.add(gc.getGroupId() + "/" + gc.getId())) {
+            // Once per discussion: every member turn asks, and the turns that fail for it
+            // (a ${caller:token} call, a CALLER_SUPPLIED connection, a tool calling EDDI
+            // back) say so too, but none of them names the group (A-d3).
+            if (withheldGroupsLogged.size() > 10_000) {
+                withheldGroupsLogged.clear();
+            }
+            LOGGER.infof("Group %s, discussion %s: member turns run without the caller's token and connection credentials, so "
+                    + "${caller:token} calls, CALLER_SUPPLIED connections and tools that call EDDI back fail in them. The group, or an "
+                    + "agent it seats in one of its deployed versions, was not saved by an author (%s); an author re-saves them.",
+                    LogSanitizer.sanitize(gc.getGroupId()), LogSanitizer.sanitize(gc.getId()), CallerTokenAuthorPolicy.AUTHOR_ROLES_PROPERTY);
+        }
+        return releases;
+    }
+
+    /**
+     * The agents that joined {@code gc} at runtime: created, recruited and dynamic
+     * members.
+     */
+    static Set<String> runtimeAgentIds(GroupConversation gc) {
+        Set<String> runtimeAgents = new LinkedHashSet<>();
+        if (gc.getCreatedAgentIds() != null) {
+            runtimeAgents.addAll(gc.getCreatedAgentIds());
+        }
+        if (gc.getRecruitedAgentIds() != null) {
+            runtimeAgents.addAll(gc.getRecruitedAgentIds());
+        }
+        if (gc.getDynamicMembers() != null) {
+            gc.getDynamicMembers().stream().filter(m -> m != null && m.memberType() == AgentGroupConfiguration.MemberType.AGENT)
+                    .forEach(m -> runtimeAgents.add(m.agentId()));
+        }
+        return runtimeAgents;
+    }
+
+    /** Discussions whose withheld credentials were already logged; see above. */
+    private final Set<String> withheldGroupsLogged = ConcurrentHashMap.newKeySet();
     private final ExecutorService executorService;
     private final AgentSigningService agentSigningService;
     private final IAgentStore agentStore;

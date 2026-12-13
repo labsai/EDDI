@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 
 /**
@@ -348,6 +349,11 @@ final class McpToolUtils {
         if (e instanceof ForbiddenException denied) {
             return accessRefusal(log, tool, tool + " failed", denied);
         }
+        String loopbackRefusal = loopbackRefusal(e);
+        if (loopbackRefusal != null) {
+            log.debugf("%s refused over the loopback: %s", tool, loopbackRefusal);
+            return errorJson(tool + " failed: " + loopbackRefusal, "FORBIDDEN", null);
+        }
         if (isCallerFacing(e)) {
             log.debugf("%s rejected: %s", tool, describe(e));
             return errorJson(tool + " failed: " + describe(e), clientErrorCode(e), null);
@@ -365,12 +371,54 @@ final class McpToolUtils {
         if (e instanceof ForbiddenException denied) {
             return accessRefusal(log, tool, what, denied);
         }
+        String loopbackRefusal = loopbackRefusal(e);
+        if (loopbackRefusal != null) {
+            log.debugf("%s refused over the loopback: %s", tool, loopbackRefusal);
+            return errorJson(what + ": " + loopbackRefusal, "FORBIDDEN", null);
+        }
         if (isCallerFacing(e)) {
             log.debugf("%s rejected: %s", tool, describe(e));
             return errorJson(what + ": " + describe(e), clientErrorCode(e), null);
         }
         return internalFailure(log, tool, what, e);
     }
+
+    /**
+     * The refusal text of a 403 that EDDI's own REST API answered to a tool's
+     * loopback call, or {@code null} for anything else.
+     * <p>
+     * The loopback REST client turns any error status into a plain
+     * {@link WebApplicationException}, which is neither a Quarkus
+     * {@link ForbiddenException} nor a {@link ClientErrorException}, so a store's
+     * refusal (the caller-token author rule, an ownership guard) reached the MCP
+     * client as an INTERNAL server failure with a reference id. The body is EDDI's
+     * own {@code {"error": …}}; when it cannot be read, "Access denied".
+     */
+    static String loopbackRefusal(Throwable e) {
+        if (!(e instanceof WebApplicationException web) || e instanceof ClientErrorException || web.getResponse() == null
+                || web.getResponse().getStatus() != Response.Status.FORBIDDEN.getStatusCode()) {
+            return null;
+        }
+        try {
+            Response response = web.getResponse();
+            Object entity = response.getEntity();
+            if (entity instanceof Map<?, ?> map && map.get("error") != null) {
+                return map.get("error").toString();
+            }
+            String body = entity instanceof String text ? text : response.readEntity(String.class);
+            if (body != null && !body.isBlank()) {
+                var error = LOOPBACK_BODY_READER.readTree(body).get("error");
+                if (error != null && error.isTextual() && !error.asText().isBlank()) {
+                    return error.asText();
+                }
+            }
+        } catch (RuntimeException | IOException unreadable) {
+            // the status alone is enough to answer FORBIDDEN
+        }
+        return "Access denied";
+    }
+
+    private static final ObjectMapper LOOPBACK_BODY_READER = new ObjectMapper();
 
     /**
      * The {@code errorCode} of a caller-facing failure whose HTTP status says more

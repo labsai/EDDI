@@ -21,6 +21,7 @@ import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
 import jakarta.enterprise.context.ApplicationScoped;
@@ -60,6 +61,14 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
      */
     private final Provider<IWorkflowStore> workflowStore;
 
+    /**
+     * Who may write an agent that runs {@code ${caller:token}}, and the mark every
+     * version gets. Field-injected so the constructor keeps its shape; null in
+     * stores built by hand in tests.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
     @Inject
     public AgentStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder, DocumentDescriptorStore documentDescriptorStore,
             Provider<IWorkflowStore> workflowStore) {
@@ -77,6 +86,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         // Store-owned: whatever the body claims is replaced. A new agent — including a
         // duplicate or an import — starts its own chain, compatible with nothing.
         agentConfiguration.setCompatibilityGeneration(FIRST_COMPATIBILITY_GENERATION);
+        applyCallerTokenChainPolicy(null, agentConfiguration);
         return super.create(agentConfiguration);
     }
 
@@ -144,8 +154,34 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         // other), so the version replaced here always carries the agent's highest
         // generation and this rule keeps generations monotonic without looking at
         // any other version.
-        agentConfiguration.setCompatibilityGeneration(nextCompatibilityGeneration(read(id, version), compatible));
+        AgentConfiguration previous = read(id, version);
+        agentConfiguration.setCompatibilityGeneration(nextCompatibilityGeneration(previous, compatible));
+        applyCallerTokenChainPolicy(previous, agentConfiguration);
         return super.update(id, version, agentConfiguration);
+    }
+
+    /**
+     * Who wrote this version decides whether it may release {@code ${caller:token}}
+     * ({@link CallerTokenChainPolicy}). Here, below every path that writes an agent
+     * — REST, the cascade, setup-api, import, sync, upgrade — so none of them can
+     * skip it: refuse a non-author's agent whose workflows run a caller-token
+     * configuration, then stamp {@code callerTokenAuthor} from the writer, never
+     * from the body — except that a version differing from {@code previous} only in
+     * its signing identity, and one the agent cascade writes, carry
+     * {@code previous}'s mark forward and never a higher one
+     * ({@link CallerTokenChainPolicy#agentMark}). Without the policy (a store built
+     * by hand in a test) the mark is false, which only ever withholds a token.
+     *
+     * @param previous
+     *            the version being replaced; {@code null} for a create
+     */
+    private void applyCallerTokenChainPolicy(AgentConfiguration previous, AgentConfiguration agentConfiguration) {
+        if (callerTokenChainPolicy == null) {
+            agentConfiguration.setCallerTokenAuthor(Boolean.FALSE);
+            return;
+        }
+        callerTokenChainPolicy.requireMayAssembleAgent(agentConfiguration);
+        agentConfiguration.setCallerTokenAuthor(callerTokenChainPolicy.agentMark(previous, agentConfiguration));
     }
 
     /**

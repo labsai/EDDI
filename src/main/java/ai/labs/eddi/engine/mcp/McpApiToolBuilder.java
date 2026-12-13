@@ -26,6 +26,9 @@ import io.swagger.v3.parser.util.DeserializationUtils;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -184,6 +187,9 @@ public final class McpApiToolBuilder {
         // Tool names already handed out, to keep them unique — see uniqueToolName.
         var toolNames = new HashSet<String>();
         var renamedTools = new ArrayList<String>();
+        // One node budget for every argument schema of this spec — see
+        // OpenApiArgumentSchemas.MAX_SPEC_NODES.
+        var schemaBudget = new OpenApiArgumentSchemas.SpecBudget();
 
         if (openAPI.getPaths() != null) {
             for (var pathEntry : openAPI.getPaths().entrySet()) {
@@ -220,7 +226,11 @@ public final class McpApiToolBuilder {
                         continue;
                     }
 
-                    ApiCall httpCall = buildApiCall(method, path, pathItem, operation, apiAuth, authHeader, openAPI);
+                    ApiCall httpCall = buildApiCall(method, path, pathItem, operation, apiAuth, authHeader, openAPI, schemaBudget);
+                    String operationId = operation.getOperationId();
+                    if (operationId != null && !operationId.isBlank() && !operationId.equals(httpCall.getName())) {
+                        renamedTools.add(method.toUpperCase() + " " + path + ": " + operationIdForLog(operationId) + " -> " + httpCall.getName());
+                    }
                     String uniqueName = uniqueToolName(httpCall.getName(), method, path, toolNames);
                     if (!uniqueName.equals(httpCall.getName())) {
                         renamedTools.add(method.toUpperCase() + " " + path + ": " + httpCall.getName() + " -> " + uniqueName);
@@ -239,8 +249,13 @@ public final class McpApiToolBuilder {
             }
         }
 
+        if (schemaBudget.exhausted()) {
+            LOGGER.warnf("The OpenAPI spec's argument schemas exceed %d nodes in total; the remaining ones accept any value",
+                    OpenApiArgumentSchemas.MAX_SPEC_NODES);
+        }
         if (!renamedTools.isEmpty()) {
-            LOGGER.warnf("The OpenAPI spec repeats operationIds; these tools were renamed to stay unique: %s", renamedTools);
+            LOGGER.warnf("The OpenAPI spec has operationIds that repeat or are not valid function names (1-%d characters of "
+                    + "[A-Za-z0-9_-]); these tools were renamed: %s", MAX_TOOL_NAME_CHARS, renamedTools);
         }
         List<String> unmatchedEndpoints = allowedEndpoints.stream().filter(filter -> !matchedFilters.contains(filter)).sorted().toList();
         if (!unusableEndpoints.isEmpty()) {
@@ -614,27 +629,86 @@ public final class McpApiToolBuilder {
     static String uniqueToolName(String name, String method, String path, Set<String> taken) {
         String candidate = name;
         if (taken.contains(candidate)) {
-            candidate = generateSlug(method, path);
+            candidate = boundedToolName(generateSlug(method, path), method + " " + path);
         }
         String base = candidate;
         for (int suffix = 2; taken.contains(candidate); suffix++) {
-            candidate = base + "_" + suffix;
+            String tail = "_" + suffix;
+            // the suffix must not push the name past what a provider accepts
+            candidate = (base.length() + tail.length() > MAX_TOOL_NAME_CHARS ? base.substring(0, MAX_TOOL_NAME_CHARS - tail.length()) : base)
+                    + tail;
         }
         taken.add(candidate);
         return candidate;
     }
 
     /**
+     * Longest tool name. OpenAI, Anthropic and Gemini refuse a function name over
+     * 64 characters, and one such name fails every model call of the agent, not
+     * just the call to that tool.
+     */
+    static final int MAX_TOOL_NAME_CHARS = 64;
+
+    /**
+     * The tool name for an operationId: every character outside
+     * {@code [A-Za-z0-9_-]} (the alphabet every provider accepts for a function
+     * name) becomes {@code _}, and a name over {@link #MAX_TOOL_NAME_CHARS} is cut
+     * and given a hash of the whole id, so two long ids that share a prefix stay
+     * apart. OpenAPI sets no such limit, and public specs use ids such as
+     * {@code repos/list-for-org} — taken verbatim, the provider refused every
+     * request of the agent at conversation time, long after the import reported
+     * success (o25~2-5). Null when nothing usable is left, so the caller falls back
+     * to the method-and-path slug.
+     */
+    static String toolNameOf(String operationId) {
+        if (operationId == null || operationId.isBlank()) {
+            return null;
+        }
+        String cleaned = operationId.strip().replaceAll("[^A-Za-z0-9_-]", "_");
+        if (cleaned.replace("_", "").isEmpty()) {
+            return null;
+        }
+        return boundedToolName(cleaned, operationId);
+    }
+
+    /**
+     * {@code name} if it fits {@link #MAX_TOOL_NAME_CHARS}; otherwise its start and
+     * eight hex digits of the SHA-256 of {@code source}.
+     */
+    static String boundedToolName(String name, String source) {
+        if (name.length() <= MAX_TOOL_NAME_CHARS) {
+            return name;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
+            String hash = HexFormat.of().formatHex(digest, 0, 4);
+            return name.substring(0, MAX_TOOL_NAME_CHARS - hash.length() - 1) + "_" + hash;
+        } catch (NoSuchAlgorithmException e) {
+            // every Java runtime ships SHA-256
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * An operationId for a log line: control characters removed, at most 100
+     * characters.
+     */
+    private static String operationIdForLog(String operationId) {
+        String printable = operationId.replaceAll("\\p{Cntrl}", "");
+        return printable.length() > 100 ? printable.substring(0, 100) + "…" : printable;
+    }
+
+    /**
      * Build a single ApiCall from an OpenAPI operation.
      */
     private static ApiCall buildApiCall(String method, String path, PathItem pathItem, Operation operation, String apiAuth, String authHeader,
-                                        OpenAPI openAPI) {
+                                        OpenAPI openAPI, OpenApiArgumentSchemas.SpecBudget schemaBudget) {
         var httpCall = new ApiCall();
 
-        // Name: operationId or generated slug
-        String name = operation.getOperationId();
-        if (name == null || name.isBlank()) {
-            name = generateSlug(method, path);
+        // Name: operationId as a valid function name, or the generated slug
+        String name = toolNameOf(operation.getOperationId());
+        if (name == null) {
+            name = boundedToolName(generateSlug(method, path), method + " " + path);
         }
         httpCall.setName(name);
 
@@ -739,7 +813,7 @@ public final class McpApiToolBuilder {
                 // the tool parameter the model fills) uses the safe variable name.
                 queryParams.put(paramName, "{" + variableName + "}");
                 paramDescriptions.put(variableName, paramDesc);
-                argumentProperties.put(variableName, OpenApiArgumentSchemas.parameterSchema(param.getSchema(), openAPI));
+                argumentProperties.put(variableName, OpenApiArgumentSchemas.parameterSchema(param.getSchema(), openAPI, schemaBudget));
                 if (!Boolean.TRUE.equals(param.getRequired())) {
                     optionalVariables.add(variableName);
                     optionalQueryKeys.add(paramName);
@@ -747,7 +821,7 @@ public final class McpApiToolBuilder {
             } else if ("path".equals(param.getIn())) {
                 pathVariables.add(variableName);
                 paramDescriptions.put(variableName, paramDesc);
-                argumentProperties.put(variableName, OpenApiArgumentSchemas.parameterSchema(param.getSchema(), openAPI));
+                argumentProperties.put(variableName, OpenApiArgumentSchemas.parameterSchema(param.getSchema(), openAPI, schemaBudget));
             }
             // header/cookie params are skipped for now
         }
@@ -784,10 +858,10 @@ public final class McpApiToolBuilder {
                     }
                     bodyTemplate = bodyTemplate.replace("{" + variableName + "}", "{" + renamed + "}");
                     paramDescriptions.put(renamed, variable.getValue());
-                    argumentProperties.put(renamed, bodyMapping.argumentSchema(openAPI));
+                    argumentProperties.put(renamed, bodyMapping.argumentSchema(openAPI, schemaBudget));
                 } else {
                     paramDescriptions.put(variableName, variable.getValue());
-                    argumentProperties.put(variableName, bodyMapping.argumentSchema(openAPI));
+                    argumentProperties.put(variableName, bodyMapping.argumentSchema(openAPI, schemaBudget));
                 }
             }
             request.setBody(bodyTemplate);
@@ -837,13 +911,13 @@ public final class McpApiToolBuilder {
          * The argument schema of the body variable: a string for a text body, the
          * resolved schema for a JSON one (untyped when the spec declares none).
          */
-        Map<String, Object> argumentSchema(OpenAPI openAPI) {
+        Map<String, Object> argumentSchema(OpenAPI openAPI, OpenApiArgumentSchemas.SpecBudget schemaBudget) {
             if (TEXT_MEDIA_TYPE.equals(contentType)) {
                 Map<String, Object> string = new LinkedHashMap<>();
                 string.put("type", "string");
                 return string;
             }
-            return OpenApiArgumentSchemas.bodySchema(schema, openAPI);
+            return OpenApiArgumentSchemas.bodySchema(schema, openAPI, schemaBudget);
         }
     }
 

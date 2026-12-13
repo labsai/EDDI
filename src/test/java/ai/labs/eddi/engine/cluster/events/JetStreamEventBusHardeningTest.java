@@ -370,6 +370,42 @@ class JetStreamEventBusHardeningTest {
         assertTrue(strictSeen.isEmpty(), "eddi.cluster.signing.required=true refuses unsigned events");
     }
 
+    /**
+     * concurrency-cluster-1: transient events went out on core NATS unsigned, and
+     * the transient dispatcher dropped the subject and headers. With
+     * signing.required=true every other node refused every USER_EVENT as UNSIGNED.
+     */
+    @Test
+    @DisplayName("C4: a transient event is signed and delivered to a node that requires signatures")
+    void transientEventsAreSigned() throws Exception {
+        // The publishing node, n9 — another node than the receiver, which ignores its
+        // own events.
+        NatsConnectionManager publisherConnections = mock(NatsConnectionManager.class);
+        when(publisherConnections.node()).thenReturn(new NodeIdentity("n9", "boot9"));
+        when(publisherConnections.config()).thenReturn(ClusterConfig.defaults().withMessagingType("nats"));
+        when(publisherConnections.scheduler()).thenReturn(scheduler);
+        when(publisherConnections.isConnected()).thenReturn(true);
+        Connection publisherConnection = mock(Connection.class);
+        when(publisherConnections.requireConnected()).thenReturn(publisherConnection);
+        ClusterMessageSigner strict = new ClusterMessageSigner(ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)),
+                registry);
+        new JetStreamEventBus(publisherConnections, registry, strict, Duration.ZERO).publishTransient(ClusterEvent.USER_EVENT,
+                Map.of("k", "v"));
+        ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Headers> headers = ArgumentCaptor.forClass(Headers.class);
+        ArgumentCaptor<byte[]> data = ArgumentCaptor.forClass(byte[].class);
+        verify(publisherConnection).publish(subject.capture(), headers.capture(), data.capture());
+        assertTrue(headers.getValue() != null && headers.getValue().getFirst(ClusterMessageSigner.HEADER_SIGNATURE) != null,
+                "the transient event carries a signature");
+
+        JetStreamEventBus receiver = new JetStreamEventBus(connections, registry, strict, Duration.ZERO);
+        List<ClusterEvent> seen = new CopyOnWriteArrayList<>();
+        receiver.subscribe(ClusterEvent.USER_EVENT, seen::add);
+        receiver.receive(subject.getValue(), headers.getValue(), data.getValue(), 0);
+        waitFor(() -> seen.size() == 1);
+        assertEquals(1, seen.size(), "and a node requiring signatures accepts it");
+    }
+
     @Test
     @DisplayName("C4: a genuine event refused only because the nonce cache is full resyncs; a replayed or forged one does not")
     void nonceCapacityRejectionResyncs() throws Exception {

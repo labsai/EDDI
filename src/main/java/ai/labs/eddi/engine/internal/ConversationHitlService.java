@@ -62,6 +62,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
@@ -1096,7 +1097,21 @@ class ConversationHitlService {
             // So the turn runs with no caller (caller-bound calls fail closed, as on
             // a scheduled turn), and the approver is bound only around the tool calls
             // they explicitly approved — see ToolLoopResumer.
-            final CallerIdentity approverIdentity = callerIdentityContext.captureOrCurrent();
+            //
+            // And no credentials at all where a turn of this conversation would have
+            // none: a resume started from inside a chain no author assembled, and a
+            // member's conversation of a group whose member turns run withheld
+            // (CallerTokenChainPolicy). The decision then still counts and the user id
+            // is kept, but neither binding carries a token, and the resumed turn runs
+            // withheld like the member turn it continues.
+            final CallerTokenChainPolicy chainPolicy = conversationService.callerTokenChainPolicy;
+            final CallerIdentity capturedIdentity = chainPolicy == null
+                    ? callerIdentityContext.captureOrCurrent()
+                    : chainPolicy.forNestedTurn(callerIdentityContext.captureOrCurrent());
+            final boolean resumeWithheld = conversationService.resumeRunsWithheld(memory);
+            final CallerIdentity approverIdentity = resumeWithheld && capturedIdentity != null
+                    ? capturedIdentity.withoutCredentials()
+                    : capturedIdentity;
             // The audit entry is written after the enqueue, while the resumed turn may
             // already run: its id is fixed now, so the turn can refer to it.
             decision.setDecisionId(HitlApprovalAudit.newDecisionId());
@@ -1433,7 +1448,9 @@ class ConversationHitlService {
                         conversationService.waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory,
                                 runtime.submitCallable(withConversationPrincipal(memory,
                                         callerIdentityContext.withIdentity(resumeCallerIdentity,
-                                                callerIdentityContext.withApprover(approvedCallsIdentity, resumeCallable))),
+                                                callerIdentityContext.withApprover(approvedCallsIdentity,
+                                                        () -> CallerIdentityContext.withCredentialsWithheldIf(resumeWithheld,
+                                                                resumeCallable::call)))),
                                         resumeFinished, null),
                                 () -> committedResumeState.get() != null);
                     } finally {

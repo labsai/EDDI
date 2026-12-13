@@ -8,6 +8,9 @@ import ai.labs.eddi.configs.agents.AgentCascadeService.CascadeException;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest.ResourceMapping;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
@@ -171,6 +174,33 @@ class AgentCascadeServiceTest {
             verify(agentStore, times(1)).updateAgent(eq(AGENT_ID), eq(1), saved.capture(), eq(false));
             assertEquals(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WF1_ID + "?version=2")),
                     saved.getValue().getWorkflows());
+        }
+
+        @Test
+        @DisplayName("the workflow and the agent are written under the CASCADE origin, and it is unbound afterwards")
+        void writesRunUnderTheCascadeOrigin() throws Exception {
+            // The stores tell a cascade's version by this origin and give it the mark of
+            // the version it replaces (CallerTokenChainPolicy): without it, an author's
+            // cascade would vouch for a chain the author only re-pointed.
+            service.changeContext = new ConfigChangeContext(null, null, null);
+            agentReferencing(WF1_V1);
+            when(workflowStore.readWorkflow(WF1_ID, 1)).thenReturn(workflow(LLM_V1, RULES_V1));
+            List<ChangeOrigin> origins = new ArrayList<>();
+            when(workflowStore.updateWorkflow(eq(WF1_ID), eq(1), any())).thenAnswer(call -> {
+                ChangeContext bound = ConfigChangeContext.bound();
+                origins.add(bound == null ? null : bound.origin());
+                return Response.ok().header("Location", WF1_V2).build();
+            });
+            when(agentStore.updateAgent(eq(AGENT_ID), eq(1), any(), anyBoolean())).thenAnswer(call -> {
+                ChangeContext bound = ConfigChangeContext.bound();
+                origins.add(bound == null ? null : bound.origin());
+                return Response.ok().header("Location", "eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=2").build();
+            });
+
+            cascade(List.of(map(LLM_V1, LLM_V2)));
+
+            assertEquals(List.of(ChangeOrigin.CASCADE, ChangeOrigin.CASCADE), origins);
+            assertNull(ConfigChangeContext.bound());
         }
 
         @Test
@@ -715,6 +745,23 @@ class AgentCascadeServiceTest {
             assertTrue(ex.getMessage().contains("Signing key v1 has no private key"), ex.getMessage());
             assertTrue(ex.getMessage().contains("was NOT changed"), ex.getMessage());
             assertTrue(ex.getMessage().contains("workflows/" + WF1_ID + "?version=2"), ex.getMessage());
+        }
+
+        @Test
+        @DisplayName("a 403 from a workflow update stays forbidden, with the policy's reason from the response body")
+        void workflowUpdateForbiddenIs403() throws Exception {
+            agentReferencing(WF1_V1);
+            when(workflowStore.readWorkflow(WF1_ID, 1)).thenReturn(workflow(LLM_V1));
+            // CallerTokenChainPolicy refusing an editor, as the loopback REST client
+            // reports it.
+            when(workflowStore.updateWorkflow(eq(WF1_ID), eq(1), any())).thenThrow(new WebApplicationException("HTTP 403",
+                    Response.status(403).entity("{\"error\":\"This workflow runs eddi://ai.labs.httpcalls/… (eddi.caller-identity.author-roles)\"}")
+                            .build()));
+
+            var ex = assertThrows(CascadeException.class, () -> cascade(List.of(map(LLM_V1, LLM_V2))));
+
+            assertEquals(CascadeException.Kind.FORBIDDEN, ex.kind());
+            assertTrue(ex.getMessage().contains("eddi.caller-identity.author-roles"), ex.getMessage());
         }
 
         @Test

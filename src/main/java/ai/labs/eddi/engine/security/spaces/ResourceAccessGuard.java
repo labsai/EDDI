@@ -740,6 +740,55 @@ public class ResourceAccessGuard {
         return mayReadGrants(descriptor, effectiveLevel(descriptor));
     }
 
+    /**
+     * Whether this caller may change who can reach {@code descriptor}: grant,
+     * revoke, publish or move it. The same structural question as
+     * {@link #mayReadGrants(DocumentDescriptor)} — the administrator role, or real
+     * ownership — and for the same reason: the answer must not depend on the
+     * enforcement flag.
+     * <p>
+     * While enforcement is off, {@link #requireAccess} answers OWN for everyone,
+     * and the sharing state written then is recorded and becomes authoritative the
+     * moment an operator switches enforcement on. Decided that way, any editor
+     * could grant themselves OWN on, publish, or move somebody else's resource
+     * during the documented "record attribution, check owners, then enable" window,
+     * and keep it afterwards. An unowned (legacy) resource stays the
+     * administrator's to share, as it is under enforcement.
+     */
+    public boolean mayManageSharing(DocumentDescriptor descriptor) {
+        return descriptor != null && mayReadGrants(descriptor);
+    }
+
+    /**
+     * {@link #mayManageSharing(DocumentDescriptor)} for a resource addressed by id,
+     * throwing as {@link #requireAccess} does.
+     *
+     * @throws ForbiddenException
+     *             when the caller neither owns the resource nor holds the
+     *             administrator role, whatever the enforcement flag says, or when
+     *             its descriptor cannot be read
+     */
+    public void requireMayManageSharing(String resourceId, String resourceType) {
+        if (ownershipValidator.isAdmin(identity)) {
+            return;
+        }
+        if (settings.isEnforcing()) {
+            requireAccess(resourceId, AccessLevel.OWN, resourceType);
+            return;
+        }
+        DocumentDescriptor descriptor;
+        try {
+            descriptor = resourceId == null || resourceId.isBlank() ? null : documentDescriptorStore.readCurrentDescriptor(resourceId);
+        } catch (ResourceNotFoundException | ResourceStoreException e) {
+            descriptor = null;
+        }
+        if (!mayManageSharing(descriptor)) {
+            LOGGER.warnf("Sharing change refused: caller does not own the %s", resourceType);
+            throw new ForbiddenException("Access denied: only the owner of this " + resourceType + " or an administrator may change who "
+                    + "can reach it, also while workspaces are not enforced");
+        }
+    }
+
     private String ownerLabel(String ownerId) {
         if (directory == null || ownerId == null || ownerId.isBlank()) {
             return null;

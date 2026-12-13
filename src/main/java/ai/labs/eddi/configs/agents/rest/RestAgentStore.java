@@ -55,6 +55,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
@@ -454,6 +455,11 @@ public class RestAgentStore implements IRestAgentStore {
                     throw new NotFoundException(e.getMessage());
                 case CONFLICT :
                     throw new ClientErrorException(e.getMessage(), Response.Status.CONFLICT);
+                case FORBIDDEN :
+                    // Kept a 403, with the store's reason in the message: a cascade an
+                    // editor may not run is refused, not a server fault.
+                    throw new ForbiddenException(e.getMessage(), Response.status(Response.Status.FORBIDDEN)
+                            .type(MediaType.APPLICATION_JSON_TYPE).entity(ErrorResponses.body("forbidden", e.getMessage())).build());
                 case UNAVAILABLE :
                     throw new WebApplicationException(e.getMessage(), e, Response.status(Response.Status.SERVICE_UNAVAILABLE)
                             .type(MediaType.APPLICATION_JSON_TYPE).entity(ErrorResponses.body("service_unavailable", e.getMessage())).build());

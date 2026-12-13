@@ -209,6 +209,27 @@ class ConversationMemoryUtilitiesTest {
             assertTrue(output.containsKey("internal:debug"));
         }
 
+        /**
+         * m08-2, read side: a request record stored before the runtime redactor knew
+         * the "ends in key" rule holds the value in full; the detailed view masks it.
+         */
+        @Test
+        @DisplayName("returnDetailed masks a stored header whose name ends in Key")
+        void detailedMasksKeyHeadersInStoredRequests() {
+            var snapshot = buildSnapshotWithOutputs("input:initial");
+            String hexKey = "0123456789abcdef0123456789abcdef";
+            var request = new LinkedHashMap<String, Object>();
+            request.put("uri", "https://api.example.com/v1/items");
+            request.put("headers", new LinkedHashMap<>(Map.of("Ocp-Apim-Subscription-Key", hexKey, "Idempotency-Key", "order-42")));
+            snapshot.getConversationOutputs().getFirst().put("httpCalls:itemsRequest", request);
+
+            var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(snapshot, true, false);
+
+            String shown = String.valueOf(simple.getConversationOutputs().getFirst().get("httpCalls:itemsRequest"));
+            assertFalse(shown.contains(hexKey), shown);
+            assertTrue(shown.contains("order-42"), "a benign key header stays visible: " + shown);
+        }
+
         @Test
         @DisplayName("the end reason reaches the client-facing snapshot")
         void endReasonIsCarried() {

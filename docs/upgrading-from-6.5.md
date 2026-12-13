@@ -481,6 +481,31 @@ ruleset. Repair the two conditions differently:
 
 See [behavior-rules.md](behavior-rules.md#deployment-context).
 
+### `${caller:token}` agents must be saved again by an administrator
+
+Applies only with authorization on. Saving a **workflow or agent** that runs an httpcalls, mcpcalls
+or LLM configuration containing `${caller:token}` now needs `eddi.caller-identity.author-roles`
+(default `eddi-admin`), like saving that configuration already did; an editor gets **403**. And the
+token is sent only from an agent version and workflow version an author saved after the upgrade:
+versions stored before it carry no record of who wrote them, so **every existing caller-token agent
+stops sending the token** (its calls fail with a message naming the version) until an administrator
+saves its workflow and agent again and redeploys — a save without changes is enough (a save of each
+document itself: the agent cascade and MCP `apply_agent_changes` keep the old mark), but **check
+what the agent and its workflows run first**: re-saving vouches for every call in them, including
+one an editor added to forward data, and an editor's chain re-saved unread leaks again. For the
+**Platform Operator**, upgrade it from the Manager, which re-provisions it as the administrator (the
+Manager offers the upgrade, because this release raises the operator revision). The same holds for a
+**group**: its member turns carry the chatting user's credentials only when an administrator saved
+the group after the upgrade **and every agent it seats**, in its current and each deployed version.
+Until then they run with the credentials withheld, which stops more than `${caller:token}` calls:
+`CALLER_SUPPLIED` connections and tools that call EDDI back (such as creating a sub-agent) fail too,
+whether or not a member uses the caller's token. At startup EDDI logs `[CALLER-TOKEN]` warnings naming
+every agent and every group affected. If you know no editor ever assembled a
+caller-token chain, `eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts the versions
+saved before the upgrade instead; it never covers a version saved afterwards, and it leaves any chain
+an editor did assemble before the upgrade exploitable. See
+[Who may assemble around it](httpcalls.md#who-may-assemble-around-it).
+
 ### OAuth connection grants are bound to the client credential that obtained them
 
 A stored OAuth token is now handed out only while the connection's client secret (or private key) is the one it

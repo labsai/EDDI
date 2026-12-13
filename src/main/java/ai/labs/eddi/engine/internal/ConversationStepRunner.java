@@ -199,7 +199,7 @@ class ConversationStepRunner {
         //
         // The captured identity is kept (not just the bound callable) because a turn
         // rebuilt over a reloaded memory on the pool thread needs the same binding.
-        final CallerIdentity callerIdentity = conversationService.callerIdentityContext.captureOrCurrent();
+        final CallerIdentity callerIdentity = conversationService.callerForTurn();
         final UnaryOperator<Callable<Void>> bindIdentity = work -> conversationService.callerIdentityContext.withIdentity(callerIdentity,
                 work);
         final Callable<Void> identityBoundExecution = bindIdentity.apply(executeConversation);

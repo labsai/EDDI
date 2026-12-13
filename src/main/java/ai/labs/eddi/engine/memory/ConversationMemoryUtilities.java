@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.TurnError;
@@ -421,6 +422,20 @@ public class ConversationMemoryUtilities {
      *            key
      */
     private static Object redactDetailedValue(Object value, boolean underCredentialKey) {
+        return redactDetailedValue(value, underCredentialKey, false);
+    }
+
+    /**
+     * @param headerMap
+     *            whether {@code value} is the map stored under a {@code headers}
+     *            key (a request record): its keys are header names, judged by the
+     *            runtime header rule
+     *            ({@link ConfigSecretRedactor#isRuntimeCredentialHeaderName}) as
+     *            well. A record stored before the request redactor applied that
+     *            rule holds an {@code Ocp-Apim-Subscription-Key} value in full, and
+     *            this is where it would be returned (m08-2).
+     */
+    private static Object redactDetailedValue(Object value, boolean underCredentialKey, boolean headerMap) {
         if (underCredentialKey && (value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof Object[])) {
             // Everything beneath a credential-named key is secret material — map KEYS
             // included, and a pattern filter cannot recognise a shapeless credential used
@@ -443,9 +458,11 @@ public class ConversationMemoryUtilities {
             var redacted = new LinkedHashMap<Object, Object>();
             for (var entry : map.entrySet()) {
                 boolean credentialKey = underCredentialKey
-                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k);
+                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k)
+                        || headerMap && entry.getKey() instanceof String h && ConfigSecretRedactor.isRuntimeCredentialHeaderName(h);
+                boolean headers = entry.getKey() instanceof String name && "headers".equalsIgnoreCase(name) && entry.getValue() instanceof Map<?, ?>;
                 var key = entry.getKey() instanceof String k ? SecretRedactionFilter.redact(k) : entry.getKey();
-                redacted.put(key, redactDetailedValue(entry.getValue(), credentialKey));
+                redacted.put(key, redactDetailedValue(entry.getValue(), credentialKey, headers));
             }
             return redacted;
         }

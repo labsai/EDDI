@@ -131,6 +131,20 @@ class ResourceSharingServiceTest {
             }
             return null;
         }).when(accessGuard).requireAccess(anyString(), eq(AccessLevel.OWN), anyString());
+        // Sharing writes ask the structural question
+        // (ResourceAccessGuard.mayManageSharing);
+        // the same answers as above: Alice owns what she owns, nothing else.
+        when(accessGuard.mayManageSharing(any())).thenAnswer(i -> {
+            DocumentDescriptor d = i.getArgument(0);
+            return d != null && "alice".equals(d.getOwnerId());
+        });
+        doAnswer(i -> {
+            DocumentDescriptor d = descriptors.get(i.<String>getArgument(0));
+            if (d != null && !"alice".equals(d.getOwnerId())) {
+                throw new ForbiddenException("not owner");
+            }
+            return null;
+        }).when(accessGuard).requireMayManageSharing(anyString(), anyString());
 
         graphResolver = mock(ConfigGraphResolver.class);
         when(graphResolver.referencedResourceIds(AGENT)).thenReturn(Set.of(OWNED_CHILD, BORROWED_CHILD));

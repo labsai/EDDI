@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
@@ -416,6 +417,50 @@ class MemberTurnExecutorTest {
         executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
 
         assertEquals(List.of(placeholder), sent[0].getContext().get("groupTranscript").getValue());
+    }
+
+    /**
+     * The group route of the caller-token confused deputy: an editor's group around
+     * an administrator's caller-token agent forwards what that agent fetched with
+     * the next administrator's token. A member turn of a group no author saved
+     * therefore starts and runs its conversation with the caller's credentials
+     * withheld; a turn of an author's group does not.
+     */
+    @Test
+    void executeAgentTurn_withholdsCredentialsUnlessAnAuthorSavedTheGroup() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        var withheldAtStart = new Boolean[1];
+        var withheldAtSay = new Boolean[1];
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any())).thenAnswer(inv -> {
+            withheldAtStart[0] = CallerIdentityContext.isCredentialsWithheld();
+            return new IConversationService.ConversationResult("conv-1", null);
+        });
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            withheldAtSay[0] = CallerIdentityContext.isCredentialsWithheld();
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var signingGuard = Mockito.mock(GroupSigningGuard.class);
+        when(signingGuard.viewFor(eq(AGENT_A), any(), any()))
+                .thenReturn(new GroupSigningGuard.View(GroupSigningGuard.Requirement.NOT_REQUIRED, List.of()));
+        when(signingGuard.sign(any(), any())).thenAnswer(inv -> inv.getArgument(1));
+        var groups = Mockito.mock(GroupConversationService.class);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, signingGuard, new GroupContextBuilder(null), groups,
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        when(groups.releasesCallerTokens(any(GroupConversation.class))).thenReturn(false);
+        executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertEquals(Boolean.TRUE, withheldAtStart[0], "an editor's group: the member's conversation starts without credentials");
+        assertEquals(Boolean.TRUE, withheldAtSay[0], "and its turn runs without them");
+        assertFalse(CallerIdentityContext.isCredentialsWithheld(), "the thread is clean afterwards");
+
+        when(groups.releasesCallerTokens(any(GroupConversation.class))).thenReturn(true);
+        executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertEquals(Boolean.FALSE, withheldAtSay[0], "an author's group: the member carries the caller's credentials");
     }
 
     /**

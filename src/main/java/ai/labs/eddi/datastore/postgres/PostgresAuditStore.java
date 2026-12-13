@@ -392,6 +392,14 @@ public class PostgresAuditStore implements IAuditStore {
     }
 
     @Override
+    public List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        ensureSchema();
+        // Served by idx_audit_conv_seq; id breaks the tie between unsequenced rows.
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY sequence DESC, id DESC LIMIT ? OFFSET ?";
+        return queryEntries(sql, conversationId, limit, skip);
+    }
+
+    @Override
     public List<AuditEntry> getEntriesByAgent(String agentId, Integer agentVersion, int skip, int limit) {
         ensureSchema();
         if (agentVersion != null) {
@@ -478,7 +486,9 @@ public class PostgresAuditStore implements IAuditStore {
     public List<AuditEntry> getEntriesByUserId(String userId, int skip, int limit) {
         ensureSchema();
         String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger"
-                + " WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        // id: a unique tie-breaker for the erasure sweep, which pages through this
+        // read; see AuditStore.getEntriesByUserId.
+                + " WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
         return queryEntries(sql, userId, limit, skip);
     }
 
