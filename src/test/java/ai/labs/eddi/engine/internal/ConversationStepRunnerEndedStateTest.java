@@ -195,6 +195,9 @@ class ConversationStepRunnerEndedStateTest {
         verify(runtime, never()).submitCallable(any(), any(), any());
 
         AtomicBoolean sayRan = new AtomicBoolean(true);
+        // The submitted turn completes at once; an unstubbed mock would hand back a
+        // null Future
+        when(runtime.submitCallable(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
         rerunRunner.runConversationStep(Environment.production, mock(IConversationMemory.class), ID, Map.of(), () -> null,
                 memory -> () -> null, memory -> sayRan.set(false), null, null);
 

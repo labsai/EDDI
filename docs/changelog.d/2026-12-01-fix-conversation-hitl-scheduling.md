@@ -64,8 +64,10 @@ store changes are covered on MongoDB and PostgreSQL.
   (`taskErrors`, the strict-write `task_failed_*` actions). It used to restart at the model only,
   answer without the failed task's data, and leave the failure on a READY turn. The failed task is
   found by its position: each `taskErrors` entry now records `workflowId` and `taskIndex`, and the
-  rerun starts there (or at the model, when that comes first), so in a workflow with two tasks of
-  one type, a failure in the second does not run the first again. If the task at that position is
+  rerun starts exactly there, never earlier: the tasks and workflows before it keep their results
+  (no output is cleared), and only the failure that stopped the turn counts, not one the pipeline
+  continued past (`continueOnFailure`). So in a workflow with two tasks of one type, a failure in
+  the second does not run the first again. If the task at that position is
   no longer of the recorded type (the workflow changed), the rerun starts where any rerun does. A
   failure recorded before this change has no position and is rerun as before this branch: from the
   model, with its failure record kept.

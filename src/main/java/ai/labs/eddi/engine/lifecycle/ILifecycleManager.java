@@ -49,9 +49,9 @@ public interface ILifecycleManager {
     /**
      * Reruns a failed turn: from the task at {@code failedTaskIndex} (an absolute
      * index, as the step's {@code taskErrors} record it) if it is still of
-     * {@code failedTaskType}, or from the first task matching
-     * {@code lifecycleTaskTypes} if that comes earlier. The tasks before the start
-     * do not run again.
+     * {@code failedTaskType}; the tasks before it do not run again. If the task
+     * there is of another type, the first task matching {@code lifecycleTaskTypes}
+     * is the start, as for any rerun.
      */
     void rerunFromFailedTask(IConversationMemory conversationMemory, int failedTaskIndex, String failedTaskType,
                              List<String> lifecycleTaskTypes)

@@ -361,6 +361,35 @@ class ConversationExtendedTest {
         }
 
         @Test
+        @DisplayName("a failure the pipeline continued past is not where the turn stopped: the rerun restarts at the recorded stop")
+        void rerunRestartsAtTheStopNotAtAContinuedFailure() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.ERROR);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            var output = new ConversationOutput();
+            // workflow A failed and continued (continueOnFailure): only its digest says so
+            output.put("taskErrors", new ArrayList<>(List.of(Map.of("taskType", "ai.labs.httpcalls", "workflowId", "wf-test", "taskIndex", 1))));
+            when(currentStep.getConversationOutput()).thenReturn(output);
+            IData<List<Map<String, Object>>> recorded = new Data<>(MemoryKeys.RERUN_FAILED_TASKS.key(),
+                    List.of(Map.of("workflowId", "wf-stop", "taskIndex", 2, "taskType", "ai.labs.httpcalls")));
+            when(currentStep.getLatestData(MemoryKeys.RERUN_FAILED_TASKS)).thenReturn(recorded);
+            IExecutableWorkflow between = mock(IExecutableWorkflow.class);
+            ILifecycleManager betweenManager = mock(ILifecycleManager.class);
+            when(between.getLifecycleManager()).thenReturn(betweenManager);
+            when(between.getWorkflowId()).thenReturn("wf-between");
+            IExecutableWorkflow stopping = mock(IExecutableWorkflow.class);
+            ILifecycleManager stoppingManager = mock(ILifecycleManager.class);
+            when(stopping.getLifecycleManager()).thenReturn(stoppingManager);
+            when(stopping.getWorkflowId()).thenReturn("wf-stop");
+
+            new Conversation(List.of(workflow, between, stopping), memory, propertiesHandler, outputRenderer).rerun(Map.of());
+
+            verify(stoppingManager).rerunFromFailedTask(eq(memory), eq(2), eq("ai.labs.httpcalls"), any());
+            verify(lifecycleManager, never()).rerunFromFailedTask(any(), anyInt(), any(), any());
+            verify(lifecycleManager, never()).executeLifecycle(any(), any());
+            verify(betweenManager, never()).executeLifecycle(any(), any());
+        }
+
+        @Test
         @DisplayName("a turn stopped at a recorded task keeps its step-scoped properties for the rerun; any other turn drops them")
         void stoppedTurnKeepsStepPropertiesForTheRerun() throws Exception {
             when(memory.getConversationState()).thenReturn(ConversationState.READY);

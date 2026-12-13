@@ -598,6 +598,10 @@ public class Conversation implements IConversation {
         // again when the second failed. A failure recorded without a position (before
         // taskErrors carried one) restarts where every rerun does.
         Map<String, FailedTask> failedTasks = getConversationState() == ConversationState.ERROR ? failedTasksOfCurrentStep() : Map.of();
+        // A position in a workflow this agent no longer has means nothing.
+        if (!failedTasks.isEmpty()) {
+            failedTasks.keySet().retainAll(executableWorkflows.stream().map(IExecutableWorkflow::getWorkflowId).collect(Collectors.toSet()));
+        }
         if (failedTasks.isEmpty()) {
             runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
             return;
@@ -605,7 +609,10 @@ public class Conversation implements IConversation {
         clearFailureRecord();
         rerunFailedTasks = failedTasks;
         try {
-            runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+            // The tasks before the failed one keep what they produced (and the workflows
+            // before it are not run again), so no result type is cleared: a result is
+            // dropped only when the task that wrote it runs again.
+            runStep("", contexts, false, List.of(), RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
         } finally {
             rerunFailedTasks = Map.of();
         }
@@ -626,9 +633,13 @@ public class Conversation implements IConversation {
         // The position the lifecycle recorded for every failure that stopped the turn,
         // whatever the onFailure policy left in the caller-facing digest.
         IData<List<Map<String, Object>>> recorded = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
-        if (recorded != null && recorded.getResult() != null) {
+        if (recorded != null && recorded.getResult() != null && !recorded.getResult().isEmpty()) {
+            // Only the tasks that stopped the turn: the digest also lists a failure the
+            // pipeline continued past (continueOnFailure), which is not where it stopped.
             collectFailedTasks(recorded.getResult(), failed);
+            return failed;
         }
+        // Legacy fallback: a turn recorded before the stop position was kept apart.
         ConversationOutput output = step.getConversationOutput();
         Object errors = output == null ? null : output.get(MemoryKeys.TASK_ERRORS);
         if (errors instanceof List<?> list) {
@@ -1967,6 +1978,9 @@ public class Conversation implements IConversation {
                 // The failure stopped the turn before this workflow started: it has run
                 // nothing yet, so it runs in full, not from the output restart point.
                 lifecycleManager.executeLifecycle(conversationMemory, new LinkedList<>());
+            } else if (!rerunFailedTasks.isEmpty()) {
+                // A workflow before the one that failed completed in the failed turn.
+                continue;
             } else {
                 lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
             }

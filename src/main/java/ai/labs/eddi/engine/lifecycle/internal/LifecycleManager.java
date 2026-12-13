@@ -301,11 +301,11 @@ public class LifecycleManager implements ILifecycleManager {
     /**
      * Reruns a failed turn from the task that failed. Starts at
      * {@code failedTaskIndex} when the task there is still of
-     * {@code failedTaskType}, or at the first task matching
-     * {@code lifecycleTaskTypes} when that comes earlier. When the task at that
-     * index is of another type (the workflow changed since the failure), the
-     * failure position means nothing here and only {@code lifecycleTaskTypes}
-     * decides, as for any rerun.
+     * {@code failedTaskType}: the tasks before it ran in the failed turn and keep
+     * their results, whatever {@code lifecycleTaskTypes} would have selected. When
+     * the task at that index is of another type (the workflow changed since the
+     * failure), the failure position means nothing here and only
+     * {@code lifecycleTaskTypes} decides, as for any rerun.
      */
     @Override
     public void rerunFromFailedTask(IConversationMemory conversationMemory, int failedTaskIndex, String failedTaskType,
@@ -316,7 +316,7 @@ public class LifecycleManager implements ILifecycleManager {
         boolean located = failedTaskIndex >= 0 && failedTaskIndex < this.lifecycleTasks.size()
                 && Objects.equals(this.lifecycleTasks.get(failedTaskIndex).getType(), failedTaskType);
         if (located) {
-            start = start < 0 ? failedTaskIndex : Math.min(start, failedTaskIndex);
+            start = failedTaskIndex;
         }
         if (start < 0) {
             return;

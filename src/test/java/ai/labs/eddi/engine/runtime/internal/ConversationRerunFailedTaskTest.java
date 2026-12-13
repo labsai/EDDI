@@ -118,4 +118,64 @@ class ConversationRerunFailedTaskTest {
         assertEquals(1, outputRuns.get(), "the tasks after it run as well");
         assertEquals(ConversationState.READY, memory.getConversationState());
     }
+
+    @Test
+    @DisplayName("an output task before the failed httpcalls task keeps its run: the rerun starts at the failed position, not at the output restart point")
+    void rerunDoesNotRestartBeforeTheFailedPosition() throws Exception {
+        AtomicInteger earlyOutputRuns = new AtomicInteger();
+        AtomicInteger earlyCallRuns = new AtomicInteger();
+        AtomicInteger lateCallRuns = new AtomicInteger();
+        AtomicBoolean failLateCall = new AtomicBoolean();
+        ILifecycleTask earlyOutput = task("ai.labs.output", "output");
+        doAnswer(invocation -> {
+            earlyOutputRuns.incrementAndGet();
+            return null;
+        }).when(earlyOutput).execute(any(), any());
+        ILifecycleTask earlyCall = task("ai.labs.httpcalls", "httpCalls");
+        doAnswer(invocation -> {
+            earlyCallRuns.incrementAndGet();
+            return null;
+        }).when(earlyCall).execute(any(), any());
+        ILifecycleTask lateCall = task("ai.labs.httpcalls", "httpCalls");
+        doAnswer(invocation -> {
+            lateCallRuns.incrementAndGet();
+            if (failLateCall.getAndSet(false)) {
+                throw new LifecycleException("upstream unavailable");
+            }
+            return null;
+        }).when(lateCall).execute(any(), any());
+
+        IComponentCache componentCache = mock(IComponentCache.class);
+        when(componentCache.getComponentMap(anyString())).thenReturn(new HashMap<>());
+        IResourceStore.IResourceId workflowId = mock(IResourceStore.IResourceId.class);
+        when(workflowId.getId()).thenReturn("wf-2");
+        when(workflowId.getVersion()).thenReturn(1);
+        LifecycleManager lifecycleManager = new LifecycleManager(componentCache, workflowId);
+        lifecycleManager.addLifecycleTask(earlyOutput);
+        lifecycleManager.addLifecycleTask(earlyCall);
+        lifecycleManager.addLifecycleTask(lateCall);
+        var workflow = mock(IExecutableWorkflow.class);
+        when(workflow.getLifecycleManager()).thenReturn(lifecycleManager);
+        when(workflow.getWorkflowId()).thenReturn("wf-2");
+        ConversationMemory ownMemory = new ConversationMemory("conv-2", "agent-1", 1, "user-1");
+        Conversation own = new Conversation(List.of(workflow), ownMemory, mock(IPropertiesHandler.class),
+                mock(IConversation.IConversationOutputRenderer.class));
+        own.init(new HashMap<>());
+        earlyOutputRuns.set(0);
+        earlyCallRuns.set(0);
+        lateCallRuns.set(0);
+
+        failLateCall.set(true);
+        assertThrows(LifecycleException.class, () -> own.say("book it", new HashMap<>()));
+        assertEquals(1, earlyOutputRuns.get());
+        assertEquals(1, earlyCallRuns.get());
+        assertEquals(1, lateCallRuns.get());
+
+        own.rerun(new HashMap<>());
+
+        assertEquals(1, earlyOutputRuns.get(), "the output task sits before the failed task and must not run again");
+        assertEquals(1, earlyCallRuns.get(), "the earlier httpcalls task already ran and must not run again");
+        assertEquals(2, lateCallRuns.get(), "the failed task must run again");
+        assertEquals(ConversationState.READY, ownMemory.getConversationState());
+    }
 }
