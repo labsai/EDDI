@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,7 +100,8 @@ class PgChunksBlobBackendTest {
         PreparedStatement insert = mock(PreparedStatement.class);
         when(insert.executeUpdate()).thenReturn(1);
         when(connection.prepareStatement(anyString())).thenReturn(insert);
-        doThrow(new SQLException("commit failed")).when(connection).commit();
+        // The schema transaction commits first; only the chunk's commit fails.
+        doNothing().doThrow(new SQLException("commit failed")).when(connection).commit();
         List<String> calls = new ArrayList<>();
         doAnswer(inv -> {
             calls.add("rollback");
