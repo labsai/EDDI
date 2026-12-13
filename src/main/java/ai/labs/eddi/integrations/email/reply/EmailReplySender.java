@@ -1325,6 +1325,13 @@ public class EmailReplySender {
                             e.getMessage());
                     return;
                 }
+                if (!claimStillHeld(row)) {
+                    // The lease ran out while this attempt waited and the sweep took the row: it
+                    // owns the send now, and a send here could not be recorded (complete() would
+                    // refuse the stale token) nor be held to the narrowing the sweep did.
+                    LOGGER.debugf("Reply %s was taken over by the sweep before its first attempt", row.id());
+                    return;
+                }
                 attempt(row, first, now);
             });
         } catch (RejectedExecutionException e) {
@@ -1355,11 +1362,25 @@ public class EmailReplySender {
                 allowed = decision.cc();
             }
         }
-        List<String> kept = EmailReplyAudience.narrow(prepared.cc(), allowed);
+        // A copy the ledger no longer holds as a CC (a sweep narrowed it to BOUNCED, or
+        // its
+        // entry is gone) stays out whatever the policy says now: narrowing only.
+        List<String> stored = storedCopies(row);
+        List<String> kept = EmailReplyAudience.narrow(prepared.cc(), allowed).stream().filter(stored::contains).toList();
         if (kept.size() == prepared.cc().size()) {
             return prepared;
         }
         return withoutCopies(row, prepared, prepared.cc().stream().filter(address -> !kept.contains(address)).toList());
+    }
+
+    /**
+     * Whether {@code row}'s claim token is still the one on the stored, pending
+     * row.
+     */
+    private boolean claimStillHeld(LedgerEntry row) {
+        return ledger.findById(row.id())
+                .filter(current -> current.state() == State.PENDING && row.claimToken() != null && row.claimToken().equals(current.claimToken()))
+                .isPresent();
     }
 
     /**

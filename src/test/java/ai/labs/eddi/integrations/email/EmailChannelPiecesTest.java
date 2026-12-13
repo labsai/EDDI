@@ -570,18 +570,41 @@ class EmailChannelPiecesTest {
         @Test
         @DisplayName("export: a copy bounced between the entry read and the parent read is not exported the reply")
         void exportSkipsCopyBouncedMidExport() throws Exception {
+            String bobExport = exportOfBobWithBounceAtParentRead(true);
+
+            assertFalse(bobExport.contains("Ships Monday."), "the copy was bounced before the reply was read for it: " + bobExport);
+            assertFalse(bobExport.contains("<eddi.1@x.com>"), "nor is the bounced reply named by its Message-ID: " + bobExport);
+        }
+
+        @Test
+        @DisplayName("export control: without the bounce the same copy is exported the reply, so the test above can fail")
+        void exportKeepsCopyWithoutBounce() throws Exception {
+            String bobExport = exportOfBobWithBounceAtParentRead(false);
+
+            assertTrue(bobExport.contains("Ships Monday."), bobExport);
+        }
+
+        /**
+         * Bob is copied on out-1, a reply to in-1. The bounce, when asked for, lands at
+         * the parent-row lookup, after the entries were read, so no earlier discovery
+         * lookup can consume it.
+         */
+        private String exportOfBobWithBounceAtParentRead(boolean bounce) throws Exception {
             EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
             var ledger = new InMemoryEmailMessageLedger() {
                 @Override
-                public synchronized List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
-                    List<ReplyRecipient> read = super.findReplyRecipientsByAddress(address);
-                    // The bounce lands after the entries were read, before the parent row is.
-                    markReplyRecipientBounced("out-1", address);
-                    return read;
+                public synchronized Optional<LedgerEntry> findById(String id) {
+                    if (bounce && "out-1".equals(id)) {
+                        markReplyRecipientBounced("out-1", "bob@x.com");
+                    }
+                    return super.findById(id);
                 }
             };
             Instant now = Instant.now();
             Instant later = now.plus(Duration.ofDays(30));
+            // The mail out-1 answers: without it the reply text is never found.
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", "alice@x.com",
+                    State.DONE, 1, null, null, null, null, now, now, later));
             ledger.insertIfAbsent(new LedgerEntry("out-1", "int1", Kind.REPLY, Direction.OUT, "<eddi.1@x.com>", "conv-t", "in-1|reply|0", "reply:1",
                     "alice@x.com", State.SENT, 1, null, null, null, null, now, now, later));
             ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", "int1", "conv-t", "alice@x.com", RecipientRole.TO, now, later),
@@ -599,9 +622,7 @@ class EmailChannelPiecesTest {
 
             @SuppressWarnings("unchecked")
             var bob = (Map<String, Object>) participant.export("bob@x.com");
-
-            assertFalse(String.valueOf(bob == null ? null : bob.get("threadConversations")).contains("Ships Monday."),
-                    "the copy was bounced before the reply was read for it");
+            return String.valueOf(bob == null ? null : bob.get("threadConversations"));
         }
 
         @SuppressWarnings("unchecked")

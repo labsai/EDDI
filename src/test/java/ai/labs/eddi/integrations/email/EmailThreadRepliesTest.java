@@ -558,6 +558,25 @@ class EmailThreadRepliesTest {
     @Nested
     @DisplayName("a mail handed back with a recorded conversation")
     class RecordedConversation {
+        @Test
+        @DisplayName("a retried first thread mail reuses the conversation its failed attempt started; its start never runs twice")
+        void retryOfTheFirstMailReusesItsConversation() {
+            EmailInboundProcessor processor = processor();
+            EmailTestMail first = EmailTestMail.mail().to(MAILBOX);
+            Instant now = Instant.now();
+            // The attempt started conv-pre, recorded it on the row and failed: RECEIVED
+            // again,
+            // and the ledger knows no turn of that conversation yet.
+            userIds.put("conv-pre", EmailUserIdentity.thread(INTEGRATION, first.messageId()));
+            ledger.put(new LedgerEntry("row-alice", INTEGRATION, Kind.TRIGGER, Direction.IN, first.messageId(), "conv-pre", "imap:INBOX:1:1",
+                    EmailInboundProcessor.inboundKey(INTEGRATION, first.messageId()), ALICE, State.RECEIVED, 1, now, null, null,
+                    EmailInboundSweeper.RESUBMIT, now, now, now.plus(Duration.ofDays(30))));
+
+            processor.process(context(Map.of()), first.polled(1), now.plusSeconds(1));
+
+            assertEquals(List.of("conv-pre"), sayConversations, "the turn goes into the recorded conversation");
+            assertEquals(0, counter.get(), "no second conversation, so no second CONVERSATION_START");
+        }
 
         @Test
         @DisplayName("a sender who is no participant of the shared thread does not run in it; the mail gets a conversation of its own")
@@ -577,6 +596,81 @@ class EmailThreadRepliesTest {
 
             assertEquals(2, sayConversations.size());
             assertNotEquals("conv-1", sayConversations.get(1), "the recorded conversation is the thread's: Bob never was sent every reply of it");
+        }
+    }
+
+    @Nested
+    @DisplayName("the sender-specific fallback key and the participant rule")
+    class FallbackKey {
+
+        /**
+         * Alice starts the thread, Bob (a participant of nothing) forks into his own
+         * conversation.
+         */
+        EmailTestMail bobForks(EmailInboundProcessor processor, Map<String, String> settings) {
+            EmailTestMail first = startThread(processor);
+            String eddiId = sentReplyId(0);
+            // Alice follows up privately: Bob is not sent that reply, so he cannot
+            // continue.
+            EmailTestMail privately = EmailTestMail.mail().to(MAILBOX).header("In-Reply-To: " + eddiId)
+                    .header("References: " + first.messageId() + " " + eddiId);
+            processor.process(context(settings), privately.polled(2), Instant.now());
+            complete(1, "Your private question: answered.");
+            EmailTestMail fromBob = EmailTestMail.mail().from(BOB).to(MAILBOX).header("In-Reply-To: " + eddiId)
+                    .header("References: " + first.messageId() + " " + eddiId);
+            processor.process(context(settings), fromBob.polled(3), Instant.now());
+            assertEquals("conv-2", sayConversations.get(2), "Bob's own conversation");
+            return first;
+        }
+
+        @Test
+        @DisplayName("a sender whose own conversation holds a turn he was not sent the reply to does not run in it (the mail waits)")
+        void uncoveredTurnInTheFallbackConversationWaits() {
+            EmailInboundProcessor processor = processor();
+            EmailTestMail first = bobForks(processor, ANY_PARTICIPANT);
+            // Bob's turn in conv-2 has not been answered: a reply to it is not his yet.
+            EmailTestMail again = EmailTestMail.mail().from(BOB).to(MAILBOX).header("References: " + first.messageId());
+
+            processor.process(context(ANY_PARTICIPANT), again.polled(4), Instant.now());
+
+            assertEquals(3, sayConversations.size(), "no turn ran in conv-2");
+            LedgerEntry row = ledger.findByMessage(INTEGRATION, Direction.IN, again.messageId()).orElseThrow();
+            assertEquals(State.RECEIVED, row.state());
+            assertEquals("thread_participant_check", row.lastError());
+        }
+
+        @Test
+        @DisplayName("control: once every turn of his conversation was answered to him, he continues it")
+        void coveredSenderContinuesTheFallbackConversation() {
+            EmailInboundProcessor processor = processor();
+            EmailTestMail first = bobForks(processor, ANY_PARTICIPANT);
+            complete(2, "Answer for Bob.");
+            EmailTestMail again = EmailTestMail.mail().from(BOB).to(MAILBOX).header("References: " + first.messageId());
+
+            processor.process(context(ANY_PARTICIPANT), again.polled(4), Instant.now());
+
+            assertEquals("conv-2", sayConversations.get(3));
+            assertEquals(2, counter.get());
+        }
+    }
+
+    @Nested
+    @DisplayName("anyAuthenticatedParticipant and a turn nobody was sent a reply to")
+    class UnansweredFirstTurn {
+
+        @Test
+        @DisplayName("the first sender forks too once her first turn went unanswered; the conversation fails closed")
+        void firstSenderForksAfterAnUnansweredFirstTurn() {
+            EmailInboundProcessor processor = processor();
+            EmailTestMail first = EmailTestMail.mail().to(MAILBOX);
+            processor.process(context(ANY_PARTICIPANT), first.polled(1), Instant.now());
+            // Her turn is in the conversation; no reply was ever sent for it.
+            EmailTestMail followUp = EmailTestMail.mail().to(MAILBOX).header("References: " + first.messageId());
+
+            processor.process(context(ANY_PARTICIPANT), followUp.polled(2), Instant.now());
+
+            assertEquals("conv-1", sayConversations.get(0));
+            assertNotEquals("conv-1", sayConversations.get(1));
         }
     }
 

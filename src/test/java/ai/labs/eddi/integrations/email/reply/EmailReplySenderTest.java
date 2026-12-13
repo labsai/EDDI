@@ -554,6 +554,71 @@ class EmailReplySenderTest {
             assertFalse(ledger.hasSentReply(CONVERSATION, "eve@external.com"));
         }
 
+        /**
+         * A sender whose first attempts wait in {@code queued} until the test runs
+         * them.
+         */
+        @SuppressWarnings("unchecked")
+        EmailReplySender queuedSender(List<Runnable> queued) {
+            return new EmailReplySender(ledger, suppressions, directory, conversations, transport,
+                    new EmailReplyComposer(new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build())), ownerNotifier,
+                    mock(Instance.class), pseudonymizer, registry, queued::add, Duration.ofDays(30), 3, Duration.ofMinutes(1));
+        }
+
+        @Test
+        @DisplayName("a first send that waited does not copy an address whose durable copy was bounced meanwhile, even if policy allows it again")
+        void firstSendSkipsBouncedCopy() throws Exception {
+            integration(threadConfig(""));
+            List<Runnable> queued = new ArrayList<>();
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = queuedSender(queued)
+                    .onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("Ships Monday."),
+                            NOW)
+                    .orElseThrow();
+            // While it waited, a sweep narrowed Bob away; policy (unchanged) allows him
+            // again.
+            ledger.markReplyRecipientBounced(row.id(), COLLEAGUE);
+
+            queued.forEach(Runnable::run);
+
+            assertEquals(List.of(List.of(SENDER, OTHER)), transport.envelopes);
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("control: the same waiting first send still copies everyone when nothing was bounced")
+        void firstSendKeepsCopiesWhenNothingBounced() throws Exception {
+            integration(threadConfig(""));
+            List<Runnable> queued = new ArrayList<>();
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            queuedSender(queued).onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("Ships Monday."), NOW)
+                    .orElseThrow();
+
+            queued.forEach(Runnable::run);
+
+            assertEquals(List.of(List.of(SENDER, COLLEAGUE, OTHER)), transport.envelopes);
+        }
+
+        @Test
+        @DisplayName("a first send whose claim the sweep took over transmits nothing")
+        void firstSendStopsWhenTheClaimIsGone() throws Exception {
+            integration(threadConfig(""));
+            List<Runnable> queued = new ArrayList<>();
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = queuedSender(queued)
+                    .onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("Ships Monday."),
+                            NOW)
+                    .orElseThrow();
+            // The lease ran out and the sweep claimed the row: the token on it is a new
+            // one.
+            assertEquals(1, ledger.claimDue(Kind.REPLY, NOW.plus(Duration.ofMinutes(10)), NOW.plus(Duration.ofMinutes(15)), 10).size());
+
+            queued.forEach(Runnable::run);
+
+            assertTrue(transport.envelopes.isEmpty(), "the sweep owns the send; this attempt could not even be recorded");
+            assertEquals(State.PENDING, ledger.findById(row.id()).orElseThrow().state());
+        }
+
         @Test
         @DisplayName("a copy suppressed after an earlier attempt is left out of the mail but its entry stays, so erasure and export find the thread")
         void lateSuppressedCopyStaysLinked() throws Exception {

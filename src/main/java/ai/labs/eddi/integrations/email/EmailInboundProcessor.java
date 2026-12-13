@@ -559,7 +559,7 @@ public class EmailInboundProcessor {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
             if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
-                    && (!threadAudience || participantOf(row.conversationId(), settings, sender))) {
+                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
                 existingConversation = row.conversationId();
             }
         }
@@ -580,6 +580,7 @@ public class EmailInboundProcessor {
         if (intent != null && existingConversation == null) {
             try {
                 UserConversation mapped = userConversationStore.readUserConversation(intent, userId);
+                boolean senderKey = false;
                 // Ended or not: a non-participant must not take a thread's shared key over
                 // after its conversation ended either.
                 if (threadAudience && mapped != null && mapped.getConversationId() != null
@@ -591,6 +592,7 @@ public class EmailInboundProcessor {
                     intent = correlationIntent(id, target.getTargetId(), threadRoot, sender);
                     userId = EmailUserIdentity.threadForSender(id, threadRoot, sender);
                     mapped = userConversationStore.readUserConversation(intent, userId);
+                    senderKey = true;
                 }
                 if (mapped != null && mapped.getConversationId() != null) {
                     ConversationState state = stateOf(mapped.getConversationId());
@@ -598,6 +600,15 @@ public class EmailInboundProcessor {
                         return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
                     }
                     if (state != null && state != ConversationState.ENDED) {
+                        // The sender-specific fallback gets the same participant check as the
+                        // shared key: another participant may have continued this conversation
+                        // (continuedConversation), and its history is not for a sender who was
+                        // not sent every reply covering it. Fail closed: the key already holds a
+                        // conversation, so no second one can start under it, and the mail waits
+                        // (it runs once the replies it lacks were sent, never before).
+                        if (senderKey && !participantOf(mapped.getConversationId(), settings, sender)) {
+                            return defer(ctx, row, now.plus(RETRY_SHORT), "thread_participant_check", EmailMetrics.DEFERRED, now);
+                        }
                         existingConversation = mapped.getConversationId();
                     } else {
                         userConversationStore.deleteUserConversationIfMatches(intent, userId, mapped.getConversationId());
@@ -616,7 +627,7 @@ public class EmailInboundProcessor {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
             if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
-                    && (!threadAudience || participantOf(row.conversationId(), settings, sender))) {
+                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
                 existingConversation = row.conversationId();
             }
         }
@@ -2021,6 +2032,18 @@ public class EmailInboundProcessor {
         return first.isPresent() && EmailUserIdentity.isThreadIdentityOf(owner.userId(), first.get().integrationId());
     }
 
+    /**
+     * Whether a mail handed back with {@code conversationId} recorded may run in
+     * it. A participant may. So may the sender of a mail whose earlier attempt
+     * started the conversation and then failed: the ledger knows no turn there yet
+     * ({@code findInboundTurn} skips the RECEIVED row), so nobody is a participant
+     * and this mail is the only one that can have started it. A conversation that
+     * already ran another mail's turn is not reached this way.
+     */
+    private boolean mayRunRecorded(String conversationId, EmailChannelSettings settings, String sender) {
+        return ledger.findInboundTurn(conversationId, false).isEmpty() || participantOf(conversationId, settings, sender);
+    }
+
     /** Whether {@code sender} may continue {@code conversationId} (see above). */
     boolean participantOf(String conversationId, EmailChannelSettings settings, String sender) {
         // The first mail that ran in the conversation names its original sender.
@@ -2040,10 +2063,6 @@ public class EmailInboundProcessor {
         // of their reach, and they get a conversation of their own instead. With
         // originalSenderOnly (the default) only the first sender continues it.
         if (!anyParticipant) {
-            return firstSender;
-        }
-        long sent = ledger.countSentReplies(conversationId);
-        if (sent == 0) {
             return firstSender;
         }
         // Coverage is per turn, not per reply row: every mail that ran a turn here is

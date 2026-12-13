@@ -1586,7 +1586,7 @@ With `replyAudience: thread`, colleagues on a mail read EDDI's answer too. The r
 - **Suppression is per address.** A suppressed `Cc` is left out and the rest still get the reply; a suppressed `To`
   suppresses the whole reply.
 
-`actWhen: addressed` is required, so EDDI never answers a whole thread it was only copied on. The trade-off — no
+`actWhen: addressed` is required, so EDDI ignores passive `Cc` copies unless the mail otherwise addresses it (an explicit mention, or a reply to EDDI's own message), and never answers a whole thread it was only copied on. The trade-off — no
 per-person long-term memory on such an integration — is what the save warning `email.reply-audience-thread` says.
 
 **Who continues a thread.** Every conversation of the thread is found by a key of the thread alone, but a mail
