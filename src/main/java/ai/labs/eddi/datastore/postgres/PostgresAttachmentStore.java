@@ -792,12 +792,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * and only the tombstone goes.
      */
     private boolean sweepOne(BlobLocator locator) throws SQLException, AttachmentStoreException {
-        Claim claim;
+        Claimed claimed;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
-            claim = inTransaction(conn, () -> claim(conn, locator));
+            claimed = inTransaction(conn, () -> claim(conn, locator));
         }
-        if (claim != Claim.TO_DELETE) {
-            return claim == Claim.CLEARED;
+        if (claimed.kind() != Claim.TO_DELETE) {
+            return claimed.kind() == Claim.CLEARED;
         }
         try {
             backendFor(locator).delete(locator.key());
@@ -805,9 +805,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             try (Connection conn = dataSourceInstance.get().getConnection();
                     PreparedStatement ps = conn.prepareStatement("UPDATE attachment_blob_tombstones SET attempts = attempts + 1, "
                             + "claimed_until = NULL, not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' "
-                            + "WHERE backend = ? AND blob_key = ?")) {
+                            + "WHERE backend = ? AND blob_key = ? AND claimed_until = ?")) {
+                // Only the claim this sweep took: a delete that ran past it may find another
+                // sweep holding the tombstone now, and that claim and retry time stay.
                 ps.setString(1, locator.backend());
                 ps.setString(2, locator.key());
+                ps.setTimestamp(3, claimed.until());
                 ps.executeUpdate();
             }
             return false;
@@ -827,14 +830,18 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         TO_DELETE
     }
 
-    private static Claim claim(Connection conn, BlobLocator locator) throws SQLException {
+    /** The outcome of {@link #claim}; {@code until} is set only for TO_DELETE. */
+    private record Claimed(Claim kind, Timestamp until) {
+    }
+
+    private static Claimed claim(Connection conn, BlobLocator locator) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? "
                 + "AND not_before <= NOW() AND " + UNCLAIMED + " FOR UPDATE SKIP LOCKED")) {
             ps.setString(1, locator.backend());
             ps.setString(2, locator.key());
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
-                    return Claim.SKIPPED;
+                    return new Claimed(Claim.SKIPPED, null);
                 }
             }
         }
@@ -848,17 +855,21 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
         if (referenced) {
             removeTombstone(conn, locator);
-            return Claim.CLEARED;
+            return new Claimed(Claim.CLEARED, null);
         }
         try (PreparedStatement ps = conn
                 .prepareStatement("UPDATE attachment_blob_tombstones SET claimed_until = NOW() + (?::double precision * INTERVAL '1 millisecond') "
-                        + "WHERE backend = ? AND blob_key = ?")) {
+                        + "WHERE backend = ? AND blob_key = ? RETURNING claimed_until")) {
             ps.setLong(1, TOMBSTONE_CLAIM.toMillis());
             ps.setString(2, locator.backend());
             ps.setString(3, locator.key());
-            ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return new Claimed(Claim.SKIPPED, null);
+                }
+                return new Claimed(Claim.TO_DELETE, rs.getTimestamp(1));
+            }
         }
-        return Claim.TO_DELETE;
     }
 
     @Override

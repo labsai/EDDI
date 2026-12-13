@@ -72,3 +72,4 @@ Tests: `anInlineBlobAboveALoweredGuardStaysReadableAsAStreamAndInRanges` and `lo
 - **PostgreSQL: the tombstone sweep skips markers with a live claim before applying its `LIMIT`**, so claimed markers no longer use up the batch.
 - **`loadUpTo` enforces the caller's limit on the success path too**: the authorized size is read first and a blob above `maxBytes` is never allocated; the loaded length is checked as well.
 - **REST download closes an opened large-download stream when the response is not accepted** (`resume` returned `false`) or an error follows the open.
+- **PostgreSQL: a failed tombstone delete releases only the claim its own sweep took.** `claim()` returns the `claimed_until` it set and the failure update matches it, so a delete that outlived its claim no longer clears the claim or moves the retry time of a sweep that reclaimed the tombstone.

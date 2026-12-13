@@ -554,4 +554,46 @@ class PostgresAttachmentStoreTest {
         verify(connection).prepareStatement(contains("claimed_until IS NULL OR claimed_until <= NOW()"));
         verify(due).setInt(1, 5);
     }
+
+    @Test
+    void sweepTombstones_failedDelete_releasesOnlyTheClaimItTook() throws Exception {
+        Timestamp claimedUntil = new Timestamp(1_700_000_000_000L);
+        PreparedStatement due = mock(PreparedStatement.class);
+        ResultSet dueRows = mock(ResultSet.class);
+        when(dueRows.next()).thenReturn(true, false);
+        when(dueRows.getString(1)).thenReturn("pg-chunks");
+        when(dueRows.getString(2)).thenReturn("key-1");
+        when(due.executeQuery()).thenReturn(dueRows);
+        when(connection.prepareStatement(contains("ORDER BY not_before LIMIT ?"))).thenReturn(due);
+
+        PreparedStatement lock = mock(PreparedStatement.class);
+        ResultSet locked = mock(ResultSet.class);
+        when(locked.next()).thenReturn(true, false);
+        when(lock.executeQuery()).thenReturn(locked);
+        when(connection.prepareStatement(contains("FOR UPDATE SKIP LOCKED"))).thenReturn(lock);
+
+        PreparedStatement referenced = mock(PreparedStatement.class);
+        ResultSet noRow = mock(ResultSet.class);
+        when(noRow.next()).thenReturn(false);
+        when(referenced.executeQuery()).thenReturn(noRow);
+        when(connection.prepareStatement(contains("SELECT 1 FROM attachments WHERE blob_key"))).thenReturn(referenced);
+
+        PreparedStatement claim = mock(PreparedStatement.class);
+        ResultSet claimRow = mock(ResultSet.class);
+        when(claimRow.next()).thenReturn(true, false);
+        when(claimRow.getTimestamp(1)).thenReturn(claimedUntil);
+        when(claim.executeQuery()).thenReturn(claimRow);
+        when(connection.prepareStatement(contains("RETURNING claimed_until"))).thenReturn(claim);
+
+        PreparedStatement failure = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("attempts = attempts + 1"))).thenReturn(failure);
+
+        // no blob backend on this node: the delete fails, as a slow one that throws
+        // would
+        assertEquals(0, sut.sweepTombstones(5));
+
+        verify(connection).prepareStatement(contains("blob_key = ? AND claimed_until = ?"));
+        verify(failure).setTimestamp(3, claimedUntil);
+        verify(failure).executeUpdate();
+    }
 }
