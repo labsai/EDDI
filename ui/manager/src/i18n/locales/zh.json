@@ -6157,6 +6157,7 @@
       "sendFailed": "无法发送测试邮件。",
       "sentSigned": "（已带 S/MIME 签名发送）",
       "sentUnsigned": "（未签名发送）",
+      "earlierSettings": "此测试在页面上次保存或重新加载之前启动：它反映的是启动时保存的设置，可能与此处显示的不同。",
       "title": "发送健康自检"
     },
     "sendingSection": "发送（SMTP）",

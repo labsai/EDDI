@@ -1130,7 +1130,9 @@ the earliest). If no poll gets that far for more than an hour, the waiting queue
 - `runAndAllow` is `runOnce` plus the **exact sender address** added to the allowlist through the
   [sender-list path](#managing-senders): a new version, audited, the note as its reason. It needs edit access to the
   integration and is offered **only when the stored verdict is an aligned pass** — a forged From fails the allowlist
-  before authentication is looked at, so the reason alone cannot tell.
+  before authentication is looked at, so the reason alone cannot tell. The decision is judged on the integration as it
+  was read: a save in between makes it a `409`, and nothing is released or written. A `409` for a mail decided
+  meanwhile says whether the allowlist had been written.
 - **A mail released without an aligned pass** runs as an `email-anon:` identity (no memory), **never causes outgoing
   mail** — no reply, no pause notice, no rejected reply — and its turn may use **only the target's `readOnlyTools`**:
   every other tool call is refused, not paused, even under `approvalPolicy: none`, and no approval can widen it. A

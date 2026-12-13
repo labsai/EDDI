@@ -6157,6 +6157,7 @@
       "sendFailed": "Die Testmail konnte nicht gesendet werden.",
       "sentSigned": "(S/MIME-signiert gesendet)",
       "sentUnsigned": "(unsigniert gesendet)",
+      "earlierSettings": "Dieser Test wurde vor dem letzten Speichern oder Neuladen der Seite gestartet: Er zeigt die damals gespeicherten Einstellungen, die von den hier angezeigten abweichen können.",
       "title": "Selbsttest der Versandgesundheit"
     },
     "sendingSection": "Versand (SMTP)",

@@ -6212,6 +6212,7 @@
       "sendFailed": "Le message de test n'a pas pu être envoyé.",
       "sentSigned": "(envoyé signé S/MIME)",
       "sentUnsigned": "(envoyé sans signature)",
+      "earlierSettings": "Ce test a été lancé avant le dernier enregistrement ou rechargement de la page : il reflète les paramètres enregistrés à son lancement, qui peuvent différer de ceux affichés ici.",
       "title": "Autotest de l'état d'envoi"
     },
     "sendingSection": "Envoi (SMTP)",

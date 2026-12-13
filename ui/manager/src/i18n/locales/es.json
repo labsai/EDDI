@@ -6212,6 +6212,7 @@
       "sendFailed": "No se pudo enviar el correo de prueba.",
       "sentSigned": "(enviado con firma S/MIME)",
       "sentUnsigned": "(enviado sin firmar)",
+      "earlierSettings": "Esta prueba se inició antes de que la página se guardara o recargara por última vez: muestra la configuración guardada cuando se inició, que puede diferir de la que se ve aquí.",
       "title": "Autoprueba del estado de envío"
     },
     "sendingSection": "Envío (SMTP)",

@@ -10,11 +10,16 @@ import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigatio
 import { Link, Route, RouterProvider, Routes, createMemoryRouter, useNavigate } from "react-router-dom";
 import { ChannelDetailPage } from "@/pages/channel-detail";
 
-const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn() }));
+const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn(), dirty: false }));
 vi.mock("@eddi/app-kit/hooks/use-unsaved-changes-guard", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@eddi/app-kit/hooks/use-unsaved-changes-guard")>();
   return {
     ...actual,
+    // What the page last asked the guard to protect.
+    useUnsavedChangesGuard: (dirty: boolean) => {
+      guard.dirty = dirty;
+      return actual.useUnsavedChangesGuard(dirty);
+    },
     allowNextNavigation: () => {
       guard.allowNextNavigation();
       actual.allowNextNavigation();
@@ -455,6 +460,48 @@ describe("ChannelDetailPage", () => {
     }, { timeout: 5000 });
     expect(screen.queryByTestId("channel-detail-error")).not.toBeInTheDocument();
     expect(screen.getByTestId("save-channel-btn")).toBeInTheDocument();
+  });
+
+  it("keeps what was typed while the saved version loads, and leaves it unsaved for the guard", async () => {
+    let releaseV2: () => void = () => {};
+    let v2Served = false;
+    let putServed = false;
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    server.use(
+      http.put("*/channelstore/channels/:id", () => {
+        putServed = true;
+        return HttpResponse.json({ location: "/channelstore/channels/ch1?version=2" }, { status: 200 });
+      }),
+      // Version 2 is slow, then answers with the stored document (the default handler).
+      http.get("*/channelstore/channels/ch1", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return undefined;
+        await v2Gate;
+        v2Served = true;
+        return undefined;
+      }),
+    );
+    renderChannelDetail("ch1", 1);
+    const user = userEvent.setup();
+    const nameInput = await screen.findByTestId("channel-name-input");
+    const savedName = (nameInput as HTMLInputElement).value;
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => {
+      expect(putServed).toBe(true);
+      expect(screen.getByTestId("channel-name-input")).toBeInTheDocument();
+      expect(guard.dirty).toBe(false);
+    });
+    // The save answered; its version is still loading. The user goes on typing.
+    await user.type(screen.getByTestId("channel-name-input"), " renamed");
+    expect(guard.dirty).toBe(true);
+
+    releaseV2();
+    // Once the saved version has loaded the typed text is still there, and still unsaved.
+    await waitFor(() => expect(v2Served).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByTestId("channel-name-input")).toHaveValue(`${savedName} renamed`);
+    expect(guard.dirty).toBe(true);
   });
 
   it("lets the navigation after a delete through the unsaved-changes guard", async () => {

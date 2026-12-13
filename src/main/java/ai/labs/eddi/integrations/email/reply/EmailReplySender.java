@@ -1478,18 +1478,14 @@ public class EmailReplySender {
     }
 
     /**
-     * A held group reply claimed where its content is not cached: back to waiting
-     * until the next hourly retry or the end of its hold, nothing spent, nobody
-     * notified again.
+     * A held group reply claimed where its content is not cached: released at once
+     * and left due, nothing spent, nobody notified again. Its retry time is not
+     * moved, so the node that wrote it, whose sweep is due as well, still gets the
+     * retry it was scheduled — a claim here must not push it out by an hour.
      */
     private void releaseHeld(LedgerEntry row, Instant now) {
-        Instant next = now.plus(SMIME_HOLD);
-        Instant giveUpAt = row.createdAt().plus(smimeMaxHold);
-        if (next.isAfter(giveUpAt)) {
-            next = giveUpAt;
-        }
-        if (ledger.hold(row.id(), row.claimToken(), next, row.lastError(), now)) {
-            LOGGER.infof("Email integration %s: held group reply %s is not cached on this node; left waiting for the node that wrote it",
+        if (ledger.hold(row.id(), row.claimToken(), now, row.lastError(), now)) {
+            LOGGER.debugf("Email integration %s: held group reply %s is not cached on this node; left due for the node that wrote it",
                     sanitize(row.integrationId()), row.id());
         }
     }
@@ -1566,7 +1562,9 @@ public class EmailReplySender {
                 // lasts until the certificate is fixed. Released to wait again, without
                 // a new notice, so the writing node can send it; given up when the hold
                 // ends, as any held reply.
-                if (now.isBefore(row.createdAt().plus(smimeMaxHold))) {
+                // The writing node gets its last retry at the end of the hold: a node
+                // without the content gives up only one retry interval after that.
+                if (now.isBefore(row.createdAt().plus(smimeMaxHold).plus(SMIME_HOLD))) {
                     releaseHeld(row, now);
                 } else {
                     expireHold(row, settings, row.lastError(), now);

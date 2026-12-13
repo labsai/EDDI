@@ -619,12 +619,14 @@ public class EmailInboundProcessor {
             }
         } else {
             owner = ownerOf(existingConversation);
-            // Without the owner's agent its allowedSenders cannot be checked: when any
-            // target restricts its senders, the mail waits rather than skip the check —
-            // for as long as an unanswered DNS lookup may hold a mail, then it is
-            // refused. With no target restricting senders there is nothing to check,
-            // and the mail goes on as it did before the owner was read.
-            if ((owner.unreadable() || owner.agentId() == null) && anyTargetRestrictsSenders(ctx.integration())) {
+            // A conversation that cannot be read gives neither its agent nor what it has
+            // cost so far, and without that cost the turn's spend cannot be told apart
+            // from the conversation's whole cost: the mail waits — for as long as an
+            // unanswered DNS lookup may hold a mail, then it is refused. A conversation
+            // read without an agent holds the mail only when a target restricts its
+            // senders, whose allowedSenders could not be checked; otherwise there is
+            // nothing to check and the mail goes on.
+            if (owner.unreadable() || (owner.agentId() == null && anyTargetRestrictsSenders(ctx.integration()))) {
                 if (row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
                     return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
                 }

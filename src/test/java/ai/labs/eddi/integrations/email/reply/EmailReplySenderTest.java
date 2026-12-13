@@ -904,6 +904,58 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a node without a held group reply's content neither delays the writing node's retry nor ends the hold before it")
+        @SuppressWarnings("unchecked")
+        void nodeWithoutContentLeavesTheWritingNodesRetry() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            String user = EmailUserIdentity.perSender(INTEGRATION, SENDER);
+            for (int i = 0; i < 200; i++) {
+                transport.failures.add(new MailSendException(MailSendException.Category.SIGNING, false, "smime_unavailable: expired", null));
+            }
+            var row = sender.onGroupCompleted(INTEGRATION, settings(), inbound, "gc-1", user, mail(), "The panel recommends B.", NOW)
+                    .orElseThrow();
+            Instance<AuditLedgerService> audits = mock(Instance.class);
+            when(audits.isResolvable()).thenReturn(false);
+            var otherNode = new EmailReplySender(ledger, suppressions, directory, conversations, transport,
+                    new EmailReplyComposer(new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build())), ownerNotifier,
+                    audits,
+                    pseudonymizer, new SimpleMeterRegistry(), Runnable::run, Duration.ofDays(30), 3, Duration.ofMinutes(1));
+
+            // Its retry comes due; the other node's sweep claims it first.
+            Instant due = ledger.findById(row.id()).orElseThrow().nextAttemptAt();
+            otherNode.sweep(due.plusSeconds(1));
+            assertFalse(ledger.findById(row.id()).orElseThrow().nextAttemptAt().isAfter(due.plusSeconds(1)), "the retry was not pushed out");
+            // The writing node's sweep, a moment later, still finds it due and sends it.
+            transport.failures.clear();
+            sender.sweep(due.plusSeconds(2));
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+            assertEquals(List.of(SENDER), transport.recipients);
+        }
+
+        @Test
+        @DisplayName("past the end of its hold, a node without the content leaves the writing node's last retry")
+        @SuppressWarnings("unchecked")
+        void nodeWithoutContentDoesNotEndTheHoldFirst() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            String user = EmailUserIdentity.perSender(INTEGRATION, SENDER);
+            transport.failures.add(new MailSendException(MailSendException.Category.SIGNING, false, "smime_unavailable: expired", null));
+            var row = sender.onGroupCompleted(INTEGRATION, settings(), inbound, "gc-1", user, mail(), "The panel recommends B.", NOW)
+                    .orElseThrow();
+            Instance<AuditLedgerService> audits = mock(Instance.class);
+            when(audits.isResolvable()).thenReturn(false);
+            var otherNode = new EmailReplySender(ledger, suppressions, directory, conversations, transport,
+                    new EmailReplyComposer(new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build())), ownerNotifier,
+                    audits,
+                    pseudonymizer, new SimpleMeterRegistry(), Runnable::run, Duration.ofDays(30), 3, Duration.ofMinutes(1));
+            Instant endOfHold = row.createdAt().plus(EmailReplySender.DEFAULT_SMIME_MAX_HOLD);
+
+            otherNode.sweep(endOfHold.plusSeconds(1));
+            assertEquals(State.PENDING, ledger.findById(row.id()).orElseThrow().state(), "not given up by the node without the content");
+            sender.sweep(endOfHold.plusSeconds(2));
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state(), "the writing node's last retry sent it");
+        }
+
+        @Test
         @DisplayName("a held group reply no node can send is given up at the end of its hold, as a held reply")
         @SuppressWarnings("unchecked")
         void heldGroupReplyExpiresWithoutContent() throws Exception {
@@ -920,8 +972,10 @@ class EmailReplySenderTest {
                     audits,
                     pseudonymizer, new SimpleMeterRegistry(), Runnable::run, Duration.ofDays(30), 3, Duration.ofMinutes(1));
             int sweeps = 0;
+            Instant at = ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1);
             while (ledger.findById(row.id()).orElseThrow().state() == State.PENDING && sweeps < 200) {
-                restarted.sweep(ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1));
+                restarted.sweep(at);
+                at = at.plus(Duration.ofHours(1));
                 sweeps++;
             }
 

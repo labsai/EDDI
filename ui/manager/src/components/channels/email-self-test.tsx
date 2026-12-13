@@ -61,6 +61,14 @@ function keepWaitingSelfTest(integrationId: string, waiting: WaitingSelfTest | n
   }
 }
 
+/**
+ * Starts still in flight, per integration. The page remounts this panel on every
+ * save, and a save sent while a start is pending remounts it before that start
+ * has answered and stored its token: the new panel takes the pending answer up
+ * instead of offering a second run, which would send a second test mail.
+ */
+const startsInFlight = new Map<string, Promise<EmailSelfTestResult>>();
+
 const LEVEL_STYLE: Record<EmailSelfTestFinding["level"], { icon: typeof CheckCircle2; className: string }> = {
   ok: { icon: CheckCircle2, className: "text-emerald-600 dark:text-emerald-400" },
   warning: { icon: AlertTriangle, className: "text-warning" },
@@ -92,38 +100,73 @@ export function EmailSelfTestPanel({
   // A test that was still waiting when the panel was last unmounted (the page
   // remounts it on every save): taken up again, and asked for at once.
   const [resumed] = useState(() => readWaitingSelfTest(integrationId));
+  // A start sent by the panel this one replaced, not answered yet.
+  const [adopted] = useState(() => (resumed ? undefined : startsInFlight.get(integrationId)));
   const [result, setResult] = useState<EmailSelfTestResult | null>(() =>
     resumed ? { status: "waiting", token: resumed.token, signed: resumed.signed } : null,
   );
   const [error, setError] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
+  const [starting, setStarting] = useState(adopted !== undefined);
+  // A test started before this panel was mounted ran with the settings saved then,
+  // which may not be the ones on the page now: said with its result.
+  const [fromEarlierSettings, setFromEarlierSettings] = useState(resumed !== null || adopted !== undefined);
   const tokenRef = useRef<string | null>(resumed?.token ?? null);
   /** The newest poll request; an older response must not overwrite a newer result. */
   const pollSeq = useRef({ latest: 0 });
+
+  const rateLimitedOr = useCallback(
+    (e: unknown) =>
+      isApiError(e) && e.status === 429
+        ? t("emailChannel.selfTest.rateLimited", "At most 5 self-tests per hour. Try again later.")
+        : getErrorMessage(e),
+    [t],
+  );
 
   const start = useCallback(async () => {
     setStarting(true);
     setError(null);
     setResult(null);
+    setFromEarlierSettings(false);
     tokenRef.current = null;
     keepWaitingSelfTest(integrationId, null);
+    const request = startEmailSelfTest(integrationId);
+    startsInFlight.set(integrationId, request);
     try {
-      const started = await startEmailSelfTest(integrationId);
+      const started = await request;
       tokenRef.current = started.token ?? null;
       if (started.status === "waiting" && started.token) {
         keepWaitingSelfTest(integrationId, { token: started.token, signed: started.signed });
       }
       setResult(started);
     } catch (e) {
-      setError(
-        isApiError(e) && e.status === 429
-          ? t("emailChannel.selfTest.rateLimited", "At most 5 self-tests per hour. Try again later.")
-          : getErrorMessage(e),
-      );
+      setError(rateLimitedOr(e));
     } finally {
+      if (startsInFlight.get(integrationId) === request) startsInFlight.delete(integrationId);
       setStarting(false);
     }
-  }, [integrationId, t]);
+  }, [integrationId, rateLimitedOr]);
+
+  // Take up the pending start of the panel this one replaced: its answer (and token)
+  // lands here, and no second test can be started meanwhile.
+  useEffect(() => {
+    if (!adopted) return;
+    let active = true;
+    adopted
+      .then((started) => {
+        if (!active) return;
+        tokenRef.current = started.token ?? null;
+        setResult(started);
+      })
+      .catch((e: unknown) => {
+        if (active) setError(rateLimitedOr(e));
+      })
+      .finally(() => {
+        if (active) setStarting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [adopted, rateLimitedOr]);
 
   // Ask again while the test mail has not come back, until it closes.
   const waiting = result?.status === "waiting";
@@ -228,6 +271,14 @@ export function EmailSelfTestPanel({
               </span>
             )}
           </p>
+          {fromEarlierSettings && (
+            <p className="text-xs text-muted-foreground" data-testid="email-self-test-earlier-settings">
+              {t(
+                "emailChannel.selfTest.earlierSettings",
+                "This test was started before the page was last saved or reloaded: it shows the settings saved when it was started, which may differ from the ones shown here.",
+              )}
+            </p>
+          )}
           {(result.findings ?? []).length > 0 && (
             <ul className="space-y-2">
               {(result.findings ?? []).map((finding) => {

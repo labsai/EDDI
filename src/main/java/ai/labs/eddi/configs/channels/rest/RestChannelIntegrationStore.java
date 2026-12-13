@@ -300,10 +300,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             throw new BadRequestException("The body must be {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}.");
         }
         // The one version this decision reads the allowlist at and, for runAndAllow,
-        // writes it at: a save landing in between is the write's 409, never
-        // overwritten unseen.
-        int readVersion = currentVersion(id);
-        ChannelIntegrationConfiguration current = requireReviewer(id, readVersion);
+        // judges and writes it at: a save landing in between is a 409, never
+        // overwritten or passed over unseen. Resolved inside the reviewer check, so a
+        // caller who may not review gets the same 403 whether or not the integration
+        // exists.
+        Reviewed reviewed = requireReviewerAt(id);
+        ChannelIntegrationConfiguration current = reviewed.configuration();
+        int readVersion = reviewed.version();
         LedgerEntry row = heldMail().heldRow(id, rowId).orElseThrow(() -> new NotFoundException("No held mail " + rowId + " on " + id + "."));
         String note = EmailHeldMailReview.cleanNote(request.note());
         Instant now = Instant.now();
@@ -343,15 +346,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 // released.
                 List<String> allowlistNow = EmailChannelSettings.from(current).senderAllowlist();
                 if (allowlistNow.isEmpty() || SenderPatterns.matchesAny(row.recipient(), allowlistNow)) {
+                    // Nothing to write, but the judgement holds only for the version it was
+                    // made on: a save since (one that closes the allowlist, say) is the same
+                    // 409 the write would have met.
+                    if (currentVersion(id) != readVersion) {
+                        throw integrationChangedWhileDeciding();
+                    }
                     warnings.add(allowlistNow.isEmpty() ? HELD_ALLOWLIST_OPEN : HELD_SENDER_ALREADY_ALLOWED);
                 } else {
                     Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(readVersion,
                             new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
                             note == null ? "held mail released and its sender allowed" : note, false));
                     if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
-                        throw new WebApplicationException("The integration changed while deciding; nothing was released. Try again.",
-                                Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN)
-                                        .entity("The integration changed while deciding; nothing was released. Try again.").build());
+                        throw integrationChangedWhileDeciding();
                     }
                     if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
                         allowlistVersion = result.version();
@@ -359,7 +366,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     }
                 }
                 if (!heldMail().release(row, decision, note, now)) {
-                    throw decidedMeanwhile("The sender was added to the allowlist, but the mail had been decided meanwhile.");
+                    throw decidedMeanwhile(allowlistVersion != null
+                            ? "The sender was added to the allowlist (version " + allowlistVersion
+                                    + "), but the mail had been decided (or had expired) meanwhile and was not released."
+                            : null);
                 }
             }
             default -> {
@@ -370,6 +380,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         return Response.ok(new EmailHeldMailView.DecisionResult(row.id(), decision, IEmailMessageLedger.State.RECEIVED.name(), allowlistVersion,
                 warnings)).build();
+    }
+
+    private static WebApplicationException integrationChangedWhileDeciding() {
+        String message = "The integration changed while deciding; nothing was released and the allowlist was not changed. Try again.";
+        return new WebApplicationException(message, Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN).entity(message).build());
     }
 
     private static WebApplicationException decidedMeanwhile(String detail) {
@@ -385,28 +400,39 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * @return the integration's current version
      */
     ChannelIntegrationConfiguration requireReviewer(String id) {
-        return requireReviewer(id, null);
+        return requireReviewerAt(id).configuration();
     }
 
     /**
-     * {@link #requireReviewer(String)}, reading {@code version} of the integration
-     * ({@code null}: the current one).
+     * An integration the caller may review held mail of, and the version it was
+     * read at.
      */
-    private ChannelIntegrationConfiguration requireReviewer(String id, Integer version) {
+    private record Reviewed(ChannelIntegrationConfiguration configuration, int version) {
+    }
+
+    /**
+     * {@link #requireReviewer(String)}, also answering the version read. The
+     * version is resolved inside the check, so its lookup cannot answer differently
+     * for an integration that does not exist.
+     */
+    private Reviewed requireReviewerAt(String id) {
         if (callerEdits(id)) {
             // An editor may know that the integration exists: a 404 is no leak.
-            return readEmailIntegration(id, version != null ? version : currentVersion(id));
+            int version = currentVersion(id);
+            return new Reviewed(readEmailIntegration(id, version), version);
         }
         // Anyone else gets the same 403 for an integration that does not exist, is
         // not an email integration, or that they do not review: no existence oracle.
+        int version;
         ChannelIntegrationConfiguration current;
         try {
-            current = readEmailIntegration(id, version != null ? version : currentVersion(id));
+            version = currentVersion(id);
+            current = readEmailIntegration(id, version);
         } catch (NotFoundException e) {
             throw notAReviewer();
         }
         if (mayReview(EmailChannelSettings.from(current).reviewers())) {
-            return current;
+            return new Reviewed(current, version);
         }
         throw notAReviewer();
     }

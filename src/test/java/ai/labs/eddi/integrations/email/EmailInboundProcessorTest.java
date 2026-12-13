@@ -1289,15 +1289,32 @@ class EmailInboundProcessorTest {
             }
 
             @Test
-            @DisplayName("an owner that cannot be read holds nothing up when no target restricts its senders")
-            void unreadableOwnerWithoutRestrictionsGoesOn() throws Exception {
+            @DisplayName("an owner that cannot be read defers the mail even when no target restricts its senders: its cost so far is unknown")
+            void unreadableOwnerWithoutRestrictionsDefers() throws Exception {
                 existingConversation();
                 when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
+                Instant now = Instant.parse("2026-11-11T10:00:00Z");
+
+                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), now));
+                assertEquals("store_unavailable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations, "no turn runs whose spend could not be measured");
+
+                assertEquals(Disposition.SETTLED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1),
+                        now.plus(EmailInboundProcessor.MAX_TEMPORARY_DEFERRAL).plusSeconds(1)));
+                assertEquals("blocked:owner_unreadable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations);
+            }
+
+            @Test
+            @DisplayName("a conversation read without an agent id holds nothing up when no target restricts its senders")
+            void ownerWithoutAgentWithoutRestrictionsGoesOn() throws Exception {
+                existingConversation();
+                when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenReturn(new SimpleConversationMemorySnapshot());
                 EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
 
                 assertNotEquals(Disposition.DEFERRED,
                         processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), Instant.now()));
-                assertNotEquals("store_unavailable", row(mail).lastError());
                 assertEquals(List.of("conv-A"), sayConversations);
             }
 

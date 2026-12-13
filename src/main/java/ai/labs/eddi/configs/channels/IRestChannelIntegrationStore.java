@@ -203,9 +203,12 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Operation(description = "Decide a held mail: {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}. discard "
             + "drops it (review_discarded). runOnce runs it at the next poll, skipping only the checks that held it; it still meets the "
             + "target's approvalPolicy. runAndAllow also adds the exact sender address to the allowlist (a new version, audited, the note "
-            + "as reason): it needs edit access and an aligned DKIM pass of the sender. A mail released without one runs anonymously, with "
-            + "the target's readOnlyTools only, and never causes outgoing mail. 404 when the row is not held, 409 when it was decided "
-            + "meanwhile. Never callable from a conversation an email started. Audited.")
+            + "as reason; allowlistVersion in the result), unless the allowlist is empty or already admits the sender: then nothing is "
+            + "written, allowlistVersion is null and a warning says why. It needs edit access and an aligned DKIM pass of the sender. A mail "
+            + "released without one runs anonymously, with the target's readOnlyTools only, and never causes outgoing mail. 404 when the "
+            + "row is not held; 409 when the integration changed while deciding (nothing released, nothing written) or the mail was decided "
+            + "meanwhile (the message says whether the allowlist was written). Never callable from a conversation an email started. "
+            + "Audited.")
     Response decideHeldEmail(@PathParam("id") String id, @PathParam("rowId") String rowId, EmailHeldMailView.DecisionRequest request);
 
     @POST

@@ -6157,6 +6157,7 @@
       "sendFailed": "테스트 메일을 보낼 수 없었습니다.",
       "sentSigned": "(S/MIME 서명하여 보냄)",
       "sentUnsigned": "(서명 없이 보냄)",
+      "earlierSettings": "이 테스트는 페이지를 마지막으로 저장하거나 새로 고치기 전에 시작되었습니다. 시작할 때 저장된 설정을 반영하며, 여기에 표시된 설정과 다를 수 있습니다.",
       "title": "발송 상태 자체 테스트"
     },
     "sendingSection": "발송(SMTP)",

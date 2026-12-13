@@ -50,6 +50,59 @@ describe("EmailSelfTestPanel", () => {
     expect(window.sessionStorage.getItem(STORED)).toBeNull();
   });
 
+  it("takes up a start still pending when the panel is remounted, instead of offering a second run", async () => {
+    let starts = 0;
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.post("*/channelstore/channels/mail1/email-self-test", async () => {
+        starts++;
+        await answered;
+        return HttpResponse.json({ status: "waiting", token: TOKEN, expiresAt: new Date(Date.now() + 900_000).toISOString(), signed: false });
+      }),
+      http.get(`*/channelstore/channels/mail1/email-self-test/${TOKEN}`, () => HttpResponse.json({ status: "waiting", signed: false })),
+    );
+    const user = userEvent.setup();
+    const first = renderWithProviders(<EmailSelfTestPanel key="mail1@1" integrationId="mail1" hasSmtp />);
+    await user.click(screen.getByTestId("email-self-test-start"));
+    await waitFor(() => expect(starts).toBe(1));
+
+    // A save while the start is still pending remounts the panel.
+    first.unmount();
+    renderWithProviders(<EmailSelfTestPanel key="mail1@2" integrationId="mail1" hasSmtp />);
+    expect(screen.getByTestId("email-self-test-start")).toBeDisabled();
+
+    answer();
+    await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "waiting"));
+    expect(screen.getByTestId("email-self-test-start")).toBeDisabled();
+    expect(starts).toBe(1);
+    expect(screen.getByTestId("email-self-test-earlier-settings")).toBeInTheDocument();
+    expect(JSON.parse(window.sessionStorage.getItem(STORED) ?? "null")).toEqual({ token: TOKEN, signed: false });
+  });
+
+  it("says that a resumed test ran with the settings saved before, and a test started here does not", async () => {
+    window.sessionStorage.setItem(STORED, JSON.stringify({ token: TOKEN, signed: true }));
+    server.use(
+      http.get(`*/channelstore/channels/mail1/email-self-test/${TOKEN}`, () =>
+        HttpResponse.json({ status: "done", signed: true, findings: [] }),
+      ),
+      http.post("*/channelstore/channels/mail1/email-self-test", () =>
+        HttpResponse.json({ status: "waiting", token: "B".repeat(43), expiresAt: new Date(Date.now() + 900_000).toISOString() }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<EmailSelfTestPanel integrationId="mail1" hasSmtp />);
+
+    await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "done"));
+    expect(screen.getByTestId("email-self-test-earlier-settings")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("email-self-test-start"));
+    await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "waiting"));
+    expect(screen.queryByTestId("email-self-test-earlier-settings")).toBeNull();
+  });
+
   it("shows a resumed test as waiting, and forgets it when the server no longer knows it", async () => {
     window.sessionStorage.setItem(STORED, JSON.stringify({ token: TOKEN, signed: false }));
     server.use(http.get(`*/channelstore/channels/mail1/email-self-test/${TOKEN}`, () => new HttpResponse("gone", { status: 404 })));

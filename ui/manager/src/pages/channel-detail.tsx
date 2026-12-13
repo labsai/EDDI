@@ -488,6 +488,10 @@ export function ChannelDetailPage() {
   const routeRef = useRef(`${id}@${version}`);
   routeRef.current = `${id}@${version}`;
   const seedGeneration = useRef(0);
+  // The version this page's own save wrote while the draft equalled what it sent:
+  // the form stays editable while that version loads, so its seed must keep what
+  // was typed meanwhile.
+  const savedVersionKey = useRef<string | null>(null);
   useEffect(() => {
     const key = `${id}@${version}`;
     // Not while a versionless link resolves: `version` is a placeholder 1 then.
@@ -503,9 +507,15 @@ export function ChannelDetailPage() {
       // Either way the form is seeded again: a save sent before this must not touch it.
       seedGeneration.current += 1;
       const previous = baselineRef.current;
-      if (sameChannel && adopts && previous !== null) {
-        // The version a sender-list change wrote: every field takes its stored value,
-        // except one the user edited on this page since it was seeded.
+      // The version this page just saved, and something was typed while it loaded.
+      const editedWhileLoading =
+        savedVersionKey.current === key && previous !== null && draftRef.current !== null && JSON.stringify(draftRef.current) !== previous;
+      if (savedVersionKey.current === key) savedVersionKey.current = null;
+      if (sameChannel && (adopts || editedWhileLoading) && previous !== null) {
+        // The version a sender-list change wrote, or the one this page's save wrote
+        // while the user kept typing: every field takes its stored value, except one
+        // the user edited on this page since it was seeded (or saved). The baseline is
+        // the stored version, so those edits stay unsaved for the guard.
         const base = JSON.parse(previous) as typeof config;
         setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
         setBaseline(JSON.stringify(config));
@@ -639,6 +649,8 @@ export function ChannelDetailPage() {
         // reseed that never comes.
         if (editedSinceSent) {
           seededFor.current = `${id}@${newVersion}`;
+        } else {
+          savedVersionKey.current = `${id}@${newVersion}`;
         }
         // Either way the draft on screen IS the new version: keep the form up
         // while that version loads, and a failed load of it shows the refetch

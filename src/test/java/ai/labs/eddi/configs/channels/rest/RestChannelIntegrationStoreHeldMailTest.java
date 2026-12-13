@@ -200,6 +200,48 @@ class RestChannelIntegrationStoreHeldMailTest {
     }
 
     @Test
+    @DisplayName("runAndAllow on an open allowlist is a 409 when the integration was saved since the decision read it")
+    void runAndAllowWithoutWriteChecksTheVersionToo() throws Exception {
+        ChannelIntegrationConfiguration open = email(null);
+        Map<String, String> noAllowlist = new HashMap<>(open.getPlatformConfig());
+        noAllowlist.remove("senderAllowlist");
+        open.setPlatformConfig(noAllowlist);
+        when(channelStore.read(ID, 3)).thenReturn(open);
+        LedgerEntry row = held(ID, "aligned-pass");
+        // The decision reads version 3 (open); a save that closes the allowlist lands
+        // right after.
+        when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(3), resourceId(4));
+
+        var conflict = assertThrows(WebApplicationException.class, () -> sut.decideHeldEmail(ID, row.id(), decision("runAndAllow")));
+
+        assertEquals(409, conflict.getResponse().getStatus());
+        assertTrue(String.valueOf(conflict.getResponse().getEntity()).contains("nothing was released"), conflict.getMessage());
+        verify(channelStore, never()).update(anyString(), anyInt(), any());
+        assertEquals(State.HELD, ledger.findById(row.id()).orElseThrow().state(), "nothing was released");
+    }
+
+    @Test
+    @DisplayName("a decision by a caller who may not review is the same 403 for an integration that does not exist; an editor gets the 404")
+    void decisionHasNoExistenceOracle() throws Exception {
+        String unknown = "999999999999999999999999";
+        when(channelStore.getCurrentResourceId(unknown)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(identity.hasRole("eddi-editor")).thenReturn(false);
+        when(identity.hasRole("eddi-approver")).thenReturn(true);
+        when(channelStore.read(ID, 3)).thenReturn(email(List.of("dave")));
+        LedgerEntry row = held(ID, "aligned-pass");
+
+        var missing = assertThrows(ForbiddenException.class, () -> sut.decideHeldEmail(unknown, row.id(), decision("runOnce")));
+        var existing = assertThrows(ForbiddenException.class, () -> sut.decideHeldEmail(ID, row.id(), decision("runOnce")));
+        assertEquals(existing.getMessage(), missing.getMessage(), "one answer for both");
+        assertEquals(State.HELD, ledger.findById(row.id()).orElseThrow().state());
+
+        when(identity.hasRole("eddi-editor")).thenReturn(true);
+        when(guard.hasAccess(unknown, AccessLevel.EDIT)).thenReturn(true);
+        assertThrows(NotFoundException.class, () -> sut.decideHeldEmail(unknown, row.id(), decision("runOnce")),
+                "an editor may learn that the integration does not exist");
+    }
+
+    @Test
     @DisplayName("runAndAllow adds the row's own sender through the sender-list path, then releases the mail")
     void runAndAllow() throws Exception {
         LedgerEntry row = held(ID, "aligned-pass");

@@ -481,9 +481,8 @@ does not preselect `actWhen: addressed` for a new email integration: choose it k
   connection named, outgoing mail is signed or held and the owners are told; with none, the integration no longer
   validates and its mailbox is not polled until it is saved again with `true`, `false` or `"required"`. This matters
   after a rollback from a later version, or for a hand-edited value.
-- **A continuation whose conversation cannot be read** waits (up to one day, retried every five minutes) only when a
-  target restricts its senders; past that it is refused (`blocked:owner_unreadable`). Without such a target it runs as
-  before.
+- **A continuation whose conversation cannot be read** waits, retried every five minutes, for at most one day; past
+  that it is refused (`blocked:owner_unreadable`). It used to wait without a bound.
 
 ### Alerts: single-agent rules post only into the agent's own Slack channels
 

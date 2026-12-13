@@ -6212,6 +6212,7 @@
       "sendFailed": "Não foi possível enviar o e-mail de teste.",
       "sentSigned": "(enviado com assinatura S/MIME)",
       "sentUnsigned": "(enviado sem assinatura)",
+      "earlierSettings": "Este teste foi iniciado antes de a página ser salva ou recarregada pela última vez: mostra as configurações salvas quando foi iniciado, que podem ser diferentes das exibidas aqui.",
       "title": "Autoteste da saúde de envio"
     },
     "sendingSection": "Envio (SMTP)",
