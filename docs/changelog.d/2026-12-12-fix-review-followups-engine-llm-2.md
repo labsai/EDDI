@@ -26,3 +26,9 @@
 
 
 - Merge-gate follow-up: `RestRagStore` no longer records the previous vector space when the update names a historical version (the store refuses that write, and its model is not the one the vectors use); `SlackInteractivityHandler` settles older tracked group cards with the "decided" text before it deletes a decided later pause's record, so the sweep keeps no need for that evidence.
+
+## Review follow-ups: vector space guard and Slack continuations (2026-12-13)
+
+- A model-change update compares the resolved storage locations (`${vars:…}` expanded) before it records the previous space, and is refused while a re-embed holds its claim.
+- A write whose vector-space record or winning record cannot be read now fails (`unreadable`) instead of going ahead.
+- A continued Slack group discussion runs on the admitted event worker and keeps its concurrency slot until it finishes.

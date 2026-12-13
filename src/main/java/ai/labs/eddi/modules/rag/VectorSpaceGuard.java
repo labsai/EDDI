@@ -836,16 +836,14 @@ public class VectorSpaceGuard {
         // another node wrote meanwhile is not replaced by an ordinary one; the write
         // below is conditional on the record still being absent, which closes the
         // window between this read and it.
-        String current = null;
-        boolean read = false;
+        String current;
         try {
             current = read(identity.modelKey(), true);
-            read = true;
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Could not record the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
-        }
-        if (!read) {
-            return;
+            // Not absorbed: a write must not go ahead on a record that could not be read.
+            // (adoptAfterRetrieval, which only follows a search, catches it.)
+            LOGGER.warnf(e, "Could not read the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+            throw unreadable();
         }
         if (isRebuilding(current)) {
             refused("maintenance");
@@ -875,11 +873,13 @@ public class VectorSpaceGuard {
                 }
                 return;
             }
-        } catch (VectorSpaceMismatchException e) {
+        } catch (VectorSpaceMismatchException | OperatorFailureException e) {
             throw e;
         } catch (RuntimeException e) {
+            // The winning record (or the conditional write itself) could not be read or
+            // made: the write is refused like a fresh read that failed.
             LOGGER.warnf(e, "Could not record the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
-            return;
+            throw unreadable();
         }
         if (adoptionLogged.add(identity.modelKey())) {
             LOGGER.infof("Knowledge base %s has no recorded vector space (it was created before EDDI tracked it). "

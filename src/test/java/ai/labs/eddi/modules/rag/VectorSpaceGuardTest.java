@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -442,6 +443,23 @@ class VectorSpaceGuardTest {
         assertDoesNotThrow(() -> guard.requireCompatible(ID, qdrant("emb-8")));
         assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatible(ID, qdrant("other-8")));
         assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleForWrite(ID, qdrant("other-8")));
+    }
+
+    @Test
+    @DisplayName("a write whose adoption lost the race refuses when the winning record cannot be read")
+    void unreadableWinnerRefusesTheWrite() {
+        RagConfiguration config = qdrant("emb-8");
+        // Absent on the first reads; the conditional write loses; the reread fails.
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenReturn(false);
+        var reads = new AtomicInteger();
+        when(stateStore.storeFingerprint(startsWith(VectorSpaceGuard.MODEL_PREFIX))).thenAnswer(call -> {
+            if (reads.incrementAndGet() > 2) {
+                throw new IllegalStateException("db down");
+            }
+            return Optional.empty();
+        });
+
+        assertThrows(OperatorFailureException.class, () -> guard.requireCompatibleForWrite(ID, config));
     }
 
     @Test

@@ -37,11 +37,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -145,6 +147,49 @@ class SlackThreadParticipationTest {
 
         verify(groupService, timeout(2000)).continueDiscussion(eq("gc-1"), eq("and the budget?"), any());
         verify(groupService, after(300).times(1)).startAndDiscussAsync(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a continued discussion keeps its event's concurrency slot until it finishes: another event is refused meanwhile")
+    void continuationStaysInsideTheEventBound() throws Exception {
+        var cacheFactory = mock(ICacheFactory.class);
+        doAnswer(inv -> caches.computeIfAbsent(inv.getArgument(0), k -> new FakeCache<>()))
+                .when(cacheFactory).getCache(anyString(), any(Duration.class));
+        // One running event, no queue.
+        handler = new SlackEventHandler(router, mock(ObserveGate.class), mock(ToolCostTracker.class), slackApi,
+                conversationService, groupService, userConversationStore, cacheFactory,
+                new SlackConfig(5, SlackConfig.DEFAULT_GROUP_COMPLETION_TIMEOUT_SECONDS, 1, SlackConfig.DEFAULT_API_RETRY_BASE_MS, 1, 0),
+                new InMemorySlackApprovalRecordStore(), mock(IUserMemoryStore.class), meters);
+        var discussion = new GroupConversation();
+        discussion.setId("gc-9");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(discussion);
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(groupService.continueDiscussion(eq("gc-9"), anyString(), any())).thenAnswer(inv -> {
+            running.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            return null;
+        });
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
+        var mention = mentionEvent("900.1", "900.1", "<@UBOT> plan the launch");
+        mention.remove("thread_ts");
+        handler.handleEventAsync(id(), mention, BOT, origin());
+        waitFor(() -> "gc-9".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "900.1"))));
+        // The mention's own worker releases its slot after the mapping is stored.
+        Thread.sleep(200);
+        when(router.resolveThreadTarget("slack", CHANNEL, "900.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+        try {
+            assertEquals(SlackEventHandler.Admission.ACCEPTED,
+                    handler.handleEventAsync(id(), threadReply("900.1", "900.5", "and the budget?"), BOT, origin()));
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+
+            assertEquals(SlackEventHandler.Admission.OVERLOADED,
+                    handler.handleEventAsync(id(), threadReply("900.1", "900.6", "and the timeline?"), BOT, origin()));
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

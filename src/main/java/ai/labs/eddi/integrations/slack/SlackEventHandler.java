@@ -1702,10 +1702,13 @@ public class SlackEventHandler {
     }
 
     /**
-     * Continues the discussion a thread started with an unmentioned reply in it,
-     * off the event's thread: a continuation runs every phase again before it
-     * returns. A discussion that cannot take a follow-up now (still running, paused
-     * for an approval, closed) gets a notice in the thread, never a new discussion.
+     * Continues the discussion a thread started with an unmentioned reply in it, on
+     * the worker that admitted the event (the webhook has long been answered): a
+     * continuation runs every phase again before it returns, and keeps the event's
+     * admission and running permits until then, so it stays inside
+     * {@code max-concurrent-events} instead of running beside it. A discussion that
+     * cannot take a follow-up now (still running, paused for an approval, closed)
+     * gets a notice in the thread, never a new discussion.
      */
     private void continueThreadDiscussion(String groupConversationId, String threadKey, ResolvedTarget resolved, String channelId,
                                           String threadTs, String question, String botToken, SlackGroupDiscussionListener listener) {
@@ -1718,29 +1721,27 @@ public class SlackEventHandler {
         threadDiscussions.replace(threadKey, groupConversationId, groupConversationId);
         LOGGER.infof("Continuing group discussion %s in channel %s (question_len=%d)", sanitize(groupConversationId),
                 sanitize(channelId), question.length());
-        executorService.submit(() -> {
-            try {
-                groupConversationService.continueDiscussion(groupConversationId, question, listener);
-                if (listener.isExpandedMode()) {
-                    registerAgentThreadMappings(listener, resolved, channelId);
-                }
-            } catch (IGroupConversationService.GroupDiscussionException e) {
-                LOGGER.infof("Group discussion %s in channel %s cannot be continued now: %s", sanitize(groupConversationId),
-                        sanitize(channelId), sanitize(e.getMessage()));
-                postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
-            } catch (IResourceStore.ResourceNotFoundException e) {
-                // Deleted: the thread no longer has a discussion to continue, and the next
-                // reply must not try again.
-                // Only this discussion's own mapping: a newer discussion stored since stays.
-                threadDiscussions.remove(threadKey, groupConversationId);
-                LOGGER.infof("Group discussion %s of a thread in channel %s no longer exists", sanitize(groupConversationId),
-                        sanitize(channelId));
-                postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
-            } catch (Exception e) {
-                LOGGER.errorf(e, "Failed to continue group discussion %s: %s", sanitize(groupConversationId), e.getMessage());
-                postMessage(channelId, threadTs, "⚠️ Sorry, I couldn't continue the group discussion. Please try again.", botToken);
+        try {
+            groupConversationService.continueDiscussion(groupConversationId, question, listener);
+            if (listener.isExpandedMode()) {
+                registerAgentThreadMappings(listener, resolved, channelId);
             }
-        });
+        } catch (IGroupConversationService.GroupDiscussionException e) {
+            LOGGER.infof("Group discussion %s in channel %s cannot be continued now: %s", sanitize(groupConversationId),
+                    sanitize(channelId), sanitize(e.getMessage()));
+            postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            // Deleted: the thread no longer has a discussion to continue, and the next
+            // reply must not try again.
+            // Only this discussion's own mapping: a newer discussion stored since stays.
+            threadDiscussions.remove(threadKey, groupConversationId);
+            LOGGER.infof("Group discussion %s of a thread in channel %s no longer exists", sanitize(groupConversationId),
+                    sanitize(channelId));
+            postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "Failed to continue group discussion %s: %s", sanitize(groupConversationId), e.getMessage());
+            postMessage(channelId, threadTs, "⚠️ Sorry, I couldn't continue the group discussion. Please try again.", botToken);
+        }
     }
 
     /**

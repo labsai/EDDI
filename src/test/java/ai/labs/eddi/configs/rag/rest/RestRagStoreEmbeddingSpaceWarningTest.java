@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.rag.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -15,6 +16,7 @@ import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,7 +39,6 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -88,10 +89,49 @@ class RestRagStoreEmbeddingSpaceWarningTest {
         assertTrue(warning.contains("/ragstore/rags/" + KB_ID + "/reembed?version=2"), warning);
     }
 
+    /**
+     * A guard that places a knowledge base the way the real one does, minus
+     * variables.
+     */
+    private static VectorSpaceGuard guard() {
+        var guard = mock(VectorSpaceGuard.class);
+        when(guard.locationOf(anyString(), any(RagConfiguration.class)))
+                .thenAnswer(call -> KnowledgeBaseStorage.vectorSpaceLocation(call.getArgument(0), call.getArgument(1)));
+        return guard;
+    }
+
+    @Test
+    @DisplayName("a host written as a variable and the host it resolves to are one location: the previous space is still recorded")
+    void resolvedLocationIsComparedNotTheText() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        var written = qdrant("emb-8", "docs");
+        written.setStoreParameters(Map.of("host", "${vars:db-host}", "collectionName", "docs"));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(written);
+        when(guard.locationOf(eq(KB_ID), any(RagConfiguration.class))).thenReturn("qdrant.internal|docs");
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
+
+        verify(guard).adoptPreviousIfAbsent(eq(KB_ID), any());
+    }
+
+    @Test
+    @DisplayName("a model change is refused while a re-embed holds the rebuild mark: nothing is stored")
+    void modelChangeRefusedDuringReembed() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        doThrow(new VectorSpaceMismatchException("being re-embedded")).when(guard).requireNoReembedInFlight(eq(KB_ID), any());
+
+        assertThrows(VectorSpaceMismatchException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
+
+        verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+    }
+
     @Test
     @DisplayName("a changed model records the previous space when none is recorded, so the first use refuses instead of adopting the new one")
     void changedModelRecordsThePreviousSpace() {
-        var guard = mock(VectorSpaceGuard.class);
+        var guard = guard();
         restRagStore.vectorSpaceGuard = guard;
 
         restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
@@ -104,7 +144,7 @@ class RestRagStoreEmbeddingSpaceWarningTest {
     @Test
     @DisplayName("a previous space that cannot be recorded leaves the old configuration in force: the update is not stored")
     void unrecordablePreviousSpaceRefusesTheUpdate() throws Exception {
-        var guard = mock(VectorSpaceGuard.class);
+        var guard = guard();
         restRagStore.vectorSpaceGuard = guard;
         doThrow(new OperatorFailureException("state store down")).when(guard).adoptPreviousIfAbsent(eq(KB_ID), any());
 
@@ -116,7 +156,7 @@ class RestRagStoreEmbeddingSpaceWarningTest {
     @Test
     @DisplayName("an explicit historical version records no space: the store refuses that write, so the old model must not be pinned")
     void historicalVersionRecordsNothing() throws Exception {
-        var guard = mock(VectorSpaceGuard.class);
+        var guard = guard();
         restRagStore.vectorSpaceGuard = guard;
         IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
         when(current.getVersion()).thenReturn(3);
@@ -124,18 +164,20 @@ class RestRagStoreEmbeddingSpaceWarningTest {
 
         restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
 
-        verifyNoInteractions(guard);
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+        verify(guard, never()).requireNoReembedInFlight(anyString(), any());
     }
 
     @Test
     @DisplayName("an unchanged model records nothing")
     void unchangedModelRecordsNothing() {
-        var guard = mock(VectorSpaceGuard.class);
+        var guard = guard();
         restRagStore.vectorSpaceGuard = guard;
 
         restRagStore.updateRag(KB_ID, 1, qdrant("emb-8", "docs"));
 
-        verifyNoInteractions(guard);
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+        verify(guard, never()).requireNoReembedInFlight(anyString(), any());
     }
 
     @Test

@@ -235,6 +235,9 @@ public class RestRagStore implements IRestRagStore {
         // (409) after this point, and its model is not the one the vectors were
         // embedded with, so recording it would pin the wrong space.
         if (embeddingSpaceChanges(id, previous, ragConfiguration) && vectorSpaceGuard != null && !isHistoricalVersion(id, version)) {
+            // A re-embed holds the rebuild mark and will put back the record it saw: a
+            // model stored now would be recorded for vectors made by the old one.
+            vectorSpaceGuard.requireNoReembedInFlight(id, previous);
             vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
         }
         Set<String> previousSourceIds = sourceIdsOf(previous);
@@ -288,12 +291,25 @@ public class RestRagStore implements IRestRagStore {
         if (previous == null || updated == null) {
             return false;
         }
-        String location = KnowledgeBaseStorage.vectorSpaceLocation(id, updated);
-        if (location == null || !location.equals(KnowledgeBaseStorage.vectorSpaceLocation(id, previous))) {
+        // Resolver-aware, like the guard that records the space: ${vars:host} and the
+        // host it stands for are one location.
+        String location = resolvedLocation(id, updated);
+        if (location == null || !location.equals(resolvedLocation(id, previous))) {
             return false;
         }
         return VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
                 .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)));
+    }
+
+    private String resolvedLocation(String id, RagConfiguration config) {
+        if (vectorSpaceGuard != null) {
+            try {
+                return vectorSpaceGuard.locationOf(id, config);
+            } catch (RuntimeException e) {
+                // A variable that cannot be resolved now: compared as written.
+            }
+        }
+        return KnowledgeBaseStorage.vectorSpaceLocation(id, config);
     }
 
     /**
