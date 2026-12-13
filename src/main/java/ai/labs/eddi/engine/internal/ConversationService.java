@@ -771,6 +771,13 @@ public class ConversationService implements IConversationService, UserErasurePar
     @Override
     public ConversationResult startConversation(Environment environment, String agentId, String userId, Map<String, Context> context)
             throws AgentNotReadyException, ResourceStoreException, ResourceNotFoundException {
+        return startConversation(environment, agentId, userId, context, false);
+    }
+
+    @Override
+    public ConversationResult startConversation(Environment environment, String agentId, String userId, Map<String, Context> context,
+                                                boolean startedByAdminSchedule)
+            throws AgentNotReadyException, ResourceStoreException, ResourceNotFoundException {
 
         long startTime = System.nanoTime();
         checkNotNull(environment, "environment");
@@ -864,7 +871,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             var conversationMemory = conversation.getConversationMemory();
             conversationMemory.setResolutionProvenance(resolutionPrincipal.provenance());
             conversationMemory.setOrigin(resolutionPrincipal.origin());
-            ConversationContinuations.recordBookingCaller(conversationMemory, startCaller);
+            ConversationContinuations.recordBookingCaller(conversationMemory, startCaller, false, startedByAdminSchedule);
             conversationMemory.setToolCeiling(resolutionPrincipal.toolCeiling());
             // Settle point of the CONVERSATION_START turn, which runs inline and never
             // reaches admitTurn's completion callback (an LLM greeting costs too).
@@ -1740,7 +1747,7 @@ public class ConversationService implements IConversationService, UserErasurePar
     void recordBookingCaller(IConversationMemory memory, InputData inputData) {
         if (callerIdentityContext != null) {
             ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current(),
-                    inputData != null && inputData.getContinuationNumber() != null);
+                    inputData != null && inputData.getContinuationNumber() != null, inputData != null && inputData.isStartedByAdminSchedule());
         }
     }
 

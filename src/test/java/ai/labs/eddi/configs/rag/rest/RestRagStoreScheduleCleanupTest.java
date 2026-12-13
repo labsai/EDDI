@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -13,16 +14,20 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
@@ -48,13 +53,15 @@ class RestRagStoreScheduleCleanupTest {
     private IRagStore ragStore;
     private RagSourceIngestionService sourceIngestionService;
     private RestRagStore restRagStore;
+    private ResourceAccessGuard accessGuard;
 
     @BeforeEach
     void setUp() throws Exception {
         ragStore = mock(IRagStore.class);
         sourceIngestionService = mock(RagSourceIngestionService.class);
+        accessGuard = mock(ResourceAccessGuard.class);
         restRagStore = new RestRagStore(ragStore, mock(IDocumentDescriptorStore.class), mock(IJsonSchemaCreator.class),
-                mock(ResourceAccessGuard.class), sourceIngestionService, mock(EmbeddingStoreFactory.class));
+                accessGuard, sourceIngestionService, mock(EmbeddingStoreFactory.class));
 
         when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBaseWithScheduledSource());
     }
@@ -126,5 +133,43 @@ class RestRagStoreScheduleCleanupTest {
         restRagStore.deleteRag(KB_ID, Integer.MAX_VALUE - 1, false);
 
         verify(ragStore, atMost(2)).read(eq(KB_ID), anyInt());
+    }
+
+    @Test
+    @DisplayName("the configuration eddi.documents.index.default-rag names cannot be deleted: no node would start again")
+    void theDefaultDocumentIndexIsNotDeleted() throws Exception {
+        restRagStore.defaultIndexRag = () -> Optional.of(KB_ID);
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 1, false));
+        verify(ragStore, never()).delete(eq(KB_ID), anyInt());
+
+        // Pinned to version 2: another version may go.
+        restRagStore.defaultIndexRag = () -> Optional.of("eddi://ai.labs.rag/ragstore/rags/" + KB_ID + "?version=2");
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 2, false));
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 1, true), "a permanent delete takes every version");
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion(2));
+        assertDoesNotThrow(() -> restRagStore.deleteRag(KB_ID, 1, false), "another version may go");
+    }
+
+    @Test
+    @DisplayName("version 0 names the current version: when that is the pinned default it is refused like the version itself")
+    void theDefaultIndexIsNotDeletedThroughTheCurrentVersionAlias() throws Exception {
+        restRagStore.defaultIndexRag = () -> Optional.of("eddi://ai.labs.rag/ragstore/rags/" + KB_ID + "?version=2");
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion(2));
+
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 0, false), "0 is version 2 here");
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 2, false));
+        verify(ragStore, never()).delete(eq(KB_ID), anyInt());
+        assertDoesNotThrow(() -> restRagStore.deleteRag(KB_ID, 1, false), "another version may go");
+        verify(ragStore).delete(KB_ID, 1);
+    }
+
+    @Test
+    @DisplayName("a caller who may not delete the configuration is refused for that, and is not told it is the default index")
+    void theDefaultIndexRefusalComesAfterTheAccessCheck() throws Exception {
+        restRagStore.defaultIndexRag = () -> Optional.of(KB_ID);
+        when(accessGuard.requireAccess(eq(KB_ID), eq(AccessLevel.OWN), any())).thenThrow(new ForbiddenException("no access"));
+
+        assertThrows(ForbiddenException.class, () -> restRagStore.deleteRag(KB_ID, 1, false));
+        verify(ragStore, never()).delete(eq(KB_ID), anyInt());
     }
 }

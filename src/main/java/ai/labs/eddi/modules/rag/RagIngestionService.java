@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -243,7 +244,10 @@ public class RagIngestionService {
         String ingestionId = UUID.randomUUID().toString();
         ingestionState.put(statusKey(ragConfigId, ingestionId), "pending");
 
-        Thread.startVirtualThread(() -> processIngestion(ragConfigId, kbId, ingestionId, documentContent, documentName, ragConfig, replace));
+        // The ingestion writes the knowledge base's stores under the org of the request
+        // that started it, not on the virtual thread's own (unbound) one.
+        Thread.startVirtualThread(OrgPropagation
+                .wrap(() -> processIngestion(ragConfigId, kbId, ingestionId, documentContent, documentName, ragConfig, replace)));
 
         return ingestionId;
     }

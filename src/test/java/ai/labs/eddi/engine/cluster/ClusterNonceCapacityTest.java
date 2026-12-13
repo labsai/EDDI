@@ -77,6 +77,46 @@ class ClusterNonceCapacityTest {
     }
 
     @Test
+    @DisplayName("events cannot take the share of the capacity kept for RPCs")
+    void eventsLeaveRoomForRpcs() {
+        ClusterMessageSigner signer = signer(20); // 2 of 20 kept for RPCs
+        for (int i = 0; i < 18; i++) {
+            Signed event = sign(signer, "event-" + i);
+            assertTrue(signer.verify("event", SUBJECT, event.headers(), event.body(), WINDOW, true).accepted(), "event " + i);
+        }
+        Signed overflow = sign(signer, "event-18");
+
+        assertEquals(Rejection.NONCE_CAPACITY, signer.verify("event", SUBJECT, overflow.headers(), overflow.body(), WINDOW, true).rejection(),
+                "events stop at the capacity less the RPC reserve");
+        assertTrue(verify(signer, sign(signer, "drain")).accepted(), "an RPC still finds room");
+        assertTrue(verify(signer, sign(signer, "stop")).accepted());
+        assertEquals(Rejection.NONCE_CAPACITY, verify(signer, sign(signer, "third")).rejection(), "and RPCs stop at the full capacity");
+    }
+
+    @Test
+    @DisplayName("a restarted node refuses a message signed before it started, although the message's own window is still open")
+    void restartedNodeRefusesMessagesSignedBeforeItStarted() {
+        Duration eventWindow = Duration.ofMinutes(61);
+        ClusterMessageSigner previousRun = signer(10);
+        Signed captured = sign(previousRun, "deployment.changed");
+        assertTrue(previousRun.verify("event", SUBJECT, captured.headers(), captured.body(), eventWindow, true).accepted());
+
+        now.addAndGet(Duration.ofMinutes(10).toMillis());
+        ClusterMessageSigner restarted = signer(10); // its memory of nonces is empty
+
+        Verdict replay = restarted.verify("event", SUBJECT, captured.headers(), captured.body(), eventWindow, true);
+        assertEquals(Rejection.EXPIRED, replay.rejection(), "signed ten minutes before this run began");
+        Signed fresh = sign(restarted, "deployment.changed again");
+        assertTrue(restarted.verify("event", SUBJECT, fresh.headers(), fresh.body(), eventWindow, true).accepted());
+
+        // A peer whose clock is a little behind still gets through.
+        now.addAndGet(-WINDOW.toMillis() + 1);
+        Signed skewed = sign(restarted, "from a peer behind by almost the RPC window");
+        now.addAndGet(WINDOW.toMillis() - 1);
+        assertTrue(restarted.verify("event", SUBJECT, skewed.headers(), skewed.body(), eventWindow, true).accepted());
+    }
+
+    @Test
     @DisplayName("a nonce is forgotten once its message has expired, which makes room again")
     void expiredNoncesFreeCapacity() {
         ClusterMessageSigner signer = signer(2);

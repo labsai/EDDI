@@ -237,9 +237,10 @@ public final class ImageNormalizer {
             return encode(decoded, filters.contains("DCTDecode"), bounds, deadline);
         } catch (PdfDecodeBudget.BudgetExceeded | UnreadableDocumentException e) {
             throw e;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | StackOverflowError e) {
             // A budget passed inside PDFBox may surface as anything; it still refuses the
-            // document
+            // document. A structure PDFBox recurses into without end (a colour space the
+            // guard did not see loop, say) costs this figure, not the document
             PdfDecodeBudget.requireNotExceeded();
             return new Refused(Reason.UNDECODABLE);
         }
@@ -328,9 +329,16 @@ public final class ImageNormalizer {
         // shows, and the profile or calibration lives in the PDF, not in the JPEG
         // that would be passed on, so those images are decoded instead
         if (colorSpace instanceof COSName name) {
-            return switch (name.getName()) {
-                case "DeviceGray", "G" -> named == null || named.getDictionaryObject(COSName.DEFAULT_GRAY) == null;
-                case "DeviceRGB", "RGB" -> named == null || named.getDictionaryObject(COSName.DEFAULT_RGB) == null;
+            // /G and /RGB are device names only in an inline image; on an XObject PDFBox
+            // looks them up in the resources like any other name
+            String device = !inline ? name.getName() : switch (name.getName()) {
+                case "G" -> "DeviceGray";
+                case "RGB" -> "DeviceRGB";
+                default -> name.getName();
+            };
+            return switch (device) {
+                case "DeviceGray" -> named == null || named.getDictionaryObject(COSName.DEFAULT_GRAY) == null;
+                case "DeviceRGB" -> named == null || named.getDictionaryObject(COSName.DEFAULT_RGB) == null;
                 default -> false;
             };
         }
@@ -341,7 +349,9 @@ public final class ImageNormalizer {
      * A {@code /SMask} or {@code /Mask} stream that is a JPEG is decoded by the
      * same JPEG decoder, which sizes its raster from the frame header, not the
      * mask's dictionary: the header must agree with the dictionary and pass the
-     * guard too. Null when every mask passes (or there is none).
+     * guard too. A mask in JBIG2 or JPEG 2000 is refused as the image itself would
+     * be: PDFBox decodes a stream mask through the same filters. Null when every
+     * mask passes (or there is none).
      */
     private static Reason checkJpegMasks(Placement placement, ImageLimits limits) throws IOException {
         if (placement.inline()) {
@@ -352,6 +362,9 @@ public final class ImageNormalizer {
                 continue;
             }
             List<String> maskFilters = filters(mask, false);
+            if (maskFilters.contains("JBIG2Decode") || maskFilters.contains("JPXDecode")) {
+                return Reason.UNSUPPORTED_FORMAT;
+            }
             if (!maskFilters.contains("DCTDecode")) {
                 continue;
             }
@@ -562,6 +575,12 @@ public final class ImageNormalizer {
                 if (marker == 0xD9 || marker == 0xDA) {
                     return null; // end of image or start of scan before any frame
                 }
+                if (!lengthBearing(marker)) {
+                    // FF 00 is a stuffed zero, not a segment, and a decoder rescans past it and
+                    // past any unknown marker for the next one: skipping either by a "length"
+                    // could read a decoy frame while the decoder sizes its raster from another
+                    return null;
+                }
                 int length = ((jpeg[at + 2] & 0xFF) << 8) | (jpeg[at + 3] & 0xFF);
                 if (length < 2) {
                     return null;
@@ -582,6 +601,15 @@ public final class ImageNormalizer {
                 at += 2 + length;
             }
             return null;
+        }
+
+        /**
+         * The segments a JPEG may hold before its frame, each with a two-byte length:
+         * SOFn (C0–CF, DHT C4 and DAC CC among them), DQT, DNL, DRI, APPn and COM.
+         */
+        private static boolean lengthBearing(int marker) {
+            return (marker >= 0xC0 && marker <= 0xCF) || marker == 0xDB || marker == 0xDC || marker == 0xDD
+                    || (marker >= 0xE0 && marker <= 0xEF) || marker == 0xFE;
         }
     }
 }

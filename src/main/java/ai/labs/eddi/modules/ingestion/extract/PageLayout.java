@@ -5,9 +5,12 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * What one page's laid-out lines say about its layout: the body font size,
@@ -46,6 +49,27 @@ final class PageLayout {
      * PDFBox already reads in the right order.
      */
     static final float MIN_COLUMN_WIDTH = 144f;
+
+    /**
+     * A line wider than this share of the page's text width runs across any column
+     * gap: a header, a footer, a caption.
+     */
+    static final float WIDE_LINE_SHARE = 0.6f;
+
+    /** At most one body line in this many may be set aside as wide. */
+    static final int MAX_WIDE_LINES_PER = 5;
+
+    /**
+     * Lines of one size whose tops are at most this many font sizes apart follow
+     * each other as the lines of one paragraph do.
+     */
+    static final float RUN_LEADING = 1.6f;
+
+    /**
+     * A heading wraps onto at most this many lines. A longer run of large lines is
+     * text set larger than most of its page, not a heading.
+     */
+    static final int MAX_HEADING_LINES = 3;
 
     private PageLayout() {
     }
@@ -123,6 +147,55 @@ final class PageLayout {
     }
 
     /**
+     * Which lines of a page, given in reading order, are headings:
+     * {@link #isHeading} lines that stand apart from their neighbours. The body
+     * size is the page's own, so on a page that is mostly small print (footnotes, a
+     * table, an index) every line of ordinary text is "large" — but ordinary text
+     * comes as paragraphs. A run of more than {@link #MAX_HEADING_LINES} large
+     * lines of one size, each closely below the one before ({@link #RUN_LEADING}),
+     * is such a paragraph and none of it is a heading. A short run, or a large line
+     * with space or another size around it, is.
+     *
+     * @return the heading lines, by identity: ask with the instances of
+     *         {@code ordered}
+     */
+    static Set<Line> headings(List<Line> ordered, float bodySize) {
+        Set<Line> headings = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<Line> run = new ArrayList<>();
+        for (Line line : ordered) {
+            if (line.text().isBlank()) {
+                continue;
+            }
+            boolean candidate = isHeading(line, bodySize);
+            if (!candidate || !continuesRun(run, line)) {
+                closeRun(run, headings);
+            }
+            if (candidate) {
+                run.add(line);
+            }
+        }
+        closeRun(run, headings);
+        return headings;
+    }
+
+    private static boolean continuesRun(List<Line> run, Line line) {
+        if (run.isEmpty()) {
+            return false;
+        }
+        Line previous = run.getLast();
+        float larger = Math.max(previous.fontSize(), line.fontSize());
+        return Math.abs(previous.fontSize() - line.fontSize()) <= 0.05f * larger && line.top() > previous.top()
+                && line.top() - previous.top() <= RUN_LEADING * larger;
+    }
+
+    private static void closeRun(List<Line> run, Set<Line> headings) {
+        if (run.size() <= MAX_HEADING_LINES) {
+            headings.addAll(run);
+        }
+        run.clear();
+    }
+
+    /**
      * Whether the page's body text stands in two or more columns: its lines' left
      * edges fall into two groups at least {@link #MIN_COLUMN_GAP} apart, each with
      * a quarter of the lines and at least three, and every line of the left group
@@ -133,6 +206,13 @@ final class PageLayout {
      * A line whose runs of glyphs are all at least {@link #MIN_COLUMN_WIDTH} wide
      * counts as one line per run: a file that writes each row's left entry and then
      * its right entry has them laid out as one line across the gutter.
+     *
+     * <p>
+     * Runs that span most of the text's width (a running header or footer, a
+     * caption, an abstract) are set aside first, as long as they are at most one in
+     * {@link #MAX_WIDE_LINES_PER} of the body runs: one of them would otherwise run
+     * across the gap and hide the columns. When more runs are that wide, the page
+     * is prose and they stay.
      */
     static boolean multiColumn(List<Line> lines, float bodySize) {
         List<Span> body = new ArrayList<>();
@@ -143,6 +223,22 @@ final class PageLayout {
         }
         if (body.size() < MIN_COLUMN_LINES) {
             return false;
+        }
+        float left = Float.POSITIVE_INFINITY;
+        float right = Float.NEGATIVE_INFINITY;
+        for (Span span : body) {
+            left = Math.min(left, span.x());
+            right = Math.max(right, span.xEnd());
+        }
+        float wideFrom = (right - left) * WIDE_LINE_SHARE;
+        List<Span> narrow = new ArrayList<>(body.size());
+        for (Span span : body) {
+            if (span.xEnd() - span.x() <= wideFrom) {
+                narrow.add(span);
+            }
+        }
+        if ((body.size() - narrow.size()) * MAX_WIDE_LINES_PER <= body.size() && narrow.size() >= MIN_COLUMN_LINES) {
+            body = narrow;
         }
         body.sort(Comparator.comparingDouble(Span::x));
         int least = Math.max(3, (body.size() + 3) / 4);

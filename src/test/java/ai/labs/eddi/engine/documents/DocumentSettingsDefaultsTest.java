@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.documents;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.utils.LogCaptureSupport;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -16,6 +18,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -119,6 +122,27 @@ class DocumentSettingsDefaultsTest {
         }
     }
 
+    @Test
+    @DisplayName("a mistyped bound is reported once, not on every read; a new mistake is reported again")
+    void aBadBoundWarnsOnce() {
+        String property = "eddi.documents.sharing.max-shares-per-turn";
+        System.setProperty(property, "a-few");
+        try {
+            var first = LogCaptureSupport.captureRecordsOf(DocumentBounds.class, () -> {
+                DocumentBounds.current();
+                DocumentBounds.current();
+                DocumentBounds.current();
+            });
+            assertEquals(1, first.stream().filter(record -> record.message().contains(property)).count(), first.toString());
+
+            System.setProperty(property, "several");
+            var changed = LogCaptureSupport.captureRecordsOf(DocumentBounds.class, DocumentBounds::current);
+            assertEquals(1, changed.stream().filter(record -> record.message().contains(property)).count(), changed.toString());
+        } finally {
+            System.clearProperty(property);
+        }
+    }
+
     // --- WP-4b.1 ---
 
     @Test
@@ -149,6 +173,21 @@ class DocumentSettingsDefaultsTest {
                 System.setProperty(property, before);
             }
         }
+    }
+
+    @Test
+    @DisplayName("daily document spend: a malformed retention falls back to 35 days and leaves the ceilings alone; a malformed ceiling still throws")
+    void aMalformedRetentionDoesNotTouchTheCeilings() {
+        var config = new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.RETENTION_DAYS, "35d")
+                .withDefaultValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, "2.5").build();
+        var limits = DocumentSettings.spendLimits(config);
+        assertEquals(OptionalDouble.of(2.5), limits.maxPerUserPerDayUsd());
+        assertEquals(35, limits.retentionDays());
+        assertEquals(10, DocumentSettings.spendLimits(
+                new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.RETENTION_DAYS, "10").build()).retentionDays());
+
+        var badCeiling = new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, "two dollars").build();
+        assertThrows(RuntimeException.class, () -> DocumentSettings.spendLimits(badCeiling));
     }
 
     @Test

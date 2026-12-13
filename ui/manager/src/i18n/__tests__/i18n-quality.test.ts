@@ -27,15 +27,22 @@ describeI18nQuality({
     ar: 73, hi: 76, ja: 77, ko: 77, pt: 81, th: 79, zh: 78,
   },
   // The version line is two placeholders ("{{productName}} {{version}}"), the
-  // same in every language — not a translation left undone. "session(s)" is
-  // also the French word, and the Agent Health strings around it already use
-  // it ("Sessions engagées"). The owner report's period is two placeholders
-  // around a dash ("{{from}} – {{to}}"), and "Adoption" is the French word too.
-  deliberatelyIdentical: {
-    ...Object.fromEntries(
-      (["ar", "hi", "ja", "ko", "th", "zh"] as const).map((code) => [code, ["nav.versionLabel", "ownerReport.period"]]),
-    ),
-    ...Object.fromEntries((["de", "es", "pt"] as const).map((code) => [code, ["ownerReport.period"]])),
-    fr: ["nav.versionLabel", "health.count.sessions_one", "health.count.sessions_other", "ownerReport.period", "ownerReport.section.adoption"],
-  },
+  // same in every language — not a translation left undone. "Google Drive" is
+  // the product's own name in these languages (ja, ko, th and zh localise it).
+  // "session(s)" is also the French word, and the Agent Health strings around it
+  // already use it ("Sessions engagées"). The owner report's period is two
+  // placeholders around a dash ("{{from}} – {{to}}"), and "Adoption" is the
+  // French word too.
+  deliberatelyIdentical: Object.fromEntries(
+    (["de", "es", "fr", "pt", "ar", "hi", "ja", "ko", "th", "zh"] as const).map((code) => [
+      code,
+      [
+        ...(["de", "es", "pt"].includes(code) ? [] : ["nav.versionLabel"]),
+        ...(["ja", "ko", "th", "zh"].includes(code) ? [] : ["ragEditor.sources.typeGoogleDrive"]),
+        ...(code === "fr" ? ["health.count.sessions_one", "health.count.sessions_other"] : []),
+        "ownerReport.period",
+        ...(code === "fr" ? ["ownerReport.section.adoption"] : []),
+      ],
+    ]),
+  ),
 });

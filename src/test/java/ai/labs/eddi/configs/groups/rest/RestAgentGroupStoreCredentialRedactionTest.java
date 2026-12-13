@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LessonConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LessonConsolidationConfig;
+import ai.labs.eddi.configs.hitl.model.GroupHitlReviewConfig;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -89,6 +90,25 @@ class RestAgentGroupStoreCredentialRedactionTest {
         assertEquals(ConfigSecretRedactor.REDACTED, parameters.get("accessKey"));
         assertEquals(ConfigSecretRedactor.REDACTED, parameters.get("subscriptionKey"));
         assertEquals("${vault:k}", parameters.get("promptCacheKey"));
+    }
+
+    @Test
+    @DisplayName("review reason codes and phase categories are labels: a credential-sounding key is not redacted")
+    void labelMapsAreNotRedacted() throws Exception {
+        var config = new AgentGroupConfiguration();
+        config.setName("team");
+        var review = new GroupHitlReviewConfig();
+        review.setReasonCodes(Map.of("LEAKED_SECRET", "Answer discloses a secret"));
+        review.setPhaseCategories(Map.of("Token", "directory.submission"));
+        var hitl = new AgentGroupConfiguration.HitlConfig();
+        hitl.setReview(review);
+        config.setHitlConfig(hitl);
+        when(groupStore.read(ID, 1)).thenReturn(config);
+        when(accessGuard.isAdmin()).thenReturn(false);
+
+        var read = rest.readGroup(ID, 1).getHitlConfig().getReview();
+        assertEquals("Answer discloses a secret", read.getReasonCodes().get("LEAKED_SECRET"));
+        assertEquals("directory.submission", read.getPhaseCategories().get("Token"));
     }
 
     @Test
