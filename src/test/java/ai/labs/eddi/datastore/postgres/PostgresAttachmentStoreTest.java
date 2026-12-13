@@ -11,12 +11,16 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.QuotaMode;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
 import javax.sql.DataSource;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.sql.*;
 import java.util.ArrayList;
@@ -670,5 +674,40 @@ class PostgresAttachmentStoreTest {
                 .thenReturn(remove);
 
         assertEquals(1, sut.sweepTombstones(5));
+    }
+    @Test
+    void store_streamedLarge_reservationGoneAfterTheIntent_writesNothingAndKeepsNoIntent() throws Exception {
+        PreparedStatement covering = mock(PreparedStatement.class);
+        ResultSet coveringRow = mock(ResultSet.class);
+        when(coveringRow.next()).thenReturn(true).thenReturn(false);
+        when(coveringRow.getString(1)).thenReturn("conv-1");
+        when(coveringRow.getLong(2)).thenReturn(100_000_000L);
+        when(coveringRow.getInt(3)).thenReturn(1);
+        when(coveringRow.getTimestamp(4)).thenReturn(new Timestamp(System.currentTimeMillis() + 3_600_000L));
+        when(covering.executeQuery()).thenReturn(coveringRow);
+        when(connection.prepareStatement(contains("expires_at > NOW()"))).thenReturn(covering);
+        // an erasure took the reservation while the type was sniffed: the recheck finds
+        // nothing
+        PreparedStatement liveness = mock(PreparedStatement.class);
+        ResultSet none = mock(ResultSet.class);
+        when(none.next()).thenReturn(false);
+        when(liveness.executeQuery()).thenReturn(none);
+        when(connection.prepareStatement(contains("clock_timestamp()"))).thenReturn(liveness);
+        PreparedStatement removeIntent = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ?")))
+                .thenReturn(removeIntent);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("pg-chunks");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        sut.blobBackends = selector;
+        InputStream in = new ByteArrayInputStream(new byte[100]);
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(in, 30_000_000L, "application/octet-stream", "big.bin",
+                "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        verify(liveness).setString(1, "res-1");
+        verify(removeIntent).executeUpdate();
+        verify(backend, never()).put(anyString(), any(InputStream.class), anyLong(), anyLong(), any());
     }
 }

@@ -551,6 +551,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         long length = upload.declaredLength();
         // Due once the reservation can no longer be converted, by the database's clock.
         writeTombstone(locator, conversationId, reservation.expiresAt().plus(INTENT_GRACE));
+        if (!reservationIsLive(reservation.id())) {
+            // An erasure (or a release) took the reservation while the type was sniffed.
+            // Checked after the intent is written, so an erasure that runs later finds it
+            // and the per-chunk fence stops the write.
+            removeTombstone(locator);
+            throw reservationGone();
+        }
         try {
             // A backend that commits in steps (pg-chunks) writes each only while the
             // intent is live and unclaimed, so a sweep that took the tombstone cannot
@@ -686,6 +693,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             ps.setString(1, locator.backend());
             ps.setString(2, locator.key());
             return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Whether the reservation is still there and unexpired, by the database's
+     * clock.
+     */
+    private boolean reservationIsLive(String reservationId) throws AttachmentStoreException {
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn
+                        .prepareStatement("SELECT 1 FROM attachment_reservations WHERE id = ? AND expires_at > clock_timestamp()")) {
+            ps.setString(1, reservationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            throw new AttachmentStoreException("Failed to check an upload's quota reservation", e);
         }
     }
 

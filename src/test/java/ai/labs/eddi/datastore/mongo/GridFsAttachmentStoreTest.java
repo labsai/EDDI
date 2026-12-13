@@ -905,6 +905,87 @@ class GridFsAttachmentStoreTest {
     }
 
     @Test
+    @DisplayName("a large upload whose conversion fails marks its bytes for retirement before it removes its file record")
+    @SuppressWarnings("unchecked")
+    void store_streamedLarge_conversionFails_marksRetirementBeforeRemovingTheRecord() throws Exception {
+        setLong("maxSizeBytes", 5L);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        FindIterable<Document> live = mock(FindIterable.class);
+        when(live.first()).thenReturn(new Document("_id", "res-1").append("ownerKey", "conv-1").append("bytes", 100L).append("count", 1)
+                .append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        FindIterable<Document> gone = mock(FindIterable.class);
+        when(gone.first()).thenReturn(null);
+        // the cover check and the recheck after the marker find it, the conversion does
+        // not
+        when(reservations.find(any(Bson.class))).thenReturn(live, live, gone);
+        setField("reservationsCollection", reservations);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        FindIterable<Document> intent = mock(FindIterable.class);
+        when(intent.first()).thenReturn(new Document("_id", "s3/key"));
+        when(tombstones.find(any(Bson.class))).thenReturn(intent);
+        setField("tombstonesCollection", tombstones);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("s3");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        ObjectId id = new ObjectId();
+        when(gridFSBucket.uploadFromStream(anyString(), any(ByteArrayInputStream.class), any(GridFSUploadOptions.class))).thenReturn(id);
+        byte[] bytes = new byte[100];
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(new ByteArrayInputStream(bytes), bytes.length,
+                "application/octet-stream", "big.bin", "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        // the intent, then its promotion to a retirement mark, then the record goes
+        ArgumentCaptor<List<Bson>> updates = ArgumentCaptor.forClass(List.class);
+        InOrder order = inOrder(tombstones, filesCollection);
+        order.verify(tombstones).updateOne(any(Bson.class), updates.capture(), any(UpdateOptions.class));
+        order.verify(tombstones).updateOne(any(Bson.class), updates.capture(), any(UpdateOptions.class));
+        order.verify(filesCollection).deleteOne(any(Bson.class));
+        assertFalse(updates.getAllValues().get(0).toString().contains(GridFsAttachmentStore.KIND_RETIREMENT));
+        assertTrue(updates.getAllValues().get(1).toString().contains(GridFsAttachmentStore.KIND_RETIREMENT));
+    }
+
+    @Test
+    @DisplayName("a failed large upload keeps its file record when its bytes cannot be marked for retirement")
+    @SuppressWarnings("unchecked")
+    void store_streamedLarge_retirementMarkFails_keepsTheRecord() throws Exception {
+        setLong("maxSizeBytes", 5L);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        FindIterable<Document> live = mock(FindIterable.class);
+        when(live.first()).thenReturn(new Document("_id", "res-1").append("ownerKey", "conv-1").append("bytes", 100L).append("count", 1)
+                .append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        FindIterable<Document> gone = mock(FindIterable.class);
+        when(gone.first()).thenReturn(null);
+        when(reservations.find(any(Bson.class))).thenReturn(live, live, gone);
+        setField("reservationsCollection", reservations);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        FindIterable<Document> intent = mock(FindIterable.class);
+        when(intent.first()).thenReturn(new Document("_id", "s3/key"));
+        when(tombstones.find(any(Bson.class))).thenReturn(intent);
+        // the intent is written, the promotion and the make-due after it are not
+        when(tombstones.updateOne(any(Bson.class), anyList(), any(UpdateOptions.class))).thenReturn(null)
+                .thenThrow(new IllegalStateException("down"));
+        setField("tombstonesCollection", tombstones);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("s3");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        when(gridFSBucket.uploadFromStream(anyString(), any(ByteArrayInputStream.class), any(GridFSUploadOptions.class)))
+                .thenReturn(new ObjectId());
+        byte[] bytes = new byte[100];
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(new ByteArrayInputStream(bytes), bytes.length,
+                "application/octet-stream", "big.bin", "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        verify(filesCollection, never()).deleteOne(any(Bson.class));
+        verify(backend, never()).delete(anyString());
+    }
+
+    @Test
     @DisplayName("an erasure that lost its lock's lease part way scans again, and gives up rather than miss a reservation")
     @SuppressWarnings("unchecked")
     void deleteByConversation_lostLease_scansAgain_thenGivesUp() throws Exception {

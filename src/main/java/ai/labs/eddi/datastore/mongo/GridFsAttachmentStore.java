@@ -763,7 +763,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     new GridFSUploadOptions().metadata(metadata));
             convert(reservation.id(), storageRef);
         } catch (AttachmentStoreException | RuntimeException e) {
-            if (id != null && deleteQuietly(id)) {
+            if (id != null && promoteToRetirement(locator, conversationId, e) && deleteQuietly(id)) {
                 discard(locator, conversationId);
             } else {
                 // The file record may exist: its insert can be applied although the reply
@@ -848,6 +848,26 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return true;
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not remove an attachment whose upload failed: %s", sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    /**
+     * Marks the bytes of a failed upload's file for retirement before its record is
+     * removed, as a delete does: a sweep that claimed the upload's intent (and
+     * found the file) would otherwise drop the marker once the record is gone and
+     * the backend delete failed. When the marker cannot be written the record and
+     * its bytes are kept, still discoverable.
+     *
+     * @return whether the record may now be removed
+     */
+    private boolean promoteToRetirement(BlobLocator locator, String ownerKey, Exception cause) {
+        try {
+            writeTombstoneDueAt(locator, ownerKey, new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis())), true);
+            return true;
+        } catch (AttachmentStoreException e) {
+            LOGGER.warnf("Could not mark the bytes of a failed upload for retirement; its file record is kept (%s): %s",
+                    sanitize(cause.getMessage()), sanitize(e.getMessage()));
             return false;
         }
     }
