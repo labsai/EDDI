@@ -49,3 +49,8 @@ fix has a unit test that fails without it.
 ### Docs
 
 `hitl-oversight.md` (channel forms in erasure, export and rebuild).
+
+## Descriptor advance keeps a concurrent sharing revoke (2026-12-13)
+
+- `IDocumentDescriptorStore.advanceDescriptor` carried the owner, visibility and grants it had read into the next descriptor version, while a sharing change is written in place on the version it read and does not move the version guard. A revoke committed between the read and the write ended on the superseded version only, and the revoked grant came back. After the move lands, the superseded version's sharing is read again and, when it differs from what the move carried, applied to the new version. A revoke landing after that read targets a version that is no longer current, which `ResourceSharingService` already reports as not applied.
+- The sharing-preservation rollback test now stubs the version-4 descriptor read and asserts the final `ROLLBACK` update ran with the current sharing.

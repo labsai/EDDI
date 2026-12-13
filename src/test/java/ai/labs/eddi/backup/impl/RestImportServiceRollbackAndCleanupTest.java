@@ -450,6 +450,9 @@ class RestImportServiceRollbackAndCleanupTest {
             // While the import ran, the owner made the workflow private again.
             when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 3)).thenReturn(snapshot, privateDescriptor(), privateDescriptor(),
                     privateDescriptor(), privateDescriptor(), privateDescriptor());
+            // The second catch-up step reads version 4; without it the step throws and
+            // the production catch hides an incomplete rollback.
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(privateDescriptor());
             when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenReturn(Response.ok().build());
             when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
 
@@ -465,6 +468,11 @@ class RestImportServiceRollbackAndCleanupTest {
                     argThat((DocumentDescriptor d) -> "Before".equals(d.getName()) && "private".equals(d.getVisibility())
                             && "owner-1".equals(d.getOwnerId())),
                     any());
+            // The rollback ran to its last step: version 4 was advanced, and that final
+            // ROLLBACK write keeps the current sharing.
+            verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(4),
+                    argThat((DocumentDescriptor d) -> "private".equals(d.getVisibility()) && "owner-1".equals(d.getOwnerId())),
+                    eq(ChangeKind.ROLLBACK));
             verify(documentDescriptorStore, never()).updateDescriptor(eq(LOCAL_WORKFLOW_ID), anyInt(),
                     argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
             verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),

@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.descriptors;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.AccessScope;
@@ -145,6 +146,7 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
                 }
                 return false;
             }
+            String sharingRead = sharingSignature(descriptor);
             descriptor.setResource(newResource);
             descriptor.setLastModifiedOn(new Date());
             // Carrying the descriptor forward carries its ownership; rebuilding lets one
@@ -152,6 +154,7 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
             DescriptorAccess.rebuildIndex(descriptor);
             try {
                 updateDescriptor(resourceId, current.getVersion(), descriptor, kind);
+                keepSharingChangedMeanwhile(resourceId, current.getVersion(), sharingRead);
                 return true;
             } catch (IResourceStore.ResourceModifiedException e) {
                 if (attempt >= ADVANCE_ATTEMPTS) {
@@ -159,6 +162,49 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
                 }
             }
         }
+    }
+
+    /**
+     * Carries a sharing change that landed while {@link #advanceDescriptor} was
+     * moving the descriptor on.
+     * <p>
+     * Sharing is written in place on the version it read and the move is guarded by
+     * the version alone, so a revoke committed between the read and the write ended
+     * up on the superseded version only, while the new one carried the grants read
+     * earlier: the revoked grant came back. Once the move has landed, the
+     * superseded version is read again; when its sharing is no longer what the move
+     * carried, that sharing is applied to the new version. A change landing after
+     * this read is written against a version that is no longer current, which the
+     * sharing writer detects and reports as not applied.
+     */
+    private void keepSharingChangedMeanwhile(String resourceId, int supersededVersion, String sharingRead)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        DocumentDescriptor superseded = readDescriptorWithHistory(resourceId, supersededVersion);
+        if (superseded == null || sharingSignature(superseded).equals(sharingRead)) {
+            return;
+        }
+        DocumentDescriptor moved = readDescriptor(resourceId, supersededVersion + 1);
+        if (moved == null) {
+            return;
+        }
+        moved.setOwnerId(superseded.getOwnerId());
+        moved.setSpaceId(superseded.getSpaceId());
+        moved.setVisibility(superseded.getVisibility());
+        moved.setGrants(superseded.getGrants());
+        DescriptorAccess.rebuildIndex(moved);
+        setDescriptor(resourceId, supersededVersion + 1, moved, ChangeKind.SHARING);
+    }
+
+    /** Owner, space, visibility and grants of {@code descriptor}, as one string. */
+    private static String sharingSignature(DocumentDescriptor descriptor) {
+        StringBuilder signature = new StringBuilder();
+        signature.append(descriptor.getOwnerId()).append('|').append(descriptor.getSpaceId()).append('|').append(descriptor.getVisibility());
+        if (descriptor.getGrants() != null) {
+            for (ResourceGrant grant : descriptor.getGrants()) {
+                signature.append('|').append(grant.getSubject()).append('=').append(grant.getLevel());
+            }
+        }
+        return signature.toString();
     }
 
     /**
