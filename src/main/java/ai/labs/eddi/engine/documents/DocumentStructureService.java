@@ -52,9 +52,10 @@ import java.util.Optional;
  * A node-local cache keyed {@code (ownerKey, rootRef, split hash)} sits in
  * front of the store. It is never authoritative and never consulted before the
  * store has confirmed that the requesting conversation may read the file: every
- * call asks the store first. Its values hold no storage reference. It is
+ * call asks the store first. Its values hold no storage reference. An entry is
  * flushed per root on {@link AttachmentRootDeleted} and
- * {@link AttachmentOwnerChanged}, and per owner by {@link #evictOwner}.
+ * {@link AttachmentOwnerChanged}, and otherwise leaves by expiry; the store
+ * check before every read is what decides whether a caller may have the answer.
  * <p>
  * {@link #resolve} applies the selector rule ({@link SelectorResolver}): pages
  * are authoritative; a unit without pages becomes the pages of that unit under
@@ -251,7 +252,7 @@ public class DocumentStructureService {
         return new SplitConfig(strategy, split.pagesPerUnit(), split.maxUnitTokens(), split.minUnitTokens(), split.maxUnits());
     }
 
-    /** Drops every cached manifest of one owner (erasure, owner change). */
+    /** Drops every cached manifest of one owner. */
     public void evictOwner(String ownerKey) {
         if (ownerKey != null) {
             cache.asMap().keySet().removeIf(k -> ownerKey.equals(k.ownerKey()));

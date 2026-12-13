@@ -110,6 +110,9 @@ public interface IAttachmentStore {
      */
     byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException;
 
+    /** The most bytes one Java array can hold, with the VM's header allowance. */
+    long MAX_ARRAY_BYTES = Integer.MAX_VALUE - 8L;
+
     /**
      * Loads an attachment's bytes for a caller that has a limit of its own: like
      * {@link #load}, but a blob above the store's memory guard (a guard lowered
@@ -141,8 +144,13 @@ public interface IAttachmentStore {
             if (refused.getSizeBytes() > maxBytes) {
                 throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), maxBytes);
             }
+            if (refused.getSizeBytes() > MAX_ARRAY_BYTES) {
+                // No array holds it: reading a prefix would hand back a truncated blob
+                // as if it were whole.
+                throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), MAX_ARRAY_BYTES);
+            }
             try (InputStream in = store.open(storageRef, requestingConversationId)) {
-                byte[] bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, maxBytes) + 1);
+                byte[] bytes = in.readNBytes((int) Math.min(MAX_ARRAY_BYTES, maxBytes) + 1);
                 if (bytes.length > maxBytes) {
                     throw new AttachmentTooLargeForMemoryException(bytes.length, maxBytes);
                 }
@@ -197,7 +205,9 @@ public interface IAttachmentStore {
      * Delete a single attachment. Restricted to the owning conversation — a grantee
      * cannot delete another conversation's blob. Deleting a root deletes its whole
      * lineage and its grants, then fires one {@link AttachmentRootDeleted};
-     * deleting a derived blob deletes that blob only and fires nothing.
+     * deleting a derived blob deletes that blob only and fires nothing. Asked for
+     * by anyone but the owner, a derived blob is "not found" ({@code false}), as it
+     * is on the read path: a view's reference is no oracle for whether it exists.
      *
      * @param storageRef
      *            the storage reference
@@ -205,7 +215,7 @@ public interface IAttachmentStore {
      *            the conversation requesting deletion (must be the owner)
      * @return {@code true} if a blob was deleted, {@code false} if none matched
      * @throws AttachmentStoreException
-     *             if the blob exists but is owned by another conversation
+     *             if an uploaded file exists but is owned by another conversation
      */
     boolean delete(String storageRef, String requestingConversationId) throws AttachmentStoreException;
 
@@ -322,9 +332,11 @@ public interface IAttachmentStore {
 
     /**
      * Exact lookup by the {@code (kind, unitId)} key a producer chose — the cache
-     * primitive for manifests, slices and summaries. When the key was written more
-     * than once (bytes that changed between writes), the most recent match wins. A
-     * blob deduplicated under another key is not found here.
+     * primitive for manifests, slices and summaries. A write to a key with a
+     * {@code unitId} that already holds a view (bytes that changed between writes)
+     * replaces it: the older version is deleted and counts toward no cap or quota.
+     * Without a {@code unitId} several views may share the key, and the most recent
+     * match wins. A blob deduplicated under another key is not found here.
      *
      * @throws AttachmentNotFoundException
      *             if the root does not exist or the caller cannot read it
@@ -398,9 +410,11 @@ public interface IAttachmentStore {
      * @param bytes
      *            the bytes to hold (may be zero when {@code count} is not)
      * @param count
-     *            the files to hold (zero for bytes only, e.g. a job's output; a
-     *            hold of no file cannot be {@linkplain #convert converted} into a
-     *            root)
+     *            the files to hold: one for a file, zero for bytes only (e.g. a
+     *            job's output; a hold of no file cannot be {@linkplain #convert
+     *            converted} into a root). At most
+     *            {@link QuotaReservation#MAX_COUNT}: one reservation converts into
+     *            one root
      * @param ttl
      *            how long it counts at most; at most
      *            {@link QuotaReservation#MAX_TTL}

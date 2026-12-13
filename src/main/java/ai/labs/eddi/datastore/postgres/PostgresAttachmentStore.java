@@ -664,13 +664,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Whether the upload's intent tombstone is there and no sweep has claimed it,
-     * share-locked for the chunk's transaction: a sweep claiming it waits for the
-     * chunk, and a chunk that starts after the claim is not written.
+     * Whether the upload's intent tombstone is there and no sweep has claimed it (a
+     * claim whose lease has run out still refuses the write: the sweep's delete may
+     * be running yet, and another sweep can take the claim over), share-locked for
+     * the chunk's transaction: a sweep claiming it waits for the chunk, and a chunk
+     * that starts after the claim is not written.
      */
     private static boolean intentIsLive(Connection conn, BlobLocator locator) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND " + UNCLAIMED + " FOR SHARE")) {
+                "SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND claimed_until IS NULL FOR SHARE")) {
             ps.setString(1, locator.backend());
             ps.setString(2, locator.key());
             try (ResultSet rs = ps.executeQuery()) {
@@ -1139,11 +1141,16 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         public void close() {
             closed = true;
             slice = new byte[0];
+            pos = 0;
         }
     }
 
     private static void touch(Connection conn, String storageRef) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET last_accessed_at = NOW() WHERE storage_ref = ?")) {
+        // The wall clock at the statement, not NOW(): that is the transaction's start,
+        // which lies before a wait for the source lock, so a slice reused after such a
+        // wait would be recorded as used earlier than it was.
+        try (PreparedStatement ps = conn
+                .prepareStatement("UPDATE attachments SET last_accessed_at = clock_timestamp() WHERE storage_ref = ?")) {
             ps.setString(1, storageRef);
             ps.executeUpdate();
         }
@@ -1392,6 +1399,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // it: deleting discloses nothing, and refusing would strand personal data.
             String requester = PostgresText.text(requestingConversationId);
             if (owner != null && !owner.equals(requester)) {
+                if (rootRef != null) {
+                    // A view is "not found" to anyone but its owner, as on the read path:
+                    // a denial would say that this reference exists.
+                    return false;
+                }
                 throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requester));
             }
             // The blob, its lineage (a root's; a derived blob has none of its own) and
@@ -1452,7 +1464,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private static AttachmentRootDeleted rootDeleted(String rootRef, String scope, String ownerKey, String conversationId, String userId) {
-        return new AttachmentRootDeleted(rootRef, OwnerScope.fromStored(scope), ownerKey != null ? ownerKey : conversationId, userId);
+        return new AttachmentRootDeleted(rootRef, OwnerScope.fromStoredOrNull(scope), ownerKey != null ? ownerKey : conversationId, userId);
     }
 
     /**
@@ -1574,7 +1586,42 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 discardAll(located);
             }
         }
+        requireNoPendingBlobs(conversationId);
         return roots.size();
+    }
+
+    /** Sweep batches an erasure runs to reach its own tombstones. */
+    private static final int ERASURE_SWEEP_ROUNDS = 10;
+
+    /**
+     * An erasure is complete only when no object of the owner is left in a blob
+     * backend. The owner's tombstones (a delete that failed, or backed off) are
+     * made due and swept now; any that remain fail the erasure, so its caller
+     * records it as incomplete and retries, instead of reporting a clean erasure
+     * with the bytes still stored. A retry that finds no rows reaches the same
+     * check.
+     */
+    private void requireNoPendingBlobs(String ownerKey) {
+        if (pendingTombstones(ownerKey) == 0) {
+            return;
+        }
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE attachment_blob_tombstones SET not_before = NOW() WHERE owner_key = ? AND not_before > NOW() AND " + UNCLAIMED)) {
+            ps.setString(1, ownerKey);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to make attachment blob tombstones due", e);
+        }
+        for (int round = 0; round < ERASURE_SWEEP_ROUNDS && sweepTombstones(TOMBSTONE_SWEEP_BATCH) >= TOMBSTONE_SWEEP_BATCH; round++) {
+            // Until the batch comes back short: the owner's markers may sit behind others.
+        }
+        long pending = pendingTombstones(ownerKey);
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
     }
 
     /** Work run by {@link #inTransaction}. */
@@ -1757,7 +1804,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 String ownerKey = lockRoot(conn, rootRef, from);
                 Attachment existing = findByContent(conn, ownerKey, rootRef, sha256);
                 if (existing != null) {
+                    if (kind == Kind.PDF_SLICE) {
+                        // Reused, so recently used: the slice just handed out is not the
+                        // next eviction's victim.
+                        touch(conn, existing.storageRef());
+                    }
                     return existing;
+                }
+                if (derivation.unitId() != null) {
+                    // Earlier versions of this view's key: the new one replaces them, so
+                    // they count toward no cap or quota. A refusal below rolls this back.
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "DELETE FROM attachments WHERE root_ref = ? AND kind = ? AND unit_id = ?")) {
+                        ps.setString(1, rootRef);
+                        ps.setString(2, kind.name());
+                        ps.setString(3, derivation.unitId());
+                        ps.executeUpdate();
+                    }
                 }
                 List<String> evict = DerivedCaps.check(kind, bytes.length, lineageOf(conn, rootRef), derivedLimits());
                 if (conversationQuota) {
@@ -1853,7 +1916,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 List<DerivedCaps.Existing> lineage = new ArrayList<>();
                 while (rs.next()) {
                     Timestamp accessed = rs.getTimestamp(4);
-                    lineage.add(new DerivedCaps.Existing(rs.getString(1), Kind.fromStored(rs.getString(2)), rs.getLong(3),
+                    lineage.add(new DerivedCaps.Existing(rs.getString(1), Kind.fromStoredOrNull(rs.getString(2)), rs.getLong(3),
                             accessed != null ? accessed.toInstant() : null));
                 }
                 return lineage;

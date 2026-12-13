@@ -26,8 +26,11 @@ import com.mongodb.client.gridfs.model.GridFSUploadOptions;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.DeleteResult;
 import org.bson.BsonDocument;
+import org.bson.json.JsonMode;
+import org.bson.json.JsonWriterSettings;
 import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -1041,6 +1044,7 @@ class GridFsAttachmentStoreTest {
     private MongoCollection<Document> sweepWith(Document claimed, GridFSFile referencedBy, BlobBackend backend) throws Exception {
         MongoCollection<Document> tombstones = mock(MongoCollection.class);
         when(tombstones.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(claimed, (Document) null);
+        when(tombstones.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
         setField("tombstonesCollection", tombstones);
         GridFSFindIterable it = mock(GridFSFindIterable.class);
         when(it.first()).thenReturn(referencedBy);
@@ -1062,22 +1066,45 @@ class GridFsAttachmentStoreTest {
         assertEquals(0, sut.sweepTombstones(5));
 
         ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<FindOneAndUpdateOptions> options = ArgumentCaptor.forClass(FindOneAndUpdateOptions.class);
+        verify(tombstones).findOneAndUpdate(any(Bson.class), anyList(), options.capture());
+        assertEquals(ReturnDocument.AFTER, options.getValue().getReturnDocument(), "the claim read back is the one just taken");
         verify(tombstones).updateOne(filter.capture(), anyList());
-        assertTrue(filter.getValue().toBsonDocument().toJson().contains("claimedUntil"), "the retry is matched to the claim it took");
+        assertMatchesClaim(filter.getValue(), mine);
         verify(tombstones, never()).deleteOne(any(Bson.class));
     }
 
     @Test
     @DisplayName("a sweep deferring a retirement mark matches its own claim")
     void sweepTombstones_retirementDefer_matchesItsOwnClaim() throws Exception {
-        MongoCollection<Document> tombstones = sweepWith(claimedMarker("retirement", new Date(1_000_000L)),
+        Date mine = new Date(1_000_000L);
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker("retirement", mine),
                 mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
 
         assertEquals(0, sut.sweepTombstones(5));
 
         ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         verify(tombstones).updateOne(filter.capture(), anyList());
-        assertTrue(filter.getValue().toBsonDocument().toJson().contains("claimedUntil"));
+        assertMatchesClaim(filter.getValue(), mine);
+    }
+
+    /** The filter names this sweep's marker and the claim value it took. */
+    private static void assertMatchesClaim(Bson filter, Date claim) {
+        BsonDocument doc = filter.toBsonDocument();
+        String json = doc.toJson(JsonWriterSettings.builder().outputMode(JsonMode.EXTENDED).build());
+        assertTrue(json.contains("claimedUntil"), json);
+        assertTrue(json.contains(Long.toString(claim.getTime())), "the filter carries the claim value: " + json);
+        assertTrue(json.contains("s3/key-1"), "the filter carries the marker's identity: " + json);
+    }
+
+    @Test
+    @DisplayName("a sweep counts only the tombstones it actually removed")
+    void sweepTombstones_countsOnlyWhatItDeleted() throws Exception {
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker(null, new Date(1_000_000L)),
+                mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
+        when(tombstones.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+
+        assertEquals(0, sut.sweepTombstones(5), "a promoted intent or a marker already gone is not cleared by this sweep");
     }
 
     @Test
@@ -1121,7 +1148,8 @@ class GridFsAttachmentStoreTest {
 
         assertEquals(10, fenced.read(buffer), "live: the chunk passes");
         live[0] = false;
-        assertThrows(IOException.class, () -> fenced.read(buffer), "the writer stalled past the sweep: its next bytes are refused");
+        assertThrows(IOException.class, () -> assertEquals(10, fenced.read(buffer)),
+                "the writer stalled past the sweep: its next bytes are refused");
     }
 
     @Test
@@ -1134,7 +1162,7 @@ class GridFsAttachmentStoreTest {
         });
         byte[] buffer = new byte[10];
         for (int i = 0; i < 10; i++) {
-            fenced.read(buffer);
+            assertEquals(buffer.length, fenced.read(buffer));
         }
 
         assertEquals(2, checks[0]);

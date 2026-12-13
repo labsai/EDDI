@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl.oversight;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -60,6 +61,44 @@ class AgentOriginatedRequestsPathTest {
         assertFalse(AgentOriginatedRequests.containsDecisionPath("http://eddi:7070/agents/x?/../c1/resume"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"http://agents/api/jobs/7/resume", "https://agents/x/resume", "https://ci.example.com/v2/agents/42/resume/now",
+            "https://api.example.com/groups/g/conversations/c/approve/all",
+            "https://api.example.com/groups/g/conversations/c/human-input/stream", "https://agents", "https://groups/conversations/c/approve",
+            "agents/c1/stream", "https://ci.example.com/agents/42/resume/stream/log"})
+    @DisplayName("the pre-send forms judge the path only, and the path must end like the endpoint")
+    void hostAndTrailingSegmentsAreNotADecision(String uri) {
+        assertFalse(AgentOriginatedRequests.containsDecisionPath(uri), uri);
+        assertFalse(AgentOriginatedRequests.rawUriContainsDecisionPath(uri), uri);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://eddi.example/ctx/agents/c1/resume/", "https://eddi.example/agents/c1/resume?next=/x/y",
+            "https://eddi.example//agents//c1//resume", "https://eddi.example/agents/c1/resume/stream/",
+            "https://eddi.example/ctx/groups/g/conversations/c/approve/stream", "https://eddi.example/groups/g/conversations/c/human-input#f",
+            // no scheme: read whole as a path, a leading // included
+            "//agents/c1/resume", "eddi:7070/agents/c1/resume",
+            // a dot segment is resolved before the request is served
+            "https://eddi.example/agents/c1/resume/x/..", "https://eddi.example/agents/c1/resume/./", "/agents/c1/x/../resume/y/..",
+            // matrix parameters on the decision segment, an encoded slash in their value
+            // decoded
+            "https://eddi.example/agents/c1/resume;v=1", "https://eddi.example/agents/c1/resume;v=a/b",
+            "https://eddi.example/groups/g/conversations/c/approve;x=1/y"})
+    @DisplayName("a decision endpoint stays one behind a context path, a trailing slash, a query, dot segments and matrix parameters")
+    void decisionEndpointsInEveryRoutedSpelling(String uri) {
+        assertTrue(AgentOriginatedRequests.containsDecisionPath(uri), uri);
+        assertTrue(AgentOriginatedRequests.rawUriContainsDecisionPath(uri), uri);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http://eddi:7070/agents/c1/%72esume", "http://eddi:7070/agents/c1/resume%2F", "http://eddi:7070/Agents/c1/RESUME/",
+            "http://eddi:7070/agents/c1/resume/x/%2e%2e", "http://eddi:7070/agents/c1/resume;a=b%2Fc",
+            "http://eddi:7070/groups/g/conversations/c/human%2Dinput", "http://eddi:7070/agents/a%2Fb/resume/stream"})
+    @DisplayName("the on-the-wire form decodes the path before judging where it ends")
+    void encodedDecisionEndpoints(String rawUri) {
+        assertTrue(AgentOriginatedRequests.rawUriContainsDecisionPath(rawUri), rawUri);
+    }
+
     /**
      * The input a backtracking pattern with two open-ended identifier groups is
      * polynomial on: many repetitions of {@code a/conversations/} that never end in
@@ -72,8 +111,10 @@ class AgentOriginatedRequestsPathTest {
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
             assertFalse(AgentOriginatedRequests.isDecisionPath(repeated));
             assertFalse(AgentOriginatedRequests.isDecisionPath(agents));
-            assertTrue(AgentOriginatedRequests.containsDecisionPath(agents));
+            assertFalse(AgentOriginatedRequests.containsDecisionPath(agents));
+            assertTrue(AgentOriginatedRequests.containsDecisionPath(agents + "/resume"));
             assertFalse(AgentOriginatedRequests.containsDecisionPath(repeated));
+            assertTrue(AgentOriginatedRequests.containsDecisionPath(repeated + "/approve"));
         });
     }
 }

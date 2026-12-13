@@ -45,4 +45,16 @@ class IAttachmentStoreLoadUpToTest {
 
         assertThrows(AttachmentTooLargeForMemoryException.class, () -> IAttachmentStore.loadUpTo(store, "ref", "conv", 2L));
     }
+
+    @Test
+    void aBlobTooLargeForOneArrayIsRefusedNotReturnedTruncated() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        long threeGiB = 3L * 1024 * 1024 * 1024;
+        when(store.getMetadata("ref", "conv")).thenReturn(null);
+        when(store.load("ref", "conv")).thenThrow(new AttachmentTooLargeForMemoryException(threeGiB, 1L));
+
+        assertThrows(AttachmentTooLargeForMemoryException.class,
+                () -> IAttachmentStore.loadUpTo(store, "ref", "conv", 4L * 1024 * 1024 * 1024));
+        verify(store, never()).open("ref", "conv");
+    }
 }

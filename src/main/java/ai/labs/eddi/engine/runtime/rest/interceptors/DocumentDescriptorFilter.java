@@ -35,6 +35,7 @@ import java.util.Date;
 import static ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore.DESCRIPTOR_STORE_PATH;
 import static ai.labs.eddi.configs.descriptors.ResourceUtilities.createDocumentDescriptor;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * @author ginccc
@@ -82,7 +83,7 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
             // The request resolves the same way every time, so an org-plane resource
             // method that succeeded had an org. No org means a platform-plane endpoint,
             // which writes no descriptors; the response it already committed stands.
-            log.debugf("No org for %s %s; no descriptors to write", method, uriInfo.getPath());
+            log.debugf("No org for %s %s; no descriptors to write", method, sanitize(uriInfo.getPath()));
         }
     }
 
