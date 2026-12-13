@@ -150,6 +150,9 @@ class RestImportServiceMergeSharedExtensionTest {
         originalDescriptor.setName("Original name");
         when(documentDescriptorStore.readDescriptor(LOCAL_DICT_ID, 1)).thenReturn(originalDescriptor, new DocumentDescriptor(),
                 new DocumentDescriptor(), new DocumentDescriptor(), new DocumentDescriptor(), new DocumentDescriptor());
+        // Each catch-up step past the first re-reads the descriptor at its own version.
+        when(documentDescriptorStore.readDescriptor(eq(LOCAL_DICT_ID), eq(2))).thenAnswer(i -> new DocumentDescriptor());
+        when(documentDescriptorStore.readDescriptor(eq(LOCAL_DICT_ID), eq(3))).thenAnswer(i -> new DocumentDescriptor());
 
         var workflowStore = mock(IWorkflowStore.class);
         when(workflowStore.create(any())).thenReturn(resourceId("cccc11112222333344445551", 1),
@@ -417,6 +420,8 @@ class RestImportServiceMergeSharedExtensionTest {
         beforeMerge.setName("Original name");
         when(documentDescriptorStore.readDescriptor(LOCAL_API_CALLS_ID, 1)).thenReturn(beforeMerge)
                 .thenAnswer(i -> apiCallsDescriptorAt(publishedVersion));
+        // The catch-up step from version 2 re-reads the descriptor at that version.
+        when(documentDescriptorStore.readDescriptor(LOCAL_API_CALLS_ID, 2)).thenAnswer(i -> apiCallsDescriptorAt(2));
 
         mergeApiCallsThenFailOnTheAgent(apiCallsStore, restApiCallsStore);
 
