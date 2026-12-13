@@ -685,7 +685,9 @@ mark and the withholding exist only on this branch.
   a new discussion) and that the grandfathering switch goes by the stored
   mark, not by the save date;
   [upgrading-from-6.5.md](../upgrading-from-6.5.md) and `application.properties`
-  say the same. [workspaces.md](../workspaces.md) no longer tells an operator
+  say the same. [hitl.md](../hitl.md#who-may-decide) names the member's
+  resume whose discussion cannot be established.
+  [workspaces.md](../workspaces.md) no longer tells an operator
   to revoke every grant made by someone other than the owner or an
   administrator: a user who held an explicit `OWN` grant could share.
 
