@@ -658,7 +658,7 @@ class ToolResponseTruncatorExtendedTest {
 
         @Test
         @DisplayName("a turn that stops while the summarizer model is acquired sends nothing and is not retried: the result is truncated")
-        void turnStoppedDuringModelAcquisitionTruncates() {
+        void turnStoppedDuringModelAcquisitionTruncates() throws Exception {
             ChatModel model = mock(ChatModel.class);
             var acquisitions = new AtomicInteger();
             when(chatModelRegistry.getOrCreate(anyString(), anyMap(), any())).thenAnswer(invocation -> {
