@@ -354,7 +354,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private static void touch(Connection conn, String storageRef) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET last_accessed_at = NOW() WHERE storage_ref = ?")) {
+        // The wall clock at the statement, not NOW(): that is the transaction's start,
+        // which lies before a wait for the source lock, so a slice reused after such a
+        // wait would be recorded as used earlier than it was.
+        try (PreparedStatement ps = conn
+                .prepareStatement("UPDATE attachments SET last_accessed_at = clock_timestamp() WHERE storage_ref = ?")) {
             ps.setString(1, storageRef);
             ps.executeUpdate();
         }

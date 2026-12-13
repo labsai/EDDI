@@ -945,6 +945,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      *            {@link #META_CONVERSATION_ID} or {@link #META_USER_ID}
      */
     private long[] usage(String field, String value) {
+        return usage(field, value, Set.of());
+    }
+
+    /**
+     * {@link #usage(String, String)} without the files {@code without} names: the
+     * views a write is about to replace. They are left out of the one scan rather
+     * than subtracted from its total afterwards, so a view deleted between the
+     * moment it was collected and this scan is credited once, not twice.
+     */
+    private long[] usage(String field, String value, Set<ObjectId> without) {
         long count = 0;
         long totalBytes = 0;
         for (Document sum : reservationsCollection.aggregate(List.of(
@@ -955,6 +965,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             totalBytes += ((Number) sum.get(RESERVATION_BYTES)).longValue();
         }
         for (GridFSFile file : primaryReadBucket.find(Filters.eq("metadata." + field, value))) {
+            if (!without.isEmpty() && without.contains(file.getObjectId())) {
+                continue;
+            }
             if (meta(file, META_ROOT_REF) == null) {
                 count++;
                 totalBytes += file.getLength();
@@ -1027,6 +1040,12 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     Filters.eq("metadata." + META_ROOT_REF, rootRef), Filters.eq("metadata." + META_SHA256, sha256)))
                     .sort(Sorts.ascending("uploadDate", "_id")).first();
             if (duplicate != null) {
+                // Still the holder of every lock? A writer that stalled past its lease
+                // may have been taken over by another, which replaced this view: nothing
+                // is cleaned up or handed out on a claim that has lapsed.
+                if (!holdsAll(held)) {
+                    throw new AttachmentStoreException("A view of this file was being stored concurrently. Please retry.");
+                }
                 if (kind == Kind.PDF_SLICE) {
                     // Reused, so recently used: the slice just handed out is not the
                     // next eviction's victim.
@@ -1035,20 +1054,29 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 }
                 // A write that stored this view and stopped before it deleted the
                 // versions it replaces is finished by its retry, which arrives here: the
-                // older versions of the key go now, or they would stay counted. Only
-                // when the duplicate is this key's own view; the same bytes stored
-                // under another key replace nothing.
+                // versions of the key stored before this one go now, or they would stay
+                // counted. Never a later one, which another writer stored to replace
+                // this view. Only when the duplicate is this key's own view; the same
+                // bytes stored under another key replace nothing.
                 if (derivation.unitId() != null && kind.name().equals(meta(duplicate, META_KIND))
                         && derivation.unitId().equals(meta(duplicate, META_UNIT_ID))) {
                     List<GridFSFile> replaced = new ArrayList<>();
                     primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_ROOT_REF, rootRef),
                             Filters.eq("metadata." + META_KIND, kind.name()), Filters.eq("metadata." + META_UNIT_ID, derivation.unitId()),
-                            Filters.ne("_id", duplicate.getObjectId()))).into(replaced);
+                            Filters.or(Filters.lt("uploadDate", duplicate.getUploadDate()),
+                                    Filters.and(Filters.eq("uploadDate", duplicate.getUploadDate()),
+                                            Filters.lt("_id", duplicate.getObjectId())))))
+                            .into(replaced);
                     for (GridFSFile old : replaced) {
                         deleteIfPresent(old.getObjectId());
                     }
                 }
                 finishSliceEviction(rootRef, duplicate);
+                // Handed out only while it is still there and the claim still stands: a
+                // writer that took the lock over meanwhile may have replaced it.
+                if (!holdsAll(held) || primaryReadBucket.find(Filters.eq("_id", duplicate.getObjectId())).first() == null) {
+                    throw new AttachmentStoreException("A view of this file was being stored concurrently. Please retry.");
+                }
                 return toAttachment(duplicate, canonicalRef(duplicate));
             }
             // Earlier versions of this view's key: the new one replaces them, so they
@@ -1059,20 +1087,20 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                         Filters.eq("metadata." + META_UNIT_ID, derivation.unitId()))).into(superseded);
             }
             Set<String> supersededRefs = new HashSet<>();
-            long supersededQuotaBytes = 0;
+            Set<ObjectId> supersededIds = new HashSet<>();
             for (GridFSFile old : superseded) {
                 supersededRefs.add(canonicalRef(old));
-                supersededQuotaBytes += DerivedCaps.countsTowardOwnerQuota(kind) ? old.getLength() : 0;
+                supersededIds.add(old.getObjectId());
             }
             List<DerivedCaps.Existing> lineage = lineageOf(rootRef, null).stream()
                     .filter(existing -> !supersededRefs.contains(existing.storageRef())).toList();
             List<String> evict = DerivedCaps.check(kind, bytes.length, lineage, derivedLimits());
             if (conversationQuota) {
                 AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_CONVERSATION, 0,
-                        usage(META_CONVERSATION_ID, conversationId)[1] - supersededQuotaBytes, bytes.length, 0, maxTotalBytesPerConversation);
+                        usage(META_CONVERSATION_ID, conversationId, supersededIds)[1], bytes.length, 0, maxTotalBytesPerConversation);
             }
             if (userQuota) {
-                AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_USER, 0, usage(META_USER_ID, userId)[1] - supersededQuotaBytes,
+                AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_USER, 0, usage(META_USER_ID, userId, supersededIds)[1],
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             String storageRef = UUID.randomUUID().toString();
@@ -1243,7 +1271,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         return readableRootOf(file, requester, storageRef);
     }
 
-    private DerivedCaps.Limits derivedLimits() {
+    DerivedCaps.Limits derivedLimits() {
         return new DerivedCaps.Limits(derivedMaxPerSource, derivedMaxTotalBytesPerSource, derivedMaxSlicesPerSource, derivedMaxSliceBytesPerSource,
                 derivedMaxTextBytesPerSource);
     }

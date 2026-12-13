@@ -356,6 +356,102 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     }
 
     @Test
+    @DisplayName("a retry that finds an older version of its key as the duplicate leaves the newer version in place")
+    void aDuplicateNeverDeletesAVersionStoredAfterIt() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        byte[] older = "older text".getBytes(StandardCharsets.UTF_8);
+        String olderRef = store.storeDerived(older, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+        Document olderFile = files().find(Filters.eq("metadata.storageRef", olderRef)).first();
+        Thread.sleep(20);
+        String newerRef = store.storeDerived("newer text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER).storageRef();
+        // Both versions under one key again, the older one with its own upload date.
+        files().insertOne(olderFile);
+
+        String retried = store.storeDerived(older, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+
+        assertEquals(olderRef, retried, "the bytes are those of the older version");
+        assertTrue(store.listDerived(root, Derivation.Kind.TEXT_PART, OWNER).stream().map(IAttachmentStore.Attachment::storageRef).toList()
+                .contains(newerRef), "the version stored after it is not this call's to delete");
+    }
+
+    @Test
+    @DisplayName("a writer whose lock was taken over neither cleans up behind a duplicate nor returns it")
+    void aDuplicateFoundWithoutTheLockIsARetry() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        String olderRef = store.storeDerived("older text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER).storageRef();
+        Document olderFile = files().find(Filters.eq("metadata.storageRef", olderRef)).first();
+        Thread.sleep(20);
+        byte[] rewritten = "rewritten text".getBytes(StandardCharsets.UTF_8);
+        store.storeDerived(rewritten, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER);
+        files().insertOne(olderFile);
+        // A writer that finds its lease gone whenever it looks.
+        GridFsAttachmentStore stalled = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            boolean holdsAll(List<String[]> held) {
+                return false;
+            }
+        };
+        stalled.maxSizeBytes = 1_048_576;
+
+        var e = assertThrows(IAttachmentStore.AttachmentStoreException.class, () -> stalled.storeDerived(rewritten, "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER));
+
+        assertTrue(e.getMessage().contains("retry"), e.getMessage());
+        assertEquals(2, lineageRows(root), "nothing was deleted on a claim that had lapsed");
+    }
+
+    @Test
+    @DisplayName("a view deleted while its replacement is being admitted is credited once, so the quota still holds")
+    void aViewDeletedDuringItsReplacementIsCreditedOnce() throws Exception {
+        String[] deleteOnce = new String[1];
+        // Deletes the view between the moment the replacement collected it and the
+        // moment the usage is read, as a concurrent delete of that view would.
+        GridFsAttachmentStore racing = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            DerivedCaps.Limits derivedLimits() {
+                String ref = deleteOnce[0];
+                if (ref != null) {
+                    deleteOnce[0] = null;
+                    try {
+                        delete(ref, OWNER);
+                    } catch (IAttachmentStore.AttachmentStoreException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return super.derivedLimits();
+            }
+        };
+        racing.maxSizeBytes = 1_048_576;
+        String root = racing.store(sized("a", 40), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        String view = racing.storeDerived(image("b", 60), "image/png", "i1.png", Derivation.of(root, Derivation.Kind.IMAGE, "i1"), OWNER)
+                .storageRef();
+        // 40 + 60 fill the quota; the 100-byte replacement of the view fits only if
+        // the view's 60 bytes are given back twice.
+        racing.maxTotalBytesPerConversation = 100;
+        deleteOnce[0] = view;
+
+        assertThrows(IAttachmentStore.AttachmentQuotaExceededException.class, () -> racing.storeDerived(image("c", 100), "image/png", "i1.png",
+                Derivation.of(root, Derivation.Kind.IMAGE, "i1"), OWNER));
+        assertEquals(0, lineageRows(root), "the view is gone and no replacement was stored");
+    }
+
+    private static byte[] sized(String letter, int length) {
+        return letter.repeat(length).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** {@code length} bytes that start with a PNG signature. */
+    private static byte[] image(String letter, int length) {
+        byte[] bytes = sized(letter, length);
+        byte[] signature = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        System.arraycopy(signature, 0, bytes, 0, signature.length);
+        return bytes;
+    }
+
+    @Test
     @DisplayName("deleting a root leaves no chunk of it or of its lineage behind")
     void deletingARootLeavesNoChunks() throws Exception {
         String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
