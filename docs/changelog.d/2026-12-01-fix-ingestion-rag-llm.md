@@ -173,3 +173,7 @@ Docs: `rag.md`, `attachments-guide.md`, `user-memory.md`, `hitl.md`, `langchain.
 | 2026-12-01 | A crawl reports incomplete discovery only for an unreadable page an earlier run stored, not for any unreadable non-leaf page | A link that has never answered (a login page that always refuses) would otherwise keep a source from ever reconciling deletions | Marking every unreadable non-leaf page; counting unreachable errors in coveredWholeSource |
 | 2026-12-01 | Rolling summary: the step limit is raised to recentWindowSteps + 1 and a cut is announced, but turns a stalled summarizer leaves behind stay outside the window | Sending them all makes the request unbounded while the summarizer is down; making the recall tool reach them is a larger change left for a decision | Ignoring the step limit past the boundary; extending the recall tool now |
 ```
+
+## Review follow-ups: hidden-content CSS tokens and :has() work estimate (2026-12-13)
+
+Branch `fix/ingestion-rag-llm`. `HiddenContentFilter` no longer reads `#url(` or `@url(` as the `url(` function, so a hash token cannot open a comment that hides `display:none` from the filter. `validTransform` rejects `scale*()` arguments that are not numbers or percentages, so an invalid later `scale(0px)` no longer replaces an earlier valid `scale(0)`. `WebScraperTool.hasScanWork` now charges every node, comments and text included, to its ancestors, because `:has()` walks them all.

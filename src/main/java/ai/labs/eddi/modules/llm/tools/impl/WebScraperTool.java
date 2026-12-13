@@ -408,20 +408,18 @@ public class WebScraperTool {
 
     /**
      * What one {@code :has()} costs on {@code doc}: the number of (element,
-     * descendant element) pairs, which is the sum over every element of its depth.
-     * jsoup evaluates {@code :has} by walking the candidate's whole subtree and
-     * testing the argument on each descendant, and keeps nothing between
-     * candidates. One linear pass, stopped once it is past the ceiling;
-     * package-private for tests.
+     * descendant node) pairs, which is the sum over every node of its depth. jsoup
+     * evaluates {@code :has} by walking the candidate's whole subtree and testing
+     * the argument on each descendant, and keeps nothing between candidates. One
+     * linear pass, stopped once it is past the ceiling; package-private for tests.
      */
     static long hasScanWork(Document doc) {
         long[] work = {0};
         NodeTraversor.filter(new NodeFilter() {
             @Override
             public FilterResult head(Node node, int depth) {
-                if (node instanceof Element) {
-                    work[0] += depth;
-                }
+                // Every node counts, comments and text included: :has() walks them all.
+                work[0] += depth;
                 return work[0] > MAX_HAS_SCAN_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
             }
 

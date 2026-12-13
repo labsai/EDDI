@@ -146,6 +146,15 @@ class WebScraperToolHasSelectorTest {
     }
 
     @Test
+    @DisplayName("comment and text nodes are charged to the work of :has() like elements")
+    void hasScanWorkChargesCommentsAndText() {
+        String nest = "<div>".repeat(500);
+        long withoutComments = WebScraperTool.hasScanWork(Jsoup.parse(nest));
+        long withComments = WebScraperTool.hasScanWork(Jsoup.parse(nest + "<!---->".repeat(20_000)));
+        assertTrue(withComments > withoutComments + 20_000L * 100, "with: " + withComments + " without: " + withoutComments);
+    }
+
+    @Test
     @Timeout(60)
     @DisplayName("one :has() on megabytes of deeply nested elements is refused instead of walked")
     void deepPageIsRefusedForHas() throws Exception {

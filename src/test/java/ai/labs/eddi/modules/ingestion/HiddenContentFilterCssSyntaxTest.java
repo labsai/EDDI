@@ -302,6 +302,21 @@ class HiddenContentFilterCssSyntaxTest {
         assertFalse(mail(url).contains("INJECTED"));
     }
 
+    @Test
+    @DisplayName("#url( is a hash token, not url(: its slash-star opens a comment, so display:none stays effective")
+    void hashUrlIsNotAUrlToken() {
+        assertEquals("none", HiddenContentFilter.declarations("display:none;x:#url(/*);display:block;/**/)").get("display"));
+        assertFalse(mail("<div style=\"display:none;x:#url(/*);display:block;/**/)\">INJECTED</div>").contains("INJECTED"));
+    }
+
+    @Test
+    @DisplayName("an invalid scale() later in the style does not replace an earlier valid scale(0)")
+    void invalidScaleDoesNotReplaceValidOne() {
+        assertFalse(mail("<div style=\"transform:scale(0);transform:scale(0px)\">INJECTED</div>").contains("INJECTED"));
+        assertFalse(mail("<div style=\"transform:scale(0);transform:scale(0em, 0px)\">INJECTED</div>").contains("INJECTED"));
+        assertTrue(mail("<div style=\"transform:scale(0);transform:scale(50%)\">SHOWN</div>").contains("SHOWN"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "<div style=\"transform:scale(0px)\">SHOWN</div>",

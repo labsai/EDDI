@@ -746,7 +746,9 @@ public final class HiddenContentFilter {
         }
         if (open > 3) {
             char before = css.charAt(open - 4);
-            if (Character.isLetterOrDigit(before) || before == '-' || before == '_' || before == '\\') {
+            if (Character.isLetterOrDigit(before) || before == '-' || before == '_' || before == '\\' || before == '#'
+                    || before == '@') {
+                // #url( is a hash token and @url( an at-keyword, not the url( function.
                 return -1;
             }
         }
@@ -1027,8 +1029,11 @@ public final class HiddenContentFilter {
             } else {
                 // A number with any unit: angles count here, and which unit a function
                 // takes is not judged.
+                boolean scale = name.startsWith("scale");
                 for (String item : ARGUMENT_SEPARATOR.split(arguments, -1)) {
-                    if (!LENGTH.matcher(item).matches()) {
+                    // scale() takes numbers and percentages only: scale(0px) is dropped
+                    // by a browser, so it must not replace an earlier valid scale(0).
+                    if (!LENGTH.matcher(item).matches() || scale && (item.equals("none") || number(item) == null)) {
                         return Boolean.FALSE;
                     }
                 }
