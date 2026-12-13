@@ -7,6 +7,9 @@ package ai.labs.eddi.datastore.mongo;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.blob.BlobBackend;
+import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
+import ai.labs.eddi.engine.attachments.blob.BlobLocator;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -20,6 +23,7 @@ import com.mongodb.client.gridfs.GridFSDownloadStream;
 import com.mongodb.client.gridfs.GridFSFindIterable;
 import com.mongodb.client.gridfs.model.GridFSFile;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.DeleteResult;
@@ -35,8 +39,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1015,5 +1021,122 @@ class GridFsAttachmentStoreTest {
         assertDoesNotThrow(() -> ensureIndexesWithin(files, 10_000, () -> NOW));
 
         verify(files).createIndex(Indexes.ascending("metadata.grants"));
+    }
+
+    // ─── tombstone sweep: claims, retirement marks, the upload fence ───
+
+    /**
+     * A tombstone as the claim returns it: the document after this sweep's claim.
+     */
+    private static Document claimedMarker(String kind, Date claimedUntil) {
+        Document marker = new Document("_id", "s3/key-1").append("backend", "s3").append("key", "key-1");
+        marker.append("claimedUntil", claimedUntil);
+        if (kind != null) {
+            marker.append("kind", kind);
+        }
+        return marker;
+    }
+
+    @SuppressWarnings("unchecked")
+    private MongoCollection<Document> sweepWith(Document claimed, GridFSFile referencedBy, BlobBackend backend) throws Exception {
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        when(tombstones.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(claimed, (Document) null);
+        setField("tombstonesCollection", tombstones);
+        GridFSFindIterable it = mock(GridFSFindIterable.class);
+        when(it.first()).thenReturn(referencedBy);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(it);
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        return tombstones;
+    }
+
+    @Test
+    @DisplayName("a sweep whose delete failed past its claim releases only the claim it took")
+    void sweepTombstones_failedDelete_matchesItsOwnClaim() throws Exception {
+        Date mine = new Date(1_000_000L);
+        BlobBackend backend = mock(BlobBackend.class);
+        doThrow(new IOException("backend down")).when(backend).delete("key-1");
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker(null, mine), null, backend);
+
+        assertEquals(0, sut.sweepTombstones(5));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).updateOne(filter.capture(), anyList());
+        assertTrue(filter.getValue().toBsonDocument().toJson().contains("claimedUntil"), "the retry is matched to the claim it took");
+        verify(tombstones, never()).deleteOne(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("a sweep deferring a retirement mark matches its own claim")
+    void sweepTombstones_retirementDefer_matchesItsOwnClaim() throws Exception {
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker("retirement", new Date(1_000_000L)),
+                mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
+
+        assertEquals(0, sut.sweepTombstones(5));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).updateOne(filter.capture(), anyList());
+        assertTrue(filter.getValue().toBsonDocument().toJson().contains("claimedUntil"));
+    }
+
+    @Test
+    @DisplayName("an intent whose file exists is removed unless a deleter has made it a retirement mark since")
+    void sweepTombstones_referencedIntent_leavesARetirementMark() throws Exception {
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker(null, new Date(1_000_000L)),
+                mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
+
+        assertEquals(1, sut.sweepTombstones(5));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).deleteOne(filter.capture());
+        String json = filter.getValue().toBsonDocument().toJson();
+        assertTrue(json.contains("$ne") && json.contains("retirement"), json);
+    }
+
+    @Test
+    @DisplayName("a bucket-recorded upload clears only its intent, not a retirement mark")
+    void removeIntent_excludesRetirementMarks() throws Exception {
+        @SuppressWarnings("unchecked")
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        setField("tombstonesCollection", tombstones);
+        var method = GridFsAttachmentStore.class.getDeclaredMethod("removeIntent", BlobLocator.class);
+        method.setAccessible(true);
+
+        method.invoke(sut, new BlobLocator("s3", "key-1"));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).deleteOne(filter.capture());
+        String json = filter.getValue().toBsonDocument().toJson();
+        assertTrue(json.contains("s3/key-1") && json.contains("$ne") && json.contains("retirement"), json);
+    }
+
+    @Test
+    @DisplayName("an upload whose intent a sweep took is refused its next chunk")
+    void fencedInputStream_refusesBytesOnceTheIntentIsGone() throws Exception {
+        boolean[] live = {true};
+        var fenced = new GridFsAttachmentStore.FencedInputStream(new ByteArrayInputStream(new byte[100]), 10, TimeUnit.HOURS.toNanos(1),
+                () -> live[0]);
+        byte[] buffer = new byte[10];
+
+        assertEquals(10, fenced.read(buffer), "live: the chunk passes");
+        live[0] = false;
+        assertThrows(IOException.class, () -> fenced.read(buffer), "the writer stalled past the sweep: its next bytes are refused");
+    }
+
+    @Test
+    @DisplayName("the fence checks only once per interval, not on every read")
+    void fencedInputStream_checksOncePerInterval() throws Exception {
+        int[] checks = {0};
+        var fenced = new GridFsAttachmentStore.FencedInputStream(new ByteArrayInputStream(new byte[100]), 50, TimeUnit.HOURS.toNanos(1), () -> {
+            checks[0]++;
+            return true;
+        });
+        byte[] buffer = new byte[10];
+        for (int i = 0; i < 10; i++) {
+            fenced.read(buffer);
+        }
+
+        assertEquals(2, checks[0]);
     }
 }

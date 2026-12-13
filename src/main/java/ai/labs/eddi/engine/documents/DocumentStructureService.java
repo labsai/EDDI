@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.documents.SelectorException.Reason;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -339,6 +340,11 @@ public class DocumentStructureService {
         byte[] bytes;
         try {
             bytes = store.load(root, conversationId);
+        } catch (AttachmentTooLargeForMemoryException e) {
+            // The conversation can read the file; it is the structure that cannot be built,
+            // whole in memory, above the guard. "Not found" would be a wrong answer.
+            throw new SelectorException(Reason.UNREADABLE,
+                    "the file is too large to read its structure: %d bytes, limit %d".formatted(e.getSizeBytes(), e.getLimitBytes()), e);
         } catch (AttachmentStoreException e) {
             throw notFound(e);
         }

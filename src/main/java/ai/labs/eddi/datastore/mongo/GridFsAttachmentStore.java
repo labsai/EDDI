@@ -60,6 +60,7 @@ import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.NoSuchFileException;
@@ -79,6 +80,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -723,7 +725,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         long length = upload.declaredLength();
         writeTombstone(locator, conversationId, reservation.expiresAt().plus(INTENT_GRACE));
         try {
-            backend.put(locator.key(), upload.stream(), length, length);
+            backend.put(locator.key(), new FencedInputStream(upload.stream(), FENCE_CHECK_BYTES, FENCE_CHECK_NANOS, () -> intentIsLive(locator)),
+                    length, length);
+            if (!intentIsLive(locator)) {
+                // A sweep took the marker while the last chunk was in flight: the bytes
+                // are the writer's to remove, the sweep may have passed them already.
+                throw new IOException("The upload was abandoned: its intent was taken by a sweep");
+            }
         } catch (IOException e) {
             if (StreamedUpload.keyTaken(e)) {
                 removeTombstone(locator);
@@ -756,8 +764,68 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
             throw e;
         }
-        removeTombstone(locator);
+        removeIntent(locator);
         return new Attachment(storageRef, filename, upload.resolvedMime(), length, conversationId);
+    }
+
+    /**
+     * Bytes of an upload between two checks of its intent: about one GridFS chunk.
+     */
+    private static final long FENCE_CHECK_BYTES = GridFsBlobBackend.DEFAULT_CHUNK_BYTES;
+    /** Longest an upload goes without a check once it has read anything. */
+    private static final long FENCE_CHECK_NANOS = TimeUnit.SECONDS.toNanos(1);
+
+    /**
+     * Checks, after a read returns and before its bytes reach the backend, that the
+     * upload's intent is still live: a writer that stalled past the sweep gets its
+     * late chunk refused instead of written where nothing will look. It is a check,
+     * not a transaction (GridFS has none across the chunk insert): a sweep that
+     * lands between the check and the insert still leaves that one chunk, which the
+     * writer's own cleanup removes unless the writer stops in that same instant.
+     */
+    static final class FencedInputStream extends FilterInputStream {
+        private final long everyBytes;
+        private final long everyNanos;
+        private final BooleanSupplier live;
+        private long sinceCheck;
+        private long lastCheck = System.nanoTime();
+
+        FencedInputStream(InputStream in, long everyBytes, long everyNanos, BooleanSupplier live) {
+            super(in);
+            this.everyBytes = everyBytes;
+            this.everyNanos = everyNanos;
+            this.live = live;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = in.read();
+            if (b != -1) {
+                account(1);
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buf, int off, int len) throws IOException {
+            int n = in.read(buf, off, len);
+            if (n > 0) {
+                account(n);
+            }
+            return n;
+        }
+
+        private void account(int n) throws IOException {
+            sinceCheck += n;
+            long now = System.nanoTime();
+            if (sinceCheck >= everyBytes || now - lastCheck >= everyNanos) {
+                sinceCheck = 0;
+                lastCheck = now;
+                if (!live.getAsBoolean()) {
+                    throw new IOException("The upload was abandoned: its intent was taken by a sweep");
+                }
+            }
+        }
     }
 
     /** @return whether the file is gone */
@@ -934,6 +1002,35 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
     }
 
+    /** The marker with this id, unless it has become a file's retirement mark. */
+    private static Bson intentOnly(Object id) {
+        return Filters.and(Filters.eq("_id", id), Filters.ne(TOMBSTONE_KIND, KIND_RETIREMENT));
+    }
+
+    /**
+     * Removes the upload's own intent marker once its file is recorded. A deleter
+     * may have promoted the marker to a retirement mark meanwhile; that one is the
+     * only record of the bytes of a file about to go, and stays.
+     */
+    private void removeIntent(BlobLocator locator) {
+        try {
+            tombstonesCollection.deleteOne(intentOnly(tombstoneId(locator)));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not remove an attachment blob tombstone; the sweep will: %s", sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * Whether the upload's intent marker is there and no sweep holds it: while it
+     * is, a chunk written is one the sweep will find.
+     */
+    private boolean intentIsLive(BlobLocator locator) {
+        return tombstonesCollection.find(Filters.and(Filters.eq("_id", tombstoneId(locator)),
+                Filters.or(Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false),
+                        Filters.expr(new Document("$lt", List.of("$" + TOMBSTONE_CLAIMED_UNTIL, "$$NOW"))))))
+                .first() != null;
+    }
+
     /**
      * Deletes an object no file references any more, and its tombstone. If the
      * backend cannot delete it now, the tombstone stays (due at once) and a later
@@ -983,10 +1080,15 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                             Filters.or(Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false),
                                     Filters.expr(new Document("$lt", List.of("$" + TOMBSTONE_CLAIMED_UNTIL, "$$NOW"))))),
                     List.of(new Document("$set", new Document(TOMBSTONE_CLAIMED_UNTIL,
-                            new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis()))))));
+                            new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis()))))),
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
             if (claimed == null) {
                 break;
             }
+            // Only the claim this sweep took: a delete or a check that ran past it may find
+            // another sweep holding the marker now, and that claim and retry time stay.
+            Bson mine = Filters.and(Filters.eq("_id", claimed.get("_id")),
+                    Filters.eq(TOMBSTONE_CLAIMED_UNTIL, claimed.get(TOMBSTONE_CLAIMED_UNTIL)));
             BlobLocator locator = new BlobLocator(claimed.getString(TOMBSTONE_BACKEND), claimed.getString(TOMBSTONE_KEY));
             boolean referenced = primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_BLOB_KEY, locator.key()),
                     Filters.eq("metadata." + META_BLOB_BACKEND, locator.backend()))).first() != null;
@@ -994,7 +1096,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 // A deleter may be between marking the file and removing it: were this
                 // tombstone dropped now, a node that stopped after the file went would
                 // leave its bytes with nothing that finds them. Check again later.
-                tombstonesCollection.updateOne(Filters.eq("_id", claimed.get("_id")), List.of(
+                tombstonesCollection.updateOne(mine, List.of(
                         new Document("$set", new Document(TOMBSTONE_NOT_BEFORE,
                                 new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis())))),
                         new Document("$unset", TOMBSTONE_CLAIMED_UNTIL)));
@@ -1005,7 +1107,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     backendFor(locator).delete(locator.key());
                 } catch (IOException | RuntimeException e) {
                     int attempts = claimed.get(TOMBSTONE_ATTEMPTS) instanceof Number n ? n.intValue() + 1 : 1;
-                    tombstonesCollection.updateOne(Filters.eq("_id", claimed.get("_id")), List.of(new Document("$set",
+                    tombstonesCollection.updateOne(mine, List.of(new Document("$set",
                             new Document(TOMBSTONE_ATTEMPTS, attempts)
                                     .append(TOMBSTONE_NOT_BEFORE,
                                             new Document("$add", List.of("$$NOW", Duration.ofMinutes(Math.min(attempts, 60)).toMillis())))),
@@ -1015,7 +1117,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     continue;
                 }
             }
-            tombstonesCollection.deleteOne(Filters.eq("_id", claimed.get("_id")));
+            if (referenced) {
+                // An intent whose upload completed. A deleter may have promoted it to a
+                // retirement mark since this sweep read it: that one stays.
+                tombstonesCollection.deleteOne(intentOnly(claimed.get("_id")));
+            } else {
+                tombstonesCollection.deleteOne(Filters.eq("_id", claimed.get("_id")));
+            }
             cleared++;
         }
         return cleared;

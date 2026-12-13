@@ -410,9 +410,14 @@ public class PgChunksBlobBackend implements BlobBackend {
             throws SQLException, IOException {
         try (Connection conn = connection()) {
             conn.setAutoCommit(fence == null);
+            // Whether the chunk's transaction has ended, by commit or by a rollback that
+            // went through. Setting auto-commit back to true commits an open
+            // transaction, so only an ended one may be handed back that way.
+            boolean ended = false;
             try {
                 if (fence != null && !fence.holds(conn)) {
                     conn.rollback();
+                    ended = true;
                     throw new IOException("The upload was abandoned: its owner no longer holds it");
                 }
                 int rows;
@@ -427,11 +432,13 @@ public class PgChunksBlobBackend implements BlobBackend {
                 if (fence != null) {
                     conn.commit();
                 }
+                ended = true;
                 return rows;
             } catch (SQLException e) {
-                if (fence != null) {
+                if (fence != null && !ended) {
                     try {
                         conn.rollback();
+                        ended = true;
                     } catch (SQLException rollbackFailure) {
                         e.addSuppressed(rollbackFailure);
                     }
@@ -439,13 +446,30 @@ public class PgChunksBlobBackend implements BlobBackend {
                 throw e;
             } finally {
                 if (fence != null) {
-                    try {
-                        conn.setAutoCommit(true);
-                    } catch (SQLException ignored) {
-                        // the connection is closing; the pool discards a broken one
+                    if (ended) {
+                        try {
+                            conn.setAutoCommit(true);
+                        } catch (SQLException ignored) {
+                            // the connection is closing; the pool discards a broken one
+                        }
+                    } else {
+                        discard(conn);
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Drops a connection whose transaction could not be ended: the server rolls an
+     * aborted session's open transaction back, where closing it into the pool after
+     * an auto-commit reset would commit a chunk the fence may have refused.
+     */
+    private static void discard(Connection conn) {
+        try {
+            conn.abort(Runnable::run);
+        } catch (SQLException | RuntimeException ignored) {
+            // nothing more can be done for a connection that will not abort
         }
     }
 
