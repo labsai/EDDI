@@ -63,7 +63,7 @@ public interface IRestManagerResource {
     @Path("/manage/health-report/{rest:.*}")
     @Produces(MediaType.TEXT_HTML)
     @Operation(hidden = true)
-    Response fetchOwnerReportSubPage(@PathParam("rest") String rest, @Context HttpServerRequest request);
+    Response fetchOwnerReportSubPage(@Context HttpServerRequest request);
 
     @GET
     @Cache(noCache = true, mustRevalidate = true)

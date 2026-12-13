@@ -447,13 +447,13 @@ class RestManagerResourceTest {
         @Test
         @DisplayName("anything below it is the same page with the same headers, never a file")
         void subPathsToo() throws Exception {
-            for (String rest : new String[]{"", "x", "AAAA/BBBB", "../robots.txt"}) {
-                Response response = resource.fetchOwnerReportSubPage(rest, null);
-                assertEquals(200, response.getStatus(), rest);
-                assertEquals("no-referrer", response.getHeaderString("Referrer-Policy"), rest);
-                assertEquals("noindex, nofollow", response.getHeaderString("X-Robots-Tag"), rest);
-                assertEquals(readEntity(resource.fetchManagerResources("manage.html")), readEntity(response), rest);
-            }
+            // The path below the page is not even bound: whatever it is, the answer is the
+            // same.
+            Response response = resource.fetchOwnerReportSubPage(null);
+            assertEquals(200, response.getStatus());
+            assertEquals("no-referrer", response.getHeaderString("Referrer-Policy"));
+            assertEquals("noindex, nofollow", response.getHeaderString("X-Robots-Tag"));
+            assertEquals(readEntity(resource.fetchManagerResources("manage.html")), readEntity(response));
         }
 
         @Test
@@ -467,7 +467,7 @@ class RestManagerResourceTest {
         @DisplayName("both routes are hidden from the OpenAPI document and sit on /manage/health-report")
         void routes() throws Exception {
             Method page = IRestManagerResource.class.getMethod("fetchOwnerReportPage", HttpServerRequest.class);
-            Method sub = IRestManagerResource.class.getMethod("fetchOwnerReportSubPage", String.class, HttpServerRequest.class);
+            Method sub = IRestManagerResource.class.getMethod("fetchOwnerReportSubPage", HttpServerRequest.class);
             assertEquals("/manage/health-report", page.getAnnotation(Path.class).value());
             assertEquals("/manage/health-report/{rest:.*}", sub.getAnnotation(Path.class).value());
             assertTrue(page.getAnnotation(Operation.class).hidden());

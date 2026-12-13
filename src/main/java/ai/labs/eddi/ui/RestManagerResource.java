@@ -92,8 +92,8 @@ public class RestManagerResource implements IRestManagerResource {
     }
 
     @Override
-    public Response fetchOwnerReportSubPage(String rest, HttpServerRequest request) {
-        // Never a file: the same page, whatever follows. The rest is not logged.
+    public Response fetchOwnerReportSubPage(HttpServerRequest request) {
+        // Never a file: the same page, whatever follows. The rest is not even bound.
         return fetchOwnerReportPage(request);
     }
 
