@@ -1004,6 +1004,7 @@ export function ChannelDetailPage() {
         <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="discord-setup-section">
           <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("discordChannel.setupTitle", "Discord setup")}</h2>
           <DiscordSetup
+            key={`${id}:${version ?? ""}`}
             integrationId={id}
             platformConfig={draft.platformConfig}
             dirty={isDirty}

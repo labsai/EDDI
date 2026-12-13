@@ -266,7 +266,7 @@ public class DiscordGroupThreads {
             throw e;
         } catch (Exception e) {
             gate.discard();
-            release(threadKey, claim);
+            release(threadKey, claim, linked);
             LOGGER.warnf("[DISCORD] Could not start group %s: %s", sanitize(groupId), e.getMessage());
             metrics.groupRun("start_failed");
             thread.post(START_FAILED);
@@ -274,7 +274,7 @@ public class DiscordGroupThreads {
         }
         if (started == null || started.getId() == null) {
             gate.discard();
-            release(threadKey, claim);
+            release(threadKey, claim, linked);
         } else if (!linkStrict(threadKey, claim, started.getId(), gate)) {
             // This start took longer than CLAIM_STALE_AFTER and another command took the
             // thread over meanwhile (or the link could not be written): the discussion it
@@ -316,8 +316,11 @@ public class DiscordGroupThreads {
 
     /**
      * The group of the discussion the thread is linked to, if there is one. A start
-     * under way has no discussion yet, and a link that cannot be read or resolved
-     * names nothing: the caller then routes as it would without a link.
+     * under way has no discussion yet, and a link whose discussion cannot be
+     * resolved names nothing: the caller then routes as it would without a link. A
+     * link that cannot be <em>read</em> (the shared cache is unreachable) is not an
+     * absent one: the {@link ClusterUnavailableException} propagates, so the caller
+     * refuses the command instead of routing the thread to the default target.
      */
     Optional<String> linkedGroupId(String threadKey) {
         try {
@@ -335,6 +338,8 @@ public class DiscordGroupThreads {
                 gc = groups.readGroupConversationFromPrimary(discussion);
             }
             return gc == null || gc.getGroupId() == null ? Optional.empty() : Optional.of(gc.getGroupId());
+        } catch (ClusterUnavailableException e) {
+            throw e;
         } catch (IResourceStore.ResourceNotFoundException e) {
             return Optional.empty();
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
@@ -367,9 +372,34 @@ public class DiscordGroupThreads {
             return threadDiscussions.replace(threadKey, claim, groupConversationId);
         } catch (ClusterUnavailableException e) {
             LOGGER.warnf("[DISCORD] Could not link discussion %s to its thread: %s", sanitize(groupConversationId), e.getMessage());
+            // A write the server applied can still fail here (a lost reply), so the failure
+            // does not say the link is absent: the link is read before anything is
+            // cancelled.
+            Boolean linked = linkedTo(threadKey, groupConversationId);
+            if (linked == null) {
+                // Neither written nor not written can be shown: cancelling could stop the
+                // discussion the thread names, leaving it running only costs its own timeouts.
+                gate.discard();
+                throw e;
+            }
+            if (linked) {
+                return true;
+            }
             gate.discard();
             cancelUnlinked(groupConversationId);
             throw e;
+        }
+    }
+
+    /**
+     * Whether the thread's link names {@code groupConversationId}; {@code null}
+     * when it cannot be read.
+     */
+    private Boolean linkedTo(String threadKey, String groupConversationId) {
+        try {
+            return groupConversationId.equals(threadDiscussions.get(threadKey));
+        } catch (ClusterUnavailableException e) {
+            return null;
         }
     }
 
@@ -383,10 +413,15 @@ public class DiscordGroupThreads {
         }
     }
 
-    /** Releases this command's claim, and only while it is still this command's. */
-    private void release(String threadKey, String claim) {
+    /**
+     * Puts back the link the claim replaced, or releases the claim when there was
+     * none, and only while the claim is still this command's. A failed replacement
+     * start must not drop the discussion the thread had: the next command, if the
+     * thread is bound back to its group, continues it.
+     */
+    private void release(String threadKey, String claim, String previous) {
         try {
-            threadDiscussions.replace(threadKey, claim, RELEASED);
+            threadDiscussions.replace(threadKey, claim, previous == null || previous.startsWith(CLAIM_PREFIX) ? RELEASED : previous);
         } catch (ClusterUnavailableException e) {
             // The claim goes stale and is taken over.
             LOGGER.warnf("[DISCORD] Could not release a group thread claim: %s", e.getMessage());

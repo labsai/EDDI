@@ -353,7 +353,7 @@ See [User Memory](user-memory.md) for visibility scoping, recall order, and drea
 
 See [GDPR / CCPA Compliance](gdpr-compliance.md) for data erasure, export, and retention details.
 
-### Channel Integration Tools (9)
+### Channel Integration Tools (13)
 
 | Tool                            | Description                                                                                                     |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------- |

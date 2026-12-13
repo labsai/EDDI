@@ -45,6 +45,32 @@ describe("discordConfigProblems", () => {
   });
 });
 
+describe("DiscordPlatformFields — required fields and hints", () => {
+  it("marks the five mandatory inputs required and leaves the optional ones optional", () => {
+    renderWithProviders(<DiscordPlatformFields platformConfig={valid()} onChange={vi.fn()} />);
+    for (const key of ["applicationId", "publicKey", "connection", "allowedGuildIds", "channelId"]) {
+      expect(screen.getByTestId(`discord-${key}`)).toBeRequired();
+      expect(screen.getByTestId(`discord-${key}`)).toHaveAttribute("aria-required", "true");
+    }
+    for (const key of ["commandName", "hitlApproverUserIds"]) {
+      expect(screen.getByTestId(`discord-${key}`)).not.toBeRequired();
+      expect(screen.getByTestId(`discord-${key}`)).not.toHaveAttribute("aria-required");
+    }
+  });
+
+  it("describes every input by its hint, and by its error as well when there is one", () => {
+    renderWithProviders(<DiscordPlatformFields platformConfig={{ ...valid(), hitlApproverUserIds: "x" }} onChange={vi.fn()} />);
+    const plain = screen.getByTestId("discord-applicationId");
+    expect(plain.getAttribute("aria-describedby")).toMatch(/-applicationId-hint$/);
+    expect(document.getElementById(plain.getAttribute("aria-describedby") as string)).toHaveTextContent("Application ID");
+    const invalid = screen.getByTestId("discord-hitlApproverUserIds");
+    const ids = (invalid.getAttribute("aria-describedby") ?? "").split(" ");
+    expect(ids).toHaveLength(2);
+    expect(document.getElementById(ids[0])).toHaveTextContent("Optional, comma-separated");
+    expect(document.getElementById(ids[1])).toBe(screen.getByTestId("discord-hitlApproverUserIds-invalid"));
+  });
+});
+
 describe("DiscordPlatformFields — approver user ids", () => {
   const USER = "223456789012345678";
 

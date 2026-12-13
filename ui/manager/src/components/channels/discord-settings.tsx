@@ -31,7 +31,7 @@ export function DiscordPlatformFields({ platformConfig, onChange }: DiscordPlatf
     else delete next[key];
     onChange(next);
   };
-  const field = (key: string, label: string, hint: string, placeholder: string, error?: string) => (
+  const field = (key: string, label: string, hint: string, placeholder: string, error?: string, required = false) => (
     <div className="space-y-1.5" key={key}>
       <label className="text-sm font-medium text-foreground" htmlFor={`${uid}-${key}`}>{label}</label>
       <Input
@@ -40,10 +40,12 @@ export function DiscordPlatformFields({ platformConfig, onChange }: DiscordPlatf
         value={platformConfig[key] ?? ""}
         onChange={(e) => set(key, e.target.value)}
         placeholder={placeholder}
+        required={required || undefined}
+        aria-required={required || undefined}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${uid}-${key}-error` : undefined}
+        aria-describedby={error ? `${uid}-${key}-hint ${uid}-${key}-error` : `${uid}-${key}-hint`}
       />
-      <p className="text-xs text-muted-foreground">{hint}</p>
+      <p className="text-xs text-muted-foreground" id={`${uid}-${key}-hint`}>{hint}</p>
       {error ? (
         <p className="text-xs text-destructive" id={`${uid}-${key}-error`} role="alert" data-testid={`discord-${key}-invalid`}>{error}</p>
       ) : null}
@@ -53,15 +55,15 @@ export function DiscordPlatformFields({ platformConfig, onChange }: DiscordPlatf
   return (
     <>
       {field("applicationId", t("discordChannel.applicationId", "Application ID"),
-        t("discordChannel.applicationIdHint", "Required. Developer Portal → General Information → Application ID."), "111222333444555666")}
+        t("discordChannel.applicationIdHint", "Required. Developer Portal → General Information → Application ID."), "111222333444555666", undefined, true)}
       {field("publicKey", t("discordChannel.publicKey", "Public key"),
-        t("discordChannel.publicKeyHint", "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; {{productName}} verifies every request with it."), "")}
+        t("discordChannel.publicKeyHint", "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; {{productName}} verifies every request with it."), "", undefined, true)}
       {field("connection", t("discordChannel.connection", "Connection"),
-        t("discordChannel.connectionHint", "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. On save, {{productName}} asks Discord which application the token belongs to."), "discord-bot")}
+        t("discordChannel.connectionHint", "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. On save, {{productName}} asks Discord which application the token belongs to."), "discord-bot", undefined, true)}
       {field("allowedGuildIds", t("discordChannel.allowedGuildIds", "Allowed server IDs"),
-        t("discordChannel.allowedGuildIdsHint", "Required, comma-separated. Commands from any other server are refused."), "123456789012345678")}
+        t("discordChannel.allowedGuildIdsHint", "Required, comma-separated. Commands from any other server are refused."), "123456789012345678", undefined, true)}
       {field("channelId", t("discordChannel.channelId", "Text channel ID"),
-        t("discordChannel.channelIdHint", "Required. The text channel this integration answers in; it answers in threads it starts there."), "987654321098765432")}
+        t("discordChannel.channelIdHint", "Required. The text channel this integration answers in; it answers in threads it starts there."), "987654321098765432", undefined, true)}
       {field("commandName", t("discordChannel.commandName", "Slash command"),
         t("discordChannel.commandNameHint", "Optional, lower-case, 1–32 characters. Default: eddi."), "eddi")}
       {field("hitlApproverUserIds", t("discordChannel.hitlApproverUserIds", "Approver user IDs"),

@@ -248,6 +248,26 @@ class DiscordRestTransportTest {
         }
 
         @Test
+        @DisplayName("an older overlapping answer that also reports zero does not shorten the exhaustion a newer one set")
+        void anOlderZeroDoesNotShortenTheExhaustion() throws Exception {
+            int[] sent = {0};
+            when(http.<String>send(any(), any())).thenAnswer(invocation -> {
+                if (sent[0]++ == 0) {
+                    // the newer window answers while this call is still in flight
+                    when(http.<String>send(any(), any())).thenReturn(
+                            response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "3")),
+                            response(200, "{}", Map.of()));
+                    transport.send(call("i", "bucket-a"), BOT);
+                    return response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "1"));
+                }
+                return response(200, "{}", Map.of());
+            });
+            transport.send(call("i", "bucket-a"), BOT);
+            transport.send(call("i", "bucket-a"), BOT);
+            assertEquals(List.of(Duration.ofSeconds(3)), sleeps, "the newer, later deadline stands");
+        }
+
+        @Test
         void anotherBucketDoesNotWait() throws Exception {
             when(http.<String>send(any(), any())).thenReturn(
                     response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "2")),
@@ -294,8 +314,9 @@ class DiscordRestTransportTest {
             when(http.<String>send(any(), any())).thenReturn(
                     response(429, "{}", Map.of("Retry-After", "60", "X-RateLimit-Remaining", "9", "X-RateLimit-Reset-After", "1")),
                     response(200, "{}", Map.of("X-RateLimit-Remaining", "9", "X-RateLimit-Reset-After", "1")));
-            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT));
-            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT));
+            assertTrue(assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT)).isNotApplied(),
+                    "a rate limit definitely refused the call");
+            assertTrue(assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT)).isNotApplied());
             verify(http, times(1)).send(any(), any());
             // another bucket is unaffected
             assertTrue(transport.send(call("i", "bucket-b"), BOT).ok());

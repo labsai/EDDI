@@ -88,6 +88,9 @@ public class DiscordMetrics {
             // not be a series that appears already at 1.
             meterRegistry.counter("eddi_discord_requests_refused_total", "reason", "cluster_unavailable");
             meterRegistry.counter("eddi_discord_app_events_total", "event", "application_authorized", "outcome", "guild_not_allowed");
+            // The two erasure outcomes the recovery guide tells operators to monitor.
+            meterRegistry.counter("eddi_discord_app_events_total", "event", "application_deauthorized", "outcome", "erasure_failed");
+            meterRegistry.counter("eddi_discord_app_events_total", "event", "application_deauthorized", "outcome", "erasure_unproven");
         }
     }
 

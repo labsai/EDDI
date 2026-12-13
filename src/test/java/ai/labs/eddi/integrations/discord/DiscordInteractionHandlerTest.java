@@ -695,6 +695,98 @@ class DiscordInteractionHandlerTest {
         }
     }
 
+    private ChannelTarget groupTarget() {
+        ChannelTarget group = new ChannelTarget();
+        group.setName("team");
+        group.setType(ChannelTarget.TargetType.GROUP);
+        group.setTargetId("g");
+        return group;
+    }
+
+    @Nested
+    @DisplayName("review follow-ups")
+    class ReviewFollowUps {
+
+        @Test
+        @DisplayName("a binding refreshed to another public key does not answer an interaction the old key verified")
+        void aRefreshedKeyDoesNotAnswer() throws Exception {
+            var rekeyed = new ChannelIntegrationConfiguration();
+            rekeyed.setName(integration.getName());
+            Map<String, String> pc = new HashMap<>(integration.getPlatformConfig());
+            pc.put("publicKey", "cd".repeat(32));
+            rekeyed.setPlatformConfig(pc);
+            rekeyed.setTargets(List.of(agentTarget));
+            Accepted accepted = triage(inThread("hello")).accepted();
+            when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString()))
+                    .thenAnswer(inv -> new ResolvedTarget(agentTarget, inv.getArgument(2), rekeyed, null, null));
+            handler.handle(accepted);
+            verify(threads, never()).open(anyString(), anyString(), anyString());
+            verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.HELP_TEXT.formatted("eddi")));
+            assertEquals(false, DiscordInteractionHandler.sameBinding(integration, rekeyed));
+            assertTrue(DiscordInteractionHandler.sameBinding(integration, integration));
+        }
+
+        @Test
+        @DisplayName("a message that is only a group trigger is refused before the thread is locked to the group")
+        void anEmptyRoutedQuestionDoesNotLockTheThread() throws Exception {
+            integration.setTargets(List.of(agentTarget, groupTarget()));
+            when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD)).thenReturn(null);
+            when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString()))
+                    .thenReturn(new ResolvedTarget(groupTarget(), "  ", integration, null, null));
+            handler.handle(triage(inThread("research:")).accepted());
+            verify(router, never()).claimThreadTarget(anyString(), anyString(), anyString(), any());
+            verify(groups, never()).run(anyString(), anyString(), anyString(), anyString(), any());
+            verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.HELP_TEXT.formatted("eddi")));
+        }
+
+        @Test
+        @DisplayName("a group link that cannot be read refuses the command: no target is claimed and nothing runs")
+        void anUnreadableGroupLinkIsNotAnAbsentOne() throws Exception {
+            integration.setTargets(List.of(agentTarget, groupTarget()));
+            when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD)).thenReturn(null);
+            when(groups.linkedGroupId(APP + "|" + THREAD)).thenThrow(new ClusterUnavailableException("NATS is down (test)"));
+            handler.handle(triage(inThread("more")).accepted());
+            verify(router, never()).claimThreadTarget(anyString(), anyString(), anyString(), any());
+            verify(threads, never()).open(anyString(), anyString(), anyString());
+            verify(groups, never()).run(anyString(), anyString(), anyString(), anyString(), any());
+            verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.THREAD_STATE_UNAVAILABLE));
+        }
+
+        @Test
+        @DisplayName("Discord's active-thread limit on a group command is reported as the limit, not as missing permissions")
+        void aGroupCommandReportsTheThreadLimit() throws Exception {
+            DiscordResponse limit = new DiscordResponse(400, mapper.createObjectNode(), 160006);
+            when(api.startThreadFromMessage(any(), anyString(), anyString(), anyString())).thenReturn(limit);
+            when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString()))
+                    .thenReturn(new ResolvedTarget(groupTarget(), "q", integration, null, null));
+            handler.handle(triage(command("hello")).accepted());
+            verify(groups, never()).run(anyString(), anyString(), anyString(), anyString(), any());
+            verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.GROUP_THREAD_LIMIT));
+        }
+
+        @Test
+        @DisplayName("a retried thread post that a rate limit refused still reaches the parent channel")
+        void aRateLimitedRetryFallsBackToTheParent() throws Exception {
+            DiscordResponse archived = new DiscordResponse(400, mapper.createObjectNode(), 50083);
+            DiscordResponse ok = new DiscordResponse(200, mapper.createObjectNode(), 0);
+            when(api.createMessage(integration, ORIGINAL, "agent says hi")).thenReturn(archived)
+                    .thenThrow(DiscordDeliveryException.notApplied("rate-limited"));
+            when(api.unarchiveThread(integration, ORIGINAL)).thenReturn(ok);
+            handler.handle(triage(command("hello")).accepted());
+            verify(api).createMessage(integration, CHANNEL, "<#" + ORIGINAL + ">\nagent says hi");
+        }
+
+        @Test
+        @DisplayName("a first edit whose answer was lost is not overwritten by the delivery-error notice")
+        void anUnconfirmedFirstEditIsNotEditedAgain() throws Exception {
+            when(api.editOriginal(any(), any(), anyString())).thenThrow(new DiscordDeliveryException("lost the answer"));
+            handler.handle(triage(inThread("hello")).accepted());
+            verify(api, times(1)).editOriginal(any(), any(), anyString());
+            verify(api).followup(eq(integration), any(), eq(DiscordInteractionHandler.DELIVERY_FAILED_TEXT), eq(false));
+        }
+    }
+
     @Nested
     @DisplayName("a command inside a thread")
     class InThread {

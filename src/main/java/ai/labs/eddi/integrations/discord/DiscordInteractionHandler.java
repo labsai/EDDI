@@ -115,6 +115,8 @@ public class DiscordInteractionHandler {
     static final String THREAD_UNAVAILABLE = "\n\n-# I could not open a thread: Discord did not answer the request. Please try again.";
     static final String GROUP_THREAD_UNAVAILABLE = "A group discussion runs in a thread of its own, and I could not open one just now: "
             + "Discord did not answer the request. Please try again.";
+    static final String GROUP_THREAD_LIMIT = "A group discussion runs in a thread of its own, and I could not open one: this server has "
+            + "reached Discord's limit of active threads. Archive a thread that is no longer needed, or try again later.";
     static final String GROUP_NEEDS_THREAD = "A group discussion runs in a thread of its own, and I could not open one here: the bot "
             + "needs the Create Public Threads and Send Messages in Threads permissions in this channel.";
     /**
@@ -588,7 +590,7 @@ public class DiscordInteractionHandler {
         ResolvedTarget locked = inThread ? router.resolveThreadTarget(DiscordChannelType.ID, routingChannel, threadKey) : null;
         // Checked against the integration the router holds now (the lock's), not the
         // copy triage read: a refresh in between may have removed the target.
-        if (locked != null && sameIntegration(locked.integration(), integration) && stillBound(locked.integration(), locked.target())) {
+        if (locked != null && sameBinding(locked.integration(), integration) && stillBound(locked.integration(), locked.target())) {
             resolved = locked;
         }
         if (resolved == null) {
@@ -597,7 +599,7 @@ public class DiscordInteractionHandler {
                 resolved = keepLinkedGroup(resolved, threadKey);
             }
         }
-        if (resolved == null || !sameIntegration(resolved.integration(), integration)) {
+        if (resolved == null || !sameBinding(resolved.integration(), integration)) {
             trySend(reply, HELP_TEXT.formatted(DiscordChannelType.commandName(integration.getPlatformConfig())));
             return;
         }
@@ -606,6 +608,12 @@ public class DiscordInteractionHandler {
         if (!DiscordChannelType.allowedGuilds(resolved.integration().getPlatformConfig()).contains(interaction.guildId())) {
             metrics.interaction(DiscordMetrics.GUILD_REFUSED);
             trySend(reply, GUILD_REFUSED_TEXT);
+            return;
+        }
+        if (resolved.strippedMessage() != null && resolved.strippedMessage().isBlank()) {
+            // A group trigger and nothing else ("research:"): refused before the thread is
+            // locked to that target, so the user can still choose another.
+            trySend(reply, HELP_TEXT.formatted(DiscordChannelType.commandName(integration.getPlatformConfig())));
             return;
         }
         if (inThread && resolved != locked) {
@@ -702,6 +710,20 @@ public class DiscordInteractionHandler {
     }
 
     /**
+     * The same integration (see {@link #sameIntegration}) <em>and</em> the same
+     * public key: the router is refreshed between triage, which admitted the
+     * interaction because the binding held the key that verified it, and the
+     * dispatch, and a binding that now carries another key does not verify it.
+     */
+    static boolean sameBinding(ChannelIntegrationConfiguration admitted, ChannelIntegrationConfiguration current) {
+        if (!sameIntegration(admitted, current)) {
+            return false;
+        }
+        String key = DiscordChannelType.publicKey(admitted.getPlatformConfig());
+        return key != null && key.equals(DiscordChannelType.publicKey(current.getPlatformConfig()));
+    }
+
+    /**
      * A group discussion in the conversation's thread. The thread (with the
      * application) keys it: the first command starts it, a later one in the same
      * thread continues it. Every message goes through {@link #send}, so the thread,
@@ -717,7 +739,9 @@ public class DiscordInteractionHandler {
             // would share one discussion, and the next person's would be refused as theirs.
             // The notice names the missing permissions itself: the suffix is spent first.
             String suffix = reply.takeSuffix();
-            trySend(reply, THREAD_UNAVAILABLE.equals(suffix) ? GROUP_THREAD_UNAVAILABLE : GROUP_NEEDS_THREAD);
+            trySend(reply, THREAD_UNAVAILABLE.equals(suffix)
+                    ? GROUP_THREAD_UNAVAILABLE
+                    : THREAD_LIMIT_REACHED.equals(suffix) ? GROUP_THREAD_LIMIT : GROUP_NEEDS_THREAD);
             return;
         }
         try {
@@ -891,10 +915,18 @@ public class DiscordInteractionHandler {
         // left then goes out with the bot token instead of being lost.
         while (interactionRoute && !reply.botRoute() && sent < chunks.size() && withinFollowupWindow(reply)) {
             String chunk = chunks.get(sent);
-            boolean first = !reply.originalUsed();
-            DiscordResponse response = first
-                    ? api.editOriginal(integration, reply.ref(), chunk)
-                    : api.followup(integration, reply.ref(), chunk, false);
+            // An edit that threw may have been applied (a lost answer): what is said next
+            // must
+            // not edit the same message again and replace the answer with a notice.
+            boolean first = !reply.originalUsed() && !reply.editUnconfirmed();
+            DiscordResponse response;
+            if (first) {
+                reply.editStarted();
+                response = api.editOriginal(integration, reply.ref(), chunk);
+                reply.editAnswered();
+            } else {
+                response = api.followup(integration, reply.ref(), chunk, false);
+            }
             if (!response.ok()) {
                 if (interactionRouteGone(response) || first && response.errorCode() == UNKNOWN_MESSAGE) {
                     // Discord says the interaction webhook no longer exists: the bot route is a
@@ -959,11 +991,18 @@ public class DiscordInteractionHandler {
                             return;
                         }
                     } catch (DiscordDeliveryException e) {
-                        // The retry's outcome is unknown: Discord may have stored the message and
-                        // lost the answer. Posting it to the parent as well could show it twice.
-                        LOGGER.warnf("[DISCORD] Could not confirm the retried message in thread %s: %s", sanitize(threadOrChannel),
+                        if (!e.isNotApplied()) {
+                            // The retry's outcome is unknown: Discord may have stored the message
+                            // and lost the answer. Posting it to the parent as well could show it
+                            // twice.
+                            LOGGER.warnf("[DISCORD] Could not confirm the retried message in thread %s: %s", sanitize(threadOrChannel),
+                                    e.getMessage());
+                            return;
+                        }
+                        // A rate limit definitely refused it: nothing was posted, so the parent
+                        // channel below still gets the answer.
+                        LOGGER.debugf("[DISCORD] The retried message in thread %s was refused: %s", sanitize(threadOrChannel),
                                 e.getMessage());
-                        return;
                     }
                 }
             } catch (DiscordDeliveryException e) {
@@ -1000,6 +1039,7 @@ public class DiscordInteractionHandler {
         private final boolean inThread;
         private final String suffix;
         private volatile boolean originalUsed;
+        private volatile boolean editUnconfirmed;
         private volatile boolean suffixShown;
         private volatile boolean botRoute;
 
@@ -1041,6 +1081,19 @@ public class DiscordInteractionHandler {
 
         boolean originalUsed() {
             return originalUsed;
+        }
+
+        /** The first edit was sent and no answer to it was seen. */
+        boolean editUnconfirmed() {
+            return editUnconfirmed;
+        }
+
+        void editStarted() {
+            editUnconfirmed = true;
+        }
+
+        void editAnswered() {
+            editUnconfirmed = false;
         }
 
         void markOriginalUsed() {

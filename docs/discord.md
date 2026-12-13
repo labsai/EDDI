@@ -27,7 +27,7 @@ no privileged intent are needed — EDDI only needs a public HTTPS endpoint Disc
    that.
 
 The thread is the conversation key: one EDDI conversation per thread and user
-(`channel:discord:<applicationId>:<threadId>:<agentId>`), and the target chosen in the first turn
+(`channel:discord:<applicationId>:<channelId>:<threadId>:<agentId>`, where `<channelId>` is the channel the thread belongs to), and the target chosen in the first turn
 stays locked for the thread. Users are named `discord:<userId>` inside EDDI.
 
 Edge cases:
@@ -35,7 +35,7 @@ Edge cases:
 | Situation | What happens |
 | --- | --- |
 | The bot lacks **Create Public Threads** or **Send Messages in Threads** in the channel (read from the signed interaction, so no call is wasted) | The answer is given in the channel, through the interaction, with a line naming the missing permissions |
-| The thread was archived | EDDI unarchives it and retries; if it stays closed (locked), the answer goes to the parent channel with a link to the thread |
+| The thread was archived | EDDI unarchives it and retries; if it stays closed (locked), the answer goes to the parent channel with a link to the thread. The same fallback applies whenever Discord refuses a post into the thread (for example a 403 for a missing thread permission) and still lets the bot post to the parent: the answer text is then visible to everyone who can read that channel, not only to the thread's members |
 | A forum, media, announcement or voice channel | A private (ephemeral) refusal: D1 answers in text channels only |
 | A server not in `allowedGuildIds` | A private refusal |
 | The command from a **user install** | A private refusal (see [Security](#security)) |
@@ -63,16 +63,20 @@ thread, over the same REST calls as an agent answer — no Gateway:
   rejected or closed is replaced by a new discussion, as is one of another group once it has
   stopped (changing the thread's target does not abandon a discussion that is still going). The
   thread is claimed before a discussion starts and while a round continues, so two commands — on
-  any nodes — never start, continue or replace its discussion at once; the second is told to wait.
-  A start that took so long that another command took the thread over cancels the discussion it
-  started, and what that discussion had already said is not posted. A continuation whose claim was
+  any nodes — normally never start, continue or replace its discussion at once; the second is told to
+  wait. The claim expires, and it is checked once more just before the engine call, not held across
+  it: a start that stalls past its claim can still reach the engine after another command took the
+  thread over. It then cancels the discussion it started (a best effort) and what that discussion had
+  already said is not posted, so two discussions can briefly exist, but only one is linked to the thread. A continuation whose claim was
   taken over before it began does not run. The thread → discussion link is kept for seven days (`discord-group-threads`, its own
   cluster bucket; up to 100,000 links on a single node); after that a command starts a new
   discussion. While the cluster's shared state cannot be reached the command is refused with a
   notice, rather than decided on one node's copy; this holds under either value of
   `eddi.cluster.degraded.nonces`.
 - A group discussion needs its own thread. When the bot cannot open one (missing thread
-  permissions), the command is answered with a line naming them and no discussion starts.
+  permissions), the command is answered with a line naming them and no discussion starts. When the
+  bot has both permissions but the channel has reached Discord's limit of active threads (error
+  160006), the answer says so instead: free thread capacity rather than changing permissions.
 - A pause for approval or for a human member's turn posts a notice (the member is not named: an
   escalation to a person carries an internal id there) and stops streaming. It is
   resolved where group pauses are resolved today — the Manager, Workforce, REST, MCP, or a Slack card
@@ -257,7 +261,12 @@ edit access to the integration and answers one result per server (`guildId`, HTT
 `commandId`, `error`). It registers the integration's current version; `?version=<n>` registers only
 while `n` is still the current version and answers 409 otherwise — the channel page sends the version
 it shows, so a version saved by someone else meanwhile is not registered from an older page. Run it
-again when `commandName` or `allowedGuildIds` change. Discord allows 200 command creates per server
+again when `commandName` or `allowedGuildIds` change. Registering never removes anything: after a
+rename from `/eddi` to `/ask` the old `/eddi` stays visible in the server (EDDI refuses it), and
+removing a server from `allowedGuildIds` leaves its command registered. Delete obsolete commands
+yourself, with `DELETE /applications/{applicationId}/guilds/{guildId}/commands/{commandId}` and the
+bot token or from Discord's developer tools, after checking that no other integration for the same
+application and server still uses that command name. Discord allows 200 command creates per server
 per day.
 
 The command is a guild command with one required string option, `message` (up to 4,000 characters).
@@ -285,7 +294,7 @@ the same application, requests are verified against the distinct keys — the th
 few odd documents cannot push the real key out — and only integrations holding the key that verified
 a request answer it. Webhook events act for the whole application, so they are ignored until every
 integration of it carries the same key. `eddi_discord_key_disagreement_total` counts such requests;
-re-save the odd integration.
+copy the correct public key from the Discord Developer Portal into the odd integration before re-saving it: saving the same wrong key fails the save-time proof again and leaves the mismatch in place.
 
 ### Data and erasure
 
@@ -300,13 +309,24 @@ Discord itself confirms, asked with an integration's bot token, that the key whi
 is the application's. A deauthorization does **not always** erase: if Discord does not confirm the
 key, the event is refused (`eddi_discord_app_events_total{outcome="erasure_unproven"}`, with a
 warning in the log), and if a deletion step fails or the GDPR service is unavailable, erasure is
-incomplete (`outcome="erasure_failed"`, with the failed steps logged). Neither is retried — Discord
+incomplete (`outcome="erasure_failed"`): an unavailable GDPR service logs the user id as a warning
+and runs no step, so there is no failed-step list; an incomplete cascade logs the user id and its
+failed steps as an error. Neither is retried — Discord
 does not resend the event — so a non-zero count of either means the user's data may remain: run the
 erasure yourself with `DELETE /admin/gdpr/discord:<userId>`; the user id is in the warning EDDI
 logs for each of these two outcomes (see the
-[GDPR guide](gdpr-compliance.md)) and check its `failedSteps`. The same holds for a deauthorization
-dropped by a key disagreement (`eddi_discord_key_disagreement_total`, above): the warning for that
-ignored event names the user too, and the event is not resent. The `204`
+[GDPR guide](gdpr-compliance.md)) and check its `failedSteps` when the cascade ran. The same holds
+for a deauthorization dropped by a key disagreement (`eddi_discord_key_disagreement_total`, above):
+the warning for that ignored event names the user too, and the event is not resent.
+
+**Do not erase from that log line alone.** The user id comes from the event payload, which for
+`erasure_unproven` Discord did not confirm and for a key disagreement EDDI did not check against
+Discord at all, so it is unauthenticated: whoever can add an integration with a key of their own
+can sign an event that names any user. A genuine deauthorization can also produce these warnings
+(for example when Discord could not be reached), so the log does not tell the two apart. The erasure
+cannot be undone. Before running it, confirm that the user really deauthorized the application,
+from a source other than the event (the user's own request, or the application's authorization
+list in Discord). The `204`
 acknowledgement is sent when the erasure is queued, not when it has run: if the node stops before the
 background erasure runs, the user's data stays and no metric records it. Where you need certainty,
 check the user's data after a restart or run `DELETE /admin/gdpr/discord:<userId>` yourself. It is

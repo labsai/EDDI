@@ -1361,14 +1361,20 @@ eddi_discord_group_runs_total               # Group discussions in a Discord thr
 eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed|correction_failed)
 ```
 
-`bad_signature` at a low, steady rate is usually Discord probing the
+`handled` means a command passed triage; when every turn slot is taken the dispatch then also counts
+`busy` and no turn runs, so the two are not exclusive. A request without a signature header counts
+`missing_header`, not `bad_signature`. `bad_signature` at a low, steady rate is usually Discord probing the
 interactions endpoint with invalid signatures (it removes the URL if one is
 accepted), but the counter records the verification outcome whoever sent the
 request, so unrelated requests can produce the same series. `thread_created_total{source}` answers the D1 spike on a live
 system: `deferred_response` means Discord let EDDI start the thread from its
 deferred reply, `own_message` that it fell back to a message of the bot's own.
 `circuit_opened_total` rising means an integration's bot token was revoked or
-the bot lost access to its channel (a 404 neither adds to nor clears the count; only a 2xx does); its calls stop for ten minutes so that the
+the bot lost access to its channel, or that five 403 answers in a row came from one route
+(for example `upsert_command` for a server where the command could not be registered) while the
+token and the channel are fine: check `eddi_discord_api_requests_total{outcome="unauthorized"}`
+by `route` before rotating the token or changing channel permissions (a 404 neither adds to nor
+clears the count; only a 2xx does); its calls stop for ten minutes so that the
 per-IP invalid-request budget every integration shares is not spent.
 `app_events_total{outcome="guild_not_allowed"}` is the bot added to a server
 outside its integrations' `allowedGuildIds` — alert on it. A non-zero

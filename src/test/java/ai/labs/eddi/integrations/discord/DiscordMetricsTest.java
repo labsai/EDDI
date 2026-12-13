@@ -27,6 +27,10 @@ class DiscordMetricsTest {
         assertEquals(0.0, registry.get("eddi_discord_requests_refused_total").tag("reason", "cluster_unavailable").counter().count());
         assertEquals(0.0, registry.get("eddi_discord_app_events_total").tag("event", "application_authorized")
                 .tag("outcome", "guild_not_allowed").counter().count());
+        for (String outcome : new String[]{"erasure_failed", "erasure_unproven"}) {
+            assertEquals(0.0, registry.get("eddi_discord_app_events_total").tag("event", "application_deauthorized").tag("outcome", outcome)
+                    .counter().count(), outcome + " exists at 0 so its first occurrence is a step a rate() sees");
+        }
         metrics.refused("cluster_unavailable");
         assertEquals(1.0, registry.get("eddi_discord_requests_refused_total").tag("reason", "cluster_unavailable").counter().count());
     }

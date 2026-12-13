@@ -201,7 +201,7 @@ public class DiscordRestTransport {
                     pause(retryAfter);
                     continue;
                 }
-                throw new DiscordDeliveryException("Discord rate-limited " + call.route() + " for " + retryAfter.toMillis() + " ms");
+                throw DiscordDeliveryException.notApplied("Discord rate-limited " + call.route() + " for " + retryAfter.toMillis() + " ms");
             }
             if (status >= 500) {
                 metrics.apiRequest(call.route(), "server_error");
@@ -288,7 +288,7 @@ public class DiscordRestTransport {
             }
             if (until.isAfter(limit)) {
                 metrics.apiRequest(call.route(), "rate_limited");
-                throw new DiscordDeliveryException(
+                throw DiscordDeliveryException.notApplied(
                         "Discord bucket for " + call.route() + " is exhausted for " + Duration.between(now, until).toMillis() + " ms");
             }
             pause(Duration.between(now, until));
@@ -372,11 +372,16 @@ public class DiscordRestTransport {
             // a Retry-After deadline already held is never shortened by a later answer
             Instant held = current == null ? Instant.EPOCH : current.blockedUntil();
             Instant now = clock.instant();
-            if (current != null && current.remaining() <= 0 && current.resetAt().isAfter(now) && remaining > 0) {
+            if (current != null && current.remaining() <= 0 && current.resetAt().isAfter(now)) {
                 // An older answer that overlapped the one which exhausted the bucket: the
-                // window
-                // has not reset, so the exhaustion stands until its own deadline.
-                return;
+                // window has not reset, so the exhaustion stands until its own deadline. An
+                // answer that reports zero as well keeps the later of the two deadlines.
+                if (remaining > 0) {
+                    return;
+                }
+                if (!resetAt.isAfter(current.resetAt())) {
+                    return;
+                }
             }
             buckets.put(bucketKey, new Bucket(remaining, resetAt, held));
         }

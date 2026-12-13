@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -544,6 +545,55 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    @DisplayName("a link write that was applied but whose reply was lost does not cancel the discussion it links")
+    void aLostReplyOfAnAppliedLinkKeepsTheDiscussion() throws Exception {
+        doAnswer(inv -> {
+            boolean replaced = mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+            if ("gc-new".equals(inv.getArgument(2))) {
+                throw new ClusterUnavailableException("the reply was lost (test)");
+            }
+            return replaced;
+        }).when(cache).replace(any(), any(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups, never()).cancelDiscussion(anyString(), any());
+        assertEquals("gc-new", mapping.get(THREAD), "the thread still names the discussion");
+        assertEquals(1, runs("started"));
+    }
+
+    @Test
+    @DisplayName("a link write whose outcome cannot be read back does not cancel the discussion either")
+    void anUnreadableLinkIsNotCancelled() throws Exception {
+        AtomicBoolean linking = new AtomicBoolean();
+        doAnswer(inv -> {
+            if ("gc-new".equals(inv.getArgument(2))) {
+                linking.set(true);
+                throw new ClusterUnavailableException("NATS is down (test)");
+            }
+            return mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+        }).when(cache).replace(any(), any(), any());
+        when(cache.get(any())).thenAnswer(inv -> {
+            if (linking.get()) {
+                throw new ClusterUnavailableException("NATS is down (test)");
+            }
+            return mapping.get(inv.getArgument(0));
+        });
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups, never()).cancelDiscussion(anyString(), any());
+        assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);
+    }
+
+    @Test
+    @DisplayName("a replacement start that fails puts the previous discussion's link back")
+    void aFailedReplacementKeepsThePreviousLink() throws Exception {
+        linked("other-group", USER, GroupConversationState.COMPLETED);
+        doThrow(new IGroupConversationService.GroupDiscussionException("no such group")).when(groups)
+                .startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(List.of(DiscordGroupThreads.START_FAILED), posted);
+        assertEquals("gc-1", mapping.get(THREAD), "the thread keeps the discussion it had, not an empty release");
+    }
+
+    @Test
     @DisplayName("a cache outage while linking a started discussion says so, and cancels what it started")
     void anOutageWhileLinkingIsReported() throws Exception {
         doAnswer(inv -> {
@@ -657,6 +707,7 @@ class DiscordGroupThreadsTest {
         mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "1:uuid:gc-1");
         assertEquals(Optional.of("g-linked"), threads.linkedGroupId(THREAD), "a continuation's claim names its discussion");
         doThrow(new ClusterUnavailableException("NATS is down (test)")).when(cache).get(any());
-        assertEquals(Optional.empty(), threads.linkedGroupId(THREAD));
+        assertThrows(ClusterUnavailableException.class, () -> threads.linkedGroupId(THREAD),
+                "an unreadable link is not an absent one: the caller refuses instead of routing to the default target");
     }
 }
