@@ -655,7 +655,7 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null)) {
+        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null, false)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
@@ -663,7 +663,7 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin);
+        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin, true);
     }
 
     /**
@@ -679,29 +679,37 @@ public class PostgresScheduleStore implements IScheduleStore {
                         + " || jsonb_build_object('turnOrigin', ?::text)";
     }
 
+    /**
+     * @param releaseClaim
+     *            {@code true} for the operator's {@code /enable}: a CLAIMED row is
+     *            reset like any other (see
+     *            {@link IScheduleStore#enableIfTimingUnchanged}); {@code false} for
+     *            the deploy hook, which leaves a running fire's claim alone
+     */
     private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming,
-                                 String turnOrigin)
+                                 String turnOrigin, boolean releaseClaim)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // Re-enabling always clears the failure state. Doing it only when a nextFire
         // was supplied left a one-shot schedule enabled but stuck in FAILED/
         // DEAD_LETTERED with a non-zero failCount, so it could never be claimed again.
         //
-        // A row a fire holds right now (CLAIMED) keeps its fire state: putting it back
-        // to PENDING makes it claimable while the fire is still running, and the
-        // second fire's new fire_id then shuts the first one out of its own
-        // markCompleted. The running fire settles the row when it ends; a claim whose
-        // holder died is taken over by the poller once its lease is up. The occurrence
-        // ids are part of that fire state: the running fire's retries still need them.
-        // Every SET expression reads the row as it was before the statement.
-        String unlessClaimed = "CASE WHEN fire_status='" + FireStatus.CLAIMED.name() + "' THEN ";
-        String resetFireState = "fire_status=" + unlessClaimed + "fire_status ELSE ? END, fail_count=" + unlessClaimed
-                + "fail_count ELSE 0 END, next_retry_at=" + unlessClaimed + "next_retry_at ELSE NULL END, occurrence_run_id="
-                + unlessClaimed + "occurrence_run_id ELSE NULL END, occurrence_conversation_id=" + unlessClaimed
-                + "occurrence_conversation_id ELSE NULL END";
+        // On the deploy hook's enable (releaseClaim false), a row a fire holds right
+        // now (CLAIMED) keeps its fire state: putting it back to PENDING makes it
+        // claimable while the fire is still running, and the second fire's new fire_id
+        // then shuts the first one out of its own markCompleted. The running fire
+        // settles the row when it ends; a claim whose holder died is taken over by the
+        // poller once its lease is up. The occurrence ids are part of that fire state:
+        // the running fire's retries still need them. Every SET expression reads the
+        // row as it was before the statement. The operator's /enable (releaseClaim
+        // true) releases a claim, so it resets every row.
+        String resetFireState = resetUnlessKept("fire_status", "?", releaseClaim) + ", " + resetUnlessKept("fail_count", "0", releaseClaim)
+                + ", " + resetUnlessKept("next_retry_at", "NULL", releaseClaim) + ", "
+                + resetUnlessKept("occurrence_run_id", "NULL", releaseClaim) + ", "
+                + resetUnlessKept("occurrence_conversation_id", "NULL", releaseClaim);
         String sql = enabled
                 ? (nextFire != null
-                        ? "UPDATE eddi_schedules SET enabled=?, next_fire=" + unlessClaimed + "next_fire ELSE ? END, " + resetFireState
+                        ? "UPDATE eddi_schedules SET enabled=?, " + resetUnlessKept("next_fire", "?", releaseClaim) + ", " + resetFireState
                                 + ", disabled_reason=NULL, updated_at=? WHERE id=?"
                         : "UPDATE eddi_schedules SET enabled=?, " + resetFireState + ", disabled_reason=NULL, updated_at=? WHERE id=?")
                 : "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=?";
@@ -733,6 +741,16 @@ public class PostgresScheduleStore implements IScheduleStore {
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
         }
+    }
+
+    /**
+     * {@code column=value}, or, when a claim is kept, the same assignment for every
+     * row but a CLAIMED one, which keeps its stored value.
+     */
+    private static String resetUnlessKept(String column, String value, boolean releaseClaim) {
+        return releaseClaim
+                ? column + "=" + value
+                : column + "=CASE WHEN fire_status='" + FireStatus.CLAIMED.name() + "' THEN " + column + " ELSE " + value + " END";
     }
 
     @Override

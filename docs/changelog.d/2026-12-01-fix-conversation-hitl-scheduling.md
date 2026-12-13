@@ -33,14 +33,19 @@ store changes are covered on MongoDB and PostgreSQL.
   (`ScheduleConfiguration.resolveEnvironment`: absent or unknown is `production`).
 - **The hooks, the export and the import see every schedule of an agent**, not the first 500 rows
   (`readSchedulesByAgentId(agentId)` is unbounded on both stores; spent one-shots accumulate).
-- **Re-enabling a schedule leaves a running fire's claim alone**, so a redeploy during a fire no
+- **The deploy hook's re-enable leaves a running fire's claim alone**, so a redeploy during a fire no
   longer lets a second copy start, and **a redeploy does not re-arm a one-shot that already fired**
   while the agent was undeployed. The claim's occurrence ids stay too (the running fire's retries
-  need them); any other row is reset with them cleared, as on main.
-- **Enabling a schedule on MongoDB resets its fire state before it switches the schedule on.** The two
-  are separate writes (the reset skips a row a fire has claimed); in this order, a node that stops
+  need them); any other row is reset with them cleared, as on main. The operator's `/enable`
+  (`enableIfTimingUnchanged`) still releases a claim, as main documents: the outcome of a fire
+  still running then is fenced out, so a finished one-shot cannot disable the schedule `/enable`
+  re-armed. The first version of this change kept the claim on `/enable` too, which broke that
+  guarantee (`outcomeAfterEnableReleasedTheClaimWritesNothing` on both stores).
+- **The deploy hook's enable on MongoDB resets the fire state before it switches the schedule on.** The
+  two are separate writes (the reset skips a row a fire has claimed); in this order, a node that stops
   between them leaves the schedule disabled, never enabled while still `FAILED` or `DEAD_LETTERED`,
-  which no poller claims. PostgreSQL does both in one statement and is unchanged.
+  which no poller claims. `/enable` stays one write, as on main, so its `409` writes nothing.
+  PostgreSQL does both in one statement.
 - **Team cadences keep `eddi.schedule.min-interval-seconds`**, like every other schedule.
 - **A team cadence is re-checked against its group at every fire**, as other schedules are against
   their agent: it now records its creator's access snapshot, and once the creator can no longer use

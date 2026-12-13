@@ -460,7 +460,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         }
 
         @Test
-        @DisplayName("setScheduleEnabled true — a row a fire holds keeps its claim, so that fire can still complete it")
+        @DisplayName("setScheduleEnabled true (the deploy hook) — a row a fire holds keeps its claim, so that fire can still complete it")
         void enableKeepsRunningFiresClaim() throws Exception {
             var config = createCronSchedule("Running", "a", "t");
             Instant due = Instant.now().minusSeconds(60);
@@ -1273,10 +1273,12 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         }
 
         /**
-         * {@code /enable} releases a claim without clearing its fireId: a fire still
-         * running then (a manual "fire now" of a one-shot) must not undo the release
-         * with its late outcome, or a finished one-shot disables the schedule /enable
-         * just re-armed. A held claim's completion still lands.
+         * {@code /enable} ({@code enableIfTimingUnchanged}) releases a claim without
+         * clearing its fireId: a fire still running then (a manual "fire now" of a
+         * one-shot) must not undo the release with its late outcome, or a finished
+         * one-shot disables the schedule /enable just re-armed. A held claim's
+         * completion still lands. (The deploy hook's {@code setScheduleEnabled} keeps a
+         * running fire's claim instead: {@code enableKeepsRunningFiresClaim}.)
          */
         @Test
         @DisplayName("outcome writes — only while the claim is still held, not after /enable released it")
@@ -1286,7 +1288,8 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             ScheduleTiming timing = ScheduleTiming.of(store.readSchedule(id));
             Instant rearmed = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
 
-            store.setScheduleEnabled(id, true, rearmed);
+            assertTrue(store.enableIfTimingUnchanged(id, rearmed, timing));
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "/enable releases the claim");
             assertEquals(fireId, store.readSchedule(id).getFireId(), "the release leaves the fireId behind");
 
             assertFalse(store.completeIfTimingUnchanged(id, fireId, null, null, timing));

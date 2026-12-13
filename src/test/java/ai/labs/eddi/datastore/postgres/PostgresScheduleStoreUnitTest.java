@@ -1941,11 +1941,11 @@ class PostgresScheduleStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
-        // A row a running fire holds keeps its nextFire (the CLAIMED guard of
-        // writeEnabled).
-        assertTrue(
-                sql.getValue().startsWith("UPDATE eddi_schedules SET enabled=?, next_fire=CASE WHEN fire_status='CLAIMED' THEN next_fire ELSE ? END"),
+        // The operator's /enable releases a claim: no CLAIMED guard (that is the deploy
+        // hook's setScheduleEnabled).
+        assertTrue(sql.getValue().startsWith("UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0"),
                 sql.getValue());
+        assertFalse(sql.getValue().contains("CASE WHEN fire_status='CLAIMED'"), sql.getValue());
         assertTrue(sql.getValue().contains("WHERE id=? AND (trigger_type IS NOT DISTINCT FROM ?"), sql.getValue());
         verify(preparedStatement).setString(5, "sched-1");
         verify(preparedStatement).setString(11, "2099-01-01T00:00:00Z");

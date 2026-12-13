@@ -487,7 +487,7 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null)) {
+        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null, false)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
@@ -495,7 +495,7 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin);
+        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin, true);
     }
 
     /**
@@ -517,8 +517,15 @@ public class MongoScheduleStore implements IScheduleStore {
         return scheduleCollection.updateOne(filter, List.of(new Document("$set", stage)));
     }
 
+    /**
+     * @param releaseClaim
+     *            {@code true} for the operator's {@code /enable}: a CLAIMED row is
+     *            reset too, in the same single write as the switch (see
+     *            {@link IScheduleStore#enableIfTimingUnchanged}); {@code false} for
+     *            the deploy hook, which leaves a running fire's claim alone
+     */
     private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming,
-                                 String turnOrigin)
+                                 String turnOrigin, boolean releaseClaim)
             throws IResourceStore.ResourceStoreException {
         try {
             Instant now = Instant.now();
@@ -535,16 +542,21 @@ public class MongoScheduleStore implements IScheduleStore {
                 // that stays FAILED/DEAD_LETTERED with a non-zero failCount can never be
                 // claimed again.
                 //
-                // A separate, conditional write, because a row a fire holds right now is
-                // left exactly as that fire claimed it: putting a CLAIMED row back to
-                // PENDING makes it claimable while the fire is still running, and the
-                // second fire's new fireId then shuts the first one out of its own
-                // markCompleted. The running fire settles the row when it ends; a claim
-                // whose holder died is taken over by the poller once its lease is up.
+                // The deploy hook's enable (releaseClaim false) resets in a separate,
+                // conditional write, because a row a fire holds right now is left exactly
+                // as that fire claimed it: putting a CLAIMED row back to PENDING makes it
+                // claimable while the fire is still running, and the second fire's new
+                // fireId then shuts the first one out of its own markCompleted. The
+                // running fire settles the row when it ends; a claim whose holder died is
+                // taken over by the poller once its lease is up. Written BEFORE the
+                // switch: if the node stops between the two writes, the row is left
+                // disabled (and reset, which a disabled row does not mind), never enabled
+                // with a failure state nothing can claim.
                 //
-                // Written BEFORE the switch: if the node stops between the two writes,
-                // the row is left disabled (and reset, which a disabled row does not
-                // mind), never enabled with a failure state nothing can claim.
+                // The operator's /enable (releaseClaim true) releases a claim, so it has
+                // no row to leave out and resets in the switch itself: one write, which
+                // the timing condition either applies whole or not at all (a 409 writes
+                // nothing).
                 var reset = new LinkedHashMap<String, Object>();
                 reset.put(FIRE_STATUS, FireStatus.PENDING.name());
                 reset.put(FAIL_COUNT, 0);
@@ -556,7 +568,11 @@ public class MongoScheduleStore implements IScheduleStore {
                 if (nextFire != null) {
                     reset.put(NEXT_FIRE, epochMillis(nextFire));
                 }
-                updateFields(and(filter, ne(FIRE_STATUS, FireStatus.CLAIMED.name())), reset, null);
+                if (releaseClaim) {
+                    updates.putAll(reset);
+                } else {
+                    updateFields(and(filter, ne(FIRE_STATUS, FireStatus.CLAIMED.name())), reset, null);
+                }
             }
 
             UpdateResult result = updateFields(filter, updates, turnOrigin);

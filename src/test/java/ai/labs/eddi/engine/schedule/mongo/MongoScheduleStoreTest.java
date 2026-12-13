@@ -599,6 +599,36 @@ class MongoScheduleStoreTest {
     }
 
     /**
+     * The operator's {@code /enable} releases a claim, so its reset has no row to
+     * leave out and goes into the switch itself: one write under the timing
+     * condition, so a 409 (the timing changed) writes nothing at all. Two writes
+     * could reset the row and then miss the switch.
+     */
+    @Test
+    @DisplayName("enableIfTimingUnchanged — one write: reset and switch together, claimed row included")
+    void enableIfTimingUnchangedIsOneWrite() throws Exception {
+        UpdateResult updateResult = mock(UpdateResult.class);
+        when(updateResult.getMatchedCount()).thenReturn(1L);
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
+        ScheduleConfiguration timing = new ScheduleConfiguration();
+        timing.setTriggerType(ScheduleConfiguration.TriggerType.CRON);
+        timing.setCronExpression("*/5 * * * *");
+        timing.setTimeZone("UTC");
+
+        assertTrue(store.enableIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), ScheduleTiming.of(timing)));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection).updateOne(filter.capture(), update.capture());
+        String rendered = update.getValue().toString();
+        assertTrue(rendered.contains("enabled") && rendered.contains("fireStatus") && rendered.contains("PENDING")
+                && rendered.contains("failCount") && rendered.contains("nextFire"), rendered);
+        String json = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertFalse(json.contains("CLAIMED"), "/enable releases a claim: " + json);
+        assertTrue(json.contains("*/5 * * * *"), "conditional on the timing: " + json);
+    }
+
+    /**
      * Fire logs are unreachable once their schedule is gone, and each carries a
      * conversationId — leaving them behind orphans personal data that no erasure
      * path can find again.
