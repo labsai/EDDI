@@ -2268,7 +2268,11 @@ public final class ToolArgumentBodyEscaper {
             while (e.hasNext()) {
                 var expectedField = e.next();
                 var actualField = a.next();
-                if (!isArgumentDerived(expectedField.getKey()) && !expectedField.getKey().equals(actualField.getKey())) {
+                // A key that is a canonical bare slot ({json:serialize(...)} in key position)
+                // is the one string this class serialised itself: any key, like a wildcard
+                // value.
+                if (!WILDCARD.equals(expectedField.getKey()) && !isArgumentDerived(expectedField.getKey())
+                        && !expectedField.getKey().equals(actualField.getKey())) {
                     return false;
                 }
                 if (!sameStructure(expectedField.getValue(), actualField.getValue())) {

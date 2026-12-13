@@ -2408,6 +2408,8 @@ class ScheduleFireExecutorTest {
         when(guard.checkPrincipalUse(any(), any(), any(), anyBoolean())).thenReturn(ResourceAccessGuard.UseCheck.ALLOWED);
         when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
                 .thenReturn(new IConversationService.ConversationResult("conv-admin", null));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any(), anyBoolean()))
+                .thenReturn(new IConversationService.ConversationResult("conv-admin", null));
         var done = new SimpleConversationMemorySnapshot();
         done.setConversationState(ConversationState.READY);
         doAnswer(inv -> {
@@ -2427,6 +2429,10 @@ class ScheduleFireExecutorTest {
 
         ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService, times(2)).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        // the startup turn is told too, or a continuation it arms stays an ordinary
+        // booking
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), any(), eq(true));
+        verify(conversationService, times(1)).startConversation(any(), eq("agent-1"), eq("system:scheduler"), any());
         assertTrue(input.getAllValues().get(0).isStartedByAdminSchedule(), "the administrator's schedule");
         assertFalse(input.getAllValues().get(1).isStartedByAdminSchedule(), "anybody else's");
     }

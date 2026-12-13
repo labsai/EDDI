@@ -25,6 +25,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -140,7 +141,17 @@ public class OpenApiSpecFetcher {
      * {@code ./schemas.yaml} beside the <em>fetched</em> document, not the
      * original.
      */
-    public record FetchedSpec(String content, String location, long bytes) {
+    public record FetchedSpec(String content, String location, long bytes, boolean internal) {
+        /**
+         * {@code internal}: the publisher rule refused the URL this fetch began at when
+         * the request was about to be sent, and the document was read from that same
+         * origin. It is the classification a same-origin {@code $ref} exemption may
+         * rely on - recorded at fetch time, never recomputed from a later DNS answer.
+         */
+        public FetchedSpec(String content, String location, long bytes) {
+            this(content, location, bytes, false);
+        }
+
         /**
          * {@code bytes}: the size of the body as downloaded, the figure the byte caps
          * are about - not {@code content().length()}, which counts UTF-16 units.
@@ -175,12 +186,17 @@ public class OpenApiSpecFetcher {
      * @param referrerLocation
      *            the URL of the document holding the {@code $ref}, or {@code null}
      *            when it has none (then every target counts as another origin)
+     * @param referrerInternal
+     *            whether that document was classified internal when it was fetched
+     *            ({@link FetchedSpec#internal}); the host is never resolved again
+     *            here, so a public document whose DNS answer later turns private
+     *            gains no exemption
      * @throws IllegalArgumentException
      *             naming the reason
      */
-    public void requireReferenceAllowed(String location, String referrerLocation) {
+    public void requireReferenceAllowed(String location, String referrerLocation, boolean referrerInternal) {
         URI target = UrlValidationUtils.validateUrlSyntax(location.trim());
-        if (referrerLocation != null && sameOrigin(target, URI.create(referrerLocation)) && isInternal(referrerLocation)) {
+        if (referrerInternal && referrerLocation != null && sameOrigin(target, URI.create(referrerLocation))) {
             return;
         }
         targetPolicy.validatePublisherChosenUrl(target.toString());
@@ -189,7 +205,7 @@ public class OpenApiSpecFetcher {
     /**
      * Whether the publisher rule refuses {@code location}: an internal document.
      */
-    private boolean isInternal(String location) {
+    boolean isInternal(String location) {
         try {
             targetPolicy.validatePublisherChosenUrl(location);
             return false;
@@ -227,9 +243,26 @@ public class OpenApiSpecFetcher {
      *             are too many redirects, or the fetch fails
      */
     public FetchedSpec fetchSpec(String location) {
+        return fetchSpec(location, hop -> {
+        });
+    }
+
+    /**
+     * {@link #fetchSpec(String)} with {@code hopGate} run on the URL of every
+     * request before it is sent, the first and each redirect target. A
+     * publisher-named reference passes the publisher rule there
+     * ({@link #requireReferenceAllowed}), so a redirect to a private address is
+     * refused before the request reaches it, not judged after the fact.
+     */
+    public FetchedSpec fetchSpec(String location, Consumer<String> hopGate) {
         URI uri = UrlValidationUtils.validateUrlSyntax(location.trim());
+        URI first = uri;
+        // Classified before anything is sent: what the document was when it was
+        // accepted, which a DNS answer that changes afterwards cannot alter.
+        boolean firstInternal = isInternal(first.toString());
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             targetPolicy.validateUrl(uri.toString());
+            hopGate.accept(uri.toString());
             // This hop passed targetPolicy.validateUrl above, which is the gate (it
             // carries the deployment's SSRF flag and allowed hosts), so the facade adds
             // no check of its own - the after-exchange recheck below repeats it;
@@ -297,7 +330,8 @@ public class OpenApiSpecFetcher {
             } catch (IOException e) {
                 throw new IllegalArgumentException("Could not read the OpenAPI spec from " + forMessage(uri) + ": " + e.getMessage(), e);
             }
-            return new FetchedSpec(new String(body, StandardCharsets.UTF_8), uri.toString(), body.length);
+            return new FetchedSpec(new String(body, StandardCharsets.UTF_8), uri.toString(), body.length,
+                    firstInternal && sameOrigin(first, uri));
         }
         throw new IllegalArgumentException("OpenAPI spec location redirected more than " + MAX_REDIRECTS + " times: " + forMessage(uri));
     }

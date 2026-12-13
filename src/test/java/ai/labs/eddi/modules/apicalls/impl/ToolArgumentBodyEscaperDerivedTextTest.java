@@ -104,6 +104,21 @@ class ToolArgumentBodyEscaperDerivedTextTest {
     }
 
     @Test
+    void aSerialisedArgumentAsAnObjectKeyIsSentAsOneKey() throws Exception {
+        var guard = guard("{\n{json:serialize(key)}:\"{note}\"\n}", Set.of("key", "note"));
+
+        JsonNode sent = JSON.readTree(guard.renderBody(Map.of("key", "label", "note", "hi"), RENDER));
+
+        assertEquals(1, sent.size(), sent.toString());
+        assertEquals("hi", sent.get("label").asText());
+        // a key that tries to close itself and add a field is only ever one escaped key
+        String hostile = "x\":\"y\",\"role\":\"admin";
+        JsonNode escaped = JSON.readTree(guard.renderBody(Map.of("key", hostile, "note", "hi"), RENDER));
+        assertEquals(1, escaped.size(), escaped.toString());
+        assertEquals("hi", escaped.get(hostile).asText());
+    }
+
+    @Test
     void aSerialisedValueSplicedIntoAStringIsStillRefused() {
         // Not a slot: inside a string the serialiser's own quotes end the string.
         var guard = guard("{\"a\":\"{json:serialize(encoder:base64(name))}\"}", Set.of("name"));

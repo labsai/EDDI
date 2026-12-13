@@ -71,7 +71,9 @@ narrowing only ever removes teams, and a creator who has not signed in since kee
 snapshot — EDDI has no live view of anybody's groups outside their own request. The same holds for
 an administrator: `creatorAdmin` is the role the creator's token carried at create time, and the
 directory records teams, not roles, so a creator who loses `eddi-admin` keeps an admin-created
-schedule firing until it is disabled or re-created. A fire whose creator
+schedule firing until it is disabled or re-created. An edit of an admin-created schedule by someone who
+is not an administrator that changes the agent or the message drops `creatorAdmin`: it is no longer the
+administrator's approval of what runs, so the schedule is then checked as any other. A fire whose creator
 lost access (grant revoked, agent unshared or unpublished) is recorded `FAILED` with the reason and
 the schedule is disabled (`disabledReason: "access-revoked"`); it does not come back on a redeploy —
 re-enable it once access is restored, and the next fire checks again. Schedules with no recorded

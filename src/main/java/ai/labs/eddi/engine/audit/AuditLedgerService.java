@@ -2275,9 +2275,11 @@ public class AuditLedgerService implements UserErasureParticipant {
     /**
      * The time of the newest erasure record filed under {@code pseudonym}, or null.
      * The store answers newest first, so the first page holding one holds the
-     * newest. Only an entry that names exactly this pseudonym counts, whatever the
-     * store returned: another person's erasure taken for this one's would have a
-     * rebuild pseudonymise decisions of somebody who was never erased.
+     * newest. A search that ends at the scan bound with every page full is
+     * inconclusive and throws, it is not "none". Only an entry that names exactly
+     * this pseudonym counts, whatever the store returned: another person's erasure
+     * taken for this one's would have a rebuild pseudonymise decisions of somebody
+     * who was never erased.
      */
     private Instant newestErasureRecord(String pseudonym) {
         for (int skip = 0; skip < ERASURE_LOOKUP_LIMIT; skip += ERASURE_LOOKUP_PAGE_SIZE) {
@@ -2295,7 +2297,11 @@ public class AuditLedgerService implements UserErasureParticipant {
                 return newest;
             }
         }
-        return null;
+        // Every page up to the bound was full and held no erasure: the search was cut
+        // short, not exhausted. Answering "none" would let a caller cache a negative
+        // for a person who was erased, so the answer is unknown.
+        throw new IllegalStateException("erasure lookup for a pseudonym is inconclusive: " + ERASURE_LOOKUP_LIMIT
+                + " newer compliance records were scanned without reaching an erasure record");
     }
 
     /**

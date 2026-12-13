@@ -992,9 +992,11 @@ public class ConversationContinuations {
      * chain records {@code false} and stays re-checked against its owner — unless
      * the fire was admitted on its schedule's {@code creatorAdmin}
      * ({@code adminSchedule}): that is an administrator's booking, recorded as
-     * {@code true}, so the chain is held to the principal that admitted its first
-     * fire. Re-checked against the user the schedule runs as, an administrator's
-     * schedule on an agent that user may not use stopped at its first continuation.
+     * {@code true}: the chain runs on the schedule's stored {@code creatorAdmin}
+     * snapshot, as the fire itself was admitted, and is not re-checked against the
+     * user the schedule runs as. Re-checked against the user the schedule runs as,
+     * an administrator's schedule on an agent that user may not use stopped at its
+     * first continuation.
      */
     public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn,
                                            boolean adminSchedule) {

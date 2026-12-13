@@ -17,7 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * A {@code $ref} is written by the document's publisher, not by the editor: a
@@ -40,10 +42,10 @@ class OpenApiSpecFetcherReferenceTest {
     void crossOriginPrivateTargetIsRefused() {
         var off = fetcher(new OutboundTargetPolicy(false, null, InetAddress::getAllByName));
 
-        assertThrows(IllegalArgumentException.class, () -> off.requireReferenceAllowed("http://127.0.0.1:8500/v1/kv/app", PUBLISHER));
-        assertThrows(IllegalArgumentException.class, () -> off.requireReferenceAllowed("http://10.0.0.12/internal.json", PUBLISHER));
+        assertThrows(IllegalArgumentException.class, () -> off.requireReferenceAllowed("http://127.0.0.1:8500/v1/kv/app", PUBLISHER, false));
+        assertThrows(IllegalArgumentException.class, () -> off.requireReferenceAllowed("http://10.0.0.12/internal.json", PUBLISHER, false));
         // An inline spec has no location: every target counts as another origin.
-        assertThrows(IllegalArgumentException.class, () -> off.requireReferenceAllowed("http://10.0.0.12/internal.json", null));
+        assertThrows(IllegalArgumentException.class, () -> off.requireReferenceAllowed("http://10.0.0.12/internal.json", null, false));
     }
 
     @Test
@@ -51,11 +53,11 @@ class OpenApiSpecFetcherReferenceTest {
     void publicSameOriginAndAllowListedPass() {
         var off = fetcher(new OutboundTargetPolicy(false, null, InetAddress::getAllByName));
 
-        assertDoesNotThrow(() -> off.requireReferenceAllowed("https://93.184.215.14/defs.json", PUBLISHER));
+        assertDoesNotThrow(() -> off.requireReferenceAllowed("https://93.184.215.14/defs.json", PUBLISHER, false));
         // A multi-file spec on an internal host the editor chose: same origin.
-        assertDoesNotThrow(() -> off.requireReferenceAllowed("http://10.0.0.12/defs.json", "http://10.0.0.12/openapi.json"));
+        assertDoesNotThrow(() -> off.requireReferenceAllowed("http://10.0.0.12/defs.json", "http://10.0.0.12/openapi.json", true));
         var allowListed = fetcher(new OutboundTargetPolicy(false, null, InetAddress::getAllByName, Set.of("10.0.0.12")));
-        assertDoesNotThrow(() -> allowListed.requireReferenceAllowed("http://10.0.0.12/internal.json", PUBLISHER));
+        assertDoesNotThrow(() -> allowListed.requireReferenceAllowed("http://10.0.0.12/internal.json", PUBLISHER, false));
     }
 
     @Test
@@ -65,8 +67,10 @@ class OpenApiSpecFetcherReferenceTest {
         doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(policy)
                 .validatePublisherChosenUrl(anyString());
 
-        assertDoesNotThrow(() -> fetcher(policy).requireReferenceAllowed("http://specs.internal/defs.json", "http://specs.internal/openapi.json"));
-        verify(policy).validatePublisherChosenUrl("http://specs.internal/openapi.json");
+        assertDoesNotThrow(
+                () -> fetcher(policy).requireReferenceAllowed("http://specs.internal/defs.json", "http://specs.internal/openapi.json", true));
+        // classified at fetch time and recorded: the referrer is never resolved again
+        verifyNoInteractions(policy);
     }
 
     @Test
@@ -78,8 +82,12 @@ class OpenApiSpecFetcherReferenceTest {
         doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(policy)
                 .validatePublisherChosenUrl("https://publisher.example/defs.json");
 
-        assertThrows(IllegalArgumentException.class, () -> fetcher(policy).requireReferenceAllowed("https://publisher.example/defs.json", PUBLISHER));
-        verify(policy).validatePublisherChosenUrl(PUBLISHER);
+        assertThrows(IllegalArgumentException.class,
+                () -> fetcher(policy).requireReferenceAllowed("https://publisher.example/defs.json", PUBLISHER, false));
+        verify(policy).validatePublisherChosenUrl("https://publisher.example/defs.json");
+        // the recorded classification is used; the referrer's host is not resolved
+        // again
+        verify(policy, never()).validatePublisherChosenUrl(PUBLISHER);
     }
 
     @Test
@@ -88,6 +96,18 @@ class OpenApiSpecFetcherReferenceTest {
         var off = fetcher(new OutboundTargetPolicy(false, null, InetAddress::getAllByName));
 
         assertThrows(IllegalArgumentException.class,
-                () -> off.requireReferenceAllowed("http://10.0.0.12:8500/defs.json", "http://10.0.0.12/openapi.json"));
+                () -> off.requireReferenceAllowed("http://10.0.0.12:8500/defs.json", "http://10.0.0.12/openapi.json", true));
+    }
+
+    @Test
+    @DisplayName("a referrer recorded as public gains no exemption when its host would now classify as internal")
+    void publicReferrerStaysPublicWhenItsDnsAnswerTurnsPrivate() {
+        OutboundTargetPolicy policy = mock(OutboundTargetPolicy.class);
+        // every host now answers a private address
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(policy)
+                .validatePublisherChosenUrl(anyString());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> fetcher(policy).requireReferenceAllowed("https://publisher.example/internal.json", PUBLISHER, false));
     }
 }

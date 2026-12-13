@@ -1546,7 +1546,13 @@ public class ScheduleFireExecutor {
         // ... and under the sender role's tool ceiling it was booked under (§9).
         context = TurnToolCeiling.withCeiling(context, TurnToolCeiling.fromMetadata(schedule.getMetadata()));
 
-        var result = conversationService.startConversation(env, schedule.getAgentId(), userId, context);
+        // An administrator's schedule hands its authority to the startup turn too: a
+        // continuation CONVERSATION_START arms is booked as the administrator's, as the
+        // scheduled message's own is. Any other schedule starts as an
+        // ordinary booking.
+        var result = startedByAdminSchedule(schedule)
+                ? conversationService.startConversation(env, schedule.getAgentId(), userId, context, true)
+                : conversationService.startConversation(env, schedule.getAgentId(), userId, context);
 
         return result.conversationId();
     }

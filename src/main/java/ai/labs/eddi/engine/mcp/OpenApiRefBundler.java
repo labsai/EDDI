@@ -87,6 +87,8 @@ final class OpenApiRefBundler {
 
     private final OpenApiSpecFetcher fetcher;
     private final String rootUrl;
+    /** Whether the root document was classified internal when it was fetched. */
+    private final boolean rootInternal;
     private final Map<String, Doc> documents = new HashMap<>();
     private long fetchedBytes;
     private int expandedNodes;
@@ -115,12 +117,18 @@ final class OpenApiRefBundler {
      */
     private final Set<String> checkedTargets = new HashSet<>();
 
-    private record Doc(String url, JsonNode tree, boolean root) {
+    /**
+     * @param internal
+     *            whether the document was classified internal when it was fetched;
+     *            the only basis of the same-origin {@code $ref} exemption
+     */
+    private record Doc(String url, JsonNode tree, boolean root, boolean internal) {
     }
 
-    private OpenApiRefBundler(OpenApiSpecFetcher fetcher, String rootUrl) {
+    private OpenApiRefBundler(OpenApiSpecFetcher fetcher, String rootUrl, boolean rootInternal) {
         this.fetcher = fetcher;
         this.rootUrl = rootUrl;
+        this.rootInternal = rootInternal;
     }
 
     /**
@@ -145,6 +153,21 @@ final class OpenApiRefBundler {
 
     /** {@link #bundle(String, String, OpenApiSpecFetcher)} with its output cap. */
     static String bundle(String content, String location, OpenApiSpecFetcher fetcher, int maxSerializedChars) {
+        return bundle(content, location, false, fetcher, maxSerializedChars);
+    }
+
+    /**
+     * {@link #bundle(String, String, OpenApiSpecFetcher)} for a spec whose
+     * {@code location} was classified internal when it was fetched
+     * ({@link OpenApiSpecFetcher.FetchedSpec#internal}): its same-origin references
+     * then resolve on that internal host.
+     */
+    static String bundle(String content, String location, boolean locationInternal, OpenApiSpecFetcher fetcher) {
+        return bundle(content, location, locationInternal, fetcher, MAX_SERIALIZED_CHARS);
+    }
+
+    private static String bundle(String content, String location, boolean locationInternal, OpenApiSpecFetcher fetcher,
+                                 int maxSerializedChars) {
         JsonNode root = McpApiToolBuilder.deserializeLikeParser(content);
         if (root == null) {
             return content;
@@ -156,9 +179,9 @@ final class OpenApiRefBundler {
             requireInternalRefsOnly(root);
             return content;
         }
-        var bundler = new OpenApiRefBundler(fetcher, location == null ? null : withoutFragment(URI.create(location)));
+        var bundler = new OpenApiRefBundler(fetcher, location == null ? null : withoutFragment(URI.create(location)), locationInternal);
         root.path("components").path("schemas").properties().forEach(entry -> bundler.rootSchemaNames.add(entry.getKey()));
-        JsonNode bundled = bundler.expand(root, new Doc(bundler.rootUrl, root, true), new ArrayDeque<>());
+        JsonNode bundled = bundler.expand(root, new Doc(bundler.rootUrl, root, true, bundler.rootInternal), new ArrayDeque<>());
         bundler.attachRelocated(bundled);
         if (root.path("openapi").asText("").startsWith("3.0")) {
             expressBooleanPropertySchemasFor30(bundled);
@@ -1091,14 +1114,18 @@ final class OpenApiRefBundler {
             // A document's publisher names its $ref hosts, not the editor: a target on
             // another origin must be public (or allow-listed) whatever the SSRF switch.
             String referrerUrl = referrer == null ? null : referrer.url();
-            fetcher.requireReferenceAllowed(docUrl, referrerUrl);
-            fetched = fetcher.fetchSpec(docUrl);
+            boolean referrerInternal = referrer != null && referrer.internal();
+            fetcher.requireReferenceAllowed(docUrl, referrerUrl, referrerInternal);
+            // Every redirect hop is held to the same rule before it is requested: the
+            // deployment gate alone lets a hop to a private address through when SSRF
+            // protection is off, and the check on the final location comes too late.
+            fetched = fetcher.fetchSpec(docUrl, hop -> fetcher.requireReferenceAllowed(hop, referrerUrl, referrerInternal));
             // And again, after the fetch, for where it was finally read from: a public
             // reference that redirects to a loopback or private address would otherwise
             // have its content inlined all the same. Unconditional, unredirected reads
             // included: a host name judged public before the fetch can resolve to a
             // private address by the time it is read.
-            fetcher.requireReferenceAllowed(fetched.location(), referrerUrl);
+            fetcher.requireReferenceAllowed(fetched.location(), referrerUrl, referrerInternal);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "OpenAPI spec $ref " + OpenApiSpecFetcher.forMessage(target) + " refused: " + e.getMessage(), e);
@@ -1122,7 +1149,7 @@ final class OpenApiRefBundler {
         // constant request body is data, and must not refuse the import. A part no
         // reference reaches is never handed to the parser.
         // Relative references in it resolve beside the URL it was finally read from.
-        Doc doc = new Doc(withoutFragment(URI.create(fetched.location())), tree, false);
+        Doc doc = new Doc(withoutFragment(URI.create(fetched.location())), tree, false, fetched.internal());
         documents.put(docUrl, doc);
         documents.putIfAbsent(doc.url(), doc);
         return doc;

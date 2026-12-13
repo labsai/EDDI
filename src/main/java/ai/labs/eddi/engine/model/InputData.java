@@ -72,9 +72,9 @@ public class InputData {
      * creator was an administrator when they created it, which is what the fire's
      * own {@code USE} check admits it by ({@code creatorAdmin}). The turn runs with
      * no caller; a continuation it books is then an administrator's booking, so the
-     * chain is held to the principal that admitted its first fire instead of to the
-     * user the schedule runs as. Engine-only: never read from or written to a
-     * request body.
+     * chain runs on the schedule's stored {@code creatorAdmin} snapshot, as the
+     * fire itself was admitted, instead of being re-checked against the user the
+     * schedule runs as. Engine-only: never read from or written to a request body.
      */
     @JsonIgnore
     private boolean startedByAdminSchedule;

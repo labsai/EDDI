@@ -101,7 +101,8 @@ Fixes for defects left in pull requests that were already merged (#1392, #1393, 
   searched under the pseudonyms an erasure can have used (`AuditLedgerService.lastRecordedErasure`) and the time found is
   recorded, so the first approval-analytics backfill or rebuild after an upgrade no longer stores the raw id of a decider
   erased earlier. That the ledger has no entry is remembered per node for ten minutes. Keep a rotated audit signing key
-  in `eddi.audit.hmac-previous-keys` until the first approval-analytics backfill or rebuild after upgrading has run.
+  in `eddi.audit.hmac-previous-keys`: a rebuild covers the decisions it writes, not rows already stored, so completing
+  one is not a reason to retire a key; erase such a person again to scrub rows an earlier rebuild already settled.
 - **A tie-break decider's name is masked in the export.** `No decision from <name> …` and the prefix of
   `Tie broken by <name>: …` were exported verbatim with the speaker masked beside them. Both texts are now built and
   masked from one definition (`HumanTieBreakNotes`); the choice and the rationale are what the person wrote and stay. An
@@ -155,6 +156,24 @@ Fixes for defects left in pull requests that were already merged (#1392, #1393, 
   reconnect callback, retry scheduler) runs `forwardLocalDeadLetters()` unbound on the NATS scheduler, while the class
   counts as propagating for its turn path. It needs platform scope for the job and a per-entry org bind once dead letters
   carry their org (organizations package 5b).
+
+### Review follow-ups (2026-12-13)
+
+- **An erasure lookup that hits its scan bound is unknown, not "never erased".** `AuditLedgerService.lastRecordedErasure`
+  now throws when every page up to the bound was full, instead of answering "none", which `ErasedSubjects` would cache.
+- **A genuine event refused as expired resyncs.** `JetStreamEventBus` treats an authenticated `EXPIRED` refusal (signed
+  before this node started, or older than the window) like a nonce-capacity one: one rate-limited local resync, never one
+  flush per replayed copy.
+- **A failed final erased-subject record keeps the user directory.** Step 8b is written ahead of the `LAST` participants, so
+  its failure keeps them and a retry still finds the account instead of reading the id as an email address.
+- **OpenAPI `$ref` redirect hops are judged before they are requested**, against the publisher-reference rule, and the
+  same-origin exemption rests on the classification recorded when the referring document was fetched
+  (`FetchedSpec.internal`), not on a fresh DNS lookup.
+- **An administrator schedule's startup turn books as the administrator's.** `IConversationService.startConversation`
+  takes the schedule authority as a parameter, so a continuation `CONVERSATION_START` arms is not re-checked against the user
+  the schedule runs as. An edit of an administrator-created schedule by a non-administrator that changes its agent or message
+  drops its `creatorAdmin`.
+- **A serialised argument used as a JSON object key** (`{json:serialize(key)}:`) is accepted by the structural check.
 
 ### Upgrade notes
 

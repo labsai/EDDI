@@ -356,7 +356,10 @@ each of their conversations, and every node drains its asynchronous writers — 
     about and the table has no row, the ledger is searched under their pseudonyms and the erasure's time is
     recorded, so the first approval-analytics backfill or rebuild after the upgrade pseudonymises their decisions
     as well. The one case this cannot find is an entry written under an audit signing key the deployment no longer
-    holds as a verification key; keep retired keys configured, or erase such a person again.
+    holds as a verification key; keep retired keys configured, or erase such a person again. A rebuild covers the
+    decisions it writes, not rows already stored: a decision an earlier rebuild settled keeps the id it was stored
+    with, so a completed rebuild is not a reason to retire a key. Erase such a person again to scrub those rows, and
+    retire a key only once no entry filed under it can still matter.
     Rows are kept indefinitely — a few bytes each, no content. The token is derived with the pseudonym
     salt held in the vault's metadata store, so back up and restore that store together with
     `gdpr_erased_subjects`: a record restored without its salt (a new salt is then created) no longer matches anyone

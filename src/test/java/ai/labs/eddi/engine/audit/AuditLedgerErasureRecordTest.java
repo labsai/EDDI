@@ -127,4 +127,17 @@ class AuditLedgerErasureRecordTest {
 
         assertThrows(IllegalStateException.class, () -> ledger(Optional.empty()).lastRecordedErasure("bob", null));
     }
+
+    @Test
+    @DisplayName("a search that reaches the scan bound with every page full is unknown, not 'never erased'")
+    void exhaustedScanBoundIsUnknown() {
+        String pseudonym = AuditHmac.pseudonymFor("erin");
+        List<AuditEntry> full = new ArrayList<>();
+        for (int i = 0; i < AuditLedgerService.ERASURE_LOOKUP_PAGE_SIZE; i++) {
+            full.add(compliance(pseudonym, "GDPR_EXPORT", ERASED.plusSeconds(i)));
+        }
+        when(auditStore.getEntriesByTask(eq(AuditLedgerService.COMPLIANCE_TASK_ID), eq(pseudonym), anyInt(), anyInt())).thenReturn(full);
+
+        assertThrows(IllegalStateException.class, () -> ledger(Optional.empty()).lastRecordedErasure("erin", null));
+    }
 }
