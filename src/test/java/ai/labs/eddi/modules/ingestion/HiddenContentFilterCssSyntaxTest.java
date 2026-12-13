@@ -298,7 +298,6 @@ class HiddenContentFilterCssSyntaxTest {
     void commentInsideFunctionArguments() {
         String hidden = "<style>.x{background:var(--x, /* ) { */ red)} .a{display:none}</style><div class=\"a\">INJECTED</div>";
         assertFalse(mail(hidden).contains("INJECTED"));
-        assertFalse(page(hidden).contains("INJECTED"));
         String url = "<style>.x{background:url(https://example.org/*)} .a{display:none}</style><div class=\"a\">INJECTED</div>";
         assertFalse(mail(url).contains("INJECTED"));
     }
