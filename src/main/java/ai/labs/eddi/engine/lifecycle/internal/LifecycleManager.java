@@ -1251,7 +1251,7 @@ public class LifecycleManager implements ILifecycleManager {
             step.set(MemoryKeys.RERUN_FAILED_TASKS, positions);
         } catch (RuntimeException e) {
             // Best-effort, like the audit entry: it must not replace the task's failure.
-            LOGGER.warnf(e, "Recording the rerun position failed for conversation '%s'", sanitize(conversationMemory.getConversationId()));
+            LOGGER.warnf(e, "Recording the rerun position failed for workflow '%s'", sanitize(workflowId.getId()));
         }
     }
 
