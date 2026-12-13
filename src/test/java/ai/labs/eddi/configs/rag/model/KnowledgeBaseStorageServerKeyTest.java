@@ -56,6 +56,10 @@ class KnowledgeBaseStorageServerKeyTest {
                 KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?proxyHost=p&proxyUsername=a&proxyPort=1080&PROXYPASSWORD=x&w=majority"));
         assertEquals("mongodb://h/db", KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?proxyUsername=a&proxyPassword=b"));
         assertEquals("mongodb://h/db?proxyHost=q", KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?proxyHost=q"));
+        assertEquals("mongodb://h/db?w=majority",
+                KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?w=majority;proxyPassword=secret"));
+        assertEquals("mongodb://h/db?w=majority;proxyHost=p&proxyPort=1",
+                KnowledgeBaseStorage.withoutUserInfo("mongodb://h/db?w=majority;proxyUsername=a;proxyHost=p&proxyPassword=x&proxyPort=1"));
     }
 
     private static RagConfiguration pgvector(Map<String, String> parameters) {

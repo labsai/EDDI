@@ -138,8 +138,9 @@ public class WebScraperTool {
      * candidate, which makes them quadratic in it.
      */
     private static final Pattern POSITIONAL_PSEUDO = Pattern
-            .compile("(?i):(nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-of-type|last-of-type|only-of-type|only-child|eq|lt|gt)"
-                    + "(?![\\w-])");
+            .compile(
+                    "(?i):(nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-of-type|last-of-type|only-of-type|only-child|first-child|last-child|eq|lt|gt)"
+                            + "(?![\\w-])");
 
     /**
      * Ceiling on {@link #siblingScanWork} for a selector with a positional pseudo:
@@ -161,10 +162,22 @@ public class WebScraperTool {
     static final long MAX_HAS_SCAN_WORK = 50_000_000L;
 
     /**
+     * Ceiling on {@link #hasTextWork} times the number of {@code :containsOwn()}
+     * and {@code :containsWholeOwnText()} in a selector that has a {@code :has()}:
+     * those predicates copy an element's own text, and {@code :has()} repeats them
+     * for every ancestor's walk. A few characters of copying a nanosecond or two
+     * each, so about a second; an ordinary page is a few million.
+     */
+    static final long MAX_HAS_TEXT_WORK = 400_000_000L;
+
+    /**
      * Marks a page refused by the {@link #MAX_HAS_SCAN_WORK} check; compared by
      * identity.
      */
     private static final Elements TOO_DEEP_FOR_HAS = new Elements();
+
+    /** The predicates that copy an element's own text. */
+    private static final Pattern OWN_TEXT_PREDICATE = Pattern.compile(":(containsOwn|containsWholeOwnText)(?![\\w-])");
 
     /**
      * What may not stand inside the argument of {@code :has()} besides a positional
@@ -327,9 +340,13 @@ public class WebScraperTool {
             FetchedPage page = fetchUrl(url);
             boolean positional = usesPositionalPseudo(cssSelector);
             int hasCount = countHas(cssSelector);
+            int ownTextPredicates = hasCount > 0 ? countOwnTextPredicates(cssSelector) : 0;
             Elements elements = parseBounded(() -> {
                 Document doc = Jsoup.parse(page.html(), page.baseUri());
                 if (hasCount > 0 && hasCount * hasScanWork(doc) > MAX_HAS_SCAN_WORK) {
+                    return TOO_DEEP_FOR_HAS;
+                }
+                if (hasCount > 0 && ownTextPredicates > 0 && ownTextPredicates * hasTextWork(doc) > MAX_HAS_TEXT_WORK) {
                     return TOO_DEEP_FOR_HAS;
                 }
                 return positional && siblingScanWork(doc) > MAX_POSITIONAL_SCAN_WORK ? null : doc.select(cssSelector);
@@ -429,6 +446,49 @@ public class WebScraperTool {
             }
         }, doc);
         return work[0];
+    }
+
+    /**
+     * What the own-text predicates cost under one {@code :has()} on {@code doc}:
+     * for each text node, its length once for every ancestor whose walk reaches it,
+     * which is its depth. One linear pass, stopped once it is past the ceiling;
+     * package-private for tests.
+     */
+    static long hasTextWork(Document doc) {
+        long[] work = {0};
+        NodeTraversor.filter(new NodeFilter() {
+            @Override
+            public FilterResult head(Node node, int depth) {
+                if (node instanceof TextNode text) {
+                    work[0] += (long) depth * text.getWholeText().length();
+                }
+                return work[0] > MAX_HAS_TEXT_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
+            }
+
+            @Override
+            public FilterResult tail(Node node, int depth) {
+                return FilterResult.CONTINUE;
+            }
+        }, doc);
+        return work[0];
+    }
+
+    /**
+     * How many {@code :containsOwn()} and {@code :containsWholeOwnText()} the
+     * selector holds, counted in its syntax. A selector that cannot be read counts
+     * as one. Package-private for tests.
+     */
+    static int countOwnTextPredicates(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return 1;
+        }
+        int count = 0;
+        var matcher = OWN_TEXT_PREDICATE.matcher(syntax);
+        while (matcher.find()) {
+            count++;
+        }
+        return count;
     }
 
     /** Whether an ancestor of {@code element} is already in the result. */

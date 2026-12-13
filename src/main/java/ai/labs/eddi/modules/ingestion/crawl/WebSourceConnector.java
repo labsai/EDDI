@@ -168,7 +168,9 @@ public class WebSourceConnector implements SourceConnector {
 
         @Override
         public boolean isKnown(String documentId) {
-            return context.knownVersion(documentId).isPresent();
+            // Not knownVersion: a rebuild empties that, and a stored hub that cannot be
+            // read must still stop deletions from being reconciled.
+            return context.storedByEarlierRun(documentId);
         }
 
         @Override

@@ -4,8 +4,6 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -194,17 +192,31 @@ public final class KnowledgeBaseStorage {
         }
         int fragment = url.indexOf('#', query);
         String options = fragment < 0 ? url.substring(query + 1) : url.substring(query + 1, fragment);
-        List<String> kept = new ArrayList<>();
-        for (String option : options.split("&", -1)) {
+        // The driver accepts '&' and, deprecated, ';' as option separators; each kept
+        // option keeps the separator it was written with.
+        StringBuilder joined = new StringBuilder();
+        int start = 0;
+        char separator = 0;
+        for (int i = 0; i <= options.length(); i++) {
+            if (i < options.length() && options.charAt(i) != '&' && options.charAt(i) != ';') {
+                continue;
+            }
+            String option = options.substring(start, i);
             int equals = option.indexOf('=');
             String name = equals < 0 ? option : option.substring(0, equals);
             if (!name.equalsIgnoreCase("proxyUsername") && !name.equalsIgnoreCase("proxyPassword")) {
-                kept.add(option);
+                if (joined.length() > 0) {
+                    joined.append(separator == 0 ? '&' : separator);
+                }
+                joined.append(option);
             }
+            if (i < options.length()) {
+                separator = options.charAt(i);
+            }
+            start = i + 1;
         }
-        String joined = String.join("&", kept);
         String rest = fragment < 0 ? "" : url.substring(fragment);
-        return url.substring(0, query) + (joined.isEmpty() ? "" : "?" + joined) + rest;
+        return url.substring(0, query) + (joined.length() == 0 ? "" : "?" + joined) + rest;
     }
 
     /** Whether the configuration uses the per-id layout. */

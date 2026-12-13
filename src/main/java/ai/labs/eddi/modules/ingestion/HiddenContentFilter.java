@@ -287,7 +287,7 @@ public final class HiddenContentFilter {
     // ------------------------------------------------------------ text level
 
     /** The inherited presentation of an element, as far as inline styles say. */
-    private record Effective(Rgb colour, boolean transparentText, Rgb background, Double fontSizePx, boolean invisible) {
+    private record Effective(Rgb colour, boolean transparentText, Rgb background, Double fontSizePx, boolean invisible, Double rootFontPx) {
     }
 
     private static int removeInvisibleText(Document doc, Mode mode) {
@@ -297,7 +297,7 @@ public final class HiddenContentFilter {
         // page
         // is not, because script toggles visibility the way it toggles display.
         boolean honourVisibility = mail || mode == Mode.VISIBLE;
-        Effective root = new Effective(mail ? BLACK : null, false, mail ? WHITE : null, null, false);
+        Effective root = new Effective(mail ? BLACK : null, false, mail ? WHITE : null, null, false, DEFAULT_FONT_PX);
         List<TextNode> invisible = new ArrayList<>();
         NodeTraversor.traverse((NodeVisitor) (node, depth) -> {
             if (node instanceof TextNode text && !text.isBlank() && text.parent() instanceof Element parent) {
@@ -356,6 +356,11 @@ public final class HiddenContentFilter {
         Rgb background = inherited.background();
         Double fontSize = inherited.fontSizePx();
         boolean invisible = inherited.invisible();
+        // The size rem is resolved against: the document root's own computed font size,
+        // null when that is one only the browser computes. The root's own rem is
+        // against the initial size.
+        boolean isRoot = element.parent() == null || element.parent() instanceof Document;
+        Double rootFont = inherited.rootFontPx();
 
         if ("font".equals(element.tagName()) && element.hasAttr("color")) {
             Rgb parsed = colour(element.attr("color"));
@@ -397,7 +402,12 @@ public final class HiddenContentFilter {
             }
             String size = style.get("font-size");
             if (size != null) {
-                fontSize = fontSizePx(size, fontSize, mail);
+                fontSize = fontSizePx(size, fontSize, mail, isRoot ? Double.valueOf(DEFAULT_FONT_PX) : rootFont);
+                if (isRoot) {
+                    // A size only the browser computes leaves the initial one: rem stays
+                    // resolvable, and a rem child of it is read as before.
+                    rootFont = fontSize != null ? fontSize : Double.valueOf(DEFAULT_FONT_PX);
+                }
             }
             String visibility = style.get("visibility");
             if (honourVisibility && visibility != null) {
@@ -412,7 +422,7 @@ public final class HiddenContentFilter {
                 }
             }
         }
-        return new Effective(colour, transparentText, background, fontSize, invisible);
+        return new Effective(colour, transparentText, background, fontSize, invisible, rootFont);
     }
 
     private static Rgb backgroundColour(Map<String, String> style) {
@@ -459,11 +469,11 @@ public final class HiddenContentFilter {
      * {@code math}) leaves the inherited size in mail and makes it unknown
      * elsewhere - see {@link #apply}.
      */
-    private static Double fontSizePx(String value, Double inherited, boolean mail) {
+    private static Double fontSizePx(String value, Double inherited, boolean mail, Double rootPx) {
         Length length = length(value);
         if (length != null) {
             double base = inherited == null ? DEFAULT_FONT_PX : inherited;
-            Double size = "%".equals(length.unit()) ? Double.valueOf(length.amount() * base / 100) : toPixels(length, base);
+            Double size = "%".equals(length.unit()) ? Double.valueOf(length.amount() * base / 100) : toPixels(length, base, rootPx);
             // Bounded again, so that sizes multiplied down a chain of elements stay
             // finite.
             return size == null ? null : Double.valueOf(Math.min(MAX_AMOUNT, size));
@@ -507,13 +517,14 @@ public final class HiddenContentFilter {
     }
 
     /**
-     * {@code length} in pixels, {@code em} being {@code emPx}; {@code null} for a
-     * percentage, which depends on what it is a percentage of. A unitless number
-     * counts as pixels, as browsers read it in quirks mode. The font-relative units
-     * other than {@code em} are taken as half an em and the viewport units as
+     * {@code length} in pixels, {@code em} being {@code emPx} and {@code rem}
+     * {@code remPx} (null: not known); {@code null} for a percentage, which depends
+     * on what it is a percentage of. A unitless number counts as pixels, as
+     * browsers read it in quirks mode. The font-relative units other than
+     * {@code em} are taken as half an em and the viewport units as
      * {@link #VIEWPORT_UNIT_PX}: estimates, exact for zero.
      */
-    private static Double toPixels(Length length, double emPx) {
+    private static Double toPixels(Length length, double emPx, Double remPx) {
         String unit = length.unit();
         double amount = length.amount();
         if (unit.isEmpty()) {
@@ -527,7 +538,7 @@ public final class HiddenContentFilter {
             return amount * emPx;
         }
         if (unit.equals("rem")) {
-            return amount * DEFAULT_FONT_PX;
+            return remPx == null ? null : Double.valueOf(amount * remPx);
         }
         if (FONT_UNITS.contains(unit)) {
             return amount * emPx / 2;
@@ -689,6 +700,12 @@ public final class HiddenContentFilter {
             // (), [] and {} are blocks to CSS, each read as one value: a ';' inside
             // ends nothing.
             if (c == '(') {
+                int url = unquotedUrlEnd(css, i);
+                if (url >= 0) {
+                    // An unquoted url( is one token: a '[' or '(' inside it opens no block.
+                    i = url;
+                    continue;
+                }
                 closers.append(')');
             } else if (c == '[') {
                 closers.append(']');
@@ -920,6 +937,9 @@ public final class HiddenContentFilter {
         return -1;
     }
 
+    /** The keywords of a background's {@code <repeat-style>}. */
+    private static final Set<String> REPEAT_KEYWORDS = Set.of("repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round");
+
     /** What a one-layer {@code background} holds besides a colour and an image. */
     private static final Set<String> BACKGROUND_KEYWORDS = Set.of("none", "repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round", "left",
             "right", "top", "bottom", "center", "scroll", "fixed", "local", "border-box", "padding-box", "content-box", "text", "auto", "cover",
@@ -929,20 +949,32 @@ public final class HiddenContentFilter {
      * The shorthand: {@code TRUE} when it is one layer of tokens this filter knows
      * and exactly one of them is a colour, so that
      * {@code background:#fff!important} holds against a later
-     * {@code background:#000}; {@code FALSE} with two colours; otherwise - an image
-     * alone, several layers, a token it does not know - it cannot tell, and
-     * {@code background:#000 zzz!important} claims no priority.
+     * {@code background:#000}; {@code FALSE} with two colours or more than two
+     * repeat keywords; {@code TRUE} for exactly {@code none}, which resets the
+     * colour too; otherwise - an image alone, several layers, a token it does not
+     * know - it cannot tell, and {@code background:#000 zzz!important} claims no
+     * priority.
      */
     private static Boolean validBackground(String value) {
+        if (value.equals("none")) {
+            // No image and a transparent colour: it resets background-color too.
+            return Boolean.TRUE;
+        }
         int colours = 0;
+        int repeats = 0;
         for (String token : value.split(" (?![^(]*\\))")) {
             if (Boolean.TRUE.equals(validColour(token))) {
                 colours++;
+            } else if (REPEAT_KEYWORDS.contains(token)) {
+                // repeat-x and repeat-y are two keywords at once, and stand alone.
+                repeats += token.startsWith("repeat-") ? 2 : 1;
             } else if (!BACKGROUND_KEYWORDS.contains(token) && length(token) == null && !isImage(token)) {
                 return null;
             }
         }
-        if (colours > 1) {
+        // <repeat-style> is repeat-x, repeat-y or at most two of repeat, space, round
+        // and no-repeat: a third keyword makes the whole declaration invalid.
+        if (colours > 1 || repeats > 2) {
             return Boolean.FALSE;
         }
         return colours == 1 ? Boolean.TRUE : null;
@@ -1030,7 +1062,13 @@ public final class HiddenContentFilter {
                 // A number with any unit: angles count here, and which unit a function
                 // takes is not judged.
                 boolean scale = name.startsWith("scale");
-                for (String item : ARGUMENT_SEPARATOR.split(arguments, -1)) {
+                String[] items = ARGUMENT_SEPARATOR.split(arguments, -1);
+                // scale(0, 0, 0) is not a scale: a browser drops it, and it must not
+                // replace an earlier transform or count as a zero one.
+                if (scale && (name.equals("scale") ? items.length > 2 : name.equals("scale3d") ? items.length != 3 : items.length != 1)) {
+                    return Boolean.FALSE;
+                }
+                for (String item : items) {
                     // scale() takes numbers and percentages only: scale(0px) is dropped
                     // by a browser, so it must not replace an earlier valid scale(0).
                     if (!LENGTH.matcher(item).matches() || scale && (item.equals("none") || number(item) == null)) {
@@ -1413,7 +1451,7 @@ public final class HiddenContentFilter {
     /** An indent or offset in pixels, {@code null} when it has no fixed size. */
     private static Double pixels(String value) {
         Length length = length(value);
-        return length == null ? null : toPixels(length, DEFAULT_FONT_PX);
+        return length == null ? null : toPixels(length, DEFAULT_FONT_PX, DEFAULT_FONT_PX);
     }
 
     private static boolean isTransparent(String value) {

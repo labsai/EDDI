@@ -174,6 +174,47 @@ class WebScraperToolHasSelectorTest {
     }
 
     @Test
+    @DisplayName("the own-text predicates of a selector are counted in its syntax only")
+    void countsOwnTextPredicates() {
+        assertEquals(0, WebScraperTool.countOwnTextPredicates("div:has(p)"));
+        assertEquals(0, WebScraperTool.countOwnTextPredicates("p:contains(:containsOwn(x))"));
+        assertEquals(1, WebScraperTool.countOwnTextPredicates("div:has(p:containsOwn(x))"));
+        assertEquals(3, WebScraperTool.countOwnTextPredicates("div:has(p:containsOwn(a):containsWholeOwnText(b):containsOwn(c))"));
+    }
+
+    @Test
+    @Timeout(60)
+    @DisplayName("own-text predicates under :has() on a deep page with a lot of text are refused instead of repeated per ancestor")
+    void ownTextWorkIsBudgeted() throws Exception {
+        serve("<div>".repeat(500) + "a".repeat(1_200_000));
+        var tool = new WebScraperTool(httpClient, new HtmlToMarkdownConverter());
+
+        String result = tool.extractWithSelector("https://example.com/text", "div:has(a:containsOwn(a):containsOwn(a):containsOwn(zzzz))");
+
+        assertTrue(result.startsWith("Error: this page is too large and too deeply nested for :has()"), result);
+    }
+
+    @Test
+    @DisplayName("an own-text predicate under :has() on an ordinary page works")
+    void ownTextPredicateOnAnOrdinaryPage() throws Exception {
+        serve("<html><body><div><p>x marks it</p></div><div><p>other</p></div></body></html>");
+        var tool = new WebScraperTool(httpClient, new HtmlToMarkdownConverter());
+
+        String result = tool.extractWithSelector("https://example.com", "div:has(p:containsOwn(x))");
+
+        assertTrue(result.startsWith("Found 1 element(s)"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"*:has(div:last-child)", "div:has(a:first-child)"})
+    @DisplayName(":first-child and :last-child walk siblings, so they are refused inside :has()")
+    void firstAndLastChildAreRefusedInsideHas(String selector) {
+        assertTrue(WebScraperTool.hasWalksInsideHas(selector), selector);
+        assertTrue(WebScraperTool.usesPositionalPseudo("li:last-child"));
+        assertFalse(WebScraperTool.hasWalksInsideHas("tr:has(td.price)"));
+    }
+
+    @Test
     @DisplayName("one :has() on an ordinary page works")
     void ordinaryPageWithHas() throws Exception {
         serve("<html><body><table><tr><td class=\"price\">9.90</td></tr><tr><td>other</td></tr></table></body></html>");

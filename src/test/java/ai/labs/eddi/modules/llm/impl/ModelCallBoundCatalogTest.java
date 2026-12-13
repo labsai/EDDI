@@ -154,6 +154,36 @@ class ModelCallBoundCatalogTest {
     }
 
     @Test
+    @DisplayName("a step's own ${vars:...} model name is priced at the model it resolves to")
+    void stepOwnVariableModelIsResolved() {
+        var task = cascadeTask(step(null, Map.of("modelName", "${vars:cheap}", "maxTokens", "100")));
+
+        double bound = ModelCallBound.phaseMaxUsd(task, true, false, prompt(30), Map.of("modelName", "gpt-4o"), "openai", "gpt-4o", 4096,
+                name -> "gpt-4o");
+
+        assertEquals(expected(ModelCallBound.promptTokens(prompt(30)), 100, IN, OUT), bound, 1e-12);
+        assertEquals(0.0, ModelCallBound.phaseMaxUsd(task, true, false, prompt(30), Map.of("modelName", "gpt-4o"), "openai", "gpt-4o", 4096), 1e-12,
+                "without a resolver the reference finds no catalog entry");
+    }
+
+    @Test
+    @DisplayName("a Gemini step is capped by its maxOutputTokens, not by a maxTokens the task set for another provider")
+    void geminiStepUsesItsOwnCapKey() {
+        var task = cascadeTask(step("gemini", Map.of("modelName", "gem-x", "maxOutputTokens", "10000")));
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null,
+                List.of(ModelPriceEntry.of("gemini", "gem-x", 1.0, 4.0))), UnpricedPolicy.ALLOW));
+
+        double bound = ModelCallBound.phaseMaxUsd(task, true, false, prompt(30), Map.of("modelName", "gpt-4o", "maxTokens", "300"), "openai",
+                "gpt-4o", 4096);
+
+        assertEquals(expected(ModelCallBound.promptTokens(prompt(30)), 10000, 1.0, 4.0), bound, 1e-12);
+        assertEquals(10000, ModelCallBound.outputCap(Map.of("maxTokens", "300", "maxOutputTokens", "10000"), "gemini", 4096));
+        assertEquals(300, ModelCallBound.outputCap(Map.of("maxTokens", "300", "maxOutputTokens", "10000"), "openai", 4096));
+        assertEquals(4096, ModelCallBound.outputCap(Map.of("maxTokens", "300"), "gemini", 4096),
+                "a Gemini model never reads maxTokens, so a task's one is not its cap");
+    }
+
+    @Test
     @DisplayName("the catalog key is type/model, as metering builds it")
     void pricingKey() {
         assertEquals("openai/gpt-4o", ModelCallBound.pricingModel("openai", "gpt-4o"));

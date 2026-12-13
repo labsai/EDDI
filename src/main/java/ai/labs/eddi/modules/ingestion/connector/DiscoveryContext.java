@@ -44,6 +44,16 @@ public interface DiscoveryContext {
     Optional<KnownVersion> knownVersion(String documentId);
 
     /**
+     * Whether an earlier run stored this document and it is not tombstoned. Unlike
+     * {@link #knownVersion}, the answer survives a rebuild: a connector uses it to
+     * tell that an unreadable page was part of the source, not to ask for changes
+     * only.
+     */
+    default boolean storedByEarlierRun(String documentId) {
+        return knownVersion(documentId).isPresent();
+    }
+
+    /**
      * Hands one discovered document to the framework. In this version the framework
      * processes it — fetch, convert, embed, record — before returning, so a
      * connector sees its effects (and its exceptions) at once.

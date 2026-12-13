@@ -420,8 +420,8 @@ class HiddenContentFilterCssSyntaxTest {
             // Zero is zero however it is written.
             "<div style=\"transform:scale(+0)\">INJECTED</div>",
             "<div style=\"transform:scale(0e0, 0.00)\">INJECTED</div>",
-            "<div style=\"clip:rect(+0 0 0 0)\">INJECTED</div>",
-            "<div style=\"clip:rect(0pt, 0em, 0e0, 0.0px)\">INJECTED</div>"})
+            "<div style=\"position:absolute;clip:rect(+0 0 0 0)\">INJECTED</div>",
+            "<div style=\"position:absolute;clip:rect(0pt, 0em, 0e0, 0.0px)\">INJECTED</div>"})
     @DisplayName("page and mail: an overflowing number and a zero in another spelling are still read")
     void numbersAtTheEdges(String body) {
         assertFalse(mail(body).contains("INJECTED"), body);
@@ -659,5 +659,67 @@ class HiddenContentFilterCssSyntaxTest {
         // Invalid opacity neither replaces an earlier one nor claims priority.
         assertEquals("0", HiddenContentFilter.declarations("opacity:0;opacity:bogus").get("opacity"));
         assertEquals("0", HiddenContentFilter.declarations("opacity:bogus!important;opacity:0").get("opacity"));
+    }
+
+    @Test
+    @DisplayName("rem is the document root's own font size, and the root's rem is the initial size")
+    void remFollowsTheRoot() {
+        String bigRoot = "<html style=\"font-size:100px\"><body><p>VISIBLE</p><span style=\"font-size:0.05rem\">SHOWN</span></body></html>";
+        assertTrue(converter.convertMail(bigRoot, 0).contains("SHOWN"), "0.05rem of a 100px root is 5px");
+        String tinyRoot = "<html style=\"font-size:0.05rem\"><body><p>VISIBLE</p><span>INJECTED</span></body></html>";
+        assertFalse(converter.convertMail(tinyRoot, 0).contains("INJECTED"), "the root's own rem is 0.05 x 16px");
+        for (String root : new String[]{"inherit", "larger", "calc(1px)", "var(--x)"}) {
+            String unknownRoot = "<html style=\"font-size:" + root + "\"><body><p>VISIBLE</p><span style=\"font-size:0rem\">INJECTED</span>"
+                    + "<span style=\"font-size:0.01rem\">INJECTED2</span></body></html>";
+            String result = converter.convertMail(unknownRoot, 0);
+            assertFalse(result.contains("INJECTED"), root + ": " + result);
+        }
+        String plain = "<html><body><p>VISIBLE</p><span style=\"font-size:0.05rem\">INJECTED</span></body></html>";
+        assertFalse(converter.convertMail(plain, 0).contains("INJECTED"), "no root size set: 16px");
+    }
+
+    @Test
+    @DisplayName("an unquoted url( holds its brackets: the declaration after it is still split off")
+    void unquotedUrlBracketOpensNoBlock() {
+        assertEquals("none", HiddenContentFilter.declarations("background:url(icons/a[b.png);display:none").get("display"));
+        assertEquals("none", HiddenContentFilter.declarations("background:url( a(b.png );display:none").get("display"));
+        assertFalse(mail("<div style=\"background:url(icons/a[b.png);display:none\">INJECTED</div>").contains("INJECTED"));
+        // An ordinary block still holds a ';'.
+        assertEquals(Map.of("content", "[a;display:none]"), HiddenContentFilter.declarations("content:[a;display:none]"));
+    }
+
+    @Test
+    @DisplayName("background: more than two repeat keywords is invalid and replaces nothing")
+    void backgroundRepeatKeywordsAreCounted() {
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("background", "#fff no-repeat no-repeat no-repeat"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("background", "#fff repeat-x no-repeat"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("background", "#fff no-repeat"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("background", "#fff repeat no-repeat"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("background", "#fff repeat-x"));
+        assertTrue(mail("<span style=\"color:#fff;background-color:#000;background:#fff no-repeat no-repeat no-repeat\">SHOWN</span>")
+                .contains("SHOWN"));
+        assertFalse(mail("<span style=\"color:#fff;background-color:#000;background:#fff repeat no-repeat\">INJECTED</span>")
+                .contains("INJECTED"));
+    }
+
+    @Test
+    @DisplayName("background:none resets background-color, unless an important longhand came first")
+    void backgroundNoneResetsTheColour() {
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("background", "none"));
+        assertTrue(mail("<div style=\"background:#fff;color:#000\"><span style=\"background-color:#000;background:none\">SHOWN</span></div>")
+                .contains("SHOWN"));
+        assertFalse(mail(
+                "<div style=\"background:#fff;color:#000\"><span style=\"background-color:#000!important;background:none\">INJECTED</span></div>")
+                .contains("INJECTED"));
+    }
+
+    @Test
+    @DisplayName("scale() takes one or two arguments: scale(0, 0, 0) is dropped by a browser")
+    void scaleArity() {
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("transform", "scale(0, 0, 0)"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("transform", "scale(0)"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("transform", "scale(0, 0)"));
+        assertTrue(mail("<div style=\"transform:scale(0, 0, 0)\">SHOWN</div>").contains("SHOWN"));
+        assertFalse(mail("<div style=\"transform:scale(0);transform:scale(0, 0, 0)\">INJECTED</div>").contains("INJECTED"));
     }
 }
