@@ -151,6 +151,19 @@ class RestRagStoreScheduleCleanupTest {
     }
 
     @Test
+    @DisplayName("version 0 names the current version: when that is the pinned default it is refused like the version itself")
+    void theDefaultIndexIsNotDeletedThroughTheCurrentVersionAlias() throws Exception {
+        restRagStore.defaultIndexRag = () -> Optional.of("eddi://ai.labs.rag/ragstore/rags/" + KB_ID + "?version=2");
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion(2));
+
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 0, false), "0 is version 2 here");
+        assertThrows(BadRequestException.class, () -> restRagStore.deleteRag(KB_ID, 2, false));
+        verify(ragStore, never()).delete(eq(KB_ID), anyInt());
+        assertDoesNotThrow(() -> restRagStore.deleteRag(KB_ID, 1, false), "another version may go");
+        verify(ragStore).delete(KB_ID, 1);
+    }
+
+    @Test
     @DisplayName("a caller who may not delete the configuration is refused for that, and is not told it is the default index")
     void theDefaultIndexRefusalComesAfterTheAccessCheck() throws Exception {
         restRagStore.defaultIndexRag = () -> Optional.of(KB_ID);

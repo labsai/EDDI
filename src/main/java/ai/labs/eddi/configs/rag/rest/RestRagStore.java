@@ -690,6 +690,9 @@ public class RestRagStore implements IRestRagStore {
         // the default index says what the deployment's property names, which is for
         // a caller who may delete this configuration only.
         restVersionInfo.requireOwnAccess(id);
+        // The version the delete will act on (0 names the current one), resolved once:
+        // the default-index check below and the delete must mean the same version.
+        version = restVersionInfo.validateParameters(id, version);
         requireNotTheDefaultIndex(id, version, Boolean.TRUE.equals(permanent));
         // Read before deleting: afterwards there is nothing left to tell us which
         // schedules belonged to this knowledge base, and an orphaned schedule keeps

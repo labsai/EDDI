@@ -265,12 +265,28 @@ public class KnowledgeBaseStorageGuard {
             }
             if (earlier != null && !KnowledgeBaseStorage.filtersRetrieval(earlier)
                     && Objects.equals(earlier.getStoreType(), updated.getStoreType())
-                    && location.equalsIgnoreCase(String.valueOf(KnowledgeBaseStorage.explicitPhysicalName(earlier)))) {
+                    && sameLocation(updated, location, KnowledgeBaseStorage.explicitPhysicalName(earlier))) {
                 throw new BadRequestException("documentIndex cannot be turned on: version " + version + " of this RAG configuration "
                         + "reads the same location without the knowledge-base filter, so a search pinned to it would read users' "
                         + "document chunks. Create a new RAG configuration for the document index instead.");
             }
         }
+    }
+
+    /**
+     * Whether two explicit names of one store type are the same place in the store,
+     * however they are spelled: compared as
+     * {@link KnowledgeBaseStorage#collisionKey} compares them (trimmed, case
+     * folded, a pgvector table without the default {@code public.} schema), and
+     * without double quotes, which an older version may still carry. A match that
+     * is none only refuses the flag.
+     */
+    private static boolean sameLocation(RagConfiguration config, String location, String earlierLocation) {
+        if (earlierLocation == null) {
+            return false;
+        }
+        return KnowledgeBaseStorage.collisionKey(config, location.replace("\"", ""))
+                .equals(KnowledgeBaseStorage.collisionKey(config, earlierLocation.replace("\"", "")));
     }
 
     /**
