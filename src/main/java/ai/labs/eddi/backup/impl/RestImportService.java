@@ -1861,11 +1861,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 documentDescriptorStore.recordChange(restoredUri, ChangeKind.ROLLBACK);
                 return;
             }
-            current.setResource(restoredUri);
-            current.setName(previousDescriptor.getName());
-            current.setDescription(previousDescriptor.getDescription());
-            current.setOriginId(previousDescriptor.getOriginId());
-            current.setSyncedVersion(previousDescriptor.getSyncedVersion());
+            applyRolledBackMetadata(current, restoredUri, previousDescriptor);
             // The restore wrote a new version through the REST bean directly, past
             // DocumentDescriptorFilter, so these writes are its only record. The
             // descriptor moves to the restored version, one version per update, as an
@@ -1878,7 +1874,15 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
                         ChangeKind.ROLLBACK);
             }
-            for (int version = currentDescriptorId.getVersion(); version < restoredVersion; version++) {
+            int firstStep = currentDescriptorId.getVersion();
+            for (int version = firstStep; version < restoredVersion; version++) {
+                if (version > firstStep) {
+                    // Each catch-up step starts from the descriptor as it stands now:
+                    // the one read before the loop would put back a sharing grant the
+                    // owner revoked between two steps.
+                    current = documentDescriptorStore.readDescriptor(currentDescriptorId.getId(), version);
+                    applyRolledBackMetadata(current, restoredUri, previousDescriptor);
+                }
                 // One change-log row for the restore: the steps before the last only
                 // catch the descriptor up and record nothing (NONE).
                 ChangeKind kind = version == restoredVersion - 1 ? ChangeKind.ROLLBACK : ChangeKind.NONE;
@@ -1888,6 +1892,15 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             LOGGER.warnf("Restored %s '%s' but could not restore its descriptor: %s", storeClass.getSimpleName(),
                     LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
         }
+    }
+
+    /** What the merge rewrote on a descriptor - and nothing of its sharing. */
+    private static void applyRolledBackMetadata(DocumentDescriptor target, URI restoredUri, DocumentDescriptor previous) {
+        target.setResource(restoredUri);
+        target.setName(previous.getName());
+        target.setDescription(previous.getDescription());
+        target.setOriginId(previous.getOriginId());
+        target.setSyncedVersion(previous.getSyncedVersion());
     }
 
     private void setOriginIdOnDescriptor(URI resourceUri, String originId) {

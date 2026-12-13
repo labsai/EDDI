@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -213,6 +214,20 @@ class AutonomyServiceTest {
             var order = inOrder(restAgentStore);
             order.verify(restAgentStore).updateAgent(eq(AGENT), eq(3), any(), eq(false));
             order.verify(restAgentStore).advanceDescriptor(AGENT, 3, 4);
+        }
+
+        @Test
+        @DisplayName("takes the saved version from the save's own answer, not from a second lookup another writer could change")
+        void usesTheVersionTheSaveAnswered() throws Exception {
+            AutonomyState state = open();
+            when(configLookup.currentVersion(AGENT)).thenReturn(3, 5);
+            when(restAgentStore.updateAgent(eq(AGENT), eq(3), any(), eq(false)))
+                    .thenReturn(Response.ok().location(URI.create("http://x/agentstore/agents/" + AGENT + "?version=4")).build());
+
+            AutonomyState applied = service.apply(AGENT, CATEGORY, state.recommendation().id(), 3, "carol");
+
+            verify(restAgentStore).advanceDescriptor(AGENT, 3, 4);
+            assertEquals(4, applied.recommendation().resultingAgentVersion());
         }
 
         @Test

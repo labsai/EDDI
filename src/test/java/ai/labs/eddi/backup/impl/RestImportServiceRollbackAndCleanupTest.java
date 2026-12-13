@@ -403,6 +403,7 @@ class RestImportServiceRollbackAndCleanupTest {
             stubAgentWithOneWorkflowZip();
             WorkflowConfiguration previous = stubExistingLocalWorkflow(workflowStore);
             DocumentDescriptor previousDescriptor = stubCurrentDescriptor(LOCAL_WORKFLOW_ID, 3, "Before");
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(new DocumentDescriptor());
             when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenReturn(Response.ok().build());
             when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
 
@@ -468,6 +469,37 @@ class RestImportServiceRollbackAndCleanupTest {
                     argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
             verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                     argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
+        }
+
+        @Test
+        @DisplayName("a grant revoked between two catch-up steps is not put back by the next step")
+        void catchUpStepReadsTheSharingAfresh() throws Exception {
+            var workflowStore = mock(IWorkflowStore.class);
+            var agentStore = mock(IAgentStore.class);
+            var restWorkflowStore = mock(IRestWorkflowStore.class);
+            stubAgentWithOneWorkflowZip();
+            stubExistingLocalWorkflow(workflowStore);
+            when(documentDescriptorStore.getCurrentResourceId(LOCAL_WORKFLOW_ID)).thenReturn(resourceId(LOCAL_WORKFLOW_ID, 3));
+            var snapshot = new DocumentDescriptor();
+            snapshot.setName("Before");
+            snapshot.setVisibility("shared");
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 3)).thenReturn(snapshot, snapshot);
+            // The owner revokes sharing after the first catch-up step.
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(privateDescriptor());
+            when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenReturn(Response.ok().build());
+            when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
+
+            try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+                stubBean(stubCdi(cdiMock, workflowStore, agentStore, mock(CapabilityRegistryService.class)),
+                        IRestWorkflowStore.class, restWorkflowStore);
+
+                assertThrows(InternalServerErrorException.class, () -> importService.importAgent(
+                        new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+            }
+
+            verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(4),
+                    argThat((DocumentDescriptor d) -> "Before".equals(d.getName()) && "private".equals(d.getVisibility())),
+                    eq(ChangeKind.ROLLBACK));
         }
 
         private static DocumentDescriptor privateDescriptor() {

@@ -7,6 +7,10 @@ fix has a unit test that fails without it.
 
 ### Approval oversight and GDPR
 
+- **Review follow-ups.** The applied agent version of an autonomy recommendation comes from the
+  save's own `Location` answer, not a second lookup another writer could change. Each catch-up step
+  of an import rollback reads the descriptor afresh, so a grant revoked between two steps is not
+  put back.
 - **Applying an autonomy recommendation advances the agent's descriptor.** The in-process save never
   passed the HTTP filter that moves it, so the next save of the agent failed, and once the new
   version was deployed the deployment status listing failed. `IRestAgentStore.advanceDescriptor`

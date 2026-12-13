@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.hitl.HitlConfigValidation;
 import ai.labs.eddi.configs.hitl.model.AutonomyPolicyConfig;
 import ai.labs.eddi.configs.hitl.model.OversightConfig;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.engine.hitl.oversight.OversightConfigLookup;
 import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import ai.labs.eddi.engine.hitl.oversight.OversightJson;
@@ -24,9 +25,11 @@ import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState.Suspension;
 import ai.labs.eddi.engine.hitl.oversight.samples.AuditSample;
 import ai.labs.eddi.engine.hitl.oversight.samples.IAuditSampleStore;
 import ai.labs.eddi.engine.hitl.oversight.samples.SampleFilter;
+import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
@@ -418,8 +421,11 @@ public class AutonomyService {
         agent.setHitlConfig(patch.after());
         int resulting;
         try {
-            restAgentStore.updateAgent(agentId, current, agent, false);
-            resulting = configLookup.currentVersion(agentId);
+            Response saved = restAgentStore.updateAgent(agentId, current, agent, false);
+            // The version this save wrote, from its own answer: a second lookup could
+            // name another writer's newer version.
+            IResourceId savedId = saved == null || saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
+            resulting = savedId != null && savedId.getVersion() != null ? savedId.getVersion() : configLookup.currentVersion(agentId);
             // This save never passes the HTTP filter that moves an agent's descriptor,
             // so it is moved here. Left a version behind, the agent could not be saved
             // again or start a conversation on the new version.
