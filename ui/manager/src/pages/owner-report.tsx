@@ -173,7 +173,9 @@ function Report({ report, t, locale }: { report: OwnerReport; t: TFunction; loca
         <p className="text-sm text-muted-foreground">{t("ownerReport.title", "Agent health report")}</p>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-semibold" data-testid="owner-report-agent">
-            {report.agentName ?? "—"}
+            {/* An agent saved without a name has the name "" (never null), which would
+                leave an empty heading: blank counts as no name. */}
+            {report.agentName?.trim() || "—"}
           </h1>
           <StatusBadge status={report.status} t={t} />
         </div>

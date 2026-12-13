@@ -153,6 +153,14 @@ describe("OwnerReportPage", () => {
     expect(seen).toHaveLength(1);
   });
 
+  it("shows a dash, never an empty heading, for an agent saved without a name", async () => {
+    // A new agent's descriptor name is "" (ResourceUtilities.createDocumentDescriptor), not null.
+    serveReport(() => HttpResponse.json({ ...REPORT, agentName: "" }));
+    openAt(`#${TOKEN}`);
+    render(<OwnerReportPage />);
+    expect(await screen.findByTestId("owner-report-agent")).toHaveTextContent("—");
+  });
+
   it("sets a no-referrer meta tag while mounted", async () => {
     serveReport(() => HttpResponse.json(REPORT));
     openAt(`#${TOKEN}`);
