@@ -23,6 +23,8 @@ import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -44,9 +46,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
@@ -712,6 +716,14 @@ public class RestRagStore implements IRestRagStore {
 
     @Override
     public Response deleteRag(String id, Integer version, Boolean permanent, Boolean force) {
+        // The access check first (the delete below makes it again): the refusal for
+        // the default index says what the deployment's property names, which is for
+        // a caller who may delete this configuration only.
+        restVersionInfo.requireOwnAccess(id);
+        // The version the delete will act on (0 names the current one), resolved once:
+        // the default-index check below and the delete must mean the same version.
+        version = restVersionInfo.validateParameters(id, version);
+        requireNotTheDefaultIndex(id, version, Boolean.TRUE.equals(permanent));
         // Read before deleting: afterwards there is nothing left to tell us which
         // schedules belonged to this knowledge base, and an orphaned schedule keeps
         // crawling a third-party site on behalf of a config that no longer exists.
@@ -738,6 +750,41 @@ public class RestRagStore implements IRestRagStore {
             }
         }
         return response;
+    }
+
+    /**
+     * {@code eddi.documents.index.default-rag}, read where it is needed. A field so
+     * a test can set it.
+     */
+    Supplier<Optional<String>> defaultIndexRag = () -> new DocumentSettings().indexDefaultRag();
+
+    /**
+     * The configuration {@code eddi.documents.index.default-rag} names (or the
+     * version it pins) cannot be deleted — a permanent delete removes every version
+     * — since every node checks that property when it starts, and would refuse to
+     * start without it.
+     */
+    private void requireNotTheDefaultIndex(String id, Integer version, boolean permanent) {
+        Optional<String> configured;
+        try {
+            configured = defaultIndexRag.get();
+        } catch (RuntimeException e) {
+            return; // no configuration to read: nothing names this one
+        }
+        if (configured.isEmpty()) {
+            return;
+        }
+        DocumentIndexEligibility.Reference reference;
+        try {
+            reference = DocumentIndexEligibility.parseReference(configured.get());
+        } catch (IllegalArgumentException e) {
+            return; // the startup check reports a malformed property
+        }
+        if (id != null && id.equals(reference.id()) && (reference.version() == null || permanent || reference.version().equals(version))) {
+            throw new BadRequestException("This RAG configuration is the deployment's default document index ("
+                    + DocumentSettings.INDEX_DEFAULT_RAG + "). Change that property before deleting it: a node refuses to start "
+                    + "while it names a configuration that does not exist.");
+        }
     }
 
     @Override

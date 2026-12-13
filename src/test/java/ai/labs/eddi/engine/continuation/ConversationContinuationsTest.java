@@ -366,6 +366,36 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("a fire of a schedule an administrator created books its chain as an administrator's, whoever it runs as")
+        void adminScheduleFireIsAnAdministratorsBooking() throws Exception {
+            var memory = memoryOf("system:scheduler", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false, true);
+            assertEquals(Boolean.TRUE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a rerun of the step by a fire without that authority replaces the administrator's marker")
+        void rerunWithoutTheSchedulesAuthorityIsAnOrdinaryBooking() throws Exception {
+            var memory = memoryOf("system:scheduler", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false, true);
+            ConversationContinuations.recordBookingCaller(memory, null, false, false);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("the schedule's authority counts only for the unbound fire turn itself: a bound caller is judged as themselves")
+        void adminScheduleAuthorityDoesNotCoverABoundCaller() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            // A continuation turn carries its chain's marker, not the flag of a fire.
+            var continuation = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(continuation, null, true, true);
+            assertNull(continuation.getCurrentStep().getData(ConversationContinuations.STEP_BOOKED_BY_ADMIN));
+
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "someone-else", null, Map.of(), false), false, true);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
         @DisplayName("every inbound channel's minted user is a channel user; people, the scheduler and other reserved ids are not")
         void channelUsers() {
             for (String channel : List.of("slack:T1:U2", "email:int-1:a@b.c", "email-anon:abc", "webhook:int-1", "Slack:T1:U2")) {
@@ -1926,6 +1956,21 @@ class ConversationContinuationsTest {
             var channel = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             ConversationContinuations.recordBookingCaller(channel, null, false);
             assertEquals(PendingContinuation.BOOKING_CHANNEL, decidedBooking(channel));
+        }
+
+        @Test
+        @DisplayName("the turn of a schedule an administrator created records an administrator's booking, so a recovery keeps it")
+        void adminScheduleTurnRecordsAnAdministratorsBooking() {
+            var scheduled = memoryOf("system:scheduler", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(scheduled, null, false, true);
+            assertEquals(PendingContinuation.BOOKING_ADMIN, decidedBooking(scheduled));
+
+            // A rerun reuses the step: the no-person marker an earlier run left in a
+            // channel user's conversation does not make the booking a channel's.
+            var rerun = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(rerun, null, false, false);
+            ConversationContinuations.recordBookingCaller(rerun, null, false, true);
+            assertEquals(PendingContinuation.BOOKING_ADMIN, decidedBooking(rerun));
         }
 
         @Test

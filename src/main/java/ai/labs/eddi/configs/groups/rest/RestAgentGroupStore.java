@@ -43,6 +43,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 
@@ -148,8 +149,17 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         AgentGroupConfiguration stored = restVersionInfo.read(id, version);
         return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
                 ? stored
-                : ConfigSecretRedactor.redact(stored, AgentGroupConfiguration.class);
+                : ConfigSecretRedactor.redact(stored, AgentGroupConfiguration.class, NOT_CONFIGURATION);
     }
+
+    /**
+     * Maps in a group whose keys a designer names freely and whose values are
+     * labels, not credentials: the review reason codes and phase categories. Judged
+     * by key name, a reason code such as {@code LEAKED_SECRET} was read back to
+     * non-admins as the redaction marker, and every editor save of the group was
+     * then refused for carrying it.
+     */
+    public static final Set<String> NOT_CONFIGURATION = Set.of("hitlConfig.review.reasonCodes", "hitlConfig.review.phaseCategories");
 
     /**
      * Every agent the group will run must be one the caller may actually converse

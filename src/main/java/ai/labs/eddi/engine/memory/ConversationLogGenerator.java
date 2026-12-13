@@ -12,10 +12,12 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.model.ConversationLog.ConversationPart.ContentType.*;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
@@ -272,6 +274,19 @@ public class ConversationLogGenerator {
         if (flags != null && flags.stream().anyMatch(flag -> Boolean.TRUE.equals(flag.getResult()))) {
             return true;
         }
+        return isInputBlocked(step);
+    }
+
+    /**
+     * Whether an input guardrail <b>blocked</b> this step's input (an input
+     * guardrail audit record with action {@code block}) — narrower than
+     * {@link #isInputWithheld}, which is also true for a turn whose input was only
+     * rewritten and is then withheld from later turns' history.
+     */
+    public static boolean isInputBlocked(IConversationMemory.IConversationStep step) {
+        if (step == null) {
+            return false;
+        }
         List<IData<Object>> records = step.getAllData(AUDIT_GUARDRAIL_INPUT_PREFIX);
         return records != null && records.stream().anyMatch(ConversationLogGenerator::recordsInputBlock);
     }
@@ -281,6 +296,68 @@ public class ConversationLogGenerator {
             return false;
         }
         return records.stream().anyMatch(record -> record instanceof Map<?, ?> map && "block".equals(map.get("action")));
+    }
+
+    /** The task id a flag or an audit record carries when its task has none. */
+    private static final String NO_TASK_ID = "default";
+
+    /**
+     * Whether this step's input, and so its files, is withheld from whatever runs
+     * later in the same turn: an input guardrail blocked it
+     * ({@link #isInputBlocked}), or the step carries an
+     * {@code llm:input_withheld:<taskId>} flag that no redaction by that task
+     * accounts for — an input that was never screened because the task's spend was
+     * refused, a turn the email approval gate rejected. Only a flag set by a
+     * redaction leaves the files usable within the turn, since that task's model
+     * was given them: such a flag has an input guardrail audit record with action
+     * {@code redact} and the same task id beside it. A flag that cannot be matched
+     * to one withholds.
+     */
+    public static boolean isInputWithheldWithinTurn(IConversationMemory.IConversationStep step) {
+        if (step == null) {
+            return false;
+        }
+        if (isInputBlocked(step)) {
+            return true;
+        }
+        List<IData<Object>> flags = step.getAllData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX);
+        if (flags == null || flags.isEmpty()) {
+            return false;
+        }
+        Set<String> redactingTasks = redactingTasks(step);
+        for (IData<Object> flag : flags) {
+            if (flag == null || !Boolean.TRUE.equals(flag.getResult())) {
+                continue;
+            }
+            String key = flag.getKey();
+            String taskId = key != null && key.startsWith(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX)
+                    ? key.substring(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX.length())
+                    : null;
+            if (taskId == null || !redactingTasks.contains(taskId.isEmpty() ? NO_TASK_ID : taskId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The ids of the tasks whose input guardrails redacted this step's input. */
+    private static Set<String> redactingTasks(IConversationMemory.IConversationStep step) {
+        Set<String> tasks = new HashSet<>();
+        List<IData<Object>> entries = step.getAllData(AUDIT_GUARDRAIL_INPUT_PREFIX);
+        if (entries == null) {
+            return tasks;
+        }
+        for (IData<Object> entry : entries) {
+            if (entry == null || !(entry.getResult() instanceof List<?> records)) {
+                continue;
+            }
+            for (Object record : records) {
+                if (record instanceof Map<?, ?> map && "redact".equals(map.get("action")) && map.get("taskId") instanceof String taskId) {
+                    tasks.add(taskId.isEmpty() ? NO_TASK_ID : taskId);
+                }
+            }
+        }
+        return tasks;
     }
 
     /**

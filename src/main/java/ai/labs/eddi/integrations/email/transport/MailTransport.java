@@ -135,6 +135,24 @@ public interface MailTransport {
     }
 
     /**
+     * Submits one rendered reply to every address of {@code envelopeRecipients} —
+     * its {@code To} first, then the {@code Cc} recipients a thread audience
+     * allowed (email v2 plan §9.5) — in one submission. A transport that only knows
+     * {@link #send(String, EmailChannelSettings, byte[], String)} takes a single
+     * recipient and refuses more, rather than silently dropping them.
+     */
+    default String send(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients) throws MailSendException {
+        if (envelopeRecipients == null || envelopeRecipients.isEmpty()) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "A reply needs a recipient.", null);
+        }
+        if (envelopeRecipients.size() > 1) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "Transport " + id() + " sends to one recipient only.",
+                    null);
+        }
+        return send(integrationId, settings, mime, envelopeRecipients.get(0));
+    }
+
+    /**
      * What a submission produced: the relay's answer, and whether the message left
      * S/MIME-signed ({@code emailControl.smime}).
      */
@@ -154,6 +172,22 @@ public interface MailTransport {
                     "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
         }
         return new Sent(send(integrationId, settings, mime, recipient), false);
+    }
+
+    /**
+     * {@link #send(String, EmailChannelSettings, byte[], List)}, reporting whether
+     * the message was signed. A transport that signs overrides this; the default is
+     * {@link #sendMail(String, EmailChannelSettings, byte[], String)}'s rule: it
+     * cannot sign, so under {@code emailControl.smime.sign: required} it sends
+     * nothing.
+     */
+    default Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+            throws MailSendException {
+        if (settings != null && settings.smimeSign() == EmailControl.SignMode.REQUIRED) {
+            throw new MailSendException(MailSendException.Category.SIGNING, false,
+                    "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
+        }
+        return new Sent(send(integrationId, settings, mime, envelopeRecipients), false);
     }
 
     /**

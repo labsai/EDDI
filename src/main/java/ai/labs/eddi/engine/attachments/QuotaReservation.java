@@ -48,8 +48,13 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
      */
     public static final long MAX_BYTES = 1L << 40;
 
-    /** The most files one reservation may hold. */
-    public static final int MAX_COUNT = 10_000;
+    /**
+     * The most files one reservation may hold: one. A reservation converts into one
+     * root and is given back whole by it ({@code IAttachmentStore.convert}), so a
+     * hold of more files would be used up by the first; until a reservation can be
+     * converted in parts, a write of several files takes one reservation each.
+     */
+    public static final int MAX_COUNT = 1;
 
     /**
      * Checks the arguments of a reservation request, the same way on every store.
@@ -73,7 +78,7 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
         }
         if (bytes > MAX_BYTES || count > MAX_COUNT) {
             throw new IllegalArgumentException(
-                    "A quota reservation holds at most " + MAX_BYTES + " bytes and " + MAX_COUNT + " files");
+                    "A quota reservation holds at most " + MAX_BYTES + " bytes and " + MAX_COUNT + " file");
         }
         if (bytes == 0 && count == 0) {
             throw new IllegalArgumentException("A quota reservation must hold bytes or files");
