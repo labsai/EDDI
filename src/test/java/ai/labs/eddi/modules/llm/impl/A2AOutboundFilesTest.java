@@ -257,6 +257,17 @@ class A2AOutboundFilesTest {
         }
 
         @Test
+        @DisplayName("an engine configuration failure (missing TLS config) is thrown before dispatch and is not sent")
+        void engineConfigurationFailureIsNotSent() throws Exception {
+            when(http.send(any(), any())).thenThrow(new IllegalStateException("No TLS configuration named 'x'"));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+        }
+
+        @Test
         @DisplayName("a failure after dispatch still counts as sent: the files may have left")
         void failureAfterDispatchIsSent() throws Exception {
             when(http.send(any(), any())).thenThrow(new IOException("connection reset"));

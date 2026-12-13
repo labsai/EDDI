@@ -1139,6 +1139,13 @@ public class A2AToolProviderManager {
             // (DNS rebinding) may have delivered the files, so it counts as sent.
             sent[0] = e.afterDispatch();
             throw e;
+        } catch (IllegalStateException e) {
+            // The engine's own configuration failures (a missing or broken named TLS
+            // config, a bad proxy setting) are IllegalStateExceptions thrown while it
+            // builds its client, before any request exists. A failure after dispatch
+            // surfaces as an IOException or a timeout, never as one of these.
+            sent[0] = false;
+            throw e;
         } catch (Exception e) {
             sent[0] = true;
             throw e;

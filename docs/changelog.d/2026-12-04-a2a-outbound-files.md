@@ -36,3 +36,5 @@ Review follow-up: `A2AFilesConfigValidator` accepts a `maxBytesPerCall` above th
 Review follow-up: the outbound `eddi.a2a.files{direction=outbound}` count and the egress record now require the request to have been dispatched. A request the facade refuses (SSRF or redirect policy) is reported as not sent; a failure after dispatch (timeout, I/O) still counts, because the files may have left.
 
 `OutboundBlockedException` now carries `afterDispatch()`: the post-connect peer refusals and the post-exchange re-check set it, and an outbound A2A file call counts as sent for them (only pre-dispatch refusals leave it unsent).
+
+- **Engine configuration failures are not counted as sent.** A missing or broken named TLS configuration (an `IllegalStateException` thrown while the engine builds its client, before any request exists) now leaves `sent=false`, so no egress is recorded and `eddi_a2a_files_total{direction="outbound"}` is not incremented. Timeouts and I/O failures after dispatch still count as sent.
