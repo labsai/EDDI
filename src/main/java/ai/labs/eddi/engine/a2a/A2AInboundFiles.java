@@ -21,7 +21,9 @@ import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.model.Context;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -30,12 +32,14 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.engine.a2a.A2AModels.ERROR_CONTENT_TYPE_NOT_SUPPORTED;
@@ -84,6 +88,10 @@ public class A2AInboundFiles {
     static final String REFUSED_NOT_FETCHED = "A file part's URI could not be fetched";
     static final String REFUSED_NOT_STORED = "A file part was refused: its content is empty, or does not match its declared media type";
     static final String REFUSED_QUOTA = "A file part was refused: the attachment quota is exhausted";
+    static final String REFUSED_FETCH_BUDGET = "The message's file URIs could not all be fetched in the time one message may take";
+
+    /** Default of {@code eddi.a2a.files.fetch-budget-seconds}. */
+    static final int DEFAULT_FETCH_BUDGET_SECONDS = 30;
 
     private final InboundFileMode mode;
     private final int maxPerMessage;
@@ -91,25 +99,60 @@ public class A2AInboundFiles {
     private final Instance<IAttachmentStore> attachmentStore;
     private final OutboundHttp http;
     private final MeterRegistry meterRegistry;
+    /**
+     * How long the URI fetches of one message may take together. They run inside
+     * the request's in-flight slot, before the turn, so without it a peer naming
+     * slow URIs holds the slot (and a thread) for every file's own time limits in a
+     * row.
+     */
+    private final Duration fetchBudget;
 
     @Inject
     public A2AInboundFiles(@ConfigProperty(name = "eddi.a2a.files.inbound", defaultValue = "off") String mode,
             @ConfigProperty(name = "eddi.a2a.files.max-per-message", defaultValue = "5") int maxPerMessage,
             @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5") int maxPerTurn,
             @ConfigProperty(name = "eddi.attachments.max-size-bytes", defaultValue = "20971520") long maxSizeBytes,
+            @ConfigProperty(name = "eddi.a2a.files.fetch-budget-seconds", defaultValue = "30") int fetchBudgetSeconds,
+            @ConfigProperty(name = "systemRuntime.agentTimeoutInSeconds", defaultValue = "60") int agentTimeoutSeconds,
+            @ConfigProperty(name = "eddi.a2a.task-timeout-seconds") Optional<Integer> a2aTaskTimeoutSeconds,
             Instance<IAttachmentStore> attachmentStore, OutboundHttp http, MeterRegistry meterRegistry) {
         this(InboundFileMode.fromProperty(mode), effectiveCap(maxPerMessage, maxPerTurn), maxSizeBytes, attachmentStore, http,
-                meterRegistry);
+                meterRegistry, fetchBudget(fetchBudgetSeconds, a2aTaskTimeoutSeconds.filter(seconds -> seconds > 0).orElse(agentTimeoutSeconds)));
     }
 
     A2AInboundFiles(InboundFileMode mode, int maxPerMessage, long maxSizeBytes, Instance<IAttachmentStore> attachmentStore,
             OutboundHttp http, MeterRegistry meterRegistry) {
+        this(mode, maxPerMessage, maxSizeBytes, attachmentStore, http, meterRegistry, Duration.ofSeconds(DEFAULT_FETCH_BUDGET_SECONDS));
+    }
+
+    A2AInboundFiles(InboundFileMode mode, int maxPerMessage, long maxSizeBytes, Instance<IAttachmentStore> attachmentStore,
+            OutboundHttp http, MeterRegistry meterRegistry, Duration fetchBudget) {
+        this.fetchBudget = fetchBudget;
         this.mode = mode;
         this.maxPerMessage = maxPerMessage;
         this.maxSizeBytes = maxSizeBytes;
         this.attachmentStore = attachmentStore;
         this.http = http;
         this.meterRegistry = meterRegistry;
+    }
+
+    /**
+     * The fetch phase's budget: {@code eddi.a2a.files.fetch-budget-seconds}, but
+     * never longer than a blocking send waits for its task. A non-positive value is
+     * the default.
+     */
+    static Duration fetchBudget(int configuredSeconds, int taskTimeoutSeconds) {
+        int budget = configuredSeconds > 0 ? configuredSeconds : DEFAULT_FETCH_BUDGET_SECONDS;
+        return Duration.ofSeconds(taskTimeoutSeconds > 0 ? Math.min(budget, taskTimeoutSeconds) : budget);
+    }
+
+    /**
+     * Creates the bean at boot, so an {@code eddi.a2a.files.inbound} value other
+     * than off, inline or inline-and-uri fails the start with its message instead
+     * of every A2A send and Agent Card request at run time.
+     */
+    void onStart(@Observes StartupEvent event) {
+        LOGGER.debugf("A2A inbound file parts: %s", mode);
     }
 
     /** File parts switched off — what a handler built without this bean uses. */
@@ -193,8 +236,10 @@ public class A2AInboundFiles {
         }
         check(files);
         List<Loaded> loaded = new ArrayList<>(files.size());
+        // One deadline for every URI of the message, checked before each fetch.
+        long deadlineNanos = System.nanoTime() + fetchBudget.toNanos();
         for (FilePart file : files) {
-            Loaded one = file.uri() != null ? fetch(file) : decode(file);
+            Loaded one = file.uri() != null ? fetch(file, deadlineNanos) : decode(file);
             if (!MimeValidator.isCompatibleContent(one.mimeType(), one.bytes())) {
                 throw new InvalidA2ARequestException(REFUSED_NOT_STORED);
             }
@@ -353,9 +398,18 @@ public class A2AInboundFiles {
         return new Loaded(bytes, mimeOf(file.mimeType(), null, bytes), file.name());
     }
 
-    private Loaded fetch(FilePart file) {
+    private Loaded fetch(FilePart file, long deadlineNanos) {
         URI uri = fetchableUri(file.uri());
-        OutboundRequest request = OutboundRequest.get(Profile.DEFAULT, uri).ssrf(SsrfPolicy.STRICT).build();
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+            LOGGER.debugf("A2A file part not fetched from %s: the message's fetch budget of %s is spent",
+                    sanitize(OutboundHttp.withoutQuery(uri)), fetchBudget);
+            throw new InvalidA2ARequestException(REFUSED_FETCH_BUDGET);
+        }
+        // Each fetch gets what is left of the budget, at most the client's default:
+        // the last ones cannot each take their full time limits again.
+        Duration timeout = Duration.ofNanos(Math.min(remainingNanos, OutboundHttp.DEFAULT_REQUEST_TIMEOUT.toNanos()));
+        OutboundRequest request = OutboundRequest.get(Profile.DEFAULT, uri).ssrf(SsrfPolicy.STRICT).timeout(timeout).build();
         OutboundResponse<byte[]> response;
         try {
             response = http.send(request, BodyMode.bytes(maxSizeBytes, BodyMode.OnOverflow.FAIL));
@@ -369,6 +423,13 @@ public class A2AInboundFiles {
             // learns only that the URI could not be fetched, never why.
             LOGGER.debugf("A2A file part not fetched from %s: %s", sanitize(OutboundHttp.withoutQuery(uri)), sanitize(e.getMessage()));
             throw new InvalidA2ARequestException(REFUSED_NOT_FETCHED);
+        }
+        if (System.nanoTime() - deadlineNanos >= 0) {
+            // The answer came, but after the message's budget: it is refused like a
+            // fetch that could not start, before anything of it is checked or stored.
+            LOGGER.debugf("A2A file part from %s arrived after the message's fetch budget of %s", sanitize(OutboundHttp.withoutQuery(uri)),
+                    fetchBudget);
+            throw new InvalidA2ARequestException(REFUSED_FETCH_BUDGET);
         }
         if (response.status() < 200 || response.status() >= 300 || response.body() == null) {
             LOGGER.debugf("A2A file part not fetched from %s: HTTP %d", sanitize(OutboundHttp.withoutQuery(uri)), response.status());

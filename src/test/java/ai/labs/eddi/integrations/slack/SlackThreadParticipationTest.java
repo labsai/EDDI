@@ -160,9 +160,6 @@ class SlackThreadParticipationTest {
                 conversationService, groupService, userConversationStore, cacheFactory,
                 new SlackConfig(5, SlackConfig.DEFAULT_GROUP_COMPLETION_TIMEOUT_SECONDS, 1, SlackConfig.DEFAULT_API_RETRY_BASE_MS, 1, 0),
                 new InMemorySlackApprovalRecordStore(), mock(IUserMemoryStore.class), meters);
-        var discussion = new GroupConversation();
-        discussion.setId("gc-9");
-        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(discussion);
         var running = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         when(groupService.continueDiscussion(eq("gc-9"), anyString(), any())).thenAnswer(inv -> {
@@ -170,15 +167,10 @@ class SlackThreadParticipationTest {
             release.await(10, TimeUnit.SECONDS);
             return null;
         });
-        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
-                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
-        var mention = mentionEvent("900.1", "900.1", "<@UBOT> plan the launch");
-        mention.remove("thread_ts");
-        handler.handleEventAsync(id(), mention, BOT, origin());
-        waitFor(() -> "gc-9".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
-                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "900.1"))));
-        // The mention's own worker releases its slot after the mapping is stored.
-        Thread.sleep(200);
+        // The discussion's mapping is seeded directly: starting it through a mention
+        // would leave that event's worker holding the only slot for an unknown time.
+        caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .put(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "900.1"), "gc-9");
         when(router.resolveThreadTarget("slack", CHANNEL, "900.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
         try {
             assertEquals(SlackEventHandler.Admission.ACCEPTED,

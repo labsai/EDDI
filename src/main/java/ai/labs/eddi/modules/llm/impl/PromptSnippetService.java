@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -485,6 +486,15 @@ public class PromptSnippetService {
     private static int tier(DocumentDescriptor snippet, String agentSpace, CallerSpaces caller) {
         if (DescriptorAccess.isUnowned(snippet)) {
             return TIER_LEGACY;
+        }
+        // Filed in the agent's own space and not kept private: the space's to use,
+        // whatever wider visibility it was given. Asked of effectiveLevel, `internal`
+        // ("everyone signed in") denied it, because a team-space agent is a caller
+        // without a personal identity - so widening a snippet from `space` to
+        // `internal` silently removed it from every prompt of its own team.
+        // A missing visibility is `space`, as DescriptorAccess reads it.
+        if (agentSpace != null && agentSpace.equals(snippet.getSpaceId()) && snippet.resourceVisibility() != ResourceVisibility.privateAccess) {
+            return TIER_AGENT_SPACE;
         }
         // Access is still required: a snippet filed in the agent's space but kept
         // private by a teammate is not the team's to use. admitLegacy=false because

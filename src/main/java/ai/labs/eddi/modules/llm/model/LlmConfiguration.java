@@ -2534,6 +2534,21 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         /** Timeout for A2A operations in milliseconds (default: 30000) */
         private Long timeoutMs = 30000L;
 
+        /**
+         * Whether, and which, files of the conversation may be sent to this peer.
+         * {@code null} (the default) is {@code allow: false}: the peer's tools take no
+         * {@code attachments} argument. See {@link A2AFilesConfig}.
+         */
+        private A2AFilesConfig files;
+
+        public A2AFilesConfig getFiles() {
+            return files;
+        }
+
+        public void setFiles(A2AFilesConfig files) {
+            this.files = files;
+        }
+
         public String getUrl() {
             return url;
         }
@@ -2572,6 +2587,65 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setTimeoutMs(Long timeoutMs) {
             this.timeoutMs = timeoutMs;
+        }
+    }
+
+    /**
+     * Files leaving the deployment to one A2A peer — an egress decision.
+     * <p>
+     * Even with {@code allow: true} the peer's tools gain their {@code attachments}
+     * argument only when the agent's <em>effective</em> tool-approval config has an
+     * active gate, and every call that carries a file then waits for a human
+     * approval that {@code exempt} cannot switch off ({@code EgressGate}). Files
+     * are sent as inline bytes, never as a URL.
+     */
+    public static class A2AFilesConfig {
+
+        /** Whether files may be sent to this peer at all. Default {@code false}. */
+        private Boolean allow = false;
+
+        /**
+         * The media types that may be sent; empty or absent means any type the
+         * attachment store accepted.
+         */
+        private List<String> mimeTypes;
+
+        /**
+         * Most bytes one call may carry, all its files together; {@code null} means
+         * {@code eddi.a2a.files.outbound.max-bytes-per-call}. May only lower that
+         * bound: a higher value is refused at save and clamped when an older stored
+         * config carries one.
+         */
+        private Long maxBytesPerCall;
+
+        public Boolean getAllow() {
+            return allow;
+        }
+
+        public void setAllow(Boolean allow) {
+            this.allow = allow;
+        }
+
+        public List<String> getMimeTypes() {
+            return mimeTypes;
+        }
+
+        public void setMimeTypes(List<String> mimeTypes) {
+            this.mimeTypes = mimeTypes;
+        }
+
+        public Long getMaxBytesPerCall() {
+            return maxBytesPerCall;
+        }
+
+        public void setMaxBytesPerCall(Long maxBytesPerCall) {
+            this.maxBytesPerCall = maxBytesPerCall;
+        }
+
+        /** Whether this config lets files go to the peer. */
+        @JsonIgnore
+        public boolean allowed() {
+            return Boolean.TRUE.equals(allow);
         }
     }
 
@@ -3197,7 +3271,12 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * Number of recent conversation steps to keep verbatim alongside the summary.
          * Everything older is covered by the rolling summary.
          */
-        private int recentWindowSteps = 5;
+        /**
+         * What a window below 1 becomes ({@link #validate()}, and the history limit).
+         */
+        public static final int DEFAULT_RECENT_WINDOW_STEPS = 5;
+
+        private int recentWindowSteps = DEFAULT_RECENT_WINDOW_STEPS;
 
         /**
          * Maximum number of verbatim turns returned per
@@ -3264,7 +3343,7 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          */
         public void validate() {
             if (recentWindowSteps < 1) {
-                recentWindowSteps = 5;
+                recentWindowSteps = DEFAULT_RECENT_WINDOW_STEPS;
             }
             if (maxRecallTurns < 1) {
                 maxRecallTurns = 20;

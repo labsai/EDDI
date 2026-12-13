@@ -116,6 +116,22 @@ class RestRagStoreEmbeddingSpaceWarningTest {
     }
 
     @Test
+    @DisplayName("a location that cannot be resolved fails the update before the write instead of skipping the previous-space record")
+    void unresolvableLocationFailsBeforeTheWrite() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        var written = qdrant("emb-8", "docs");
+        written.setStoreParameters(Map.of("host", "${vars:db-host}", "collectionName", "docs"));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(written);
+        when(guard.locationOf(eq(KB_ID), any(RagConfiguration.class))).thenThrow(new IllegalStateException("variables unavailable"));
+
+        assertThrows(IllegalStateException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
+
+        verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+    }
+
+    @Test
     @DisplayName("a model change is refused while a re-embed holds the rebuild mark: nothing is stored")
     void modelChangeRefusedDuringReembed() throws Exception {
         var guard = guard();

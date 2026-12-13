@@ -219,6 +219,17 @@ public class UserMemoryTool {
                     allowedVisibilities().stream().map(Enum::name).collect(Collectors.joining(", ")));
         }
 
+        // A group entry is found through the reader's group ids. Written outside any
+        // group it has none, and no reader ever matches it: not as a property, not in
+        // recallMemories, not even for the agent that wrote it. So it is stored as
+        // self, the one scope that keeps it reachable without widening it - the rule
+        // a longTerm property follows (ConversationGroups.persistedVisibility). After
+        // the check above on purpose: what must be permitted is the scope that was
+        // asked for, and narrowing never needs a permission.
+        if (vis == Visibility.group && groupIds.isEmpty()) {
+            vis = Visibility.self;
+        }
+
         if (turnDiscarded.getAsBoolean()) {
             return TURN_DISCARDED_REFUSAL;
         }

@@ -21,7 +21,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +82,85 @@ class A2AInboundFilesTest {
         when(instance.get()).thenReturn(store);
         OutboundHttp http = TestOutbound.facade(engine);
         return new A2AInboundFiles(mode, maxPerMessage, MAX_SIZE, instance, http, meters);
+    }
+
+    @Test
+    @DisplayName("the URIs of one message share a fetch budget: once it is spent the next URI is refused, not fetched")
+    void fetchBudgetIsShared() {
+        @SuppressWarnings("unchecked")
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(store);
+        var spent = new A2AInboundFiles(InboundFileMode.INLINE_AND_URI, 5, MAX_SIZE, instance, TestOutbound.facade(engine), meters,
+                Duration.ofNanos(1));
+
+        var refused = assertThrows(InvalidA2ARequestException.class, () -> spent.load(List.of(byUri("https://files.example/report.pdf"))));
+
+        assertEquals(A2AInboundFiles.REFUSED_FETCH_BUDGET, refused.getMessage());
+        assertTrue(store.blobs.isEmpty());
+
+        // A fetch gets what is left of the budget, not the client's own time limit
+        // on top of it.
+        engine.respond(200, Map.of("Content-Type", List.of("application/pdf")), PDF);
+        var bounded = new A2AInboundFiles(InboundFileMode.INLINE_AND_URI, 5, MAX_SIZE, instance, TestOutbound.facade(engine), meters,
+                Duration.ofSeconds(2));
+
+        assertEquals(1, bounded.load(List.of(byUri("http://93.184.216.34/report.pdf"))).size());
+
+        Duration hopTimeout = engine.lastHop().hopTimeout();
+        assertTrue(hopTimeout.compareTo(Duration.ofSeconds(2)) <= 0, "the fetch may take what is left of 2 s, got " + hopTimeout);
+        assertTrue(hopTimeout.compareTo(Duration.ZERO) > 0, hopTimeout.toString());
+        // Never longer than a blocking send waits; a non-positive setting is the
+        // default.
+        assertEquals(Duration.ofSeconds(20), A2AInboundFiles.fetchBudget(30, 20));
+        assertEquals(Duration.ofSeconds(30), A2AInboundFiles.fetchBudget(30, 60));
+        assertEquals(Duration.ofSeconds(A2AInboundFiles.DEFAULT_FETCH_BUDGET_SECONDS), A2AInboundFiles.fetchBudget(0, 600));
+    }
+
+    @Test
+    @DisplayName("a fetch that is answered after the message's budget is refused, and nothing of it is stored")
+    void aFetchAnsweredAfterTheBudgetIsRefused() {
+        @SuppressWarnings("unchecked")
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(store);
+        // The headers arrive at once; the body takes longer than the whole budget.
+        engine.respond(200, Map.of("Content-Type", List.of("application/pdf")), new InputStream() {
+            private final InputStream body = new ByteArrayInputStream(PDF);
+            private boolean waited;
+
+            @Override
+            public int read() throws IOException {
+                await();
+                return body.read();
+            }
+
+            @Override
+            public int read(byte[] target, int offset, int length) throws IOException {
+                await();
+                return body.read(target, offset, length);
+            }
+
+            private void await() {
+                if (!waited) {
+                    waited = true;
+                    try {
+                        Thread.sleep(600);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        });
+        var files = new A2AInboundFiles(InboundFileMode.INLINE_AND_URI, 5, MAX_SIZE, instance, TestOutbound.facade(engine), meters,
+                Duration.ofMillis(300));
+
+        var refused = assertThrows(InvalidA2ARequestException.class,
+                () -> files.store(List.of(byUri("http://93.184.216.34/report.pdf")), CONVERSATION, PEER));
+
+        assertEquals(A2AInboundFiles.REFUSED_FETCH_BUDGET, refused.getMessage());
+        assertEquals(1, engine.hops.size(), "the fetch went out within the budget");
+        assertTrue(store.blobs.isEmpty());
     }
 
     private static FilePart inline(String name, String mimeType, byte[] bytes) {

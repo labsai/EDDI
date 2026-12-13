@@ -14,11 +14,31 @@ package ai.labs.eddi.engine.httpclient.outbound;
  */
 public class OutboundBlockedException extends IllegalArgumentException {
 
+    private final boolean afterDispatch;
+
     public OutboundBlockedException(String message, Throwable cause) {
+        this(message, cause, false);
+    }
+
+    public OutboundBlockedException(String message, Throwable cause, boolean afterDispatch) {
         super(message, cause);
+        this.afterDispatch = afterDispatch;
     }
 
     public OutboundBlockedException(String message) {
+        this(message, false);
+    }
+
+    public OutboundBlockedException(String message, boolean afterDispatch) {
         super(message);
+        this.afterDispatch = afterDispatch;
+    }
+
+    /**
+     * True when the refusal came after the request may have been sent, so a caller
+     * accounting for "was anything sent" must count it as sent.
+     */
+    public boolean afterDispatch() {
+        return afterDispatch;
     }
 }

@@ -533,7 +533,7 @@ public class OutboundHttp {
         } catch (OutboundBlockedException e) {
             closeQuietly(received.body());
             throw new OutboundBlockedException("Response discarded: the target no longer passes the SSRF check after "
-                    + "connecting (its address changed while the request was in flight): " + e.getMessage(), e);
+                    + "connecting (its address changed while the request was in flight): " + e.getMessage(), e, true);
         }
     }
 

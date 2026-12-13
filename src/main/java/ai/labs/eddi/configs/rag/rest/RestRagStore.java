@@ -22,6 +22,9 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.RestUtilities;
@@ -44,9 +47,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
@@ -67,6 +72,17 @@ public class RestRagStore implements IRestRagStore {
     private final RagSourceIngestionService sourceIngestionService;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final KnowledgeBaseStorageGuard storageGuard;
+
+    /**
+     * Whether the caller may use the connections the sources name. Null when built
+     * outside the container, where the check is skipped.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
+    }
 
     /**
      * Resolves {@code ${vars:…}} in the embedding parameters an update compares:
@@ -206,6 +222,7 @@ public class RestRagStore implements IRestRagStore {
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
         prepareForWrite(ragConfiguration, interactive);
+        requireMayUseSourceConnections(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
         // Not quietly: the document-index rules judge the update against this
@@ -226,6 +243,11 @@ public class RestRagStore implements IRestRagStore {
         }
         requireMayAuthorProvider(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        // A source that arrives without the id it is stored under - the documented
+        // body carries none, an archive carries another instance's - is still that
+        // source. Read as a new one, the stored one counts as removed, and the
+        // cleanup below deletes everything it ingested and its uploaded files.
+        IngestionSourceIdentity.keep(id, previous, ragConfiguration);
         // Before the change is stored, and failing the update when it cannot be
         // recorded:
         // without a record of the previous space the first use would adopt the new
@@ -234,7 +256,7 @@ public class RestRagStore implements IRestRagStore {
         // Only for the current version: a historical version is refused by the store
         // (409) after this point, and its model is not the one the vectors were
         // embedded with, so recording it would pin the wrong space.
-        if (embeddingSpaceChanges(id, previous, ragConfiguration) && vectorSpaceGuard != null && !isHistoricalVersion(id, version)) {
+        if (embeddingSpaceChanges(id, previous, ragConfiguration, true) && vectorSpaceGuard != null && !isHistoricalVersion(id, version)) {
             // A re-embed holds the rebuild mark and will put back the record it saw: a
             // model stored now would be recorded for vectors made by the old one.
             vectorSpaceGuard.requireNoReembedInFlight(id, previous);
@@ -266,7 +288,7 @@ public class RestRagStore implements IRestRagStore {
      * location starts empty.
      */
     private Response withEmbeddingSpaceWarning(Response response, String id, RagConfiguration previous, RagConfiguration updated) {
-        if (response == null || !embeddingSpaceChanges(id, previous, updated)) {
+        if (response == null || !embeddingSpaceChanges(id, previous, updated, false)) {
             return response;
         }
         VectorSpace before = VectorSpace.of(previous, resolvedEmbeddingParameters(previous));
@@ -287,25 +309,31 @@ public class RestRagStore implements IRestRagStore {
      * its vectors where they are (nothing is changed when the vectors move too:
      * another store location starts empty).
      */
-    private boolean embeddingSpaceChanges(String id, RagConfiguration previous, RagConfiguration updated) {
+    private boolean embeddingSpaceChanges(String id, RagConfiguration previous, RagConfiguration updated, boolean strict) {
         if (previous == null || updated == null) {
             return false;
         }
         // Resolver-aware, like the guard that records the space: ${vars:host} and the
         // host it stands for are one location.
-        String location = resolvedLocation(id, updated);
-        if (location == null || !location.equals(resolvedLocation(id, previous))) {
+        // Strict before the write: a location that cannot be resolved must fail the
+        // update, not compare as "different" and skip recording the previous space.
+        // After the write it only decides a warning, so it stays best effort.
+        String location = resolvedLocation(id, updated, strict);
+        if (location == null || !location.equals(resolvedLocation(id, previous, strict))) {
             return false;
         }
         return VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
                 .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)));
     }
 
-    private String resolvedLocation(String id, RagConfiguration config) {
+    private String resolvedLocation(String id, RagConfiguration config, boolean strict) {
         if (vectorSpaceGuard != null) {
             try {
                 return vectorSpaceGuard.locationOf(id, config);
             } catch (RuntimeException e) {
+                if (strict) {
+                    throw e;
+                }
                 // A variable that cannot be resolved now: compared as written.
             }
         }
@@ -420,6 +448,7 @@ public class RestRagStore implements IRestRagStore {
     @Override
     public Response createRag(RagConfiguration ragConfiguration) {
         prepareForWrite(ragConfiguration);
+        requireMayUseSourceConnections(ragConfiguration);
         requireMayAuthorProvider(ragConfiguration, null);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
@@ -456,6 +485,22 @@ public class RestRagStore implements IRestRagStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;
         }
+    }
+
+    /**
+     * A source that names a connection — a Google Drive source's service account —
+     * copies what that account can read into this knowledge base, on a schedule if
+     * it has one. Saving it is using the connection, so the caller needs USE on
+     * each one named (see {@link SourceConnectionAccess}); every save checks, since
+     * a scope change under the same connection changes what it copies.
+     */
+    private void requireMayUseSourceConnections(RagConfiguration ragConfiguration) {
+        if (sourceConnectionAccess == null) {
+            return;
+        }
+        sourceConnectionAccess.refusalFor(ragConfiguration).ifPresent(refusal -> {
+            throw new BadRequestException(refusal);
+        });
     }
 
     /**
@@ -738,6 +783,14 @@ public class RestRagStore implements IRestRagStore {
 
     @Override
     public Response deleteRag(String id, Integer version, Boolean permanent, Boolean force) {
+        // The access check first (the delete below makes it again): the refusal for
+        // the default index says what the deployment's property names, which is for
+        // a caller who may delete this configuration only.
+        restVersionInfo.requireOwnAccess(id);
+        // The version the delete will act on (0 names the current one), resolved once:
+        // the default-index check below and the delete must mean the same version.
+        version = restVersionInfo.validateParameters(id, version);
+        requireNotTheDefaultIndex(id, version, Boolean.TRUE.equals(permanent));
         // Read before deleting: afterwards there is nothing left to tell us which
         // schedules belonged to this knowledge base, and an orphaned schedule keeps
         // crawling a third-party site on behalf of a config that no longer exists.
@@ -764,6 +817,41 @@ public class RestRagStore implements IRestRagStore {
             }
         }
         return response;
+    }
+
+    /**
+     * {@code eddi.documents.index.default-rag}, read where it is needed. A field so
+     * a test can set it.
+     */
+    Supplier<Optional<String>> defaultIndexRag = () -> new DocumentSettings().indexDefaultRag();
+
+    /**
+     * The configuration {@code eddi.documents.index.default-rag} names (or the
+     * version it pins) cannot be deleted — a permanent delete removes every version
+     * — since every node checks that property when it starts, and would refuse to
+     * start without it.
+     */
+    private void requireNotTheDefaultIndex(String id, Integer version, boolean permanent) {
+        Optional<String> configured;
+        try {
+            configured = defaultIndexRag.get();
+        } catch (RuntimeException e) {
+            return; // no configuration to read: nothing names this one
+        }
+        if (configured.isEmpty()) {
+            return;
+        }
+        DocumentIndexEligibility.Reference reference;
+        try {
+            reference = DocumentIndexEligibility.parseReference(configured.get());
+        } catch (IllegalArgumentException e) {
+            return; // the startup check reports a malformed property
+        }
+        if (id != null && id.equals(reference.id()) && (reference.version() == null || permanent || reference.version().equals(version))) {
+            throw new BadRequestException("This RAG configuration is the deployment's default document index ("
+                    + DocumentSettings.INDEX_DEFAULT_RAG + "). Change that property before deleting it: a node refuses to start "
+                    + "while it names a configuration that does not exist.");
+        }
     }
 
     @Override
@@ -794,6 +882,9 @@ public class RestRagStore implements IRestRagStore {
         // and cron would run against the original's documents — replacing and
         // tombstoning them while the original's state still says "unchanged".
         detachIngestionSources(config);
+        // The copy names the original's connections, and its owner may run them: the
+        // rule create applies. VIEW on a published original is no USE on its Drive.
+        requireMayUseSourceConnections(config);
         // A copy is a new knowledge base, so it gets a store of its own. A copy of a
         // 6.5.0 name-layout knowledge base used to share the original's store
         // through the name it inherits — and so read, and overwrite, its documents.
