@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Scope;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -303,6 +304,79 @@ class ConversationExtendedTest {
             verify(lifecycleManager, never()).rerunFromFailedTask(any(), anyInt(), any(), any());
             assertFalse(types.getValue().contains("ai.labs.httpcalls"), types.getValue().toString());
             assertTrue(output.containsKey("taskErrors"), "nothing reran the failed task, so its failure stays recorded");
+        }
+
+        @Test
+        @DisplayName("rerun restarts at the recorded position even when the digest policy left no taskErrors entry")
+        void rerunUsesTheRecordedPositionWithoutADigest() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.ERROR);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            when(currentStep.getConversationOutput()).thenReturn(new ConversationOutput());
+            IData<List<Map<String, Object>>> recorded = new Data<>(MemoryKeys.RERUN_FAILED_TASKS.key(),
+                    List.of(Map.of("workflowId", "wf-test", "taskIndex", 2, "taskType", "ai.labs.httpcalls")));
+            when(currentStep.getLatestData(MemoryKeys.RERUN_FAILED_TASKS)).thenReturn(recorded);
+
+            createConversation().rerun(Map.of());
+
+            verify(lifecycleManager).rerunFromFailedTask(eq(memory), eq(2), eq("ai.labs.httpcalls"), any());
+            verify(lifecycleManager, never()).executeLifecycle(any(), any());
+            verify(currentStep).removeData(MemoryKeys.RERUN_FAILED_TASKS.key());
+        }
+
+        @Test
+        @DisplayName("rerun also removes the handled failure action from the conversation output")
+        void rerunRemovesTheFailureActionFromTheOutput() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.ERROR);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            var output = new ConversationOutput();
+            output.put("taskErrors", new ArrayList<>(List.of(Map.of("taskType", "ai.labs.httpcalls", "workflowId", "wf-test", "taskIndex", 1))));
+            output.put("actions", new ArrayList<>(List.of("fetch_weather", "task_failed_HTTP_CALLS")));
+            when(currentStep.getConversationOutput()).thenReturn(output);
+
+            createConversation().rerun(Map.of());
+
+            assertEquals(List.of("fetch_weather"), output.get("actions"), "unrelated actions stay, the handled failure goes");
+        }
+
+        @Test
+        @DisplayName("rerun runs a workflow the failure never reached in full, and still restarts the failed one at its task")
+        void rerunRunsNeverReachedWorkflowsInFull() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.ERROR);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            var output = new ConversationOutput();
+            output.put("taskErrors", new ArrayList<>(List.of(Map.of("taskType", "ai.labs.httpcalls", "workflowId", "wf-test", "taskIndex", 1))));
+            when(currentStep.getConversationOutput()).thenReturn(output);
+            IExecutableWorkflow later = mock(IExecutableWorkflow.class);
+            ILifecycleManager laterManager = mock(ILifecycleManager.class);
+            when(later.getLifecycleManager()).thenReturn(laterManager);
+            when(later.getWorkflowId()).thenReturn("wf-later");
+
+            new Conversation(List.of(workflow, later), memory, propertiesHandler, outputRenderer).rerun(Map.of());
+
+            verify(lifecycleManager).rerunFromFailedTask(eq(memory), eq(1), eq("ai.labs.httpcalls"), any());
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> types = ArgumentCaptor.forClass(List.class);
+            verify(laterManager).executeLifecycle(eq(memory), types.capture());
+            assertTrue(types.getValue().isEmpty(), "no restart filter: a workflow that never started runs all its tasks");
+        }
+
+        @Test
+        @DisplayName("a turn stopped at a recorded task keeps its step-scoped properties for the rerun; any other turn drops them")
+        void stoppedTurnKeepsStepPropertiesForTheRerun() throws Exception {
+            when(memory.getConversationState()).thenReturn(ConversationState.READY);
+            when(propertiesHandler.getUserMemoryStore()).thenReturn(null);
+            Set<Map.Entry<String, Property>> entries = new HashSet<>(Map.of("tmp", new Property("tmp", "v", Scope.step)).entrySet());
+            when(conversationProperties.entrySet()).thenReturn(entries);
+            when(currentStep.getData(MemoryKeys.RERUN_FAILED_TASKS.key())).thenReturn(new Data<>(MemoryKeys.RERUN_FAILED_TASKS.key(), List.of()));
+
+            createConversation().rerun(Map.of());
+
+            assertEquals(1, entries.size(), "the failed turn's step-scoped property is still there for the task that reruns");
+
+            when(currentStep.getData(MemoryKeys.RERUN_FAILED_TASKS.key())).thenReturn(null);
+            createConversation().rerun(Map.of());
+
+            assertTrue(entries.isEmpty(), "a turn that did not stop at a recorded task drops them at its end, as before");
         }
 
         @Test

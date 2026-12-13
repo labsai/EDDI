@@ -41,6 +41,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.ArrayList;
 
 import static ai.labs.eddi.engine.memory.ContextUtilities.storeContextLanguageInLongTermMemory;
@@ -561,7 +562,8 @@ public class Conversation implements IConversation {
      * it, so the claim must come from the new run or not at all — else Agent Health
      * would record the old run's claim on the replacement turn.
      */
-    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME);
+    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME,
+            MemoryKeys.RERUN_FAILED_TASKS.key());
 
     /**
      * Where the turn being rerun failed, per workflow id: the absolute index and
@@ -617,20 +619,32 @@ public class Conversation implements IConversation {
      */
     private Map<String, FailedTask> failedTasksOfCurrentStep() {
         IWritableConversationStep step = conversationMemory.getCurrentStep();
-        ConversationOutput output = step == null ? null : step.getConversationOutput();
-        Object errors = output == null ? null : output.get(MemoryKeys.TASK_ERRORS);
-        if (!(errors instanceof List<?> list)) {
-            return Map.of();
-        }
         Map<String, FailedTask> failed = new HashMap<>();
-        for (Object error : list) {
+        if (step == null) {
+            return failed;
+        }
+        // The position the lifecycle recorded for every failure that stopped the turn,
+        // whatever the onFailure policy left in the caller-facing digest.
+        IData<List<Map<String, Object>>> recorded = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
+        if (recorded != null && recorded.getResult() != null) {
+            collectFailedTasks(recorded.getResult(), failed);
+        }
+        ConversationOutput output = step.getConversationOutput();
+        Object errors = output == null ? null : output.get(MemoryKeys.TASK_ERRORS);
+        if (errors instanceof List<?> list) {
+            collectFailedTasks(list, failed);
+        }
+        return failed;
+    }
+
+    private static void collectFailedTasks(List<?> entries, Map<String, FailedTask> failed) {
+        for (Object error : entries) {
             if (error instanceof Map<?, ?> digest && digest.get(ILifecycleManager.KEY_FAILED_WORKFLOW_ID) instanceof String workflowId
                     && digest.get(ILifecycleManager.KEY_FAILED_TASK_INDEX) instanceof Number index && digest.get("taskType") instanceof String type
                     && !type.isBlank() && index.intValue() >= 0) {
                 failed.merge(workflowId, new FailedTask(index.intValue(), type), (a, b) -> a.index() <= b.index() ? a : b);
             }
         }
-        return failed;
     }
 
     /**
@@ -653,6 +667,20 @@ public class Conversation implements IConversation {
             var replaced = new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(kept));
             replaced.setPublic(actions.isPublic());
             step.storeData(replaced);
+        }
+        // injectFailureAction also appended the action to the conversation output,
+        // which
+        // is what the returned "actions" list reads: a retry that adds no action would
+        // otherwise still report the failure it has just handled.
+        if (output != null && output.get(MemoryKeys.ACTIONS.key()) instanceof List<?> outputActions
+                && outputActions.stream().anyMatch(action -> action instanceof String name && isFailureAction(name))) {
+            List<Object> keptOutput = outputActions.stream().filter(action -> !(action instanceof String name && isFailureAction(name)))
+                    .collect(Collectors.toCollection(ArrayList::new));
+            if (keptOutput.isEmpty()) {
+                output.remove(MemoryKeys.ACTIONS.key());
+            } else {
+                output.put(MemoryKeys.ACTIONS.key(), keptOutput);
+            }
         }
     }
 
@@ -714,6 +742,12 @@ public class Conversation implements IConversation {
             newTurn = startNewStep;
 
             if (startNewStep) {
+                // What a stopped turn kept for its rerun (keepStepPropertiesForRerun) ends
+                // here, with the turn it belonged to.
+                var failedStep = conversationMemory.getCurrentStep();
+                if (failedStep != null && failedStep.getData(MemoryKeys.RERUN_FAILED_TASKS.key()) != null) {
+                    removeOldInvalidProperties();
+                }
                 startNextStep();
                 // The turn's starting point for undo — see recordPropertyChanges.
                 propertiesAtTurnStart = conversationMemory instanceof ConversationMemory cm ? cm.serializedProperties() : null;
@@ -884,9 +918,22 @@ public class Conversation implements IConversation {
      * earlier task set.
      */
     private void clearStepScopedPropertiesUnlessPaused(boolean paused) {
-        if (!paused) {
+        if (!paused && !keepStepPropertiesForRerun()) {
             removeOldInvalidProperties();
         }
+    }
+
+    /**
+     * A turn that stopped at a recorded task keeps its step-scoped properties: a
+     * rerun restarts at that task, and a request template of the task may read what
+     * an earlier property setter of the same turn set, which the rerun does not run
+     * again. A new turn drops them before it starts ({@link #runStep}), so they
+     * never reach another turn.
+     */
+    private boolean keepStepPropertiesForRerun() {
+        var step = conversationMemory.getCurrentStep();
+        // Not asked of the state: on the say path it turns ERROR only after this runs.
+        return step != null && step.getData(MemoryKeys.RERUN_FAILED_TASKS.key()) != null;
     }
 
     private void startNextStep() {
@@ -1887,6 +1934,7 @@ public class Conversation implements IConversation {
     private void executeWorkflows(List<IData<?>> data, List<String> lifecycleTaskTypes)
             throws LifecycleException, ConversationStopException, ConversationPauseException {
         boolean first = true;
+        boolean reachedFailedWorkflow = false;
         for (IExecutableWorkflow executableWorkflow : executableWorkflows) {
             var step = conversationMemory.getCurrentStep();
             step.setCurrentWorkflowId(executableWorkflow.getWorkflowId());
@@ -1914,6 +1962,11 @@ public class Conversation implements IConversation {
             FailedTask failed = workflowId == null ? null : rerunFailedTasks.get(workflowId);
             if (failed != null) {
                 lifecycleManager.rerunFromFailedTask(conversationMemory, failed.index(), failed.type(), lifecycleTaskTypes);
+                reachedFailedWorkflow = true;
+            } else if (reachedFailedWorkflow) {
+                // The failure stopped the turn before this workflow started: it has run
+                // nothing yet, so it runs in full, not from the output restart point.
+                lifecycleManager.executeLifecycle(conversationMemory, new LinkedList<>());
             } else {
                 lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
             }

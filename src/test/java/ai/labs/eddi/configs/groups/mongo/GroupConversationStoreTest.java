@@ -197,6 +197,22 @@ class GroupConversationStoreTest {
     }
 
     @Test
+    @DisplayName("listByGroupId — the offset follows the page size storage applies, so out-of-range limits skip and repeat nothing")
+    void listByGroupIdOffsetUsesTheResolvedPageSize() throws Exception {
+        when(storage.findResources(any(IResourceFilter.QueryFilters[].class), anyString(), anyInt(), anyInt()))
+                .thenReturn(List.of());
+
+        // Storage clamps 10001 and 0 to its cap: page 1 starts after that page's rows.
+        store.listByGroupId("group-1", 1, IResourceStorage.MAX_RESULT_LIMIT + 1);
+        store.listByGroupId("group-1", 1, 0);
+
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(IResourceStorage.MAX_RESULT_LIMIT),
+                eq(IResourceStorage.MAX_RESULT_LIMIT + 1));
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(IResourceStorage.MAX_RESULT_LIMIT),
+                eq(0));
+    }
+
+    @Test
     @DisplayName("listByGroupId(owner) — the owner is part of the QUERY, escaped and re-checked exactly")
     void listByGroupId_ownerRestrictedInTheQuery() throws Exception {
         IResourceStore.IResourceId ownId = mock(IResourceStore.IResourceId.class);

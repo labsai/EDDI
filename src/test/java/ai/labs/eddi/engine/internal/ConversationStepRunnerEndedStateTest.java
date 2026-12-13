@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -18,6 +19,7 @@ import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -170,5 +172,29 @@ class ConversationStepRunnerEndedStateTest {
         runner.tearDownSubAgentsIfEnded(ID, memory);
 
         verify(service).tearDownStandaloneSubAgents(ID, memory);
+    }
+
+    @Test
+    @DisplayName("a queued rerun does not run once the turn ahead of it parked the conversation as EXECUTION_INTERRUPTED; a say does")
+    void queuedRerunSkippedAfterInterruption() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+        IRuntime runtime = mock(IRuntime.class);
+        ConversationStepRunner rerunRunner = new ConversationStepRunner(service, store, mock(IConversationDescriptorStore.class), runtime,
+                stateCache, new ConcurrentHashMap<>(), 60);
+
+        AtomicBoolean skipped = new AtomicBoolean();
+        // A rerun is submitted without a rebuild
+        rerunRunner.runConversationStep(Environment.production, mock(IConversationMemory.class), ID, Map.of(), () -> null, null,
+                memory -> skipped.set(true), null, null);
+
+        assertTrue(skipped.get(), "the rerun must be reported as skipped");
+        verify(runtime, never()).submitCallable(any(), any(), any());
+
+        AtomicBoolean sayRan = new AtomicBoolean(true);
+        rerunRunner.runConversationStep(Environment.production, mock(IConversationMemory.class), ID, Map.of(), () -> null,
+                memory -> () -> null, memory -> sayRan.set(false), null, null);
+
+        assertTrue(sayRan.get(), "a say must still run: it is how an interrupted conversation recovers");
+        verify(runtime).submitCallable(any(), any(), any());
     }
 }

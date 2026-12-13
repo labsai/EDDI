@@ -153,3 +153,22 @@ unsupported), `ConversationRerunFailedTaskTest` (two httpcalls tasks, the second
 runs only the second and what follows), `ConversationExtendedTest` (the rerun passes the recorded
 position; a failure without one keeps the ordinary restart), `MongoScheduleStoreTest`
 (`setScheduleEnabledWithoutNextFireStillResets`: the reset is the first write).
+
+### Review follow-ups (CodeRabbit round on this PR)
+
+- A queued rerun is skipped when the turn ahead of it parked the conversation as
+  `EXECUTION_INTERRUPTED` (`ConversationStepRunner`); a queued `say` still runs.
+- `LifecycleManager` records the position of a failure that stops the turn as internal step data
+  (`MemoryKeys.RERUN_FAILED_TASKS`), whatever `onFailure` says about the `taskErrors` digest, so a
+  rerun restarts at the failed `httpCalls` task under `exclude_all` and `keep_all` too. The key is
+  withheld from `returnDetailed`.
+- A turn stopped at a recorded task keeps its step-scoped properties for its rerun; a new turn drops
+  them before it starts. A rerun runs the workflows the failure never reached in full, and removes
+  the handled `task_failed_*` action from the conversation output as well as from the step.
+- A permanent delete seals the conversation against checkpoint writes and waits for the one in
+  flight (`CheckpointWriteFence`, this node) before its last checkpoint delete.
+- `$schema`, `$id` and `$anchor` inside `const`, `enum`, `examples` and `default` values are data and
+  are no longer read as dialect declarations; the offset of a paged listing uses the page size
+  storage applies (`GroupConversationStore`, `AgentTestRunStore`); the golden-suite check pages by
+  page number; a follow-up that times out waits a bounded time for the turn it stopped, so its spend
+  and created agents reach the stored discussion.

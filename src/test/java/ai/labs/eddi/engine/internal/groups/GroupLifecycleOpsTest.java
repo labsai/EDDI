@@ -1163,6 +1163,37 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void followUp_thatTimesOut_keepsTheSpendOfTheTurnItStopped() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.resolveAgentTimeoutSeconds(any())).thenReturn(1);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationId("member-conv");
+        snapshot.setConversationState(ConversationState.READY);
+        snapshot.setConversationCost(0.4);
+        var handler = new AtomicReference<IConversationService.ConversationResponseHandler>();
+        doAnswer(inv -> {
+            handler.set(inv.getArgument(8, IConversationService.ConversationResponseHandler.class));
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+        // The stop lets the running turn finish: its callback runs while the follow-up
+        // waits for it.
+        doAnswer(inv -> {
+            handler.get().onComplete(snapshot);
+            return null;
+        }).when(followUpConversationService).cancelConversation("member-conv", ControlSignal.CANCEL_GRACEFUL, "system:group");
+        var written = new AtomicReference<Double>();
+        doAnswer(inv -> {
+            written.set(inv.<GroupConversation>getArgument(0).getTotalCost());
+            return null;
+        }).when(conversationStore).updateIfState(any(), eq(GroupConversationState.IN_PROGRESS));
+
+        assertThrows(IGroupConversationService.GroupTimeoutException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        assertEquals(0.4, written.get(), "the late turn's spend reaches the stored discussion, which its ceiling reads");
+    }
+
+    @Test
     void followUp_thatFails_keepsTheSpendAndCreatedAgents_butNotTheQuestion() throws Exception {
         var gc = completedGc();
         var ops = followUpOps(gc);

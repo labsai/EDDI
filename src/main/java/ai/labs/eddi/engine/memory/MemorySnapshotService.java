@@ -105,7 +105,13 @@ public class MemorySnapshotService {
         MemoryCheckpoint checkpoint = MemoryCheckpoint.create(
                 conversationId, stepIndex, properties, triggeredBy, triggeredByClass);
 
-        checkpointStore.create(checkpoint);
+        // Not written for a conversation whose permanent deletion has started: the
+        // purge
+        // waits for the writes in flight, and nothing may commit after its last delete.
+        if (!CheckpointWriteFence.write(conversationId, () -> checkpointStore.create(checkpoint))) {
+            LOGGER.debugf("No checkpoint '%s': conversation '%s' is being deleted", sanitize(triggeredBy), sanitize(conversationId));
+            return null;
+        }
 
         // Auto-prune if we have too many checkpoints
         checkpointStore.pruneOldest(conversationId, effectiveRetention(maxCheckpoints));

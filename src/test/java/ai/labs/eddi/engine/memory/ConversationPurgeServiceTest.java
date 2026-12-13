@@ -193,6 +193,17 @@ class ConversationPurgeServiceTest {
     }
 
     @Test
+    @DisplayName("a purge seals the conversation against checkpoint writes before it deletes anything")
+    void purgeSealsCheckpointWrites() throws Exception {
+        when(memoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.IN_PROGRESS);
+        service.purge(CONVERSATION_ID);
+
+        assertTrue(CheckpointWriteFence.isSealed(CONVERSATION_ID), "a checkpoint insert that starts after the purge must be refused");
+        assertFalse(CheckpointWriteFence.write(CONVERSATION_ID, () -> {
+        }));
+    }
+
+    @Test
     @DisplayName("an already ended conversation is not ended a second time")
     void endedConversationIsNotEndedAgain() throws Exception {
         when(memoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.ENDED);

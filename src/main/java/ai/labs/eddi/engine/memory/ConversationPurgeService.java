@@ -289,6 +289,11 @@ public class ConversationPurgeService {
                     + " before deleting it; nothing was deleted. Retry once the conversation store accepts writes.", e);
         }
 
+        // From here no checkpoint is written for the conversation, and one that is
+        // being
+        // written is waited for, so the deletes below are the last word on them.
+        CheckpointWriteFence.sealAndDrain(conversationId);
+
         // Before anything else is deleted: the conversation's tombstone, the drain
         // barrier of the async writers on every node, and the delete and verification
         // of their rows. If any of it fails nothing else is deleted, so the owner's
@@ -334,9 +339,9 @@ public class ConversationPurgeService {
         }
         conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
-        // Once more, after the snapshot: a turn signalled above stops before its next
-        // tool, but one that had just passed that check may still have written a
-        // checkpoint after the first delete. Best effort — nothing is left to retry
+        // Once more, after the snapshot: a write that had started before the seal above
+        // was waited for, but the conversation's turn may be running on another node,
+        // where only its cancel signal stops it. Best effort — nothing is left to retry
         // the delete by.
         deleteCheckpoints(conversationId);
         if (!guarded) {

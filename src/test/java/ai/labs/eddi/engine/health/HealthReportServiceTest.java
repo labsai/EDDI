@@ -284,7 +284,7 @@ class HealthReportServiceTest {
             newer.add(run(9, AgentTestRun.Status.PASSED, recent));
         }
         when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(newer);
-        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+        when(testRuns.listByAgent("agent", 1, HealthReportService.TEST_RUNS_SCANNED))
                 .thenReturn(List.of(run(8, AgentTestRun.Status.FAILED, recent - 1000)));
 
         Check check = service.goldenSuite("agent");
@@ -306,7 +306,7 @@ class HealthReportServiceTest {
             shortPage.add(run(9, AgentTestRun.Status.PASSED, recent));
         }
         when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(shortPage);
-        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+        when(testRuns.listByAgent("agent", 1, HealthReportService.TEST_RUNS_SCANNED))
                 .thenReturn(List.of(run(8, AgentTestRun.Status.PASSED, recent - 1000)));
 
         assertEquals("PASS", service.goldenSuite("agent").state());

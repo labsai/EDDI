@@ -139,7 +139,10 @@ public class GroupConversationStore implements IGroupConversationStore {
             var filter = new IResourceFilter.QueryFilters(filterList);
             // index is a page number, and findResources skips rows: page 1 starts at row
             // `limit`, not at row 1 (which overlapped every page with the one before).
-            int skip = (int) Math.min(Integer.MAX_VALUE, (long) Math.max(0, index) * Math.max(0, limit));
+            // The page size storage applies (a limit below 1, or above its cap, is resolved
+            // there), so
+            // the offset never skips or repeats a row.
+            int skip = (int) Math.min(Integer.MAX_VALUE, (long) Math.max(0, index) * IResourceStorage.resolveLimit(limit));
             var resourceIds = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, "lastModified", skip, limit);
             for (var resourceId : resourceIds) {
                 try {

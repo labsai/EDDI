@@ -75,6 +75,11 @@ final class ArtifactSchemaComplexity {
      */
     private static final Set<String> DESCENDING_SCHEMA = Set.of("items", "additionalItems", "additionalProperties", "unevaluatedItems",
             "unevaluatedProperties", "contains", "propertyNames");
+    /** Keywords whose value is instance data, never a subschema. */
+    private static final Set<String> LITERAL_VALUES = Set.of("const", "enum", "examples", "default");
+    /** Keywords whose value maps content names to subschemas. */
+    private static final Set<String> SCHEMA_MAPS = Set.of("properties", "patternProperties", "$defs", "definitions", "dependentSchemas",
+            "dependencies");
     private static final Set<String> REFERENCES = Set.of("$ref", "$dynamicRef", "$recursiveRef");
 
     /** The token for a step into an unnamed child (an item, any property). */
@@ -143,29 +148,49 @@ final class ArtifactSchemaComplexity {
      * {@code $id}.
      */
     private void indexAnchors(JsonNode node, boolean isRoot) {
-        if (node.isObject()) {
-            if (!isRoot && node.get("$id") != null && node.get("$id").isTextual()) {
-                throw Refused.unsupported("a nested $id is not supported in an artifact schema: keep every subschema in the one document"
-                        + " and reference it as \"#/$defs/...\"");
-            }
-            JsonNode dialect = node.get("$schema");
-            if (dialect != null && dialect.isTextual() && (!isRoot || !isDraft202012(dialect))) {
-                // The library takes the dialect from $schema. Another dialect resolves
-                // references by other rules (draft-04 re-bases on "id"), so the nodes
-                // weighed here would not be the nodes it evaluates. Textual only, as for
-                // $id: a property named "$schema" has a schema object as its value.
-                throw Refused.unsupported("an artifact schema is JSON Schema 2020-12: \"$schema\" may only name"
-                        + " https://json-schema.org/draft/2020-12/schema, and only at the top");
-            }
-            for (String keyword : List.of("$anchor", "$dynamicAnchor", "$recursiveAnchor")) {
-                JsonNode anchor = node.get(keyword);
-                if (anchor != null && anchor.isTextual()) {
-                    anchors.computeIfAbsent(anchor.asText(), k -> new ArrayList<>()).add(node);
+        if (!node.isObject()) {
+            for (JsonNode child : node) {
+                if (child.isContainerNode()) {
+                    indexAnchors(child, false);
                 }
             }
+            return;
         }
-        for (JsonNode child : node) {
-            if (child.isContainerNode()) {
+        if (!isRoot && node.get("$id") != null && node.get("$id").isTextual()) {
+            throw Refused.unsupported("a nested $id is not supported in an artifact schema: keep every subschema in the one document"
+                    + " and reference it as \"#/$defs/...\"");
+        }
+        JsonNode dialect = node.get("$schema");
+        if (dialect != null && dialect.isTextual() && (!isRoot || !isDraft202012(dialect))) {
+            // The library takes the dialect from $schema. Another dialect resolves
+            // references by other rules (draft-04 re-bases on "id"), so the nodes
+            // weighed here would not be the nodes it evaluates. Textual only, as for
+            // $id: a property named "$schema" has a schema object as its value.
+            throw Refused.unsupported("an artifact schema is JSON Schema 2020-12: \"$schema\" may only name"
+                    + " https://json-schema.org/draft/2020-12/schema, and only at the top");
+        }
+        for (String keyword : List.of("$anchor", "$dynamicAnchor", "$recursiveAnchor")) {
+            JsonNode anchor = node.get(keyword);
+            if (anchor != null && anchor.isTextual()) {
+                anchors.computeIfAbsent(anchor.asText(), k -> new ArrayList<>()).add(node);
+            }
+        }
+        for (Map.Entry<String, JsonNode> field : node.properties()) {
+            JsonNode child = field.getValue();
+            if (!child.isContainerNode() || LITERAL_VALUES.contains(field.getKey())) {
+                // const, enum, examples and default hold instance data, not subschemas: a
+                // literal object with a "$schema", "$id" or "$anchor" in it declares nothing.
+                continue;
+            }
+            if (SCHEMA_MAPS.contains(field.getKey()) && child.isObject()) {
+                // The names are the content's, not keywords: a property called "const" is a
+                // property. Only the values are subschemas.
+                for (JsonNode member : child) {
+                    if (member.isContainerNode()) {
+                        indexAnchors(member, false);
+                    }
+                }
+            } else {
                 indexAnchors(child, false);
             }
         }

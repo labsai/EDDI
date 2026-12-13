@@ -447,6 +447,18 @@ public class GroupLifecycleOps {
                         LOGGER.debugf("Could not cancel the timed-out follow-up turn of %s: %s", LogSanitizer.sanitize(resolvedAgentId),
                                 LogSanitizer.sanitize(cancelFailure.getMessage()));
                     }
+                    // The stop is cooperative: give the turn a short, bounded time to settle, so
+                    // that the spend and the created agents its callback adds to this copy are
+                    // there when it is written below. A turn that outlasts the wait is not
+                    // covered: its late spend is lost to the stored discussion.
+                    try {
+                        responseFuture.get(Math.max(1, Math.min(MemberTurnExecutor.RETRY_DRAIN_SECONDS, timeoutSeconds)), TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException | TimeoutException stillRunning) {
+                        LOGGER.debugf("The timed-out follow-up turn of %s had not stopped when its discussion was stored",
+                                LogSanitizer.sanitize(resolvedAgentId));
+                    }
                     throw new GroupTimeoutException("Follow-up timed out for agent '%s'".formatted(resolvedAgentId), e);
                 } catch (ExecutionException | InterruptedException e) {
                     if (e instanceof InterruptedException) {

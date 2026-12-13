@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
 import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -679,6 +680,10 @@ public class LifecycleManager implements ILifecycleManager {
                     continue;
                 }
 
+                // The pipeline stops here: remember where, independently of how the failure
+                // was reported above (the digest policy can say nothing at all).
+                recordRerunPosition(currentStep, absoluteIndex, errTaskType);
+
                 // Re-throw — pipeline stops (the default).
                 // The error digest and task_failed action are stored in the
                 // conversation output for the next turn's behavior rules.
@@ -1220,6 +1225,34 @@ public class LifecycleManager implements ILifecycleManager {
      */
     static String clientFailureDigest(ILifecycleTask task, Throwable exception, UnaryOperator<String> scrubber) {
         return String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception, scrubber));
+    }
+
+    /**
+     * Records, as internal step data, the position of the task that stopped the
+     * turn, so a rerun can restart there. Kept apart from the {@code taskErrors}
+     * digest, which {@code onFailure: exclude_all} and {@code keep_all} leave out
+     * and which a caller-facing policy may shape.
+     */
+    private void recordRerunPosition(IConversationMemory.IWritableConversationStep step, int absoluteIndex, String taskType) {
+        if (step == null || workflowId == null || workflowId.getId() == null) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> positions = new ArrayList<>();
+            IData<List<Map<String, Object>>> existing = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
+            if (existing != null && existing.getResult() != null) {
+                positions.addAll(existing.getResult());
+            }
+            var position = new LinkedHashMap<String, Object>();
+            position.put(KEY_FAILED_WORKFLOW_ID, workflowId.getId());
+            position.put(KEY_FAILED_TASK_INDEX, absoluteIndex);
+            position.put("taskType", taskType);
+            positions.add(position);
+            step.set(MemoryKeys.RERUN_FAILED_TASKS, positions);
+        } catch (RuntimeException e) {
+            // Best-effort, like the audit entry: it must not replace the task's failure.
+            LOGGER.warnf(e, "Recording the rerun position failed for conversation '%s'", sanitize(conversationMemory.getConversationId()));
+        }
     }
 
     private void putTaskPosition(Map<String, Object> errorOutput, int absoluteIndex) {

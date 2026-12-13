@@ -179,4 +179,18 @@ class ArtifactSchemaComplexityTest {
     void anEmptyFragmentOfTheRootIdIsTheRoot() throws Exception {
         assertRefused("{\"$id\":\"https://example.com/a.json\",\"$ref\":\"https://example.com/a.json#\"}", "recurses endlessly");
     }
+
+    @Test
+    void literalValuesAreNotDialectDeclarations() throws Exception {
+        // const, enum, examples and default hold instance data, not subschemas.
+        assertNull(problem("{\"const\":{\"$schema\":\"example\",\"$id\":\"x\",\"$anchor\":\"a\"}}"));
+        assertNull(problem("{\"enum\":[{\"$schema\":\"example\"}]}"));
+        assertNull(problem("{\"examples\":[{\"$schema\":\"example\"}],\"default\":{\"$id\":\"x\"}}"));
+        assertNull(problem("{\"properties\":{\"a\":{\"const\":{\"$schema\":\"example\"}}}}"));
+        // A property that happens to be called "const" is still a property: its schema
+        // is checked.
+        assertRefused("{\"properties\":{\"const\":{\"$schema\":\"https://json-schema.org/draft-07/schema#\"}}}", "2020-12");
+        // A real nested declaration is still refused.
+        assertRefused("{\"allOf\":[{\"$schema\":\"https://json-schema.org/draft-07/schema#\"}]}", "2020-12");
+    }
 }
