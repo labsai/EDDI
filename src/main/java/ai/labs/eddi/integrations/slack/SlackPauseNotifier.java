@@ -36,6 +36,10 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -560,12 +564,14 @@ public class SlackPauseNotifier {
     }
 
     /**
-     * Posts the card, retrying a retryable failure (network error, HTTP 429 or 5xx:
-     * {@link SlackDeliveryException}) with the Slack API's backoff
-     * ({@code eddi.slack.api-max-retries}, {@code eddi.slack.api-retry-base-ms}).
-     * Nothing else announces a schedule, cadence, webhook, REST or MCP pause, so a
-     * single failed attempt left that pause without a card. A non-retryable API
-     * error ({@code null}) is not retried.
+     * Posts the card, retrying an HTTP 429 or 5xx answer
+     * ({@link SlackDeliveryException} without a cause; a lost connection is not
+     * retried, since Slack may already have accepted the card) with the Slack API's
+     * backoff ({@code eddi.slack.api-max-retries},
+     * {@code eddi.slack.api-retry-base-ms}). Nothing else announces a schedule,
+     * cadence, webhook, REST or MCP pause, so a single failed attempt left that
+     * pause without a card. A non-retryable API error ({@code null}) is not
+     * retried.
      *
      * @return the card's {@code ts}, or {@code null} when it was not posted
      */
@@ -580,6 +586,15 @@ public class SlackPauseNotifier {
                         ? slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback(), false)
                         : slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback());
             } catch (SlackDeliveryException e) {
+                // A failure after the request left (a lost connection, a timeout, an
+                // interruption): Slack may already have accepted the card, and a second post
+                // would leave a copy the record does not track (one ts is kept). An HTTP 429
+                // or 5xx answer, and a connection that was never made, are retried.
+                if (mayHaveBeenAccepted(e)) {
+                    LOGGER.warnf("Not retrying the Slack approval card for %s: Slack may have accepted it: %s", sanitize(subject),
+                            e.getMessage());
+                    return null;
+                }
                 if (attempt >= attempts) {
                     LOGGER.warnf("Failed to post the Slack approval card for %s after %d attempt(s): %s", sanitize(subject), attempt,
                             e.getMessage());
@@ -598,6 +613,24 @@ public class SlackPauseNotifier {
                 }
             }
         }
+    }
+
+    /**
+     * Whether Slack may have taken the message: the failure carries a cause that is
+     * not a connection that was never made (refused, unresolved host, no route,
+     * connect timeout).
+     */
+    static boolean mayHaveBeenAccepted(SlackDeliveryException e) {
+        if (e.getCause() == null) {
+            return false;
+        }
+        for (Throwable t = e.getCause(); t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof ConnectException || t instanceof UnknownHostException || t instanceof NoRouteToHostException
+                    || t instanceof HttpConnectTimeoutException) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void forget(String integrationName, String subject, String pauseEpoch) {

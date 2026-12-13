@@ -226,6 +226,14 @@ public class RestRagStore implements IRestRagStore {
         }
         requireMayAuthorProvider(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        // Before the change is stored, and failing the update when it cannot be
+        // recorded:
+        // without a record of the previous space the first use would adopt the new
+        // model
+        // and mix its vectors with the old ones.
+        if (embeddingSpaceChanges(id, previous, ragConfiguration) && vectorSpaceGuard != null) {
+            vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
+        }
         Set<String> previousSourceIds = sourceIdsOf(previous);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
@@ -252,23 +260,11 @@ public class RestRagStore implements IRestRagStore {
      * location starts empty.
      */
     private Response withEmbeddingSpaceWarning(Response response, String id, RagConfiguration previous, RagConfiguration updated) {
-        if (previous == null || updated == null || response == null) {
-            return response;
-        }
-        String location = KnowledgeBaseStorage.vectorSpaceLocation(id, updated);
-        if (location == null || !location.equals(KnowledgeBaseStorage.vectorSpaceLocation(id, previous))) {
+        if (response == null || !embeddingSpaceChanges(id, previous, updated)) {
             return response;
         }
         VectorSpace before = VectorSpace.of(previous, resolvedEmbeddingParameters(previous));
         VectorSpace after = VectorSpace.of(updated, resolvedEmbeddingParameters(updated));
-        if (!before.conflictsWith(after)) {
-            return response;
-        }
-        // Without a record, the first use would adopt the new model and mix its vectors
-        // with the old ones; the warning below says use is refused, so make that hold.
-        if (vectorSpaceGuard != null) {
-            vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
-        }
         IResourceId resourceId = resourceIdOf(response);
         String reembed = "POST /ragstore/rags/" + id + "/reembed"
                 + (resourceId == null || resourceId.getVersion() == null ? "" : "?version=" + resourceId.getVersion());
@@ -278,6 +274,23 @@ public class RestRagStore implements IRestRagStore {
         LOGGER.warnf("Knowledge base %s: %s", LogSanitizer.sanitize(id), LogSanitizer.sanitize(warning));
         return Response.fromResponse(response).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(Map.of("warnings", List.of(warning), "code", "EMBEDDING_SPACE_CHANGED")).build();
+    }
+
+    /**
+     * Whether an update changes the embedding model of a knowledge base that keeps
+     * its vectors where they are (nothing is changed when the vectors move too:
+     * another store location starts empty).
+     */
+    private boolean embeddingSpaceChanges(String id, RagConfiguration previous, RagConfiguration updated) {
+        if (previous == null || updated == null) {
+            return false;
+        }
+        String location = KnowledgeBaseStorage.vectorSpaceLocation(id, updated);
+        if (location == null || !location.equals(KnowledgeBaseStorage.vectorSpaceLocation(id, previous))) {
+            return false;
+        }
+        return VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
+                .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)));
     }
 
     /**

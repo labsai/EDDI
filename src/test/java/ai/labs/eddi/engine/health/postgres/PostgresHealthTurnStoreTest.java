@@ -225,6 +225,26 @@ class PostgresHealthTurnStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    @DisplayName("a bounded write whose budget ran out waiting for the schema monitor fails even when the schema is already set up")
+    void budgetSpentWaitingForTheMonitorFailsTheWrite() throws Exception {
+        Instance<DataSource> instance = mock(Instance.class);
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        when(instance.get()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        when(connection.prepareStatement(any(String.class))).thenReturn(mock(PreparedStatement.class));
+        PostgresHealthTurnStore store = new PostgresHealthTurnStore(instance);
+        store.deleteByUserId("u");
+
+        long spent = System.nanoTime() - 1;
+        assertThrows(HealthStoreException.class, () -> store.ensureSchema(true, spent));
+        // An unbounded read is never charged.
+        store.ensureSchema(false, 0L);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     @DisplayName("the orphan sweep binds the instant twice and the limit, streams in a transaction, and restores auto-commit")
     void forEachConversationUpdatedSince() throws Exception {
         Instance<DataSource> instance = mock(Instance.class);

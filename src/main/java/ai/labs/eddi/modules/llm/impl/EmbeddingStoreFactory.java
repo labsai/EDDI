@@ -1411,6 +1411,9 @@ public class EmbeddingStoreFactory {
                     statement.executeUpdate("DROP TABLE " + quoted);
                 }
                 connection.commit();
+                // The table is gone from here on, even if the cleanup below fails: a store
+                // cached over it must not take the next write.
+                invalidateStore(key);
             } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;

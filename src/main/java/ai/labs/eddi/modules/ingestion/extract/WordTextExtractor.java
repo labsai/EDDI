@@ -45,9 +45,13 @@ public class WordTextExtractor implements DocumentTextExtractor {
         boolean visibleOnly = limits.visibleTextOnly();
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
-        // per open w:r: a run nested in it (in a text box) inherits its state, and an
-        // element of another vocabulary that is also named "r" (a DrawingML or math
-        // run) neither resets nor ends it.
+        // per open w:r or m:r (a math run carries its own w:rPr): a run nested in it
+        // (in
+        // a text box, or a math run in a Word run) inherits its state, and an element
+        // of
+        // another vocabulary that is also named "r" (a DrawingML run) neither resets
+        // nor
+        // ends it.
         Deque<Boolean> runHidden = new ArrayDeque<>();
         boolean inParagraphProperties = false;
         // Inside w:rPrChange the run properties are the ones from BEFORE a tracked
@@ -68,7 +72,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                             }
                         }
                         case "r" -> {
-                            if (isWordprocessing(xml)) {
+                            if (isTextRun(xml)) {
                                 runHidden.push(hidden(runHidden));
                             }
                         }
@@ -101,7 +105,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                     inParagraphProperties = false;
                 } else if (event == XMLStreamConstants.END_ELEMENT && "rPrChange".equals(xml.getLocalName())) {
                     inRevisionHistory = false;
-                } else if (event == XMLStreamConstants.END_ELEMENT && "r".equals(xml.getLocalName()) && isWordprocessing(xml)) {
+                } else if (event == XMLStreamConstants.END_ELEMENT && "r".equals(xml.getLocalName()) && isTextRun(xml)) {
                     runHidden.poll();
                 } else if (event == XMLStreamConstants.END_ELEMENT && "p".equals(xml.getLocalName())) {
                     appendParagraph(markdown, paragraph.toString(), pendingStyle, inNumbering);
@@ -120,6 +124,17 @@ public class WordTextExtractor implements DocumentTextExtractor {
     /** WordprocessingML, transitional and strict. */
     private static final String WORDPROCESSING_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static final String WORDPROCESSING_STRICT_NS = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+
+    /** Office Math (OMML), whose {@code m:r} run holds Word's {@code w:rPr}. */
+    private static final String MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+
+    /**
+     * Whether the current {@code r} element is a run that owns a formatting frame:
+     * a Word run or a math run.
+     */
+    private static boolean isTextRun(XMLStreamReader xml) {
+        return isWordprocessing(xml) || MATH_NS.equals(xml.getNamespaceURI());
+    }
 
     /**
      * Whether the current element is WordprocessingML's: a DrawingML ({@code a:r})

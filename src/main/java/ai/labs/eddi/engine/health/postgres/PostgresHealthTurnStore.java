@@ -237,12 +237,12 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * past, and if the node then stopped before its dirty mark was flushed, the
      * day's counts would stay stale. Bounded here, such a write fails instead
      * (counted in {@code eddi_health_dropped_total}). The first ingestion write
-     * after a start also runs the schema DDL, which has its own budget of the same
-     * length, so such a write that commits does so within twice that (plus a wait
-     * on another thread's DDL): still inside the rest of the grace. The budget
-     * starts before the cluster-wide schema lock is taken, so a write that waited
-     * for the lock past it fails before its row is written; the wait itself is
-     * bounded by the schema lock's own timeout (60 s), not by this one.
+     * after a start also runs the schema DDL, which shares the one budget: it is
+     * taken before the store's monitor and the cluster-wide schema lock are
+     * requested, so a write that waited for either past it fails before its row is
+     * written (also when another thread finished the setup meanwhile), and the row
+     * statement gets what is left of it. The wait for the schema lock itself is
+     * bounded by that lock's own timeout (60 s), not by this one.
      */
     static final int WRITE_TIMEOUT_SECONDS = 15;
 
@@ -283,7 +283,7 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * applies: past it the call fails and the next one retries.
      */
     private void ensureSchema() {
-        ensureSchema(false);
+        ensureSchema(false, 0L);
     }
 
     /**
@@ -291,18 +291,48 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * DDL shares a budget of {@link #WRITE_TIMEOUT_SECONDS}, so a first write stays
      * inside the self-heal grace. Only these writes carry the bound.
      */
-    private void ensureSchemaBounded() {
-        ensureSchema(true);
+    private void ensureSchemaBounded(long deadline) {
+        ensureSchema(true, deadline);
     }
 
-    private synchronized void ensureSchema(boolean bounded) {
+    /**
+     * The instant, on the {@code nanoTime} clock, at which a write started now runs
+     * out of budget.
+     */
+    private static long writeDeadline() {
+        return System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS);
+    }
+
+    /**
+     * What is left of a write's budget, in whole seconds (rounded up, at least
+     * one), for the row statement's own timeout. Fails the write when the budget is
+     * spent: a wait for this store's monitor or for another thread's DDL is charged
+     * to it, so the row never commits after the self-heal scanned past its time.
+     */
+    private static int remainingSeconds(long deadlineNanos) {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            throw new HealthStoreException("The " + TABLE + " write exceeded " + WRITE_TIMEOUT_SECONDS + "s before its row was written",
+                    null);
+        }
+        return (int) Math.max(1, Math.min(WRITE_TIMEOUT_SECONDS, TimeUnit.NANOSECONDS.toSeconds(remaining + TimeUnit.SECONDS.toNanos(1) - 1)));
+    }
+
+    synchronized void ensureSchema(boolean bounded, long deadline) {
         if (schemaInitialized) {
+            if (bounded) {
+                // A writer that queued for the monitor while another thread set the schema
+                // up is charged for the wait, like one that did the DDL itself.
+                remainingSeconds(deadline);
+            }
             return;
         }
-        // Taken before the schema lock, so a wait for it counts against the budget: a
-        // write whose DDL could not start in time fails before its row is written. The
-        // wait for the lock is bounded by PostgresSchema's lock_timeout, not by this.
-        long deadline = bounded ? System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS) : 0L;
+        // The deadline is taken by the caller before the monitor is requested, so a
+        // wait
+        // for it or for the schema lock counts against the budget: a write whose DDL
+        // could not start in time fails before its row is written. The wait for the
+        // lock
+        // is bounded by PostgresSchema's lock_timeout, not by this.
         try {
             // Under the schema lock, like every other store: two nodes creating the table
             // at once otherwise lose a catalog race. PostgresSchema.run, not runOnce:
@@ -354,9 +384,10 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     private void write(String sql, HealthTurn turn, Instant lateWrittenAt) {
-        ensureSchemaBounded();
+        long deadline = writeDeadline();
+        ensureSchemaBounded(deadline);
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(remainingSeconds(deadline));
             bind(connection, statement, turn);
             setLong(statement, WRITTEN.size() + 1, millis(lateWrittenAt));
             statement.executeUpdate();
@@ -440,11 +471,12 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         if (replacing == null || replacing.conversationId() == null || executionIds == null || executionIds.isEmpty()) {
             return 0L;
         }
-        ensureSchemaBounded();
+        long deadline = writeDeadline();
+        ensureSchemaBounded(deadline);
         long at = (lateWrittenAt != null ? lateWrittenAt : replacing.updatedAt() != null ? replacing.updatedAt() : Instant.now()).toEpochMilli();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(MARK_DISCARDED)) {
-            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(remainingSeconds(deadline));
             Set<String> ids = new LinkedHashSet<>(executionIds);
             for (String executionId : ids) {
                 statement.setString(1, replacing.conversationId());

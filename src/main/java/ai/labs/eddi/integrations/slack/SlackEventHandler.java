@@ -650,6 +650,18 @@ public class SlackEventHandler {
         }
         SlackUser user = slackUser(origin, slackUserId);
 
+        // Whether the raw text names this bot, read before the mention is stripped: a
+        // DM
+        // gets only a message event, so "<@bot> start over" in a threaded DM is a
+        // mention
+        // that must start a new discussion, not continue the remembered one. Without
+        // the
+        // bot's id a mention cannot be detected, so a DM is then never taken for
+        // unmentioned.
+        boolean mentionDetectable = botUserId != null && !botUserId.isBlank();
+        boolean mentionsBot = mentionDetectable && mentionsThisBot(text, botUserId);
+        boolean unmentionedReply = "message".equals(eventType) && !mentionsBot && (mentionDetectable || !isDirectMessage);
+
         // Strip this bot's leading mention: "<@U0123BOTID> hello" → "hello". Another
         // user's mention is part of the message and stays.
         text = stripBotMention(text, botUserId);
@@ -759,7 +771,7 @@ public class SlackEventHandler {
             // A reply in a thread that does not mention the bot (Slack sends a mention as
             // app_mention) continues the thread's discussion rather than starting one.
             case GROUP -> handleGroupDiscussion(resolved, channelId, user.eddiUserId(), threadTs, text, botToken,
-                    "message".equals(eventType) && parentTs != null);
+                    unmentionedReply && parentTs != null);
             default -> LOGGER.warnf("Unsupported target type: %s", resolved.target().getType());
         }
     }
@@ -1609,8 +1621,15 @@ public class SlackEventHandler {
      * The key of a thread's discussion. Prefixed: in cluster mode the cache shares
      * its bucket with the thread locks, whose keys start with the channel type.
      */
-    private static String threadDiscussionKey(String channelId, String threadTs) {
-        return "discussion:" + channelId + ":" + threadTs;
+    static String threadDiscussionKey(String integrationName, String groupId, String channelId, String threadTs) {
+        // Bound to the integration and group that started the discussion: after a
+        // channel's integration is replaced, a reply signed by the new app finds no
+        // entry and cannot continue the previous app's discussion.
+        return "discussion:" + keyPart(integrationName) + ":" + keyPart(groupId) + ":" + channelId + ":" + threadTs;
+    }
+
+    private static String keyPart(String value) {
+        return value == null ? "" : value.replace("%", "%25").replace(":", "%3A");
     }
 
     /**
@@ -1652,7 +1671,7 @@ public class SlackEventHandler {
         listener.setShowApprovalContext(SlackApprovalContextBlocks.enabled(integration != null ? integration.getPlatformConfig() : null));
 
         String question = resolved.strippedMessage() != null ? resolved.strippedMessage() : originalText;
-        String threadKey = threadTs != null ? threadDiscussionKey(channelId, threadTs) : null;
+        String threadKey = threadTs != null ? threadDiscussionKey(integrationName, groupId, channelId, threadTs) : null;
         String existing = unmentionedReply && threadKey != null ? threadDiscussions.get(threadKey) : null;
         if (existing != null) {
             continueThreadDiscussion(existing, threadKey, resolved, channelId, threadTs, question, botToken, listener);
@@ -1691,8 +1710,12 @@ public class SlackEventHandler {
     private void continueThreadDiscussion(String groupConversationId, String threadKey, ResolvedTarget resolved, String channelId,
                                           String threadTs, String question, String botToken, SlackGroupDiscussionListener listener) {
         // Written again on every continuation, as the thread lock is on every message:
-        // an active thread must not outlive the record of its discussion.
-        threadDiscussions.put(threadKey, groupConversationId);
+        // an active thread must not outlive the record of its discussion. Only while
+        // the
+        // mapping still holds this discussion: a mention that started a newer one in
+        // the
+        // meantime must not be overwritten by this older work.
+        threadDiscussions.replace(threadKey, groupConversationId, groupConversationId);
         LOGGER.infof("Continuing group discussion %s in channel %s (question_len=%d)", sanitize(groupConversationId),
                 sanitize(channelId), question.length());
         executorService.submit(() -> {
@@ -1708,7 +1731,8 @@ public class SlackEventHandler {
             } catch (IResourceStore.ResourceNotFoundException e) {
                 // Deleted: the thread no longer has a discussion to continue, and the next
                 // reply must not try again.
-                threadDiscussions.remove(threadKey);
+                // Only this discussion's own mapping: a newer discussion stored since stays.
+                threadDiscussions.remove(threadKey, groupConversationId);
                 LOGGER.infof("Group discussion %s of a thread in channel %s no longer exists", sanitize(groupConversationId),
                         sanitize(channelId));
                 postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);

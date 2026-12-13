@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.ws.rs.core.Response;
@@ -25,11 +26,15 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -93,6 +98,18 @@ class RestRagStoreEmbeddingSpaceWarningTest {
         var previous = ArgumentCaptor.forClass(RagConfiguration.class);
         verify(guard).adoptPreviousIfAbsent(eq(KB_ID), previous.capture());
         assertEquals("emb-8", previous.getValue().getEmbeddingParameters().get("model"));
+    }
+
+    @Test
+    @DisplayName("a previous space that cannot be recorded leaves the old configuration in force: the update is not stored")
+    void unrecordablePreviousSpaceRefusesTheUpdate() throws Exception {
+        var guard = mock(VectorSpaceGuard.class);
+        restRagStore.vectorSpaceGuard = guard;
+        doThrow(new OperatorFailureException("state store down")).when(guard).adoptPreviousIfAbsent(eq(KB_ID), any());
+
+        assertThrows(OperatorFailureException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
+
+        verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
     }
 
     @Test

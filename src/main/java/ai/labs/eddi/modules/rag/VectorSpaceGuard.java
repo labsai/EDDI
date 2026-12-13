@@ -788,11 +788,21 @@ public class VectorSpaceGuard {
     /**
      * Records the space {@code previous} is configured for, when nothing is
      * recorded for its location yet — called by an update that changes the
-     * embedding model of a knowledge base in place. The record is otherwise only
-     * created by the first use, from the configuration in force then, so a model
-     * changed before the first use since the upgrade was adopted instead of
-     * refused, and old and new vectors mixed. A record or a rebuild mark that
-     * exists is left alone. Never throws: the update has been stored already.
+     * embedding model of a knowledge base in place, <em>before</em> the update is
+     * stored. The record is otherwise only created by the first use, from the
+     * configuration in force then, so a model changed before the first use since
+     * the upgrade was adopted instead of refused, and old and new vectors mixed. A
+     * record or a rebuild mark that exists is left alone: the write is conditional
+     * on the record still being absent, so one that another writer stored since the
+     * read is never replaced.
+     *
+     * <p>
+     * Throws when the record cannot be established, so the caller leaves the old
+     * configuration in force instead of storing a change the guard does not know
+     * about.
+     *
+     * @throws OperatorFailureException
+     *             when the state store cannot be read or written
      */
     public void adoptPreviousIfAbsent(String ragConfigId, RagConfiguration previous) {
         try {
@@ -805,12 +815,17 @@ public class VectorSpaceGuard {
                 return;
             }
             VectorSpace before = configured(previous);
-            write(identity.modelKey(), before.withDimension(null).encode());
+            if (!writeIfAbsent(identity.modelKey(), before.withDimension(null).encode())) {
+                return; // a record appeared since the read, and stays
+            }
             LOGGER.infof("Knowledge base %s had no recorded vector space when its embedding model was changed; recorded the previous "
                     + "one, %s, so the change is refused until the knowledge base is re-embedded", LogSanitizer.sanitize(ragConfigId),
                     before.describe());
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not record the previous vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+            throw new OperatorFailureException("The embedding space the knowledge base is configured for now could not be recorded, so "
+                    + "the change of embedding model was not stored: without that record the new model would be adopted and its vectors "
+                    + "mixed with the old ones. Nothing was changed; try again.");
         }
     }
 
@@ -818,9 +833,9 @@ public class VectorSpaceGuard {
         // The record was seen absent a moment ago, possibly in this node's cache: read
         // it
         // again from the store right before writing, so a rebuild mark or a record
-        // another node wrote meanwhile is not replaced by an ordinary one. (The state
-        // store has no compare-and-set, so a write landing in the few milliseconds
-        // between this read and the write below is not excluded.)
+        // another node wrote meanwhile is not replaced by an ordinary one; the write
+        // below is conditional on the record still being absent, which closes the
+        // window between this read and it.
         String current = null;
         boolean read = false;
         try {
@@ -845,7 +860,23 @@ public class VectorSpaceGuard {
             return;
         }
         try {
-            write(identity.modelKey(), configured.withDimension(null).encode());
+            // Conditional: a record another node wrote since the read above is not
+            // replaced.
+            if (!writeIfAbsent(identity.modelKey(), configured.withDimension(null).encode())) {
+                String winner = read(identity.modelKey(), true);
+                if (isRebuilding(winner)) {
+                    refused("maintenance");
+                    throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+                }
+                VectorSpace recordedByOther = VectorSpace.decode(winner);
+                if (recordedByOther != null && !configured.sameModelAs(recordedByOther)) {
+                    refused("space");
+                    throw new VectorSpaceMismatchException(mismatchMessage(ragConfigId, recordedByOther, configured));
+                }
+                return;
+            }
+        } catch (VectorSpaceMismatchException e) {
+            throw e;
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not record the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
             return;
@@ -880,6 +911,19 @@ public class VectorSpaceGuard {
     private void write(String key, String value) {
         stateStore.recordStoreFingerprint(key, value);
         recorded.put(key, value);
+    }
+
+    /**
+     * Records the value only while nothing is recorded; {@code false}: a record
+     * exists.
+     */
+    private boolean writeIfAbsent(String key, String value) {
+        if (!stateStore.recordStoreFingerprintIfAbsent(key, value)) {
+            recorded.invalidate(key);
+            return false;
+        }
+        recorded.put(key, value);
+        return true;
     }
 
     private void refused(String reason) {

@@ -43,6 +43,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.net.ConnectException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -444,6 +446,30 @@ class SlackPauseNotifierTest {
             verify(slackApi, times(2)).postBlocksMessage(anyString(), anyString(), any(), any(), anyString());
             assertEquals(1.0, count("posted"));
             assertEquals(0.0, count("failed"));
+            assertEquals(TS, records.findBySubject(INT, CONV).get(0).messageTs());
+        }
+
+        @Test
+        @DisplayName("a lost connection is not retried: Slack may have accepted the card, and a copy would go untracked")
+        void networkErrorIsNotRetried() {
+            when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString()))
+                    .thenThrow(new SlackDeliveryException("Network error", new IOException("reset"))).thenReturn(TS);
+
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            verify(slackApi, times(1)).postBlocksMessage(anyString(), anyString(), any(), any(), anyString());
+            assertEquals(0, records.size());
+        }
+
+        @Test
+        @DisplayName("a connection that was never made is retried")
+        void refusedConnectionIsRetried() {
+            when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString()))
+                    .thenThrow(new SlackDeliveryException("Network error", new ConnectException("refused"))).thenReturn(TS);
+
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            verify(slackApi, times(2)).postBlocksMessage(anyString(), anyString(), any(), any(), anyString());
             assertEquals(TS, records.findBySubject(INT, CONV).get(0).messageTs());
         }
 

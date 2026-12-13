@@ -56,6 +56,15 @@ class VectorSpaceGuardTest {
             records.put(call.getArgument(0), call.getArgument(1));
             return null;
         }).when(stateStore).recordStoreFingerprint(anyString(), anyString());
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString()))
+                .thenAnswer(call -> {
+                    String held = records.get(call.<String>getArgument(0));
+                    if (held != null && !held.isEmpty()) {
+                        return false;
+                    }
+                    records.put(call.getArgument(0), call.getArgument(1));
+                    return true;
+                });
         variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(call -> call.getArgument(0));
         guard = new VectorSpaceGuard(stateStore, variables);
@@ -587,6 +596,30 @@ class VectorSpaceGuardTest {
 
         assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleForWrite(ID, qdrant("model-b")));
         assertDoesNotThrow(() -> guard.requireCompatibleForWrite(ID, qdrant("model-a")));
+    }
+
+    @Test
+    @DisplayName("a record that appears between the read and the write of the previous space is not replaced")
+    void previousSpaceWriteIsConditional() {
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenAnswer(call -> {
+            // Another writer got there first: the record exists by the time of the write.
+            records.put(call.getArgument(0), "rival-record");
+            return false;
+        });
+
+        assertDoesNotThrow(() -> guard.adoptPreviousIfAbsent(ID, qdrant("model-a")));
+
+        verify(stateStore, never()).recordStoreFingerprint(startsWith(VectorSpaceGuard.MODEL_PREFIX), anyString());
+        assertTrue(records.containsValue("rival-record"));
+    }
+
+    @Test
+    @DisplayName("a previous space that cannot be recorded fails the call, so the update that needs it is not stored")
+    void previousSpaceFailureIsNotDiscarded() {
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenThrow(new IllegalStateException("db down"));
+
+        assertThrows(OperatorFailureException.class, () -> guard.adoptPreviousIfAbsent(ID, qdrant("model-a")));
+        assertEquals(0, modelRecords());
     }
 
     @Test

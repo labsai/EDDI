@@ -240,6 +240,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         storeFingerprints.put(sourceId, fingerprint);
     }
 
+    @Override
+    public synchronized boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
+        String held = storeFingerprints.get(sourceId);
+        if (held != null && !held.isEmpty()) {
+            return false;
+        }
+        storeFingerprints.put(sourceId, fingerprint);
+        return true;
+    }
+
     /**
      * For a test: state as it was before a fingerprint was recorded under this key.
      */
