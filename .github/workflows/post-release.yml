@@ -26,6 +26,13 @@ name: Post-Release Version Bump
 # with the default token does not start its required checks: GitHub does not fire
 # `pull_request` workflows for events that token creates. The run summary and
 # the PR body say so when that is the case.
+#
+# Both PATs belong to the `repo-automation` ENVIRONMENT, which the job names, not
+# to the repository, for the reason changelog-collate.yml's header gives. ci.yml
+# calls this workflow from a release tag, so the environment admits tags
+# matching `[0-9]*` as well as `main`; `secrets: inherit` in the caller does not
+# carry an environment secret, it is read here because this job names the
+# environment.
 
 on:
   workflow_call:
@@ -53,6 +60,8 @@ jobs:
     name: Open the post-release PR
     runs-on: ubuntu-latest
     if: github.repository == 'labsai/EDDI'
+    # Holds RELEASE_BOT_TOKEN / CHANGELOG_BOT_TOKEN; see the TOKEN note in the header.
+    environment: repo-automation
     permissions:
       contents: write       # git push for the PR branch
       pull-requests: write  # gh pr create

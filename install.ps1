@@ -263,6 +263,8 @@ $Healthy = $false
 $EddiAlreadyRunning = $false
 $ComposeFiles = @()
 $EddiVaultMasterKey = ""
+# Set instead of $EddiVaultMasterKey when the key comes from an existing .env.
+$StoredVaultKeyValue = ""
 # Admin credentials of the auth/monitoring overlays, under the names the compose
 # files read. Compose falls back to admin/admin (loopback-only dev default); the
 # installer never leaves it at that. An exported value wins; otherwise
@@ -392,17 +394,36 @@ function Get-ComposeProjectName {
 
 # Is the listener on $Port a container of *our* Compose project? Then the port is
 # not a conflict -- `docker compose up` reuses that container instead of binding
-# the port a second time.
+# the port a second time. The host port is read from each container's own bindings
+# (`docker port`, any address): `docker ps --filter publish=` matches the
+# container-side port on Docker versions that follow its documentation, so this
+# project's Keycloak (8180 -> 8080) was reported as a conflict on a re-run.
 function Test-PortOwnedByProject([int]$Port) {
     try {
         $project = Get-ComposeProjectName
+        # The name reaches cmd.exe below; Compose itself only accepts this alphabet.
+        if ($project -notmatch '^[a-z0-9][a-z0-9_-]*$' -or $Port -le 0) { return $false }
         # cmd /c isolates docker's stderr from the PS error stream (see Test-Prerequisites)
-        $names = cmd /c "docker ps --filter publish=$Port --filter label=com.docker.compose.project=$project --format {{.Names}} 2>nul"
-        return -not [string]::IsNullOrWhiteSpace(($names | Out-String))
+        $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project 2>nul"
+        foreach ($id in @($ids)) {
+            if ("$id" -notmatch '^[0-9a-f]+$') { continue }
+            if (Test-HostPortBinding -PortLines @(cmd /c "docker port $id 2>nul") -Port $Port) { return $true }
+        }
+        return $false
     }
     catch {
         return $false
     }
+}
+
+# $true when one line of `docker port <id>` output ("8080/tcp -> 0.0.0.0:8180")
+# binds host port $Port on any address. Unlike Test-LoopbackBinding this is about
+# who holds the port, not where credentials may go.
+function Test-HostPortBinding([string[]]$PortLines, [int]$Port) {
+    foreach ($line in $PortLines) {
+        if ("$line".Trim() -match "^\d+/(tcp|udp) -> .*:$Port$") { return $true }
+    }
+    return $false
 }
 
 # Every request to the local Keycloak / Grafana carries an admin password or token,
@@ -760,6 +781,39 @@ function Resolve-StackCredential {
     }
 }
 
+# The text after "EDDI_VAULT_MASTER_KEY=" in an existing .env, character for
+# character: quotes, escapes and all. Empty when the file is absent or has no
+# such line, or an empty one.
+#
+# It is deliberately NOT decoded. Docker Compose is what turns this text into the
+# key EDDI receives, by its own rules (in double quotes it processes \" \\ \n and
+# other escapes and expands $VAR), and the only way a re-run can be sure the key
+# stays the same is to hand Compose the same text again. Trimming the quotes and
+# escaping the result once more, as this did, added one backslash per re-run to
+# a passphrase containing a double quote (and Trim ate a quote that ended the
+# passphrase itself): EDDI then started with a different master key and nothing
+# in the vault could be decrypted. The last matching line wins, as for Compose.
+function Get-StoredVaultKeyValue([string]$EnvFile) {
+    if (-not (Test-Path $EnvFile)) { return "" }
+    $stored = ""
+    foreach ($line in @(Get-Content $EnvFile)) {
+        if ($line -match '^EDDI_VAULT_MASTER_KEY=(.*)$') { $stored = $Matches[1] }
+    }
+    if ($stored -eq '""' -or $stored -eq "''") { return "" }
+    return $stored
+}
+
+# What goes after "EDDI_VAULT_MASTER_KEY=" in the .env this run writes: the
+# stored text unchanged when the key is carried over from a previous install,
+# otherwise this run's key in double quotes with each double quote escaped. That
+# second form is the one every earlier installer wrote, and it must stay: an
+# operator who passes the same -VaultKey again has to get the same line, and so
+# the same key, as the first time.
+function Get-VaultKeyEnvValue {
+    if ($script:StoredVaultKeyValue) { return $script:StoredVaultKeyValue }
+    return '"' + ($script:EddiVaultMasterKey -replace '"', '\"') + '"'
+}
+
 function Step-Security {
     # If a key was provided via CLI parameter, use it
     if ($VaultKey) {
@@ -771,16 +825,10 @@ function Step-Security {
     }
 
     # If a key already exists from a previous install, preserve it
-    $envFile = Join-Path -Path $EddiDir -ChildPath ".env"
-    if (Test-Path $envFile) {
-        $existingKey = (Get-Content $envFile | Where-Object { $_ -match '^EDDI_VAULT_MASTER_KEY=(.+)$' } | ForEach-Object { $Matches[1] }) | Select-Object -First 1
-        if ($existingKey) {
-            # Strip surrounding quotes to prevent quote accumulation on re-runs
-            $existingKey = $existingKey.Trim('"')
-            $script:EddiVaultMasterKey = $existingKey
-            Write-Ok "Vault key preserved from previous install"
-            return
-        }
+    $script:StoredVaultKeyValue = Get-StoredVaultKeyValue (Join-Path -Path $EddiDir -ChildPath ".env")
+    if ($script:StoredVaultKeyValue) {
+        Write-Ok "Vault key preserved from previous install"
+        return
     }
 
     Write-Step -num 2 -total $TotalSteps -title "Security"
@@ -1245,13 +1293,12 @@ EDDI_BRANCH_SOURCE=$EddiBranchSource
 "@ | Set-Content -Path $configPath
 
     # Write .env file for docker compose variable substitution
-    # Escape double quotes in vault key to prevent .env corruption
-    $escapedKey = $EddiVaultMasterKey -replace '"', '\"'
+    $vaultKeyValue = Get-VaultKeyEnvValue
     $envContent = @"
 # EDDI environment - generated by installer
 # WARNING: The vault master key encrypts all stored API keys.
 #          If you lose this key, encrypted secrets are UNRECOVERABLE.
-EDDI_VAULT_MASTER_KEY="$escapedKey"
+EDDI_VAULT_MASTER_KEY=$vaultKeyValue
 EDDI_DATASTORE_TYPE=$Database
 EDDI_PORT=$EddiPort
 EDDI_HTTPS_PORT=$EddiHttpsPort
@@ -2540,6 +2587,7 @@ finally {
     # Scrub vault key from process environment and variable (defense-in-depth)
     Remove-Item Env:\EDDI_VAULT_MASTER_KEY -ErrorAction SilentlyContinue
     $EddiVaultMasterKey = $null
+    $StoredVaultKeyValue = $null
     $KeycloakAdminSecret = $null
     $GrafanaAdminSecret = $null
 }

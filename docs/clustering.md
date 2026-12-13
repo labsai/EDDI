@@ -258,6 +258,14 @@ against those configured names, whichever address the client ends up dialling â€
 also holds for servers jnats learns from the cluster's INFO and dials by IP. The node
 dials the host name itself (jnats `HappyEyeballs` resolution), so the TLS handshake also
 carries the name (SNI).
+The jnats client (2.27 and later) adds a host name check of its own on top of that one, and
+the same setting turns it off: the certificate must also name the host the client dialled. A
+server learned from the cluster's INFO is dialled by IP but checked against the name of the
+server that reported it, and a server learned through a seed given as an IP address has no
+name to check and is refused (an error is logged). So list every node by name in
+`eddi.nats.url`, and give each node's certificate the name it is listed under: a certificate
+that names only its own node fails the handshake on a failover to a discovered peer, and the
+reconnect then rests on the configured names alone.
 Before, a `tls://` URL without `tls.enabled` (the chart's external path) fell back to the
 JVM's default context, which accepts any CA-signed certificate for any host: a man in the
 middle with any public certificate received the node's NATS credentials. `opentls://`

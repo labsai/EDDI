@@ -132,7 +132,14 @@ class InfraReviewHardeningTest {
         String helpers = read("helm/eddi/templates/_helpers.tpl");
         assertTrue(helpers.contains("define \"eddi.propertyValue\""));
         assertTrue(helpers.contains("replace \"\\\\\" \"\\\\\\\\\""), "backslash is doubled");
-        assertTrue(helpers.contains("replace \"${\" \"$${\""), "a property expression stays literal");
+        // SmallRye Config 4 expands only a value holding ${, so only such a value is
+        // escaped for it: each backslash doubled and each $ written \$. The chain that
+        // follows doubles every backslash for Properties.load, so the file holds \\$
+        // and EDDI reads a literal $. A value without ${ gets the Properties.load
+        // escaping alone. DeploymentManifestsTest runs both chains through both
+        // readers.
+        assertTrue(helpers.contains("if contains \"${\" $s"), "only a value holding ${ is escaped for expansion");
+        assertTrue(helpers.contains("replace \"$\" \"\\\\$\""), "a dollar in such a value stays literal");
         assertTrue(helpers.contains("hasPrefix \" \" $v"), "a leading blank survives Properties.load");
     }
 

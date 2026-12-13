@@ -859,6 +859,29 @@ jobs:
             --set keycloak.enabled=true \
             --set keycloak.adminPassword=ci-placeholder-kc > /dev/null
 
+          # The in-chart PostgreSQL password goes to two readers: the postgres
+          # container, as an environment variable, and EDDI, in a Java properties
+          # file that SmallRye Config then expands. Written raw into that file, a
+          # backslash, a $$ or a ${ reached EDDI changed and every login was refused;
+          # DeploymentManifestsTest runs the escaping through both readers. A value
+          # holding ${ is escaped for SmallRye Config 4 first (backslash doubled,
+          # each $ written \$), then every backslash is doubled for Properties.load.
+          # A values file, not --set, which has backslash escaping of its own.
+          echo "--- the in-chart PostgreSQL password reaches EDDI as PostgreSQL has it"
+          pgvalues=$(mktemp)
+          # shellcheck disable=SC2016
+          printf '%s\n' 'postgres:' '  password: '"'"'ab\cd${x}$$y'"'" > "$pgvalues"
+          rendered=$(helm template eddi helm/eddi --set "eddi.vaultMasterKey=$key" "${optin[@]}" \
+            --set eddi.datastoreType=postgres --set mongodb.enabled=false --set postgres.enabled=true \
+            -f "$pgvalues" --show-only templates/postgres.yaml)
+          rm -f "$pgvalues"
+          # shellcheck disable=SC2016
+          grep -qF 'POSTGRES_PASSWORD: "ab\\cd${x}$$y"' <<<"$rendered" \
+            || { echo "::error::the postgres container does not get the raw postgres.password"; exit 1; }
+          # shellcheck disable=SC2016
+          grep -qF 'quarkus.datasource.password=ab\\\\cd\\${x}\\$\\$y' <<<"$rendered" \
+            || { echo "::error::postgres.password is not escaped for the properties file EDDI loads"; exit 1; }
+
           echo "--- external datastore + bring-your-own IdP"
           helm template eddi helm/eddi \
             --set eddi.vaultMasterKey=$key \
@@ -941,6 +964,27 @@ jobs:
             || { echo "::error::the in-chart NATS URL is not tls:// with nats.tls.enabled"; exit 1; }
           grep -qF 'alert: EddiClusterNatsMisconfigured' <<<"$rendered" \
             || { echo "::error::the cluster alerts are not in the PrometheusRule (C12)"; exit 1; }
+          # The eddi-cluster-nats alerts read the exporter sidecar on 7777. With
+          # networkPolicy.enabled the NATS policy has to admit Prometheus there, from
+          # the release namespace and from allowedIngressNamespaces, and must keep the
+          # port closed while no sidecar listens on it.
+          echo "--- cluster mode: the NATS NetworkPolicy admits Prometheus to the metrics exporter"
+          natsargs=(--set "eddi.vaultMasterKey=$key" --set "mongodb.rootPassword=$mongopw" "${optin[@]}"
+            --set eddi.messagingType=nats --set nats.enabled=true
+            --set nats.auth.password=fixturefixturefixture --set nats.cluster.routePassword=fixturefixtureroute
+            --set networkPolicy.enabled=true --set 'networkPolicy.allowedIngressNamespaces={monitoring}')
+          rendered=$(helm template eddi helm/eddi "${natsargs[@]}" --set nats.metrics.enabled=true \
+            --show-only templates/networkpolicy.yaml)
+          natspolicy=$(awk '/^  name: eddi-nats$/ {on=1} on && /^---$/ {exit} on' <<<"$rendered")
+          metricsrule=$(grep -B12 -E '^ +port: 7777$' <<<"$natspolicy" || true)
+          if ! grep -qF 'kubernetes.io/metadata.name: default' <<<"$metricsrule" \
+              || ! grep -qF 'kubernetes.io/metadata.name: "monitoring"' <<<"$metricsrule"; then
+            echo "::error::the NATS NetworkPolicy does not admit the release namespace and allowedIngressNamespaces on 7777: $natspolicy"; exit 1
+          fi
+          rendered=$(helm template eddi helm/eddi "${natsargs[@]}" --show-only templates/networkpolicy.yaml)
+          if grep -qE '^ +port: 7777$' <<<"$rendered"; then
+            echo "::error::port 7777 is open on NATS although nats.metrics.enabled is off"; exit 1
+          fi
           echo "--- cluster mode: an external NATS gets R3 and its CA"
           rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
             "${optin[@]}" --set eddi.messagingType=nats --set nats.externalUrl=tls://nats.example.com:4222 \
@@ -985,7 +1029,7 @@ jobs:
             "${optin[@]}")
           grep -qF 'type: Recreate' <<<"$rendered" \
             || { echo "::error::single-node (in-memory) EDDI must roll out with Recreate"; exit 1; }
-          # helm upgrade --reuse-values from a chart before 2.15.0 reuses values with no
+          # helm upgrade --reuse-values from a chart before 3.0.0 reuses values with no
           # ssrfProtection block; the Platform Operator's self-call must stay allowed.
           echo "--- SSRF allow-list: defaults without the values block, empty when cleared"
           rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
@@ -2357,6 +2401,8 @@ jobs:
     # own finding. A fingerprint names a commit, and a squash merge or the queue
     # rewrites the PR's commits, so fingerprints only ever cover findings in commits
     # already on main; a new secret-shaped fixture has to be rewritten instead.
+    # Both scans pass --ignore-gitleaks-allow: gitleaks otherwise skips any line
+    # carrying a `gitleaks:allow` comment, which a change writes itself.
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -2560,7 +2606,26 @@ jobs:
           fi
 
           # Any finding fails the job; nothing here or downstream excuses one.
-          ./gitleaks git --redact=100 --no-banner --exit-code 1 --log-opts="$LOG_OPTS" .
+          ./gitleaks git --redact=100 --no-banner --ignore-gitleaks-allow --exit-code 1 --log-opts="$LOG_OPTS" .
+
+          # The scan above skips merge commits, and a merge commit's own content
+          # (a conflict resolved by hand, a file added while merging main in) is in
+          # no other commit's diff, so a secret written there was never scanned.
+          # --remerge-diff shows exactly that content: the merge against what git
+          # would have produced on its own. A clean merge shows nothing, so main's
+          # existing history is not scanned again. Same range as above.
+          MERGE_OPTS="--merges --remerge-diff ${LOG_OPTS#--no-merges }"
+          if [ "$LOG_OPTS" = "--no-merges -n 1" ]; then
+            # Tip only: the tip itself if it is a merge, nothing otherwise
+            # (`-n 1` would walk back to the nearest merge in history).
+            MERGE_OPTS="--merges --remerge-diff --no-walk $PUSH_AFTER"
+          fi
+          # gitleaks reports a git error on stderr and still exits 0 having scanned
+          # nothing, so the options are tried on git directly first.
+          # shellcheck disable=SC2086
+          git log --format=%H $MERGE_OPTS > /dev/null
+          echo "scanning the merge commits' own changes ($MERGE_OPTS)"
+          ./gitleaks git --redact=100 --no-banner --ignore-gitleaks-allow --exit-code 1 --log-opts="$MERGE_OPTS" .
 
   # ─── Job 2e: CycloneDX SBOM Generation ─────────────────────────
   sbom:
@@ -3688,6 +3753,17 @@ jobs:
   docker:
     name: Docker Build & Push
     runs-on: ubuntu-latest
+    # The registry credentials belong to the `release` environment, which admits
+    # the refs this job publishes from: `main` and tags matching `[0-9]*`. The
+    # gates below are lines in this file, so they bind only a run that executes
+    # this copy of it; a credential stored at repository level is handed to any
+    # workflow on any branch. Stored in the environment, it is handed to a job only
+    # on a ref the environment allows, whatever that job's workflow file says.
+    # Which secrets go there, and the tag ruleset that completes it, are repository
+    # settings: docs/release-versioning.md, "Environments". A job that is skipped
+    # (every pull request and merge-queue run) never touches the environment.
+    # WorkflowSecretEnvironmentTest keeps every job that reads these secrets on it.
+    environment: release
     # Every gate that must hold before anything is published is a `needs`:
     #   build-and-test    unit tests
     #   integration-test  `mvnw verify` with the Testcontainers suite
@@ -4340,6 +4416,9 @@ jobs:
   preflight-push:
     name: Preflight Verify (Pushed Image)
     runs-on: ubuntu-latest
+    # Logs in to Docker Hub, so it reads the same credentials as `docker` and runs
+    # on the same refs: see the note on that job.
+    environment: release
     needs: docker
     # !cancelled(): see smoke-test.
     if: >
@@ -4478,8 +4557,11 @@ jobs:
     # deletes, and a red one is reported on the PR, which leaves the queue. The
     # push to main that a passing entry turns into notifies as before.
     if: always() && github.event_name != 'merge_group'
+    # Every job that gates `docker` is here. One left out could fail on its own and
+    # leave docker skipped rather than failed, which the status below grades as
+    # passing: a push to main with red Operator E2E was announced as nothing at all.
     needs:
-      [detect-changes, build-and-test, integration-test, coverage-gate, ui-gate, build-image, e2e-fullstack, e2e-auth, docker, smoke-test, codeql, trivy-scan, gitleaks, preflight-check, preflight-push, post-release]
+      [detect-changes, build-and-test, integration-test, coverage-gate, ui-gate, build-image, openapi-snapshot, e2e-fullstack, e2e-auth, e2e-operator, e2e-gate, docker, smoke-test, codeql, codeql-ui, trivy-scan, trivy-image, gitleaks, preflight-check, preflight-push, release, post-release]
 
     steps:
       - name: Send build notification
@@ -4522,14 +4604,24 @@ jobs:
           UI="${{ needs.ui-gate.result }}"
           IMAGE="${{ needs.build-image.result }}"
           E2E="${{ needs.e2e-fullstack.result }}"
-          # The auth tier reports under the same Backend E2E line. Without folding it in,
-          # a run whose only failure was e2e-auth would be announced as "Build Passed".
-          if [ "${{ needs.e2e-auth.result }}" = "failure" ]; then E2E="failure"; fi
+          # The other end-to-end gates report under the same Backend E2E line, the UI
+          # SAST under CodeQL, the image scan under Vuln Scan. Without folding them in,
+          # a run whose only failure was one of them would be announced as "Build
+          # Passed" (docker is then skipped, not failed), and a branch push stays
+          # silent when it passes. The Slack section stays within its 10 fields.
+          for r in "${{ needs.e2e-auth.result }}" "${{ needs.e2e-operator.result }}" \
+                   "${{ needs.openapi-snapshot.result }}" "${{ needs.e2e-gate.result }}"; do
+            if [ "$r" = "failure" ]; then E2E="failure"; fi
+          done
           DOCKER="${{ needs.docker.result }}"
+          # The GitHub release of a tag reports with the Docker push it follows.
+          if [ "${{ needs.release.result }}" = "failure" ]; then DOCKER="failure"; fi
           SMOKE="${{ needs.smoke-test.result }}"
           CODEQL="${{ needs.codeql.result }}"
+          if [ "${{ needs.codeql-ui.result }}" = "failure" ]; then CODEQL="failure"; fi
           GITLEAKS="${{ needs.gitleaks.result }}"
           TRIVY="${{ needs.trivy-scan.result }}"
+          if [ "${{ needs.trivy-image.result }}" = "failure" ]; then TRIVY="failure"; fi
           PREFLIGHT_PR="${{ needs.preflight-check.result }}"
           PREFLIGHT_PUSH="${{ needs.preflight-push.result }}"
           # Runs only after a stable tag is published. A failure here means the

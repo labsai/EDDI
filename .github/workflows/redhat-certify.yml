@@ -18,6 +18,15 @@ name: Red Hat Certification Release
 #                                (shown with the key on the "Registry key" page)
 #   REDHAT_REGISTRY_KEY        - the project's registry key (the robot password)
 #   REDHAT_API_TOKEN           - Pyxis API token, for --submit
+#
+# They belong to the `release` environment, which the job names, not to the
+# repository: this workflow can be dispatched from any branch, and a repository
+# secret is handed to whatever copy of the file that branch carries. The
+# environment admits `main` and tags matching `[0-9]*`, so a dispatch from
+# another ref does not get the credentials. ci.yml calls this workflow from a release
+# tag with `secrets: inherit`; an environment secret is not inherited, it is read
+# here because this job names the environment. See docs/release-versioning.md,
+# "Environments".
 
 on:
   # Called automatically by ci.yml on every stable release tag, and manually
@@ -63,6 +72,7 @@ jobs:
   certify:
     name: Publish to Red Hat Registry & Certify
     runs-on: ubuntu-latest
+    environment: release
 
     steps:
       # Certification runs against the image that was ALREADY published and
@@ -101,39 +111,78 @@ jobs:
             echo "certified=quay.io/redhat-isv-containers/${PROJECT_ID}:${VERSION}-${RELEASE}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Pull the published release image
+      # The tag is read ONCE, here, and everything after works on the digest it
+      # resolved to: the signature check, the pull, the label and licence checks and
+      # the push. Read twice (a pull by tag, then a digest lookup by tag), a tag
+      # moved in between would have the good digest verified and other bytes pushed.
+      - name: Resolve the release digest
         id: pull
         env:
           RELEASED: ${{ steps.image.outputs.released }}
         run: |
           set -euo pipefail
-          if ! docker pull "${RELEASED}"; then
+          # Ask the registry, so the digest is what a user pulling this tag receives.
+          if ! DIGEST="$(docker buildx imagetools inspect "${RELEASED}" --format '{{.Manifest.Digest}}')"; then
             echo "::error::${RELEASED} is not published. This workflow certifies an already-released image - release the version first, then run this."
             exit 1
           fi
-          # Ask the registry, not the local cache, so the digest is what a user pulling this tag receives.
-          DIGEST="$(docker buildx imagetools inspect "${RELEASED}" --format '{{.Manifest.Digest}}')"
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          case "${DIGEST}" in
+            sha256:*) ;;
+            *) echo "::error::${RELEASED} resolved to '${DIGEST}', not a sha256 digest"; exit 1;;
+          esac
+          {
+            echo "digest=${DIGEST}"
+            echo "pinned=${RELEASED%:*}@${DIGEST}"
+          } >> "$GITHUB_OUTPUT"
           echo "Certifying the released digest: ${DIGEST}"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      # "Already published and signed by ci.yml" was the premise and nothing checked
+      # it: the tag on Docker Hub is mutable, so whatever it served at this moment
+      # went to Red Hat's catalog as certified. The resolved digest must carry the
+      # signature ci.yml made on THIS release tag (the same identity the release job
+      # pins for SHA256SUMS), or nothing is pulled or pushed.
+      - name: Verify the release signature
+        env:
+          PINNED: ${{ steps.pull.outputs.pinned }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/labsai/EDDI/.github/workflows/ci.yml@refs/tags/${VERSION}" \
+            "${PINNED}" > /dev/null
+          echo "OK: ${PINNED} is signed by ci.yml on refs/tags/${VERSION}"
+
+      # By digest: the registry can only serve the bytes the verified digest names,
+      # and docker checks them on arrival.
+      - name: Pull the verified image
+        env:
+          PINNED: ${{ steps.pull.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          docker pull "${PINNED}"
 
       - name: Verify Red Hat labels
         env:
-          RELEASED: ${{ steps.image.outputs.released }}
+          PINNED: ${{ steps.pull.outputs.pinned }}
         run: |
           set -euo pipefail
           echo "=== Container Labels ==="
-          docker inspect "${RELEASED}" --format '{{json .Config.Labels}}' | python3 -m json.tool
+          docker inspect "${PINNED}" --format '{{json .Config.Labels}}' | python3 -m json.tool
 
       - name: Verify /licenses in container
         env:
-          RELEASED: ${{ steps.image.outputs.released }}
+          PINNED: ${{ steps.pull.outputs.pinned }}
         run: |
           set -euo pipefail
           echo "=== /licenses directory ==="
-          docker run --rm --entrypoint="" "${RELEASED}" ls -la /licenses/
+          docker run --rm --entrypoint="" "${PINNED}" ls -la /licenses/
           echo ""
           echo "=== THIRD-PARTY.txt in container ==="
-          docker run --rm --entrypoint="" "${RELEASED}" head -30 /licenses/THIRD-PARTY.txt || true
+          docker run --rm --entrypoint="" "${PINNED}" head -30 /licenses/THIRD-PARTY.txt || true
 
       - name: Login to the Red Hat hosted registry
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4
@@ -147,17 +196,17 @@ jobs:
       # rebuild. Two tags land in the hosted repo: <version> is what the
       # catalog offers customers, <version>-<release> is the coordinate this
       # certification attempt runs against. docker.io is never pushed here.
+      # The attempt's own tag goes first and is compared with the verified
+      # digest before the customer-facing <version> tag is written.
       - name: Publish to the hosted repository
         env:
-          RELEASED: ${{ steps.image.outputs.released }}
+          PINNED: ${{ steps.pull.outputs.pinned }}
           HOSTED: ${{ steps.image.outputs.hosted }}
           CERTIFIED: ${{ steps.image.outputs.certified }}
           EXPECTED: ${{ steps.pull.outputs.digest }}
         run: |
           set -euo pipefail
-          docker tag "${RELEASED}" "${HOSTED}"
-          docker tag "${RELEASED}" "${CERTIFIED}"
-          docker push "${HOSTED}"
+          docker tag "${PINNED}" "${CERTIFIED}"
           docker push "${CERTIFIED}"
 
           PUSHED="$(docker buildx imagetools inspect "${CERTIFIED}" --format '{{.Manifest.Digest}}')"
@@ -166,6 +215,9 @@ jobs:
             exit 1
           fi
           echo "OK: ${CERTIFIED} is the released digest ${EXPECTED}"
+
+          docker tag "${PINNED}" "${HOSTED}"
+          docker push "${HOSTED}"
 
       - name: Install preflight
         env:

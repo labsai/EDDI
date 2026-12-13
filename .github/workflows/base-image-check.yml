@@ -21,6 +21,12 @@ name: Base Image Check
 # Without the secret the workflow still runs and still opens the PR; it says
 # so in the run summary and in the PR body. The same pattern as
 # changelog-collate.yml and post-release.yml.
+#
+# Store it as a secret of the `repo-automation` ENVIRONMENT, which the job names,
+# not as a repository secret, for the reason changelog-collate.yml's header
+# gives: the environment admits `main` and release tags only, so a dispatch from
+# another branch cannot read it. If you reuse CHANGELOG_BOT_TOKEN, nothing more
+# is needed: it lives in the same environment.
 
 on:
   schedule:
@@ -42,6 +48,8 @@ jobs:
   check-base-image:
     name: Check Base Image
     runs-on: ubuntu-latest
+    # Holds BASE_IMAGE_BOT_TOKEN / CHANGELOG_BOT_TOKEN; see the TOKEN note in the header.
+    environment: repo-automation
     permissions:
       contents: write      # git push for PR branch
       pull-requests: write  # gh pr create/edit
