@@ -563,7 +563,9 @@ public class ConverseWithAgentTool {
             // silently losing the eventual approved output.
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
-                return pausedForApprovalMessage(convId, snapshot);
+                // Skipped because the conversation had paused before this message's turn
+                // came up: the message, and the files granted for it, did not arrive.
+                return pausedForApprovalMessage(convId, snapshot) + (skipped.get() ? notDelivered(filesNote) : "");
             }
 
             // Finding H7: the input was dropped without being processed (busy or no

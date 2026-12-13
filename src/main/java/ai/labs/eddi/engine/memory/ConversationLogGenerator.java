@@ -333,7 +333,7 @@ public class ConversationLogGenerator {
             String taskId = key != null && key.startsWith(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX)
                     ? key.substring(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX.length())
                     : null;
-            if (taskId == null || !redactingTasks.contains(taskId)) {
+            if (taskId == null || !redactingTasks.contains(taskId.isEmpty() ? NO_TASK_ID : taskId)) {
                 return true;
             }
         }

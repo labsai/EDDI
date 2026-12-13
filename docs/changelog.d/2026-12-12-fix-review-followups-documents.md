@@ -98,3 +98,18 @@ The guard is compared with what PDFBox 3.0.8 allocates. `main` already reads an 
 ### Merging `main`
 
 `main` added quota reservations and one lock order for every store write (#1511), pages-authoritative selectors and recorded views (#1509), daily document spend ceilings (#1520), and parts of a PDF sent as only their pages (#1550). On MongoDB the replaced versions of a view's key are subtracted from `main`'s reservation-aware usage. The forwarder is `main`'s: every part of a PDF is sent as its own pages, and a part of a withheld file sends nothing, by the rule under "Attachments: withheld files" above.
+
+## 🐛 fix(documents, attachments): review round on the document follow-ups (2026-12-13)
+
+**Repo:** EDDI (`fix/review-followups-documents`, #1656)
+
+- **MongoDB, a retried rewrite of a view.** The retry that finds its own view as a duplicate now deletes only the versions of the key stored before that view, never one stored after it, and it checks that it still holds its locks before it cleans up and before it returns the view; a writer whose lease lapsed gets a retry error. `GridFsAttachmentStoreIT` (`aDuplicateNeverDeletesAVersionStoredAfterIt`, `aDuplicateFoundWithoutTheLockIsARetry`).
+- **MongoDB, the quota check of a replacement.** The views a write replaces are left out of the usage scan instead of being subtracted from its total, so a view deleted while its replacement is admitted is credited once (`aViewDeletedDuringItsReplacementIsCreditedOnce`). PostgreSQL deletes the replaced views in the storing transaction and sums afterwards, so it has no separate credit.
+- **PostgreSQL, a reused slice** is stamped with the wall clock of the statement (`clock_timestamp()`), not the transaction's start, so a slice reused after a wait for the source lock is not recorded as used earlier than it was.
+- **`deleteRag` resolves the version once.** Version `0` names the current version; the default-index check and the delete now act on the same resolved version (`RestRagStoreScheduleCleanupTest.theDefaultIndexIsNotDeletedThroughTheCurrentVersionAlias`).
+- **The predecessor check of a document index compares places, not spellings.** Two explicit names are the same when `KnowledgeBaseStorage.collisionKey` says so — trimmed, case folded, a pgvector table with or without the default `public.` schema — and double quotes are ignored (`KnowledgeBaseStorageGuardDocumentIndexTest.cannotBeTurnedOnOverAnUnfilteredPredecessorSpelledDifferently`).
+- **A redaction by a task with an empty id** is matched to its `llm:input_withheld:` flag, as one by a task without an id already was, so the turn's files stay usable within the turn.
+- **Parts of chapters merged on one page** that start on that page too are joined into one part, titled first to last under the same cap; parts on other pages stay separate (`PdfStructureExtractorTest.partsOfTwoChaptersOnOnePage`).
+- **A2A, a fetch answered after the message's budget** is refused with the budget's refusal before its content is checked or stored (`A2AInboundFilesTest.aFetchAnsweredAfterTheBudgetIsRefused`).
+- **`converse_with_agent`, a delegate that paused before the message's turn came up:** the result now also says that the shared files did not arrive, as it does for a busy or ended delegate (`undeliveredShareToAPausedDelegateSaysSo`).
+- `AttachmentContextExtractor.withheldStorageRefs` guards its step stack with an explicit null check.

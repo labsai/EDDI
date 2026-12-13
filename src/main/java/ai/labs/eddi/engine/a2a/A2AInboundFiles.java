@@ -424,6 +424,13 @@ public class A2AInboundFiles {
             LOGGER.debugf("A2A file part not fetched from %s: %s", sanitize(OutboundHttp.withoutQuery(uri)), sanitize(e.getMessage()));
             throw new InvalidA2ARequestException(REFUSED_NOT_FETCHED);
         }
+        if (System.nanoTime() - deadlineNanos >= 0) {
+            // The answer came, but after the message's budget: it is refused like a
+            // fetch that could not start, before anything of it is checked or stored.
+            LOGGER.debugf("A2A file part from %s arrived after the message's fetch budget of %s", sanitize(OutboundHttp.withoutQuery(uri)),
+                    fetchBudget);
+            throw new InvalidA2ARequestException(REFUSED_FETCH_BUDGET);
+        }
         if (response.status() < 200 || response.status() >= 300 || response.body() == null) {
             LOGGER.debugf("A2A file part not fetched from %s: HTTP %d", sanitize(OutboundHttp.withoutQuery(uri)), response.status());
             throw new InvalidA2ARequestException(REFUSED_NOT_FETCHED);

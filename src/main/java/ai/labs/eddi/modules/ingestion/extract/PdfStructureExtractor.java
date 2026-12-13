@@ -688,6 +688,11 @@ public class PdfStructureExtractor {
         }
         List<Entry> chapters = new ArrayList<>();
         String firstOnPage = null;
+        // Whether the last chapter stands for several that start on one page, and the
+        // first part of it on each page: the parts of such a chapter are joined the
+        // same way, or placing would keep one of a page and drop the others.
+        boolean severalChapters = false;
+        Map<Integer, String> firstPartOnPage = new HashMap<>();
         for (int i = 0; i < headings.size(); i++) {
             Heading heading = headings.get(i);
             int level = levelOf[i];
@@ -697,16 +702,36 @@ public class PdfStructureExtractor {
                 // of all: placing keeps one entry per page and would drop the later
                 // ones with their parts.
                 Entry merged = new Entry(mergedTitle(firstOnPage, heading.title()), heading.page());
-                merged.children.addAll(chapters.getLast().children);
+                for (Entry part : chapters.getLast().children) {
+                    addPart(merged.children, part, firstPartOnPage, true);
+                }
                 chapters.set(chapters.size() - 1, merged);
+                severalChapters = true;
             } else if (level == chapterLevel) {
                 chapters.add(new Entry(heading.title(), heading.page()));
                 firstOnPage = heading.title();
+                severalChapters = false;
+                firstPartOnPage.clear();
             } else if (level == chapterLevel + 1 && !chapters.isEmpty()) {
-                chapters.getLast().children.add(new Entry(heading.title(), heading.page()));
+                addPart(chapters.getLast().children, new Entry(heading.title(), heading.page()), firstPartOnPage, severalChapters);
             }
         }
         return OutlineReader.place(chapters, 1, pageCount, true);
+    }
+
+    /**
+     * Adds a part to its chapter. In a chapter that stands for several
+     * ({@code join}), a part starting on the page the one before it starts on is
+     * joined with it into one entry, titled like the chapters themselves
+     * ({@link #mergedTitle}); parts on different pages stay separate.
+     */
+    private static void addPart(List<Entry> parts, Entry part, Map<Integer, String> firstPartOnPage, boolean join) {
+        String first = firstPartOnPage.putIfAbsent(part.page, part.title);
+        if (join && first != null && !parts.isEmpty() && parts.getLast().page == part.page) {
+            parts.set(parts.size() - 1, new Entry(mergedTitle(first, part.title), part.page));
+        } else {
+            parts.add(part);
+        }
     }
 
     /** Longest title of a unit merged from several chapters, in code points. */

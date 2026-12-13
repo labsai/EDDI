@@ -237,7 +237,7 @@ in-flight slot. The URIs of one message share
 `eddi.a2a.files.fetch-budget-seconds` (default 30, never longer than
 `eddi.a2a.task-timeout-seconds`): the budget is checked before each fetch, each
 fetch gets at most what is left of it, and once it is spent the message is
-refused with `-32602`.
+refused with `-32602`, as is a fetch that is answered only after it.
 Inline bytes also arrive inside the JSON body, so the request-body limit
 (`eddi.http.limits.default-max-body-size`, raised automatically to fit one
 base64-encoded attachment: about 27.7 MB with the defaults) bounds them first.

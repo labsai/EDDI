@@ -673,6 +673,10 @@ class AttachmentContextExtractorTest {
             inputGuardrailRecords(current, Map.of("action", "redact", "taskId", ""));
             assertEquals(Set.of(), AttachmentContextExtractor.withheldStorageRefs(memory));
 
+            // A task whose id is empty: its flag ends in nothing, its record says "".
+            flag(current, "");
+            assertEquals(Set.of(), AttachmentContextExtractor.withheldStorageRefs(memory));
+
             // Blocked: a later task of the same step must not read or share them.
             inputGuardrailRecords(current, Map.of("action", "block", "taskId", "llm-a"));
             assertEquals(Set.of("ref-now"), AttachmentContextExtractor.withheldStorageRefs(memory));

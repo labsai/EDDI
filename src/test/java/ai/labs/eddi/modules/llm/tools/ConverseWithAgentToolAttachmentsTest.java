@@ -385,6 +385,23 @@ class ConverseWithAgentToolAttachmentsTest {
     }
 
     @Test
+    @DisplayName("a delegate that paused before the message's turn came up: the result says the shared files did not reach it")
+    void undeliveredShareToAPausedDelegateSaysSo() throws Exception {
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            var paused = new SimpleConversationMemorySnapshot();
+            paused.setConversationState(ConversationState.AWAITING_HUMAN);
+            handler.onSkipped(paused);
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String result = tool().converseWithAgent("agent-b", "please summarise", null, List.of("report.pdf"));
+
+        assertTrue(result.startsWith("📎 Shared with the agent: report.pdf."), result);
+        assertTrue(result.endsWith("did not reach the agent: name them again in attachments when you retry."), result);
+    }
+
+    @Test
     @DisplayName("at the share depth limit nothing is passed on")
     void depthAtTheLimitSharesNothing() throws Exception {
         String result = tool(policy(5, 3)).converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));

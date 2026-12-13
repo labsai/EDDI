@@ -841,6 +841,22 @@ public final class PdfFixtures {
     }
 
     /**
+     * Four pages without an outline, chapters at 18 pt and parts at 13 pt. "2
+     * Short" and "3 Long" both start on page 2, each with a part that starts there
+     * too ("2.1 First", "3.1 Second"); "3.2 Third" starts on page 3. Page 4: "4
+     * End".
+     */
+    public static byte[] twoChaptersWithPartsOnOnePage() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            layoutPage(document, List.of(scaled(18, "2 Short")), 2, 11, List.of(styled(13, "2.1 First")), 2, 13,
+                    List.of(scaled(18, "3 Long")), 2, 15, List.of(styled(13, "3.1 Second")), 2, 17);
+            layoutPage(document, List.of(styled(13, "3.2 Third")), 10, 20);
+            layoutPage(document, List.of(scaled(18, "4 End")), 10, 30);
+        });
+    }
+
+    /**
      * Three pages without an outline, chapters at 18 pt. Page 2 has one body line —
      * a running header — above "2 Next"; page 3 has "Part Two" (26 pt) above "3
      * Last". Neither page begins with the end of the chapter before.

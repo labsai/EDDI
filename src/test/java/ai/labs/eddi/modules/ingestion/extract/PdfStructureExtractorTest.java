@@ -857,6 +857,15 @@ class PdfStructureExtractorTest {
         }
 
         @Test
+        @DisplayName("keeps the parts of both chapters that start on one page, joining those that start there too")
+        void partsOfTwoChaptersOnOnePage() {
+            DocumentManifest manifest = manifest(PdfFixtures.twoChaptersWithPartsOnOnePage(), unfitted(SplitStrategy.HEADINGS));
+
+            assertEquals("u1:1-1 u2:2-3 u2.1:2-2 u2.2:3-3 u3:4-4", shape(manifest));
+            assertEquals(List.of("1 Start", "2 Short – 3 Long", "2.1 First – 3.1 Second", "3.2 Third", "4 End"), titles(manifest));
+        }
+
+        @Test
         @DisplayName("titles several chapters starting on one page by the first and the last of them, not by all")
         void severalChaptersOnOnePage() {
             DocumentManifest manifest = manifest(PdfFixtures.chaptersOnOnePage("2 Alpha", "3 Beta", "4 Gamma", "5 Delta"),

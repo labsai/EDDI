@@ -506,13 +506,15 @@ public final class AttachmentContextExtractor {
         Set<String> withheld = new HashSet<>();
         Set<String> accepted = new HashSet<>();
         IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
-        // Index 0 is the most recent step: from the last index down is oldest first.
-        for (int i = previousSteps == null ? -1 : previousSteps.size() - 1; i >= 0; i--) {
-            IConversationMemory.IConversationStep step = previousSteps.get(i);
-            if (ConversationLogGenerator.isInputWithheld(step)) {
-                withhold(step, withheld, accepted);
-            } else {
-                accept(step, withheld, accepted);
+        if (previousSteps != null) {
+            // Index 0 is the most recent step: from the last index down is oldest first.
+            for (int i = previousSteps.size() - 1; i >= 0; i--) {
+                IConversationMemory.IConversationStep step = previousSteps.get(i);
+                if (ConversationLogGenerator.isInputWithheld(step)) {
+                    withhold(step, withheld, accepted);
+                } else {
+                    accept(step, withheld, accepted);
+                }
             }
         }
         IConversationMemory.IConversationStep current = memory.getCurrentStep();
