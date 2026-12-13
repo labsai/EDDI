@@ -541,6 +541,25 @@ class McpGroupToolsTest {
     }
 
     @Test
+    void listGroupConversations_oversizedPageKeepsConversationIds() throws Exception {
+        GroupConversation gc = new GroupConversation();
+        gc.setId("gc-big");
+        gc.setGroupId("g1");
+        gc.setState(GroupConversation.GroupConversationState.IN_PROGRESS);
+        gc.setOriginalQuestion("what now?");
+        when(groupConversationService.listGroupConversations("g1", 0, 20)).thenReturn(List.of(gc));
+        when(jsonSerialization.serialize(any())).thenReturn("[{\"id\":\"gc-big\",\"transcript\":\"" + "x".repeat(150_000) + "\"}]");
+
+        String result = tools.list_group_conversations("g1", null, null);
+
+        assertTrue(result.length() <= 100_000);
+        assertTrue(result.contains("gc-big"), "the ID survives so the caller can read the conversation");
+        assertTrue(result.contains("IN_PROGRESS"));
+        assertTrue(result.contains("what now?"));
+        assertFalse(result.contains("xxxxxxxxxx"), "no transcript");
+    }
+
+    @Test
     void listGroupConversations_handlesException() throws Exception {
         when(groupConversationService.listGroupConversations(any(), anyInt(), anyInt())).thenThrow(new RuntimeException("DB error"));
 

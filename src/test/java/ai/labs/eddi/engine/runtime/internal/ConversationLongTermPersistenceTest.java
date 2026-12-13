@@ -185,6 +185,12 @@ class ConversationLongTermPersistenceTest {
         commit();
 
         verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+        // The upsertIfUnchanged stub accepts any expected entry, so pin the argument: a
+        // key with no
+        // change time may be written only when the store holds no value (expected ==
+        // null), never
+        // against the stored B as if this conversation had last seen it.
+        verify(userMemoryStore, never()).upsertIfUnchanged(any(UserMemoryEntry.class), argThat(expected -> expected != null));
         assertTrue(memory.getPendingLongTermWrites().isEmpty(), "the marker is settled, not retried forever");
     }
 

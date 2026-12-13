@@ -410,4 +410,14 @@ class ModelOutputParserRecoverFieldsTest {
         assertEquals(Kind.VALID, outcome.kind());
         assertEquals("Hello", map(outcome).get(FIELD));
     }
+
+    @Test
+    @DisplayName("quoted text that looks like a key does not override the real terminator unless its value is a complete member")
+    void embeddedWeakCandidateDoesNotOverrideTheFieldTerminator() {
+        JsonOutcome outcome = parse("{\"htmlResponseText\":\"He said \"hi\" \"summary\": \"fake\" inside\",\"summary\":\"real\",\"broken\":[}",
+                recover(FIELD));
+
+        assertEquals(Kind.VALID, outcome.kind());
+        assertEquals("He said \"hi\" \"summary\": \"fake\" inside", map(outcome).get(FIELD));
+    }
 }

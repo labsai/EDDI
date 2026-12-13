@@ -379,6 +379,35 @@ class StandaloneDynamicAgentsTest {
     }
 
     @Test
+    @DisplayName("the origin scan still runs when the conversation moved to a version that cannot create sub-agents but ran on one that could")
+    void originScanRunsForAVersionTheConversationLeft() throws Exception {
+        var service = serviceReading("agent-moved", task(true, List.of("create_sub_agent")));
+        URI workflow2 = URI.create("eddi://ai.labs.workflow/workflowstore/workflows/wf-cap2?version=1");
+        URI llm2 = URI.create("eddi://ai.labs.llm/llmstore/llmconfigs/llm-cap2?version=1");
+        var agentV2 = new AgentConfiguration();
+        agentV2.setWorkflows(List.of(workflow2));
+        when(agentStore.read("agent-moved", 2)).thenReturn(agentV2);
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.llm"));
+        step.setConfig(Map.of("uri", llm2.toString()));
+        var wf2 = new WorkflowConfiguration();
+        wf2.setWorkflowSteps(new ArrayList<>(List.of(step)));
+        when(service.workflowStore.read("wf-cap2", 1)).thenReturn(wf2);
+        when(service.resourceClientLibrary.getResource(llm2, LlmConfiguration.class))
+                .thenReturn(new LlmConfiguration(List.of(task(true, List.of("calculator")))));
+        // Version 2 stored no sub-agent record; the first stored step records the move
+        // from 1.
+        var stored = new ConversationMemory(CONVERSATION, "agent-moved", 2, "user-1");
+        stored.getCurrentStep().set(MemoryKeys.AGENT_VERSION, 2);
+        stored.getCurrentStep().set(MemoryKeys.AGENT_VERSION_CHANGE, Map.of("from", 1, "to", 2));
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION)).thenReturn(ConversationMemoryUtilities.convertConversationMemory(stored));
+
+        service.cleanup(CONVERSATION);
+
+        verify(deploymentStore, times(1)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+    }
+
+    @Test
     @DisplayName("deployments that cannot be counted refuse creation")
     void capFailsClosed() throws Exception {
         when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))

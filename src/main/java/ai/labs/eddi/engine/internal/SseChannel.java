@@ -250,7 +250,7 @@ final class SseChannel {
 
     /** What {@link #reserve} did. */
     private enum Reservation {
-        RESERVED, OVER_LIMIT, CLOSED
+        RESERVED, OVER_LIMIT, NODE_BUDGET, CLOSED
     }
 
     /**
@@ -266,7 +266,7 @@ final class SseChannel {
         // budget: a larger event could never be held, and the packed counts would
         // overflow past FIELD_MASK.
         if (bytes > Math.min(streams.maxPendingBytesTotal(), FIELD_MASK)) {
-            return Reservation.OVER_LIMIT;
+            return Reservation.NODE_BUDGET;
         }
         while (true) {
             long current = pendingBytes.get();
@@ -459,6 +459,12 @@ final class SseChannel {
             pendingEvents.decrementAndGet();
             if (reservation == Reservation.OVER_LIMIT) {
                 fellBehind(events - 1);
+            } else if (reservation == Reservation.NODE_BUDGET) {
+                // The node budget refuses this event, not a backlog of this client's:
+                // close without cancelling the turn, which continues and is stored.
+                LOGGER.infof("SSE %s: a %d-byte event is larger than the node-wide buffer budget — closing the stream; "
+                        + "its turn continues and is stored", name, bytes);
+                close(CloseReason.BACKPRESSURE);
             }
             return false;
         }

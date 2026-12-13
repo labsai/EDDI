@@ -492,6 +492,24 @@ class SseChannelLoadTest {
     }
 
     @Test
+    @DisplayName("an event larger than the whole node budget closes the stream without cancelling its still-running turn")
+    void nodeBudgetRefusalDoesNotCancelTheTurn() {
+        var budgeted = new SseStreams(100, 1_000, 1_000L, 600L, 1, null);
+        budgeted.shutdown();
+        budgeted.scheduler = streams.scheduler;
+        budgeted.clientGoneExecutor = goneTasks::add;
+        var gone = new AtomicInteger();
+        var channel = budgeted.open(SseStreams.Kind.AGENT, "tight", new FakeSse.Sink(false), sse, 0, 0, gone::incrementAndGet, null);
+
+        assertFalse(channel.send("task_complete", "x".repeat(700)), "larger than the node budget, though the stream has nothing unsent");
+        goneTasks.forEach(Runnable::run);
+
+        assertTrue(channel.isReleased());
+        assertEquals(0, gone.get(), "the node budget refused the event, the client did not fall behind: the turn is not cancelled");
+        assertEquals(0L, budgeted.pendingBytesTotal());
+    }
+
+    @Test
     @DisplayName("an event over max-pending-bytes takes the node budget as it stands: it sheds no other stream, and one larger than the budget is refused")
     void oversizedEventNeverShedsAnotherStream() {
         var budgeted = new SseStreams(100, 1_000, 300L, 600L, 1, null);

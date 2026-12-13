@@ -20,6 +20,8 @@ import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment;
@@ -556,7 +558,7 @@ public class StandaloneDynamicAgents {
                 // already; a single end pays it only when the conversation has created a
                 // sub-agent or its agent could have.
                 originScanNeeded = index != null || DynamicAgentToolsProvider.hasSubAgentHistory(memory)
-                        || mayCreateSubAgents(snapshot.getAgentId(), snapshot.getAgentVersion());
+                        || anyVersionMayCreateSubAgents(memory, snapshot.getAgentId(), snapshot.getAgentVersion());
             }
         } catch (IResourceStore.ResourceNotFoundException e) {
             // gone already: which agents were retained is gone with it
@@ -586,6 +588,49 @@ public class StandaloneDynamicAgents {
                 teardown(agentId, conversationId);
             }
         }
+    }
+
+    /**
+     * Whether any version the conversation ever ran on can have created a
+     * sub-agent: the current one and every version its stored steps record (the
+     * version of each step, and the version it moved from). A turn that created a
+     * sub-agent and was never stored may have run on a version the conversation has
+     * since left, and the stored history does not list what it created.
+     */
+    private boolean anyVersionMayCreateSubAgents(IConversationMemory memory, String agentId, Integer currentVersion) {
+        Set<Integer> versions = new LinkedHashSet<>();
+        if (currentVersion != null) {
+            versions.add(currentVersion);
+        }
+        var allSteps = memory.getAllSteps();
+        if (allSteps != null) {
+            List<IData<Object>> recorded = allSteps.getExactDataPerStep(MemoryKeys.AGENT_VERSION.key());
+            if (recorded != null) {
+                for (IData<Object> entry : recorded) {
+                    if (entry != null && entry.getResult() instanceof Number number) {
+                        versions.add(number.intValue());
+                    }
+                }
+            }
+            List<IData<Object>> switches = allSteps.getExactDataPerStep(MemoryKeys.AGENT_VERSION_CHANGE.key());
+            if (switches != null) {
+                for (IData<Object> entry : switches) {
+                    if (entry != null && entry.getResult() instanceof Map<?, ?> change && change.get("from") instanceof Number from) {
+                        versions.add(from.intValue());
+                    }
+                }
+            }
+        }
+        if (versions.isEmpty()) {
+            // Nothing says which version ran: mayCreateSubAgents answers true for that.
+            return mayCreateSubAgents(agentId, null);
+        }
+        for (Integer version : versions) {
+            if (mayCreateSubAgents(agentId, version)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -537,7 +537,7 @@ public final class ModelOutputParser {
                 if (weak == WEAK_BRACE) {
                     braceLength = out.length();
                     braceEnd = i + 1;
-                } else if (weak == WEAK_NEXT_KEY && keyEnd < 0) {
+                } else if (weak == WEAK_NEXT_KEY && keyEnd < 0 && nextMemberIsComplete(text, i + 1)) {
                     keyLength = out.length();
                     keyEnd = i + 1;
                 }
@@ -561,6 +561,40 @@ public final class ModelOutputParser {
         }
         end[0] = n;
         return capped(out, maxChars);
+    }
+
+    /**
+     * Whether what follows a quote that might close a value, with the comma
+     * missing, really is the next member rather than quoted text inside the value:
+     * the key's value, when it is a string, must close at its first unescaped quote
+     * with a real end after it. {@code "summary": "fake" inside} is a quotation,
+     * not a member; {@code "title":"t"} then the end of the object is one. A value
+     * that is not a string, or text cut off before the value, counts as complete.
+     */
+    private static boolean nextMemberIsComplete(String text, int afterQuote) {
+        int keyStart = skipWhitespace(text, afterQuote);
+        var key = NEXT_KEY.matcher(text).region(keyStart, text.length());
+        if (!key.lookingAt()) {
+            return false;
+        }
+        int valueStart = skipWhitespace(text, key.end());
+        if (valueStart >= text.length() || text.charAt(valueStart) != '"') {
+            return true;
+        }
+        int i = valueStart + 1;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (c == '"') {
+                return endsValue(text, i + 1);
+            }
+            i++;
+        }
+        // cut off inside the value: nothing contradicts it
+        return true;
     }
 
     /** {@link #weakEnd}: no weak end. */

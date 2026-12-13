@@ -50,6 +50,7 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -82,6 +83,8 @@ public class McpGroupTools {
      */
     private static final String GROUP_LIST_HINT = "These group conversations are too large for one result. Ask for a smaller limit, or read a "
             + "single one with read_group_conversation.";
+    /** How much of a conversation's question a size-bounded listing keeps. */
+    private static final int LIST_QUESTION_CHARS = 500;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final IRestAgentGroupStore groupStore;
@@ -603,7 +606,28 @@ public class McpGroupTools {
             } else {
                 conversations = groupConversationService.listGroupConversations(groupId, idx, lim);
             }
-            return bounded(jsonSerialization.serialize(conversations), MAX_RESULT_CHARS, GROUP_LIST_HINT);
+            String full = jsonSerialization.serialize(conversations);
+            if (full == null || full.length() <= MAX_RESULT_CHARS) {
+                return full;
+            }
+            // Too large with their transcripts: the advertised listing (IDs, state,
+            // question, timestamps) instead, shortened entry by entry so the IDs of the
+            // entries that remain can still be read with read_group_conversation.
+            List<Map<String, Object>> summaries = new ArrayList<>();
+            for (GroupConversation gc : conversations) {
+                Map<String, Object> summary = new LinkedHashMap<>();
+                summary.put("id", gc.getId());
+                summary.put("groupId", gc.getGroupId());
+                summary.put("state", gc.getState() == null ? null : gc.getState().name());
+                String question = gc.getOriginalQuestion();
+                summary.put("originalQuestion", question != null && question.length() > LIST_QUESTION_CHARS
+                        ? question.substring(0, LIST_QUESTION_CHARS)
+                        : question);
+                summary.put("created", gc.getCreated() == null ? null : gc.getCreated().toString());
+                summary.put("lastModified", gc.getLastModified() == null ? null : gc.getLastModified().toString());
+                summaries.add(summary);
+            }
+            return bounded(MAPPER.writeValueAsString(Map.of("conversations", summaries)), MAX_RESULT_CHARS, GROUP_LIST_HINT, "conversations");
         } catch (Exception e) {
             return failure("list_group_conversations", "Failed to list group conversations", e);
         }

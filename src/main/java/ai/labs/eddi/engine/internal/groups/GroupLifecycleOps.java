@@ -55,13 +55,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -814,7 +813,8 @@ public class GroupLifecycleOps {
 
     /**
      * Moves a closed nested child's shared artifacts to its parent: each keeps its
-     * id, content, version and history, and is re-pointed at the parent with
+     * id, content and history, takes the next version (so a write that began before
+     * the close fails its version check), and is re-pointed at the parent with
      * {@code carriedFromGroupConversationId} naming the child. A name the parent
      * already uses (artifact names are unique per discussion, case-insensitive) is
      * suffixed with {@code sourceLabel}. Nothing is carried into a parent that
@@ -839,10 +839,14 @@ public class GroupLifecycleOps {
             int moved = 0;
             synchronized (parent) {
                 List<SharedArtifact> parentArtifacts = sharedArtifactStore.listByGroupConversationId(parent.getId());
-                Set<String> takenNames = new HashSet<>();
+                // The comparison ArtifactTools.resolve makes (equalsIgnoreCase), not a
+                // lower-cased
+                // key: "I" and a dotless "\u0131" differ by lower-casing but resolve as one
+                // name.
+                Set<String> takenNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
                 for (SharedArtifact existing : parentArtifacts) {
                     if (existing.getName() != null) {
-                        takenNames.add(existing.getName().toLowerCase(Locale.ROOT));
+                        takenNames.add(existing.getName());
                     }
                 }
                 int room = AgentGroupConfiguration.ArtifactConfig.MAX_ARTIFACTS_LIMIT - parentArtifacts.size();
@@ -858,19 +862,23 @@ public class GroupLifecycleOps {
                                 LogSanitizer.sanitize(artifact.getId()), LogSanitizer.sanitize(childId));
                         continue;
                     }
+                    long expectedVersion = artifact.getVersion();
                     artifact.setGroupConversationId(parent.getId());
                     artifact.setCarriedFromGroupConversationId(childId);
                     artifact.setName(name);
+                    // The move takes a new version, so a member's turn that read the artifact
+                    // before the close and writes it after (endConversation does not wait for
+                    // in-flight turns) fails its version check instead of putting its stale
+                    // copy, and the child's id, back.
+                    artifact.setVersion(expectedVersion + 1);
                     try {
-                        // Same version presented and kept: a move is not an edit. The
-                        // child is CLOSED, so no member of it can still be writing.
-                        sharedArtifactStore.updateIfVersion(artifact, artifact.getVersion());
+                        sharedArtifactStore.updateIfVersion(artifact, expectedVersion);
                     } catch (Exception e) {
                         LOGGER.warnf("Could not carry artifact %s of nested child %s to %s: %s", LogSanitizer.sanitize(artifact.getId()),
                                 LogSanitizer.sanitize(childId), LogSanitizer.sanitize(parent.getId()), e.getMessage());
                         continue;
                     }
-                    takenNames.add(name.toLowerCase(Locale.ROOT));
+                    takenNames.add(name);
                     room--;
                     moved++;
                     parent.queueArtifactChange(new GroupConversation.ArtifactChange(artifact.getId(), name,
@@ -897,7 +905,7 @@ public class GroupLifecycleOps {
      */
     static String carriedArtifactName(String name, String sourceLabel, Set<String> takenNames) {
         String base = name == null || name.isBlank() ? "artifact" : name.trim();
-        if (base.length() <= SharedArtifact.MAX_NAME_LENGTH && !takenNames.contains(base.toLowerCase(Locale.ROOT))) {
+        if (base.length() <= SharedArtifact.MAX_NAME_LENGTH && !isTaken(takenNames, base)) {
             return base;
         }
         String label = sourceLabel == null || sourceLabel.isBlank() ? "sub-group" : sourceLabel.trim();
@@ -908,11 +916,22 @@ public class GroupLifecycleOps {
             String suffix = attempt == 1 ? " (" + label + ")" : " (" + label + " " + attempt + ")";
             int keep = Math.min(base.length(), SharedArtifact.MAX_NAME_LENGTH - suffix.length());
             String candidate = base.substring(0, keep) + suffix;
-            if (!takenNames.contains(candidate.toLowerCase(Locale.ROOT))) {
+            if (!isTaken(takenNames, candidate)) {
                 return candidate;
             }
         }
         return null;
+    }
+
+    /**
+     * Whether {@code name} equals one of {@code takenNames}, ignoring case as the
+     * artifact tools do.
+     */
+    private static boolean isTaken(Set<String> takenNames, String name) {
+        if (takenNames instanceof TreeSet<String> sorted && String.CASE_INSENSITIVE_ORDER.equals(sorted.comparator())) {
+            return sorted.contains(name);
+        }
+        return takenNames.stream().anyMatch(name::equalsIgnoreCase);
     }
 
     public List<PendingApprovalSummary> listGroupPendingApprovals(String groupId, int limit)

@@ -111,10 +111,12 @@ public final class CascadeCredentialPolicy {
      * {@code baseUrl}); a key the task does not set counts as the provider's
      * default endpoint, so any non-blank value differs from it, and a blank step
      * value differs from a task value because the step's value replaces the task's
-     * in the merge. Values are compared as written, trimmed, ignoring case and a
-     * trailing {@code /}; at save time that is before templates and
-     * {@code ${vars:…}} are resolved, so a step that reaches the task's host
-     * through another expression counts as pointing elsewhere.
+     * in the merge. Values are compared as written, trimmed, ignoring a trailing
+     * {@code /}, and ignoring case in the scheme and host only (the path is case
+     * sensitive: {@code /TenantA} and {@code /tenanta} can be different backends);
+     * at save time that is before templates and {@code ${vars:…}} are resolved, so
+     * a step that reaches the task's host through another expression counts as
+     * pointing elsewhere.
      */
     public static String redirectingKey(Map<String, String> taskParameters, Map<String, String> stepParameters) {
         if (stepParameters == null) {
@@ -125,7 +127,7 @@ public final class CascadeCredentialPolicy {
             if (!EndpointParameters.isEndpointKey(key)) {
                 continue;
             }
-            if (!normalizedEndpoint(parameter.getValue()).equalsIgnoreCase(normalizedEndpoint(valueIgnoringCase(taskParameters, key)))) {
+            if (!sameEndpoint(normalizedEndpoint(parameter.getValue()), normalizedEndpoint(valueIgnoringCase(taskParameters, key)))) {
                 return key;
             }
         }
@@ -193,6 +195,32 @@ public final class CascadeCredentialPolicy {
             }
         }
         return null;
+    }
+
+    /**
+     * Equal endpoints: scheme and host without regard to case, everything after
+     * them (path, query) exactly. A value without a {@code ://} has no host to
+     * separate and is compared ignoring case, as before.
+     */
+    private static boolean sameEndpoint(String a, String b) {
+        int aStart = a.indexOf("://");
+        int bStart = b.indexOf("://");
+        if (aStart < 0 || bStart < 0) {
+            return a.equalsIgnoreCase(b);
+        }
+        int aPath = pathStart(a, aStart + 3);
+        int bPath = pathStart(b, bStart + 3);
+        return a.substring(0, aPath).equalsIgnoreCase(b.substring(0, bPath)) && a.substring(aPath).equals(b.substring(bPath));
+    }
+
+    private static int pathStart(String endpoint, int from) {
+        for (int i = from; i < endpoint.length(); i++) {
+            char c = endpoint.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                return i;
+            }
+        }
+        return endpoint.length();
     }
 
     private static String normalizedEndpoint(String value) {

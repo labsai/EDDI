@@ -930,8 +930,9 @@ as its answer has been read: its member conversations end and the agents its
 members created are cleaned up under its `lifecyclePolicy`, as for any closed
 discussion. Its shared artifacts are **not** deleted, as they would be by a close
 over REST or MCP: they move to the parent, so a sub-group whose deliverable is an
-artifact hands it over along with its answer. Each keeps its id, content, version
-and history, and records where it came from in `carriedFromGroupConversationId`;
+artifact hands it over along with its answer. Each keeps its id, content and
+history, takes the next version (so a member's write that began before the close fails
+its version check rather than moving the artifact back), and records where it came from in `carriedFromGroupConversationId`;
 the parent's listeners get an `artifact_updated` event for it. An artifact whose
 name the parent already uses (names are unique per discussion, case-insensitive)
 takes the GROUP member's display name as a suffix — `Plan (Research Team)`, then

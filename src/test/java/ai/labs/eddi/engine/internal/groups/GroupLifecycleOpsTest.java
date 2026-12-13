@@ -52,6 +52,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -863,7 +864,8 @@ class GroupLifecycleOpsTest {
         }
         assertEquals(List.of("Plan", "Notes"), moved.getAllValues().stream().map(SharedArtifact::getName).toList(),
                 "a name the parent does not use is kept");
-        assertEquals(3, moved.getAllValues().get(0).getVersion(), "a move is not an edit: the version stays");
+        assertEquals(4, moved.getAllValues().get(0).getVersion(),
+                "the move takes the next version, so a member's write begun before the close (still holding the old one) fails its CAS");
         assertEquals(List.of(3L, 1L), expectedVersions.getAllValues(), "the CAS presents the version the child left");
 
         verify(sharedArtifactStore, never()).deleteByGroupConversationId("gc-1");
@@ -900,6 +902,18 @@ class GroupLifecycleOpsTest {
         verify(sharedArtifactStore, times(2)).updateIfVersion(moved.capture(), anyLong());
         assertEquals(List.of("Plan (Research Team)", "Draft (Research Team 2)"),
                 moved.getAllValues().stream().map(SharedArtifact::getName).toList());
+    }
+
+    @Test
+    void carriedArtifactName_comparesNamesTheWayArtifactToolsResolveThem() {
+        Set<String> taken = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        taken.add("I");
+
+        String renamed = GroupLifecycleOps.carriedArtifactName("\u0131", "Team", taken);
+
+        assertEquals("\u0131 (Team)", renamed, "equalsIgnoreCase treats a dotless i as the parent's I");
+        assertEquals("\u0131 (Team)", GroupLifecycleOps.carriedArtifactName("\u0131", "Team", Set.of("I")),
+                "any set of taken names is compared that way");
     }
 
     @Test

@@ -637,6 +637,21 @@ class CascadingModelExecutorTest {
         }
     }
 
+    @Nested
+    @DisplayName("endpoint path case")
+    class EndpointPathCase {
+
+        @Test
+        @DisplayName("a same-type step whose endpoint differs from the task's only in the case of the path does not inherit the key")
+        void pathIsCaseSensitive() {
+            var base = Map.of("apiKey", "task-key", "baseUrl", "https://gateway.example/TenantA/v1");
+            var result = CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "https://GATEWAY.example/tenanta/v1"), "openai-compatible",
+                    "openai-compatible");
+            assertNull(result.get("apiKey"));
+            assertEquals("baseUrl", CascadeCredentialPolicy.redirectingKey(base, Map.of("baseUrl", "https://gateway.example/tenanta/v1")));
+        }
+    }
+
     // ═══════════════════════════════════════════════════════════════
     // 9. augmentMessagesForStructuredOutput (private — via reflection)
     // ═══════════════════════════════════════════════════════════════
