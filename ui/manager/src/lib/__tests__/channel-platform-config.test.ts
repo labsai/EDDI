@@ -104,6 +104,29 @@ describe("adoptStoredVersion", () => {
   });
 });
 
+describe("adoptStoredVersion removed fields", () => {
+  type Mail = { name?: string; emailControl?: Record<string, unknown>; platformConfig: Record<string, string> };
+  it("keeps a field the user removed out of the merge instead of bringing the stored one back", () => {
+    const base: Mail = { name: "n", emailControl: { smime: { sign: "required", connection: "a" } }, platformConfig: {} };
+    const draft: Mail = { name: "n", platformConfig: {} };
+    const stored: Mail = { name: "n", emailControl: { smime: { sign: "required", connection: "a" } }, platformConfig: {} };
+    const merged = adoptStoredVersion(draft, base, stored);
+    expect("emailControl" in merged).toBe(false);
+  });
+  it("still restores the stored sender roles when the S/MIME reset removed the whole control", () => {
+    const base: Mail = { emailControl: { smime: { connection: "a" } }, platformConfig: {} };
+    const draft: Mail = { platformConfig: {} };
+    const stored: Mail = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } }, platformConfig: {} };
+    expect(adoptStoredVersion(draft, base, stored).emailControl).toEqual({ senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
+  });
+  it("takes a field the user did not touch from the store, also one the base lacked", () => {
+    const base: Mail = { platformConfig: {} };
+    const draft: Mail = { platformConfig: {} };
+    const stored: Mail = { name: "renamed", emailControl: { smime: { connection: "a" } }, platformConfig: {} };
+    expect(adoptStoredVersion(draft, base, stored)).toEqual(stored);
+  });
+});
+
 describe("adoptStoredVersion emailControl", () => {
   type Mail = { emailControl?: Record<string, unknown>; platformConfig: Record<string, string> };
   it("keeps the stored sender roles while preserving an independent S/MIME edit", () => {

@@ -984,6 +984,60 @@ describe("ChannelDetailPage — email integration", () => {
     expect(requests).toBe(0);
   });
 
+  it("keeps an S/MIME reset made while the saved version loads, and leaves it unsaved", async () => {
+    const signed = {
+      ...emailChannel,
+      platformConfig: { ...emailChannel.platformConfig, smtpHost: "smtp.example.com" },
+      emailControl: { smime: { sign: "required", connection: "mailbox-smime" } },
+    };
+    let releaseV2: () => void = () => {};
+    let putServed = false;
+    let v2Served = false;
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    installHandlers(
+      http.put("*/channelstore/channels/:id", () => {
+        putServed = true;
+        return HttpResponse.json({ location: "/channelstore/channels/mail1?version=2" }, { status: 200 });
+      }),
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          await v2Gate;
+          v2Served = true;
+        }
+        return HttpResponse.json(signed);
+      }),
+    );
+    renderChannelDetail("mail1", 1);
+    // The page guard (sender and role editors on this page ask the guard too, so the
+    // beforeunload answer is what tells the page apart).
+    const unloadGuardActive = () => {
+      const ev = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-smime-sign")).toHaveValue("required"));
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => {
+      expect(putServed).toBe(true);
+      expect(screen.getByTestId("email-smime-sign")).toBeInTheDocument();
+      expect(unloadGuardActive()).toBe(false);
+    });
+    // While version 2 loads, S/MIME goes back to its defaults: the page drops emailControl.
+    await user.selectOptions(screen.getByTestId("email-smime-sign"), "true");
+    fireEvent.change(screen.getByTestId("email-smime-connection"), { target: { value: "" } });
+    await waitFor(() => expect(unloadGuardActive()).toBe(true));
+
+    releaseV2();
+    await waitFor(() => expect(v2Served).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByTestId("email-smime-sign")).toHaveValue("true");
+    expect(screen.getByTestId("email-smime-connection")).toHaveValue("");
+    expect(unloadGuardActive()).toBe(true);
+  });
+
   it("is not 'changed' after the S/MIME controls go back to their defaults on an integration without emailControl", async () => {
     useEmailChannel();
     renderChannelDetail("mail1", 1);
