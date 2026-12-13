@@ -977,7 +977,7 @@ anything but `never` only once no earlier-version node runs.
 | `never` | None. The default, also for every integration saved before the setting existed |
 | `always` | Every reply |
 | `firstContact` | The reply to a sender's first mail to the target ([first contact](#waiting-before-the-agent-runs), as for `approvalPolicy`) |
-| `external` | A reply whose recipient is outside `internalDomains`. The recipient is the one the reply goes to ([Who gets a reply](#who-gets-a-reply), `Reply-To` included). With no internal domains every reply is external: saving warns `email.reply-review-no-internal-domains`. Under `honorReplyTo` this is the `Reply-To`: an authenticated outsider who names an internal `Reply-To` gets an unreviewed reply (to that internal address) |
+| `external` | A reply whose recipient is outside `internalDomains`. The recipient is the one the reply goes to ([Who gets a reply](#who-gets-a-reply), `Reply-To` included). With no internal domains every reply is external: saving warns `email.reply-review-no-internal-domains`. Under `honorReplyTo` this is the `Reply-To`: an authenticated outsider who names an internal `Reply-To` gets an unreviewed reply (to that internal address). Under `replyAudience: thread` a reply also waits when the mail names an address outside `internalDomains` in To or Cc (other than the mailbox), since the reply can be copied to it |
 
 `internalDomains` lists at most 100 domains: `contoso.com` is that domain only, `*.contoso.com` its subdomains only.
 `replyReview` other than `never` is refused (`400`) in trigger mode, which never replies, and on an integration with a

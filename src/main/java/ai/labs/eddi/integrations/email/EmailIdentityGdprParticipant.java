@@ -290,7 +290,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             }
         }
         for (String rowId : replyRows) {
-            ledger.findById(rowId).filter(row -> deliveredTo(row, address)).ifPresent(row -> {
+            ledger.findById(rowId).filter(row -> deliveredTo(row, address) && stillCopied(row, address)).ifPresent(row -> {
                 Map<String, Object> reply = new LinkedHashMap<>();
                 reply.put("messageId", row.messageId());
                 reply.put("role", address.equals(row.recipient()) ? "TO" : "CC");
@@ -305,6 +305,17 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         part.put("mails", mails);
         part.put("replies", replies);
         return part;
+    }
+
+    /**
+     * Whether {@code address} is, after {@code row} was read, still its To or a
+     * copy that is not {@link IEmailMessageLedger.RecipientRole#BOUNCED}: a copy
+     * can be bounced between the recipient read and the parent read of an export,
+     * and then the reply must not be exported for it.
+     */
+    private boolean stillCopied(LedgerEntry row, String address) {
+        return address.equals(row.recipient()) || ledger.findReplyRecipients(row.id()).stream()
+                .anyMatch(r -> address.equals(r.address()) && r.role() != IEmailMessageLedger.RecipientRole.BOUNCED);
     }
 
     /**

@@ -165,6 +165,33 @@ public final class EmailReplyRecipients {
     }
 
     /**
+     * Whether {@code mail} (its {@code to} and {@code cc} lists) names an address
+     * outside {@code internalDomains} other than the integration's own mailbox,
+     * under a thread audience, where the reply can be copied to the people on the
+     * mail. {@code replyReview: external} asks for a review then: a copy outside
+     * the internal domains must not receive a reply nobody approved. It looks at
+     * who is on the mail, not at who ends up copied, so it can ask for more reviews
+     * than strictly needed but never fewer.
+     */
+    public static boolean threadNamesExternal(EmailChannelSettings settings, Map<String, Object> mail) {
+        if (!settings.repliesToThread() || mail == null) {
+            return false;
+        }
+        for (String key : List.of("to", "cc")) {
+            if (mail.get(key) instanceof List<?> addresses) {
+                for (Object address : addresses) {
+                    String normalized = address == null ? null : AddressNormalizer.tryNormalize(address.toString()).orElse(null);
+                    if (normalized != null && !normalized.equals(AddressNormalizer.tryNormalize(settings.address()).orElse(null))
+                            && !settings.isInternal(normalized)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Where a reply to {@code sender}'s mail goes: the sender, or its single
      * {@code Reply-To} under {@code honorReplyTo}. The address part of
      * {@link #decide} alone, for a caller that knows the mail but not yet a turn

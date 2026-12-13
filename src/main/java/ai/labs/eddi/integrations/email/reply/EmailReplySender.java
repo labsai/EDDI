@@ -397,7 +397,7 @@ public class EmailReplySender {
      * As {@link #reviewNowRequired(Request)}, for the mail {@code inbound} whose
      * step carries {@code stepMail}.
      */
-    static String reviewNowRequired(EmailChannelSettings settings, LedgerEntry inbound, Map<String, Object> stepMail) {
+    public static String reviewNowRequired(EmailChannelSettings settings, LedgerEntry inbound, Map<String, Object> stepMail) {
         EmailControl.ReplyReview mode = settings.replyReview();
         if (mode == EmailControl.ReplyReview.ALWAYS) {
             return REVIEW_REQUIRED + "always";
@@ -405,7 +405,7 @@ public class EmailReplySender {
         if (mode == EmailControl.ReplyReview.EXTERNAL) {
             String sender = inbound.recipient();
             String recipient = sender == null ? null : EmailReplyRecipients.recipientOf(settings, sender, stepMail);
-            if (recipient == null || !settings.isInternal(recipient)) {
+            if (recipient == null || !settings.isInternal(recipient) || EmailReplyRecipients.threadNamesExternal(settings, stepMail)) {
                 return REVIEW_REQUIRED + "external";
             }
         }
@@ -1470,11 +1470,17 @@ public class EmailReplySender {
 
     /**
      * {@code prepared} without {@code dropped}: left out of the envelope, the
-     * header and the record (so they never count as participants).
+     * header and the participant count. A dropped copy is kept as a
+     * {@link RecipientRole#BOUNCED} entry, never deleted: an earlier submission
+     * (whose SMTP accept can precede the crash that left this row PENDING) may have
+     * reached it, and only that entry lets an erasure or export find the thread.
+     * The trade-off: an address dropped before any submission also stays linked to
+     * the thread, so its erasure can be refused while the thread exists. A stale
+     * worker that outlived its lease can only mark an entry, never remove the link.
      */
     private Prepared withoutCopies(LedgerEntry row, Prepared prepared, List<String> dropped) {
         List<String> kept = prepared.cc().stream().filter(address -> !dropped.contains(address)).toList();
-        ledger.removeReplyRecipients(row.id(), dropped);
+        dropped.forEach(address -> ledger.markReplyRecipientBounced(row.id(), address));
         if (prepared.thread() == null || prepared.body() == null) {
             // Only a Prepared without copies lacks what it was rendered from.
             throw new IllegalStateException("A reply with copies cannot be rendered again");

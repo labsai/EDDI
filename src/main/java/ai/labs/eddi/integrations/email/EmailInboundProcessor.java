@@ -558,7 +558,8 @@ public class EmailInboundProcessor {
             if (recorded == ConversationState.IN_PROGRESS || recorded == ConversationState.AWAITING_HUMAN) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
-            if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)) {
+            if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
+                    && (!threadAudience || participantOf(row.conversationId(), settings, sender))) {
                 existingConversation = row.conversationId();
             }
         }
@@ -614,7 +615,8 @@ public class EmailInboundProcessor {
             if (state == ConversationState.IN_PROGRESS || state == ConversationState.AWAITING_HUMAN) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
-            if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)) {
+            if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
+                    && (!threadAudience || participantOf(row.conversationId(), settings, sender))) {
                 existingConversation = row.conversationId();
             }
         }
@@ -1349,8 +1351,9 @@ public class EmailInboundProcessor {
      * {@code firstContact} for a sender's first answered mail to the target
      * ({@link #isFirstContact}); {@code external} when the reply's recipient (as
      * {@link EmailReplyRecipients} chooses it, Reply-To included) is outside
-     * {@code internalDomains}. A recipient that cannot be chosen counts as
-     * external.
+     * {@code internalDomains}, or, under a thread audience, a copied address on the
+     * mail is ({@link EmailReplyRecipients#threadNamesExternal}). A recipient that
+     * cannot be chosen counts as external.
      */
     Context replyReviewOf(String integrationId, EmailChannelSettings settings, ChannelTarget target, LedgerEntry row, InboundMail parsed,
                           String sender, boolean authenticated) {
@@ -1371,7 +1374,8 @@ public class EmailInboundProcessor {
                 } catch (RuntimeException e) {
                     recipient = null;
                 }
-                yield recipient == null || !settings.isInternal(recipient);
+                yield recipient == null || !settings.isInternal(recipient)
+                        || EmailReplyRecipients.threadNamesExternal(settings, mailData(parsed, List.of(), false));
             }
         };
         if (!review) {

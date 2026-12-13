@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
@@ -39,6 +40,7 @@ import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.reply.EmailReplyComposer;
+import ai.labs.eddi.integrations.email.reply.EmailReplyRecipients;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
@@ -48,6 +50,7 @@ import io.quarkus.qute.Engine;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -62,7 +65,10 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -547,5 +553,68 @@ class EmailThreadRepliesTest {
         assertEquals(State.REFUSED, row.state());
         assertTrue(row.lastError().startsWith("loop:"), row.lastError());
         assertEquals(1, envelopes.size(), "the first integration's one reply, nothing more");
+    }
+
+    @Nested
+    @DisplayName("a mail handed back with a recorded conversation")
+    class RecordedConversation {
+
+        @Test
+        @DisplayName("a sender who is no participant of the shared thread does not run in it; the mail gets a conversation of its own")
+        void nonParticipantDoesNotReuseTheRecordedThread() {
+            EmailInboundProcessor processor = processor();
+            startThread(processor);
+            // Bob was copied but may not continue under originalSenderOnly; a row of his
+            // names the thread's conversation, as if an earlier attempt had started it
+            // there.
+            EmailTestMail fromBob = EmailTestMail.mail().from(BOB).to(MAILBOX);
+            Instant now = Instant.now();
+            ledger.put(new LedgerEntry("row-bob", INTEGRATION, Kind.TRIGGER, Direction.IN, fromBob.messageId(), "conv-1", "imap:INBOX:1:2",
+                    EmailInboundProcessor.inboundKey(INTEGRATION, fromBob.messageId()), BOB, State.RECEIVED, 1, now, null, null,
+                    EmailInboundSweeper.RESUBMIT, now, now, now.plus(Duration.ofDays(30))));
+
+            processor.process(context(Map.of()), fromBob.polled(2), now.plusSeconds(1));
+
+            assertEquals(2, sayConversations.size());
+            assertNotEquals("conv-1", sayConversations.get(1), "the recorded conversation is the thread's: Bob never was sent every reply of it");
+        }
+    }
+
+    @Nested
+    @DisplayName("replyReview external under a thread audience")
+    class ExternalReviewOfCopies {
+
+        EmailChannelSettings external(Map<String, String> extra) {
+            var configuration = configuration(extra);
+            configuration.setEmailControl(
+                    new EmailControl(null, EmailControl.ReplyReview.EXTERNAL, List.of("supplier.com", "contoso.com")));
+            return EmailChannelSettings.from(configuration);
+        }
+
+        Map<String, Object> mailTo(List<String> cc) {
+            return Map.of("from", ALICE, "to", List.of(MAILBOX), "cc", cc);
+        }
+
+        @Test
+        @DisplayName("an external Cc makes the reply wait, at intake and when it is queued; internal copies and the mailbox itself do not")
+        void externalCopyWaits() {
+            EmailChannelSettings settings = external(Map.of());
+
+            assertTrue(EmailReplyRecipients.threadNamesExternal(settings, mailTo(List.of(BOB, "eve@external.com"))));
+            assertFalse(EmailReplyRecipients.threadNamesExternal(settings, mailTo(List.of(BOB))));
+            Instant now = Instant.now();
+            LedgerEntry inbound = new LedgerEntry("in-x", INTEGRATION, Kind.TRIGGER, Direction.IN, "<x@supplier.com>", "conv-1", null, "in:x", ALICE,
+                    State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30)));
+            assertNotNull(EmailReplySender.reviewNowRequired(settings, inbound, mailTo(List.of(BOB, "eve@external.com"))));
+            assertNull(EmailReplySender.reviewNowRequired(settings, inbound, mailTo(List.of(BOB))));
+        }
+
+        @Test
+        @DisplayName("without a thread audience nobody is copied, so the Cc is not looked at")
+        void senderAudienceIgnoresCopies() {
+            EmailChannelSettings settings = external(Map.of("replyAudience", "sender"));
+
+            assertFalse(EmailReplyRecipients.threadNamesExternal(settings, mailTo(List.of("eve@external.com"))));
+        }
     }
 }

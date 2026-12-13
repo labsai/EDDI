@@ -555,6 +555,25 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a copy suppressed after an earlier attempt is left out of the mail but its entry stays, so erasure and export find the thread")
+        void lateSuppressedCopyStaysLinked() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.DONE);
+            transport.failures.add(new MailSendException(MailSendException.Category.CONNECT, false, "down", null));
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("Ships Monday."), NOW)
+                    .orElseThrow();
+            suppressions.suppress(INTEGRATION, COLLEAGUE, "bounce:5.1.1", NOW);
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(threadAnswer("Ships Monday."));
+
+            sender.sweep(ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1));
+
+            assertEquals(List.of(List.of(SENDER, OTHER)), transport.envelopes);
+            assertEquals(RecipientRole.BOUNCED, ledger.findReplyRecipientsByAddress(COLLEAGUE).get(0).role(),
+                    "an earlier submission may have reached it: only this entry links it to the thread");
+            assertFalse(ledger.hasSentReply(CONVERSATION, COLLEAGUE), "but it is no participant");
+        }
+
+        @Test
         @DisplayName("more copies than maxReplyRecipients: the sender alone, noted on the row and counted")
         void capped() throws Exception {
             Map<String, String> config = threadConfig("");

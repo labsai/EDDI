@@ -567,6 +567,43 @@ class EmailChannelPiecesTest {
             assertFalse(String.valueOf(alice.get("threadConversations")).contains("Ships Monday."), "the bounced To was never delivered it");
         }
 
+        @Test
+        @DisplayName("export: a copy bounced between the entry read and the parent read is not exported the reply")
+        void exportSkipsCopyBouncedMidExport() throws Exception {
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var ledger = new InMemoryEmailMessageLedger() {
+                @Override
+                public synchronized List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
+                    List<ReplyRecipient> read = super.findReplyRecipientsByAddress(address);
+                    // The bounce lands after the entries were read, before the parent row is.
+                    markReplyRecipientBounced("out-1", address);
+                    return read;
+                }
+            };
+            Instant now = Instant.now();
+            Instant later = now.plus(Duration.ofDays(30));
+            ledger.insertIfAbsent(new LedgerEntry("out-1", "int1", Kind.REPLY, Direction.OUT, "<eddi.1@x.com>", "conv-t", "in-1|reply|0", "reply:1",
+                    "alice@x.com", State.SENT, 1, null, null, null, null, now, now, later));
+            ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", "int1", "conv-t", "alice@x.com", RecipientRole.TO, now, later),
+                    new ReplyRecipient("out-1", "int1", "conv-t", "bob@x.com", RecipientRole.CC, now, later)));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var memory = new ConversationMemorySnapshot();
+            memory.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(memory);
+            IConversationService conversationService = mock(IConversationService.class);
+            var shared = new SimpleConversationMemorySnapshot();
+            shared.getConversationOutputs().add(step("Alice asks", "<m1@x.com>", "Ships Monday."));
+            when(conversationService.readConversation(eq("conv-t"), any(), any(), anyList())).thenReturn(shared);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(mock(GdprComplianceService.class)), directory, ledger,
+                    new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null, instanceOf(conversationService), null);
+
+            @SuppressWarnings("unchecked")
+            var bob = (Map<String, Object>) participant.export("bob@x.com");
+
+            assertFalse(String.valueOf(bob == null ? null : bob.get("threadConversations")).contains("Ships Monday."),
+                    "the copy was bounced before the reply was read for it");
+        }
+
         @SuppressWarnings("unchecked")
         private <T> Instance<T> instanceOf(T value) {
             Instance<T> instance = mock(Instance.class);
