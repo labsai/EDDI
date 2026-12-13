@@ -1078,6 +1078,11 @@ public class IngestionPipeline {
         }
 
         @Override
+        public boolean storedByEarlierRun(String documentId) {
+            return collector.storedByEarlierRun(documentId);
+        }
+
+        @Override
         public void accept(WorkItem item) {
             collector.process(item, connector, context);
         }
@@ -1299,6 +1304,11 @@ public class IngestionPipeline {
                     // failed update for as long as it stayed there.
                     .filter(state -> !state.tombstoned() && !CITATION_PENDING.equals(state.citationHash()))
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
+        }
+
+        /** See {@link DiscoveryContext#storedByEarlierRun}. */
+        boolean storedByEarlierRun(String documentId) {
+            return stateStore.lookup(sourceKey, documentId).filter(state -> !state.tombstoned()).isPresent();
         }
 
         boolean isCancelled() {

@@ -331,6 +331,10 @@ class ToolLoopResumer {
             gateSupport.recordWriteApprovalDecision(verdict, decision.getDecidedBy());
 
             if (verdict == HitlDecision.HitlVerdict.REJECTED) {
+                if (rejectedAfterExecution(conversationId, pauseEpoch, c, currentMessages, trace, memory, task, toolCanonicalNames,
+                        clearedCalls)) {
+                    continue;
+                }
                 currentMessages
                         .add(ToolExecutionResultMessage.from(rebuiltRequest(c), rejectionEnvelope(c.getToolName(), note, decision.getDecidedBy())));
                 trace.add(rejectedEntry(c, cd));
@@ -1104,5 +1108,61 @@ class ToolLoopResumer {
         LOGGER.warnf("hitl.tool.outcome_unknown: approved tool '%s' (callId '%s') for conversation '%s' had an interrupted prior execution; "
                 + "outcome is unknown — verify externally before retrying.",
                 sanitize(c.getToolName()), sanitize(c.getCallId()), sanitize(memory.getConversationId()));
+    }
+
+    /** What the model is told about a rejected call that had already run. */
+    static final String REJECTED_TOO_LATE_MESSAGE = "This call was approved and executed earlier; the rejection arrived afterwards "
+            + "and undid nothing. Its result is included. Do not describe the action as declined or cancelled, and do not call the tool again.";
+
+    /**
+     * Answers a rejected call from the journal when an earlier approval already ran
+     * it, and says whether it did.
+     * <p>
+     * A resume that executed an approved call and was then lost before it was
+     * stored (a crash, a lost lease) leaves the pause to be decided again. A
+     * rejection - a reviewer's, or the re-armed {@code AUTO_REJECT} timeout - used
+     * to go straight to the rejection envelope without reading the journal, so the
+     * model reported as declined an action that had been carried out, and with a
+     * reviewer's note was told to issue the call again. The journal answers a
+     * rejection as it answers a second approval: the stored result for a call that
+     * finished, "outcome unknown" for one that was interrupted. Read with
+     * {@code find}, never claimed: a rejection must not create an entry.
+     */
+    private boolean rejectedAfterExecution(String conversationId, String pauseEpoch, PendingToolCallBatch.PendingToolCall c,
+                                           List<ChatMessage> currentMessages, List<Map<String, Object>> trace, IConversationMemory memory,
+                                           LlmConfiguration.Task task, Map<String, String> toolCanonicalNames,
+                                           ClearedToolCalls clearedCalls) {
+        var prior = journalStore.find(conversationId, pauseEpoch, c.getCallId());
+        if (prior.isEmpty()) {
+            return false;
+        }
+        boolean executed = prior.get().status() == IHitlToolJournalStore.Status.EXECUTED;
+        if (executed) {
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            envelope.put("status", "ALREADY_EXECUTED");
+            envelope.put("tool", c.getToolName());
+            envelope.put("message", REJECTED_TOO_LATE_MESSAGE);
+            envelope.put("result", prior.get().resultCapped());
+            currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), toJson(envelope)));
+            LOGGER.warnf("hitl.tool.rejected_after_execution: tool '%s' (callId '%s') of conversation '%s' was rejected after an earlier "
+                    + "approval had already executed it; the model is given the stored result, not a rejection",
+                    sanitize(c.getToolName()), sanitize(c.getCallId()), sanitize(conversationId));
+        } else {
+            currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
+                    "{\"status\":\"EXECUTION_OUTCOME_UNKNOWN\",\"message\":\"an earlier approval started this call and was interrupted; "
+                            + "it may or may not have taken effect, and the rejection that followed undid nothing — verify externally "
+                            + "before retrying\"}"));
+            auditOutcomeUnknown(memory, c);
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("type", "hitl_rejected_after_execution");
+        entry.put("tool", c.getToolName());
+        entry.put("callId", c.getCallId());
+        entry.put("journal", prior.get().status().name());
+        trace.add(entry);
+        emitToolResult(memory, task, toolCanonicalNames, c, executed ? ToolLoopRunner.TOOL_STATUS_OK : ToolLoopRunner.TOOL_STATUS_ERROR);
+        // It ran once: an identical reissue is a repeat and is gated again.
+        clearedCalls.clear(c.getCallId(), c.getToolName(), c.getArgumentsRaw());
+        return true;
     }
 }

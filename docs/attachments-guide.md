@@ -183,7 +183,7 @@ The `storageRef` is a random UUID — unguessable, and only readable from the ow
 
 #### Content check
 
-The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused.
+The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused. A part sent with no type, or with the generic `application/octet-stream` (what many HTTP clients send for a file whose type they do not know), claims nothing the content could contradict: it is accepted and stored under the type its signature gives, so a PNG uploaded that way is stored as `image/png`. Only a specific type that contradicts the content is refused.
 
 #### Quotas
 
