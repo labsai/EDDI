@@ -54,6 +54,7 @@ class MongoEmailMessageLedgerIndexTest {
         database = mock(MongoDatabase.class);
         rows = mock(MongoCollection.class);
         when(database.getCollection(MongoEmailMessageLedger.COLLECTION)).thenReturn(rows);
+        when(database.getCollection(MongoEmailMessageLedger.RECIPIENTS_COLLECTION)).thenReturn(mock(MongoCollection.class));
     }
 
     private static IndexOptions named(String name) {
