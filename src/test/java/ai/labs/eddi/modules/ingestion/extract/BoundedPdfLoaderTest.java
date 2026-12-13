@@ -4,12 +4,14 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
@@ -52,6 +55,20 @@ public class BoundedPdfLoaderTest {
                 UnreadableDocumentException.class,
                 () -> new PdfTextExtractor().extract(XREF_STREAM_BOMB, ExtractionLimits.defaults())));
         assertTrue(refused.getMessage().contains("declares more than"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("the bomb is refused through the slice builder and the structure extractor, not loaded")
+    void xrefStreamBombThroughSliceAndStructure(@TempDir Path dir) {
+        var slice = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(
+                UnreadableDocumentException.class,
+                () -> new PdfSliceBuilder().slice(XREF_STREAM_BOMB, 1, 1, 1_000_000, dir, false)));
+        assertTrue(slice.getMessage().contains("declares more than"), slice.getMessage());
+        var structure = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(
+                UnreadableDocumentException.class,
+                () -> new PdfStructureExtractor().manifest(XREF_STREAM_BOMB, "ref", SplitConfig.defaults(),
+                        ExtractionLimits.defaults())));
+        assertTrue(structure.getMessage().contains("declares more than"), structure.getMessage());
     }
 
     @ParameterizedTest(name = "lenient = {0}")
