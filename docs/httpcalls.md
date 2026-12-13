@@ -189,19 +189,28 @@ So the same roles are required to **assemble** such a chain, checked twice:
 The same holds one level out, where an agent's answer goes to **another agent**:
 
 - **Groups.** A group decides where its members' answers go: the moderator and
-  every later speaker read the transcript. So saving a group whose member or
-  moderator is an agent that runs a `${caller:token}` configuration (directly,
-  or through a nested group) needs the author roles too. A member turn of a
-  group runs with the chatting user's token and caller-supplied connection
-  credentials **withheld** unless an author saved the group's current version
-  *and* every agent it seats (members, moderator, facilitator, the seats of
-  nested groups, and agents that joined the discussion at runtime) is
-  author-written in its current version **and in every deployed version**: the
-  member that speaks is a deployed version, which need not be the current one. A
-  group names its members by id, so it cannot vouch for an editor's member
-  edited after the group was saved. A group that can no longer be found (deleted
-  while its discussion runs) withholds too. That covers speakers, nested groups
-  and the engine's own judge, facilitator and vote turns.
+  every later speaker read the transcript. So saving a group whose member,
+  moderator or enabled facilitator is an agent that runs a `${caller:token}`
+  configuration (directly, or through a nested group) needs the author roles
+  too. A member turn of a group runs with the chatting user's token and
+  caller-supplied connection credentials **withheld** unless an author saved
+  the group's current version *and* every agent it seats (members, moderator,
+  a facilitator that is enabled, the seats of nested groups, and agents that
+  joined the discussion at runtime) is author-written in its current version
+  **and in every deployed version**: the member that speaks is a deployed
+  version, which need not be the current one. A facilitator that is switched
+  off is never consulted and holds no seat. A group names its members by id, so
+  it cannot vouch for an editor's member edited after the group was saved.
+  **A discussion that is running keeps the group version it started with**, so
+  that version is judged as well: a discussion started on a version no author
+  saved stays withheld to its end, whatever is saved meanwhile, and the
+  re-saved group takes effect with the next discussion (or the next time a
+  paused one is resumed). A group that can no longer be found (deleted while
+  its discussion runs) withholds too. That covers speakers, nested groups and
+  the engine's own judge, facilitator and vote turns. A decision sent straight
+  to a paused member's conversation is judged like that member's turn, and
+  runs withheld whenever its discussion cannot be established: not stored, not
+  listing the conversation, or running on another node.
 - **An agent calling an agent.** A conversation started or continued from
   inside another agent's pipeline carries the caller's credentials only when
   that calling chain was assembled by an author.
@@ -213,7 +222,38 @@ and tools that call EDDI back over the loopback (creating a sub-agent, for
 example) go out unauthenticated, which a deployment with authorization on
 answers with 401. `${caller:userId}` still works. Each discussion that runs
 withheld is logged once at INFO, and at startup a `[CALLER-TOKEN]` warning names
-every group whose member turns run withheld.
+every group whose member turns run withheld, each with what blocks it.
+
+##### Restoring credentials to a group
+
+Re-saving a group and the agents it seats, and deploying the new agent
+versions, is **not** enough when an older version of a seated agent is still
+deployed: deploying a version does not undeploy the one before it, and the
+group is judged by every deployed version of every seat, in every
+environment. Until that version is retired the group stays withheld, although
+every save and deployment succeeded.
+
+1. **Find what blocks the group.** The startup warning lists each withheld
+   group with its blockers, for example
+   `agent 5aaf98e19f7dd421ac3c7de9 version 3 (deployed) was saved before the upgrade`.
+   `GET /administration/{environment}/deploymentstatus` lists what is deployed
+   in an environment; check `production` and `test`.
+2. **Decide what happens to the conversations on that version.** Undeploying
+   it does not end a conversation that another deployed version of the same
+   compatibility generation can serve (save the agent with `?compatible=true`
+   to keep the generation); it moves there on its next turn. Any other
+   conversation makes the undeploy answer `409` until you end it
+   (`endAllActiveConversations=true`) or move it — see
+   [Running conversations and new agent versions](deployment-management-of-agents.md#running-conversations-and-new-agent-versions).
+3. **Undeploy the blocking version**:
+   `POST /administration/{environment}/undeploy/{agentId}?version=3`. The
+   agent's schedules stay enabled as long as another version of it is deployed
+   in that environment; they are disabled only when the last one goes.
+4. **Verify with a new discussion.** A discussion that was already running
+   keeps the group version it started with. Start a new one and check that a
+   member's `${caller:token}` call goes out, and that no
+   `member turns run without the caller's token` line is logged for it. After
+   the next restart the warning no longer names the group.
 
 A version saved **before this check existed carries no mark** at all (every
 version saved since carries `true` or `false`; a cascade or a key rotation over
@@ -239,10 +279,16 @@ still deployed is not named).
 An operator who knows that no editor ever assembled a caller-token chain can
 accept the older versions deliberately with
 `eddi.caller-identity.grandfather-pre-upgrade-versions=true`: a version **with
-no mark** then counts as written by an author. It covers only versions saved
-before the upgrade, because nothing saved afterwards is without a mark, so it
-can be switched on at any time and never vouches for a later edit. What it
-leaves open is exactly the attack above for any chain that already existed: an
+no mark** then counts as written by an author. The switch goes by the stored
+mark, not by the date a version was saved. An ordinary save always records
+`true` or `false`, so the switch never vouches for an edit of a workflow or an
+agent. But a version written *after* the upgrade can still be without a mark:
+an administrator's agent cascade and a signing-key rotation carry the mark of
+the version they replace forward, an absent one included, and the switch
+accepts such a version too. So the upgrade date is not a boundary: a cascade
+can move an unmarked workflow onto a newer version of a configuration it
+references, edited after the upgrade, and the chain is still accepted. What the
+switch leaves open is exactly the attack above for any chain that already existed: an
 editor's workflow or agent around an administrator's call, saved before the
 upgrade, releases the token of whoever chats with it again. **Downgrades count as
 "before":** a version saved while the deployment ran an older release (rolled

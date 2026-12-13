@@ -413,7 +413,7 @@ public class GroupLifecycleOps {
                 final boolean[] memberErrored = {false};
                 // As a phase turn (MemberTurnExecutor.executeAgentTurn): the member carries
                 // the chatting user's credentials only when an author saved the group.
-                boolean withhold = !groupConversationService.releasesCallerTokens(gc);
+                boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
                 final String memberAgentId = resolvedAgentId;
                 final String memberConversationId = privateConvId;
                 try {

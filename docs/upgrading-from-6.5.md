@@ -499,11 +499,20 @@ Manager offers the upgrade, because this release raises the operator revision). 
 the group after the upgrade **and every agent it seats**, in its current and each deployed version.
 Until then they run with the credentials withheld, which stops more than `${caller:token}` calls:
 `CALLER_SUPPLIED` connections and tools that call EDDI back (such as creating a sub-agent) fail too,
-whether or not a member uses the caller's token. At startup EDDI logs `[CALLER-TOKEN]` warnings naming
-every agent and every group affected. If you know no editor ever assembled a
-caller-token chain, `eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts the versions
-saved before the upgrade instead; it never covers a version saved afterwards, and it leaves any chain
-an editor did assemble before the upgrade exploitable. See
+whether or not a member uses the caller's token. **For a group, a successful re-save and redeploy is
+not the end of it**: deploying a re-saved agent does not undeploy the version deployed before it, and
+that older version keeps the group withheld until it is undeployed; a discussion that was already
+running keeps the group version it started with. Find the blocking deployments, retire them and
+verify with a new discussion as described in
+[Restoring credentials to a group](httpcalls.md#restoring-credentials-to-a-group). At startup EDDI logs
+`[CALLER-TOKEN]` warnings naming every agent and every group affected, each group with the versions
+that block it. If you know no editor ever assembled a caller-token chain,
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts every version **without a mark**
+instead. That is every version saved before the upgrade, and also a version an administrator's agent
+cascade or a signing-key rotation writes afterwards over one of them, because those keep the absent
+mark — so the upgrade date is not a boundary. An ordinary save always records who saved, so the switch
+never covers an edit of a workflow or an agent. It leaves any chain an editor did assemble before the
+upgrade exploitable. See
 [Who may assemble around it](httpcalls.md#who-may-assemble-around-it).
 
 ### OAuth connection grants are bound to the client credential that obtained them

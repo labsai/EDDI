@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IRestAgentGroupStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,8 +35,18 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * or upgrades the Platform Operator) and names the opt-out.
  * <p>
  * Only the current version of each agent is checked, which is what a redeploy
- * would run. Advisory and never fatal: it runs off the startup thread, only
- * with authorization on, and any failure ends in a DEBUG line.
+ * would run; a group is judged with every deployed version of the agents it
+ * seats, and the warning names the versions that block it. Advisory and never
+ * fatal: it runs off the startup thread, only with authorization on, and any
+ * failure ends in a DEBUG line.
+ * <p>
+ * The sweep runs under the organisation binding the startup thread has
+ * ({@link OrgPropagation}), so it reads exactly what that thread would: in
+ * single mode the default organisation, which is every agent and group there
+ * is. Multi mode cannot be started in this release ({@code OrgConfig} refuses
+ * it). Nothing binds an organisation at startup, so when multi mode arrives
+ * this sweep reads for no organisation and has to be run once per organisation
+ * instead.
  *
  * @since 6.8.0
  */
@@ -55,6 +66,9 @@ public class CallerTokenChainStartupCheck {
     /** Agents named in the warning; the rest are counted. */
     static final int MAX_NAMED = 50;
 
+    /** Blockers named per group; the rest are counted. */
+    static final int MAX_BLOCKERS_NAMED = 5;
+
     private final CallerTokenChainPolicy chainPolicy;
     private final IDocumentDescriptorStore descriptorStore;
     private final IAgentStore agentStore;
@@ -71,21 +85,23 @@ public class CallerTokenChainStartupCheck {
         if (!chainPolicy.isActive()) {
             return;
         }
-        Thread.ofVirtual().name("caller-token-chain-check").start(() -> {
+        Thread.ofVirtual().name("caller-token-chain-check").start(OrgPropagation.wrap(() -> {
             try {
                 check();
                 checkGroups();
             } catch (RuntimeException e) {
                 LOGGER.debugf(e, "[CALLER-TOKEN] Could not check which agents release ${caller:token}: %s", e.getMessage());
             }
-        });
+        }));
     }
 
     static final String GROUP_TYPE = RestUtilities.extractDescriptorType(IRestAgentGroupStore.resourceURI);
 
     /**
      * Logs the groups whose member turns run with the caller's credentials withheld
-     * and returns them, as {@code "name (id)"}.
+     * and returns them, as {@code "name (id): what blocks it"} — the group's own
+     * version, or the agent version that was not saved by an author, which is how
+     * an operator finds an older version of a seat that is still deployed.
      * <p>
      * After the upgrade that is every group saved before it, and every group that
      * seats an agent an editor saved last — whether or not a member makes a
@@ -119,9 +135,13 @@ public class CallerTokenChainStartupCheck {
                 }
                 counts[0]++;
                 try {
-                    if (!chainPolicy.groupReleasesCallerTokens(resourceId.getId())) {
+                    List<String> blockers = chainPolicy.groupWithholdingBlockers(resourceId.getId());
+                    if (blockers != null && !blockers.isEmpty()) {
                         String name = descriptor.getName() == null || descriptor.getName().isBlank() ? "(unnamed)" : descriptor.getName();
-                        affected.add(sanitize(name) + " (" + resourceId.getId() + ")");
+                        List<String> namedBlockers = blockers.size() > MAX_BLOCKERS_NAMED ? blockers.subList(0, MAX_BLOCKERS_NAMED) : blockers;
+                        String moreBlockers = blockers.size() > MAX_BLOCKERS_NAMED ? " and " + (blockers.size() - MAX_BLOCKERS_NAMED) + " more" : "";
+                        affected.add(sanitize(name) + " (" + resourceId.getId() + "): " + sanitize(String.join("; ", namedBlockers))
+                                + moreBlockers);
                     }
                 } catch (RuntimeException e) {
                     counts[1]++;
@@ -137,8 +157,10 @@ public class CallerTokenChainStartupCheck {
             LOGGER.warnf("[CALLER-TOKEN] %d group(s) run their member turns without the chatting user's bearer token and connection "
                     + "credentials: the group, or an agent it seats, was not saved by an administrator since the upgrade. In them, "
                     + "${caller:token} calls, CALLER_SUPPLIED connections and tools that call EDDI back (such as creating a sub-agent) "
-                    + "fail. Affected groups: %s%s. An administrator who has checked the group and every agent it seats re-saves "
-                    + "them (docs/httpcalls.md#who-may-assemble-around-it).", affected.size(), String.join(", ", named), more);
+                    + "fail. Affected groups, each with what blocks it: %s%s. An administrator who has checked the group and every "
+                    + "agent it seats re-saves them. Re-saving and redeploying an agent does not retire its older deployed version: "
+                    + "a version named here as deployed blocks the group until it is undeployed "
+                    + "(docs/httpcalls.md#who-may-assemble-around-it).", affected.size(), String.join(" | ", named), more);
         }
         LOGGER.infof("[CALLER-TOKEN] Checked %d group(s): %d withhold the caller's credentials from member turns, %d could not be read.",
                 counts[0], affected.size(), counts[1]);

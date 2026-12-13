@@ -16,6 +16,8 @@ import io.nats.client.Dispatcher;
 import io.nats.client.JetStream;
 import io.nats.client.JetStreamApiException;
 import io.nats.client.JetStreamManagement;
+import io.nats.client.Message;
+import io.nats.client.MessageHandler;
 import io.nats.client.api.StreamConfiguration;
 import io.nats.client.api.StreamInfo;
 import io.nats.client.impl.Headers;
@@ -401,7 +403,22 @@ class JetStreamEventBusHardeningTest {
         JetStreamEventBus receiver = new JetStreamEventBus(connections, registry, strict, Duration.ZERO);
         List<ClusterEvent> seen = new CopyOnWriteArrayList<>();
         receiver.subscribe(ClusterEvent.USER_EVENT, seen::add);
-        receiver.receive(subject.getValue(), headers.getValue(), data.getValue(), 0);
+        // Delivered through the transient dispatcher the receiver creates when it
+        // connects, not through receive() itself: that callback is what has to pass
+        // the subject and the headers on, and what once dropped them.
+        Connection receiverConnection = connections.requireConnected();
+        when(receiverConnection.createDispatcher(any(MessageHandler.class))).thenReturn(mock(Dispatcher.class));
+        StreamInfo info = streamInfo(receiver.desiredStream(), ZonedDateTime.parse("2026-11-01T00:00:00Z"));
+        when(jsm.getStreamInfo(anyString())).thenReturn(info);
+        connectHook(receiver).run();
+        ArgumentCaptor<MessageHandler> transientHandler = ArgumentCaptor.forClass(MessageHandler.class);
+        verify(receiverConnection).createDispatcher(transientHandler.capture());
+        Message delivered = mock(Message.class);
+        when(delivered.getSubject()).thenReturn(subject.getValue());
+        when(delivered.hasHeaders()).thenReturn(true);
+        when(delivered.getHeaders()).thenReturn(headers.getValue());
+        when(delivered.getData()).thenReturn(data.getValue());
+        transientHandler.getValue().onMessage(delivered);
         waitFor(() -> seen.size() == 1);
         assertEquals(1, seen.size(), "and a node requiring signatures accepts it");
     }

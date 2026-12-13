@@ -651,14 +651,17 @@ public final class McpApiToolBuilder {
 
     /**
      * The tool name for an operationId: every character outside
-     * {@code [A-Za-z0-9_-]} (the alphabet every provider accepts for a function
-     * name) becomes {@code _}, and a name over {@link #MAX_TOOL_NAME_CHARS} is cut
-     * and given a hash of the whole id, so two long ids that share a prefix stay
-     * apart. OpenAPI sets no such limit, and public specs use ids such as
-     * {@code repos/list-for-org} — taken verbatim, the provider refused every
-     * request of the agent at conversation time, long after the import reported
-     * success (o25~2-5). Null when nothing usable is left, so the caller falls back
-     * to the method-and-path slug.
+     * {@code [A-Za-z0-9_-]} becomes {@code _}, a name that starts with neither a
+     * letter nor an underscore gets a leading {@code _}, and a name over
+     * {@link #MAX_TOOL_NAME_CHARS} is cut and given a hash of the whole id, so two
+     * long ids that share a prefix stay apart. That is the common ground of the
+     * providers' function-name rules: all of them accept that alphabet, and Gemini
+     * also requires the first character to be a letter or an underscore
+     * ({@code 3dSecure} becomes {@code _3dSecure}). OpenAPI sets no such limit, and
+     * public specs use ids such as {@code repos/list-for-org} — taken verbatim, the
+     * provider refused every request of the agent at conversation time, long after
+     * the import reported success (o25~2-5). Null when nothing usable is left, so
+     * the caller falls back to the method-and-path slug.
      */
     static String toolNameOf(String operationId) {
         if (operationId == null || operationId.isBlank()) {
@@ -667,6 +670,11 @@ public final class McpApiToolBuilder {
         String cleaned = operationId.strip().replaceAll("[^A-Za-z0-9_-]", "_");
         if (cleaned.replace("_", "").isEmpty()) {
             return null;
+        }
+        char first = cleaned.charAt(0);
+        if (first != '_' && !(first >= 'A' && first <= 'Z') && !(first >= 'a' && first <= 'z')) {
+            // Before the bound, so the prefix counts towards the 64 characters.
+            cleaned = "_" + cleaned;
         }
         return boundedToolName(cleaned, operationId);
     }

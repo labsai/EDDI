@@ -65,9 +65,9 @@ class RequestRedactorTest {
         }
 
         /**
-         * m08-2: the runtime path lacked the "ends in key" rule config reads and
-         * exports apply, so a literal shapeless key under these names was stored in
-         * memory in full.
+         * The runtime path lacked the "ends in key" rule config reads and exports
+         * apply, so a literal shapeless key under these names was stored in memory in
+         * full.
          */
         @Test
         void aHeaderWhoseNameEndsInKeyIsRedacted() {

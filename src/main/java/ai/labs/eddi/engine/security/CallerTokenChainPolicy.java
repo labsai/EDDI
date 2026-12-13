@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -368,7 +369,8 @@ public class CallerTokenChainPolicy {
     public static final String WITHHELD_EXPLANATION = "the caller's credentials (bearer token and connection credentials) are withheld "
             + "from this turn: it runs in a group, or for an agent called by another agent, that no author ("
             + CallerTokenAuthorPolicy.AUTHOR_ROLES_PROPERTY + ") assembled. An author re-saves that group or calling agent; a group "
-            + "also needs every agent it seats, in each deployed version, saved by an author.";
+            + "also needs every agent it seats, in each deployed version, saved by an author, and a discussion that was already "
+            + "running keeps the group version it started with.";
 
     /**
      * Deployed agents, to judge a group seat by every version that can take its
@@ -383,17 +385,18 @@ public class CallerTokenChainPolicy {
     private static final int MAX_GROUP_NESTING = 8;
 
     /**
-     * Refuses to store {@code group} when one of its members (or its moderator) is
-     * an agent that runs a configuration containing {@code ${caller:token}}, or a
-     * group with such a member, and the caller holds no author role.
+     * Refuses to store {@code group} when one of the agents it seats (a member, its
+     * moderator, an enabled facilitator) runs a configuration containing
+     * {@code ${caller:token}}, or a member is a group with such a seat, and the
+     * caller holds no author role.
      * <p>
      * A group decides where its members' answers go: the moderator and every later
      * speaker read the transcript. So an editor's group around an administrator's
      * caller-token agent sends what that agent fetched with the next
      * administrator's token wherever the editor's other members forward it. The
-     * release-time half of this rule is {@link #groupReleasesCallerTokens}.
+     * release-time half of this rule is {@link #discussionReleasesCallerTokens}.
      *
-     * @throws ForbiddenException
+     * @throws jakarta.ws.rs.ForbiddenException
      *             403 naming the member and the policy
      */
     public void requireMayAssembleGroup(AgentGroupConfiguration group) {
@@ -406,25 +409,41 @@ public class CallerTokenChainPolicy {
         }
     }
 
-    private String firstCallerTokenMember(AgentGroupConfiguration group, Set<String> visitedGroups, int depth) {
+    /**
+     * The agents {@code group} seats: its moderator, its facilitator when one is
+     * enabled, and its {@code AGENT} members. A facilitator that is switched off is
+     * never consulted ({@code FacilitatorEngine.checkpoint} returns at once), so it
+     * holds no seat. One list for the save-time and the release-time rule, so the
+     * two cannot disagree about who sits in a group.
+     */
+    static List<String> seatedAgentIds(AgentGroupConfiguration group) {
         List<String> agentIds = new ArrayList<>();
-        List<String> groupIds = new ArrayList<>();
         if (group.getModeratorAgentId() != null && !group.getModeratorAgentId().isBlank()) {
             agentIds.add(group.getModeratorAgentId());
         }
+        AgentGroupConfiguration.FacilitatorConfig facilitator = group.getFacilitator();
+        if (facilitator != null && facilitator.enabled() && facilitator.agentId() != null && !facilitator.agentId().isBlank()) {
+            agentIds.add(facilitator.agentId());
+        }
+        agentIds.addAll(memberIds(group, AgentGroupConfiguration.MemberType.AGENT));
+        return agentIds;
+    }
+
+    /** The ids of {@code group}'s members of one type, in order. */
+    private static List<String> memberIds(AgentGroupConfiguration group, AgentGroupConfiguration.MemberType type) {
+        List<String> ids = new ArrayList<>();
         for (AgentGroupConfiguration.GroupMember member : group.getMembers() == null
                 ? List.<AgentGroupConfiguration.GroupMember>of()
                 : group.getMembers()) {
-            if (member == null || member.agentId() == null) {
-                continue;
-            }
-            if (member.memberType() == AgentGroupConfiguration.MemberType.AGENT) {
-                agentIds.add(member.agentId());
-            } else if (member.memberType() == AgentGroupConfiguration.MemberType.GROUP) {
-                groupIds.add(member.agentId());
+            if (member != null && member.agentId() != null && member.memberType() == type) {
+                ids.add(member.agentId());
             }
         }
-        for (String agentId : agentIds) {
+        return ids;
+    }
+
+    private String firstCallerTokenMember(AgentGroupConfiguration group, Set<String> visitedGroups, int depth) {
+        for (String agentId : seatedAgentIds(group)) {
             AgentConfiguration agent = readCurrentAgent(agentId);
             if (agent != null && runsCallerToken(agent)) {
                 return "agent " + agentId;
@@ -433,7 +452,7 @@ public class CallerTokenChainPolicy {
         if (groupStore == null || depth >= MAX_GROUP_NESTING) {
             return null;
         }
-        for (String groupId : groupIds) {
+        for (String groupId : memberIds(group, AgentGroupConfiguration.MemberType.GROUP)) {
             if (!visitedGroups.add(groupId)) {
                 continue;
             }
@@ -447,14 +466,18 @@ public class CallerTokenChainPolicy {
     }
 
     /**
-     * Whether a member turn of {@code groupId} may carry the chatting user's
-     * credentials: whether an author saved the group's current version (the version
-     * a discussion runs, and so the one whose writer decides where answers go).
-     * {@code true} when the policy is inactive and when there is no group store (a
-     * policy built by hand). A group that cannot be found, and a store failure,
-     * answer {@code false}: a discussion keeps running on the configuration it
-     * loaded at its start, so a group deleted while a member is speaking must not
-     * lift the withholding for the turns after it (A-d1).
+     * Whether a turn of group {@code groupId} that runs <em>outside</em> a
+     * discussion leg may carry the chatting user's credentials: a follow-up, or a
+     * decision on a member's pause while no leg runs. Such a turn executes no group
+     * configuration of its own, and the next leg loads the current version, so the
+     * group is judged by its current version and that version's seats. {@code true}
+     * when the policy is inactive and when there is no group store (a policy built
+     * by hand). A group that cannot be found, and a store failure, answer
+     * {@code false}.
+     * <p>
+     * A turn <em>inside</em> a running leg is judged by
+     * {@link #discussionReleasesCallerTokens} instead: a leg keeps executing the
+     * configuration it loaded when it started, whatever was saved since.
      */
     public boolean groupReleasesCallerTokens(String groupId) {
         return groupReleasesCallerTokens(groupId, List.of());
@@ -465,34 +488,51 @@ public class CallerTokenChainPolicy {
      * the discussion: a group names its members by id, not by version, so an
      * author's group would otherwise vouch for whatever an editor's member agent
      * becomes after the group was saved — and that member reads every transcript.
-     * So the group's current version, every agent it seats (members, moderator,
-     * facilitator), every nested group with its own seats, and the agents that
-     * joined this discussion at runtime ({@code runtimeAgentIds}) must all be
-     * author-written: a group by its current version, an agent by its current
-     * version and by every deployed version, since the one that speaks is a
-     * deployed one (see {@link #agentAuthorWritten}).
+     * So the group's current version, every agent it seats
+     * ({@link #seatedAgentIds}), every nested group with its own seats, and the
+     * agents that joined this discussion at runtime ({@code runtimeAgentIds}) must
+     * all be author-written: a group by its current version, an agent by its
+     * current version and by every deployed version, since the one that speaks is a
+     * deployed one (see {@link #collectAgentBlockers}).
      */
     public boolean groupReleasesCallerTokens(String groupId, Collection<String> runtimeAgentIds) {
+        return releases(groupId, null, false, runtimeAgentIds);
+    }
+
+    /**
+     * Whether a member turn of a running discussion leg may carry the chatting
+     * user's credentials.
+     * <p>
+     * A leg executes the group configuration it loaded when it started
+     * ({@code governing}): its phases, its input templates and its seats, whatever
+     * version was saved since. So <em>that</em> configuration must be
+     * author-written, with every agent it seats — judging only the current version
+     * let an author's later save vouch for a discussion still running a version no
+     * author wrote. The current version and its seats are judged as well
+     * ({@link #groupReleasesCallerTokens(String, Collection)}): it is what the
+     * discussion's later legs and follow-ups run, and a group that was deleted
+     * while its discussion runs must release nothing.
+     * <p>
+     * {@code false} when {@code governing} is {@code null}: which configuration the
+     * turn executes cannot be established, so nothing vouches for it.
+     *
+     * @param governing
+     *            the configuration the leg executes, as the group store returned it
+     *            (its {@code callerTokenAuthor} is the store's, never a client's)
+     */
+    public boolean discussionReleasesCallerTokens(String groupId, AgentGroupConfiguration governing, Collection<String> runtimeAgentIds) {
+        return releases(groupId, governing, true, runtimeAgentIds);
+    }
+
+    private boolean releases(String groupId, AgentGroupConfiguration governing, boolean inDiscussion, Collection<String> runtimeAgentIds) {
         if (!authorPolicy.isActive() || groupStore == null) {
             return true;
         }
-        if (groupId == null || groupId.isBlank()) {
+        if (groupId == null || groupId.isBlank() || (inDiscussion && governing == null)) {
             return false;
         }
         try {
-            AgentGroupConfiguration group = readCurrentGroup(groupId);
-            if (group == null) {
-                return false;
-            }
-            if (!groupAndSeatsAuthorWritten(group, new HashSet<>(Set.of(groupId)), 0)) {
-                return false;
-            }
-            for (String agentId : runtimeAgentIds == null ? List.<String>of() : runtimeAgentIds) {
-                if (!agentAuthorWritten(agentId)) {
-                    return false;
-                }
-            }
-            return true;
+            return withholdingBlockers(groupId, governing, runtimeAgentIds, true).isEmpty();
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read group %s to decide whether its members carry the caller's credentials: %s", sanitize(groupId),
                     sanitize(e.getMessage()));
@@ -500,48 +540,99 @@ public class CallerTokenChainPolicy {
         }
     }
 
-    private boolean groupAndSeatsAuthorWritten(AgentGroupConfiguration group, Set<String> visitedGroups, int depth) {
-        if (!isAuthorWritten(group.getCallerTokenAuthor())) {
-            return false;
+    /**
+     * What keeps group {@code groupId} from releasing the chatting user's
+     * credentials to its member turns, judged by its current version: the group
+     * itself, a nested group, or an agent it seats — named with the version that
+     * blocks, so an operator can tell a deployed older version of a seat from its
+     * current one. Empty when the group releases them (and when the policy is
+     * inactive). For the startup warning ({@link CallerTokenChainStartupCheck});
+     * the release decision itself stops at the first blocker.
+     */
+    public List<String> groupWithholdingBlockers(String groupId) {
+        if (!authorPolicy.isActive() || groupStore == null || groupId == null || groupId.isBlank()) {
+            return List.of();
         }
-        List<String> agentIds = new ArrayList<>();
-        if (group.getModeratorAgentId() != null && !group.getModeratorAgentId().isBlank()) {
-            agentIds.add(group.getModeratorAgentId());
+        try {
+            return withholdingBlockers(groupId, null, List.of(), false);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read group %s to say what withholds the caller's credentials from its members: %s", sanitize(groupId),
+                    sanitize(e.getMessage()));
+            return List.of("it could not be checked");
         }
-        if (group.getFacilitator() != null && group.getFacilitator().agentId() != null && !group.getFacilitator().agentId().isBlank()) {
-            agentIds.add(group.getFacilitator().agentId());
-        }
-        for (AgentGroupConfiguration.GroupMember member : group.getMembers() == null
-                ? List.<AgentGroupConfiguration.GroupMember>of()
-                : group.getMembers()) {
-            if (member == null || member.agentId() == null) {
-                continue;
-            }
-            if (member.memberType() == AgentGroupConfiguration.MemberType.AGENT) {
-                agentIds.add(member.agentId());
-            } else if (member.memberType() == AgentGroupConfiguration.MemberType.GROUP) {
-                if (depth >= MAX_GROUP_NESTING) {
-                    return false;
-                }
-                if (visitedGroups.add(member.agentId())) {
-                    AgentGroupConfiguration nested = readCurrentGroup(member.agentId());
-                    if (nested == null || !groupAndSeatsAuthorWritten(nested, visitedGroups, depth + 1)) {
-                        return false;
-                    }
-                }
-            }
-        }
-        for (String agentId : agentIds) {
-            if (!agentAuthorWritten(agentId)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /**
-     * Whether the agent's current version and every deployed version of it are
-     * author-written.
+     * @param governing
+     *            the configuration a running leg executes, judged in addition to
+     *            the current version; {@code null} outside a leg
+     * @param firstOnly
+     *            stop at the first blocker (a release decision needs no more)
+     */
+    private List<String> withholdingBlockers(String groupId, AgentGroupConfiguration governing, Collection<String> runtimeAgentIds,
+                                             boolean firstOnly) {
+        List<String> blockers = new ArrayList<>();
+        AgentGroupConfiguration current = readCurrentGroup(groupId);
+        if (current == null) {
+            blockers.add("group " + groupId + " cannot be found");
+            return blockers;
+        }
+        // Shared by both walks: a nested group or an agent that was judged for the
+        // current version is not read again for the governing one.
+        Set<String> visitedGroups = new HashSet<>(Set.of(groupId));
+        Set<String> judgedAgents = new HashSet<>();
+        collectGroupBlockers("group " + groupId + " (current version)", current, visitedGroups, judgedAgents, 0, blockers, firstOnly);
+        if (governing != null && !(firstOnly && !blockers.isEmpty())) {
+            collectGroupBlockers("group " + groupId + " (the version this discussion runs)", governing, visitedGroups, judgedAgents, 0,
+                    blockers, firstOnly);
+        }
+        for (String agentId : runtimeAgentIds == null ? List.<String>of() : runtimeAgentIds) {
+            if (firstOnly && !blockers.isEmpty()) {
+                break;
+            }
+            collectAgentBlockers(agentId, judgedAgents, blockers, firstOnly);
+        }
+        return blockers;
+    }
+
+    private void collectGroupBlockers(String label, AgentGroupConfiguration group, Set<String> visitedGroups, Set<String> judgedAgents,
+                                      int depth, List<String> blockers, boolean firstOnly) {
+        if (!isAuthorWritten(group.getCallerTokenAuthor())) {
+            blockers.add(label + " " + savedHow(group.getCallerTokenAuthor()));
+            if (firstOnly) {
+                return;
+            }
+        }
+        for (String nestedId : memberIds(group, AgentGroupConfiguration.MemberType.GROUP)) {
+            if (depth >= MAX_GROUP_NESTING) {
+                blockers.add(label + " nests groups more than " + MAX_GROUP_NESTING + " deep");
+                return;
+            }
+            if (!visitedGroups.add(nestedId)) {
+                continue;
+            }
+            AgentGroupConfiguration nested = readCurrentGroup(nestedId);
+            if (nested == null) {
+                blockers.add("nested group " + nestedId + " cannot be found");
+            } else {
+                collectGroupBlockers("nested group " + nestedId + " (current version)", nested, visitedGroups, judgedAgents, depth + 1,
+                        blockers, firstOnly);
+            }
+            if (firstOnly && !blockers.isEmpty()) {
+                return;
+            }
+        }
+        for (String agentId : seatedAgentIds(group)) {
+            collectAgentBlockers(agentId, judgedAgents, blockers, firstOnly);
+            if (firstOnly && !blockers.isEmpty()) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Adds what keeps {@code agentId} from counting as author-written: its current
+     * version, and every deployed version of it.
      * <p>
      * The member that speaks is a deployed version (the latest READY one for a new
      * member conversation, the conversation's own for one that continues), and an
@@ -550,23 +641,35 @@ public class CallerTokenChainPolicy {
      * read a transcript the administrator's token had produced (A-d2). Every
      * environment counts, and a deployed version that cannot be read is not
      * author-written. An agent with neither a current nor a deployed version cannot
-     * take a turn.
+     * take a turn. An agent already in {@code judgedAgents} is not judged again.
      */
-    private boolean agentAuthorWritten(String agentId) {
-        if (agentId == null || agentId.isBlank()) {
-            return true;
+    private void collectAgentBlockers(String agentId, Set<String> judgedAgents, List<String> blockers, boolean firstOnly) {
+        if (agentId == null || agentId.isBlank() || !judgedAgents.add(agentId)) {
+            return;
         }
         AgentConfiguration agent = readCurrentAgent(agentId);
         if (agent != null && !isAuthorWritten(agent.getCallerTokenAuthor())) {
-            return false;
-        }
-        for (Integer version : deployedVersions(agentId)) {
-            AgentConfiguration deployed = readAgentVersion(agentId, version);
-            if (deployed == null || !isAuthorWritten(deployed.getCallerTokenAuthor())) {
-                return false;
+            blockers.add("agent " + agentId + " (current version) " + savedHow(agent.getCallerTokenAuthor()));
+            if (firstOnly) {
+                return;
             }
         }
-        return true;
+        for (Integer version : new TreeSet<>(deployedVersions(agentId))) {
+            AgentConfiguration deployed = readAgentVersion(agentId, version);
+            if (deployed == null) {
+                blockers.add("agent " + agentId + " version " + version + " (deployed) cannot be read");
+            } else if (!isAuthorWritten(deployed.getCallerTokenAuthor())) {
+                blockers.add("agent " + agentId + " version " + version + " (deployed) " + savedHow(deployed.getCallerTokenAuthor()));
+            }
+            if (firstOnly && !blockers.isEmpty()) {
+                return;
+            }
+        }
+    }
+
+    /** How a version that is not author-written was saved, for a blocker. */
+    private static String savedHow(Boolean mark) {
+        return mark == null ? "was saved before the upgrade" : "was saved without an author role";
     }
 
     /**
@@ -619,13 +722,13 @@ public class CallerTokenChainPolicy {
         if (outer == null) {
             return identity;
         }
-        Verdict verdict;
+        boolean allowed;
         try {
-            verdict = outer.isComplete() ? verdicts.get(outer, this::decide) : new Verdict(false, null);
+            allowed = outer.isComplete() && verdicts.get(outer, this::decide).allowed();
         } catch (RuntimeException e) {
-            verdict = new Verdict(false, null);
+            allowed = false;
         }
-        return verdict.allowed() ? identity : identity.withoutCredentials();
+        return allowed ? identity : identity.withoutCredentials();
     }
 
     /**
@@ -677,7 +780,7 @@ public class CallerTokenChainPolicy {
      * that restore would be refused here, leaving the import half applied. Refusing
      * before the first write keeps the rollback possible. Anything else passes.
      *
-     * @throws ForbiddenException
+     * @throws jakarta.ws.rs.ForbiddenException
      *             403 naming the configuration and the policy
      */
     public void requireMayRestore(Object existing, String what) {

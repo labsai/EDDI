@@ -625,3 +625,105 @@ mark and the withholding exist only on this branch.
 - Run against mocked and in-memory stores, not against a running instance.
   The change-context header's forwarding and verification have their own
   tests (`LoopbackChangeContextForwardingTest`, `ConfigChangeRequestFilterTest`).
+
+## 🔒 fix(security): a group's credentials follow the version a discussion runs and the discussion a resume belongs to (2026-12-13)
+
+**Repo:** EDDI (`fix/caller-token-reference-policy`)
+
+### What changed and why
+
+Follow-ups from the review of the pull request. None of this was released: the
+mark and the withholding exist only on this branch.
+
+- **A running discussion is judged by the group version it executes.** A leg
+  of a discussion keeps executing the configuration it loaded when it started,
+  but the release decision read only the group's current version, so the two
+  could be different versions. `executeDiscussion` now records the
+  configuration a leg runs on the discussion (`GroupConversation.governingConfig`,
+  transient), and
+  [`CallerTokenChainPolicy.discussionReleasesCallerTokens`](../../src/main/java/ai/labs/eddi/engine/security/CallerTokenChainPolicy.java)
+  requires that configuration and its seats to be author-written **and** the
+  current version and its seats, as before. A member turn without a recorded
+  configuration runs withheld. A resume re-reads the current version and
+  records that; a tie-break resolution records the configuration it read
+  before its moderator turn. A follow-up, which runs outside a leg, is judged
+  by the current version (`releasesCallerTokensOutsideLeg`).
+- **A decision sent to a paused member's conversation is judged like that
+  member's turn, or runs withheld.**
+  [`ConversationService.resumeRunsWithheld`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationService.java)
+  took an empty runtime roster when the discussion was not running on the
+  node. It now establishes the discussion first: the live one while a leg runs
+  here (its recorded configuration and everyone who joined at runtime), else
+  the stored one, and only when it lists the conversation as a member, belongs
+  to the same group and no leg of it is running. Anything else withholds. The
+  decision is also taken again where the identities are bound, on the thread
+  that runs the resumed turn
+  ([`ConversationHitlService.bindResumeIdentities`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationHitlService.java)),
+  and can only add withholding to what was decided when the resume was queued.
+- **One list of seats for saving and for releasing.** The save-time walk did
+  not look at a group's facilitator, and the release-time walk counted a
+  facilitator that is switched off. Both now use
+  `CallerTokenChainPolicy.seatedAgentIds`: moderator, the facilitator when it
+  is enabled, and the agent members.
+- **The startup warning names what blocks a group.** Deploying a re-saved
+  agent does not undeploy the version deployed before it, and that version
+  keeps a group withheld. `groupWithholdingBlockers` returns the group or
+  agent version that is not author-written, and
+  [`CallerTokenChainStartupCheck`](../../src/main/java/ai/labs/eddi/engine/security/CallerTokenChainStartupCheck.java)
+  prints it per group. The sweep's thread is started through `OrgPropagation`,
+  as the organisation hand-off guard requires.
+- **Smaller fixes.** `LoopbackCallerAuthFilter` checks the withholding before
+  it reads a bound identity's token. The detailed conversation view replaces
+  the value of a credential-named header in a stored request whatever its
+  length (a vault reference is kept; other keys are masked as before). An MCP
+  tool name derived from an `operationId` gets a leading `_` when it would
+  start with neither a letter nor an underscore, inside the 64-character
+  bound.
+- **Docs.** [httpcalls.md](../httpcalls.md#restoring-credentials-to-a-group)
+  describes how to restore a group's credentials (find the blocking
+  deployments, what happens to their conversations and schedules, verify with
+  a new discussion) and that the grandfathering switch goes by the stored
+  mark, not by the save date;
+  [upgrading-from-6.5.md](../upgrading-from-6.5.md) and `application.properties`
+  say the same. [workspaces.md](../workspaces.md) no longer tells an operator
+  to revoke every grant made by someone other than the owner or an
+  administrator: a user who held an explicit `OWN` grant could share.
+
+### Design decisions
+
+- The executed configuration is judged **in addition to** the current one, not
+  instead of it. The new rule therefore never releases where the old one
+  withheld, and a group deleted mid-run still releases nothing.
+- The recorded configuration is the object the group store returned, so its
+  mark is the store's. It is not persisted: every leg entry reads the current
+  version and records it again.
+- The withholding of a resume is decided per turn, like a member turn's
+  (`MemberTurnExecutor`): at the start of the turn, on its thread. A change
+  saved while a turn is running applies from the next turn.
+
+### Tests
+
+- `CallerTokenGroupRouteTest`: a leg's version without a mark or with `false`
+  withholds although the current version releases, a seat only that version
+  names is judged, no recorded configuration withholds, the current version
+  and a deleted group still count; the moderator's mark alone changes the
+  decision; an enabled facilitator is a seat at save and at release, a
+  disabled one at neither; the blockers name the deployed version.
+- `GroupConversationServiceLiveDiscussionTest`: `executeDiscussion` records
+  the configuration, and a member turn is judged with it.
+- `ConversationServiceResumeTest`: a member's resume is withheld when its step
+  names no discussion, the discussion is not stored, is another group's, does
+  not list the conversation, runs on another node or cannot be read; it is
+  judged by the live discussion and its recorded configuration while a leg
+  runs here; a group that stops releasing after the resume was queued
+  withholds the resumed turn.
+- `CallerTokenChainStartupCheckTest`, `LoopbackCallerAuthFilterTest`,
+  `ConversationMemoryUtilitiesTest`, `McpApiToolBuilderHelpersTest`: the cases
+  above. `ResourceSharingServiceTest` adds a case with a real guard and
+  enforcement off, and `JetStreamEventBusHardeningTest` delivers its transient
+  event through the dispatcher the bus creates.
+- `AgentSyncIT` appended a step to a workflow by splicing text before the
+  closing bracket of the body, which assumed `workflowSteps` is the last
+  property. With `callerTokenAuthor` after it the splice changed nothing and
+  the sync correctly promoted nothing. The helper now edits the parsed
+  document and fails when an edit changes nothing.

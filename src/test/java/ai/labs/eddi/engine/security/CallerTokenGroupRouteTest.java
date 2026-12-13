@@ -157,6 +157,22 @@ class CallerTokenGroupRouteTest {
             assertThrows(ForbiddenException.class, () -> policy(false, "eddi-editor").requireMayAssembleGroup(group));
         }
 
+        /**
+         * The facilitator is a seat like the moderator, but only while it is enabled: a
+         * facilitator that is switched off is never consulted.
+         */
+        @Test
+        @DisplayName("and as an enabled facilitator; a facilitator that is switched off holds no seat")
+        void tokenAgentAsFacilitatorIsRefusedOnlyWhenEnabled() throws Exception {
+            var group = group(agentMember(FORWARDER));
+            group.setFacilitator(new AgentGroupConfiguration.FacilitatorConfig(true, ADMIN_AGENT, null, null, 0, null));
+            var refused = assertThrows(ForbiddenException.class, () -> policy(false, "eddi-editor").requireMayAssembleGroup(group));
+            assertTrue(errorOf(refused).contains(ADMIN_AGENT), errorOf(refused));
+
+            group.setFacilitator(new AgentGroupConfiguration.FacilitatorConfig(false, ADMIN_AGENT, null, null, 0, null));
+            assertDoesNotThrow(() -> policy(false, "eddi-editor").requireMayAssembleGroup(group));
+        }
+
         @Test
         @DisplayName("and through a nested group")
         void tokenAgentInANestedGroupIsRefused() throws Exception {
@@ -226,6 +242,73 @@ class CallerTokenGroupRouteTest {
         }
 
         @Test
+        @DisplayName("the moderator's mark alone changes the release decision")
+        void moderatorIsJudgedAtRelease() throws Exception {
+            markAgent(ADMIN_AGENT, true);
+            markAgent(FORWARDER, true);
+            stubGroup(GROUP, true, agentMember(ADMIN_AGENT));
+            groupStore.read(GROUP, 1).setModeratorAgentId(FORWARDER);
+            assertTrue(policy(false).groupReleasesCallerTokens(GROUP), "an author's group with an author-written moderator");
+
+            markAgent(FORWARDER, false);
+            assertFalse(policy(false).groupReleasesCallerTokens(GROUP), "the moderator reads every answer: an editor's moderator withholds");
+        }
+
+        @Test
+        @DisplayName("an enabled facilitator is a seat at release; a facilitator that is switched off is not")
+        void facilitatorIsJudgedAtReleaseOnlyWhenEnabled() throws Exception {
+            markAgent(ADMIN_AGENT, true);
+            markAgent(FORWARDER, false);
+            stubGroup(GROUP, true, agentMember(ADMIN_AGENT));
+            groupStore.read(GROUP, 1).setFacilitator(new AgentGroupConfiguration.FacilitatorConfig(true, FORWARDER, null, null, 0, null));
+            assertFalse(policy(false).groupReleasesCallerTokens(GROUP), "an editor's facilitator that is consulted");
+
+            groupStore.read(GROUP, 1).setFacilitator(new AgentGroupConfiguration.FacilitatorConfig(false, FORWARDER, null, null, 0, null));
+            assertTrue(policy(false).groupReleasesCallerTokens(GROUP), "switched off, it takes no turn and reads nothing");
+
+            markAgent(FORWARDER, true);
+            groupStore.read(GROUP, 1).setFacilitator(new AgentGroupConfiguration.FacilitatorConfig(true, FORWARDER, null, null, 0, null));
+            assertTrue(policy(false).groupReleasesCallerTokens(GROUP), "an author-written facilitator");
+        }
+
+        /**
+         * A leg executes the configuration it loaded when it started. A version an
+         * author saves meanwhile is the current one, and must not vouch for the version
+         * the leg still runs.
+         */
+        @Test
+        @DisplayName("a running discussion is judged by the version it executes, and by the current one as well")
+        void runningDiscussionIsJudgedByTheVersionItExecutes() throws Exception {
+            markAgent(ADMIN_AGENT, true);
+            markAgent(FORWARDER, true);
+            // The leg started on a version no author saved, seating the forwarder too.
+            var executing = group(agentMember(ADMIN_AGENT), agentMember(FORWARDER));
+            // An author has saved the group since, without the forwarder.
+            stubGroup(GROUP, true, agentMember(ADMIN_AGENT));
+            var policy = policy(false);
+            assertTrue(policy.groupReleasesCallerTokens(GROUP), "the current version alone would release");
+
+            assertFalse(policy.discussionReleasesCallerTokens(GROUP, executing, List.of()), "the leg runs a version saved before the upgrade");
+            executing.setCallerTokenAuthor(false);
+            assertFalse(policy.discussionReleasesCallerTokens(GROUP, executing, List.of()), "or one an editor saved");
+            executing.setCallerTokenAuthor(true);
+            assertTrue(policy.discussionReleasesCallerTokens(GROUP, executing, List.of()), "an author's version, seating author-written agents");
+
+            markAgent(FORWARDER, false);
+            assertTrue(policy.groupReleasesCallerTokens(GROUP), "the current version does not seat the forwarder");
+            assertFalse(policy.discussionReleasesCallerTokens(GROUP, executing, List.of()), "but the version the leg executes does");
+            markAgent(FORWARDER, true);
+
+            assertFalse(policy.discussionReleasesCallerTokens(GROUP, null, List.of()), "which version runs cannot be established");
+
+            stubGroup(GROUP, false, agentMember(ADMIN_AGENT));
+            assertFalse(policy.discussionReleasesCallerTokens(GROUP, executing, List.of()), "the current version still counts");
+
+            when(groupStore.getCurrentResourceId(GROUP)).thenThrow(new IResourceStore.ResourceNotFoundException("deleted"));
+            assertFalse(policy.discussionReleasesCallerTokens(GROUP, executing, List.of()), "and a group deleted mid-run releases nothing");
+        }
+
+        @Test
         @DisplayName("a group store failure withholds")
         void storeFailureWithholds() throws Exception {
             when(groupStore.getCurrentResourceId(anyString())).thenThrow(new IllegalStateException("db down"));
@@ -280,6 +363,41 @@ class CallerTokenGroupRouteTest {
 
             when(agentStore.read(FORWARDER, 2)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
             assertFalse(policy.groupReleasesCallerTokens(GROUP), "a deployed version that cannot be read is not author-written");
+        }
+
+        /**
+         * Re-saving and redeploying an agent does not retire the version deployed
+         * before it, and that version keeps the group withheld: the startup warning has
+         * to name it.
+         */
+        @Test
+        @DisplayName("what withholds a group is named with the version that blocks it")
+        void blockersNameTheDeployedVersion() throws Exception {
+            markAgent(ADMIN_AGENT, true);
+            markAgent(FORWARDER, true);
+            stubGroup(GROUP, true, agentMember(ADMIN_AGENT), agentMember(FORWARDER));
+            IAgentFactory factory = mock(IAgentFactory.class);
+            var policy = policy(false);
+            policy.agentFactory = () -> factory;
+            assertEquals(List.of(), policy.groupWithholdingBlockers(GROUP), "a group that releases has none");
+
+            var olderVersion = new AgentConfiguration();
+            when(agentStore.read(FORWARDER, 3)).thenReturn(olderVersion);
+            IAgent deployed = mock(IAgent.class);
+            when(deployed.getAgentId()).thenReturn(FORWARDER);
+            when(deployed.getAgentVersion()).thenReturn(3);
+            when(factory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(deployed));
+            assertEquals(List.of("agent " + FORWARDER + " version 3 (deployed) was saved before the upgrade"),
+                    policy.groupWithholdingBlockers(GROUP));
+
+            // Every blocker is listed, not only the first.
+            stubGroup(GROUP, false, agentMember(ADMIN_AGENT), agentMember(FORWARDER));
+            olderVersion.setCallerTokenAuthor(false);
+            assertEquals(List.of("group " + GROUP + " (current version) was saved without an author role",
+                    "agent " + FORWARDER + " version 3 (deployed) was saved without an author role"), policy.groupWithholdingBlockers(GROUP));
+
+            when(groupStore.getCurrentResourceId(GROUP)).thenThrow(new IResourceStore.ResourceNotFoundException("deleted"));
+            assertEquals(List.of("group " + GROUP + " cannot be found"), policy.groupWithholdingBlockers(GROUP));
         }
     }
 

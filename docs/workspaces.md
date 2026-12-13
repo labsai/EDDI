@@ -679,6 +679,13 @@ without an owner stays the administrator's to share, as under enforcement.
 Releases before 6.8 did not apply that rule while enforcement was off, and
 grants written then are kept as they are. Before switching enforcement on in a
 deployment that ran one, read the grant list of the resources that matter
-(`GET /descriptorstore/descriptors/{id}/shares`) and revoke every grant whose
-`grantedBy` is neither the resource's owner nor an administrator; check the
-visibility and the space of those resources too.
+(`GET /descriptorstore/descriptors/{id}/shares`). `grantedBy` tells you which
+grants to look at, not which to revoke. A grant made by the resource's owner or
+by an administrator stands. A grant made by anybody else is not wrong for that
+alone: a user who was explicitly granted `OWN` may share, so what they granted
+while they held it is valid. For each such grant, establish whether its grantor
+held `OWN` on the resource when the grant was made (an `OWN` grant to them in
+the same list, with an earlier `grantedOn`), and revoke it only if they did
+not. Where the list cannot show that any more, because the grantor's own grant
+was revoked since, ask the owner before removing anything. Check the visibility
+and the space of those resources too.

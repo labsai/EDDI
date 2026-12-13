@@ -1103,12 +1103,16 @@ class ConversationHitlService {
             // member's conversation of a group whose member turns run withheld
             // (CallerTokenChainPolicy). The decision then still counts and the user id
             // is kept, but neither binding carries a token, and the resumed turn runs
-            // withheld like the member turn it continues.
+            // withheld like the member turn it continues. Decided here, so the audit
+            // and the ownership check below see what the turn will carry, and decided
+            // again where the identities are bound (bindResumeIdentities): the resume
+            // waits in the conversation's queue first, and what was saved meanwhile
+            // counts. The second decision can only add withholding.
             final CallerTokenChainPolicy chainPolicy = conversationService.callerTokenChainPolicy;
             final CallerIdentity capturedIdentity = chainPolicy == null
                     ? callerIdentityContext.captureOrCurrent()
                     : chainPolicy.forNestedTurn(callerIdentityContext.captureOrCurrent());
-            final boolean resumeWithheld = conversationService.resumeRunsWithheld(memory);
+            final boolean resumeWithheld = CallerIdentityContext.isCredentialsWithheld() || conversationService.resumeRunsWithheld(memory);
             final CallerIdentity approverIdentity = resumeWithheld && capturedIdentity != null
                     ? capturedIdentity.withoutCredentials()
                     : capturedIdentity;
@@ -1447,10 +1451,8 @@ class ConversationHitlService {
                         // administrator who approved on their behalf.
                         conversationService.waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory,
                                 runtime.submitCallable(withConversationPrincipal(memory,
-                                        callerIdentityContext.withIdentity(resumeCallerIdentity,
-                                                callerIdentityContext.withApprover(approvedCallsIdentity,
-                                                        () -> CallerIdentityContext.withCredentialsWithheldIf(resumeWithheld,
-                                                                resumeCallable::call)))),
+                                        bindResumeIdentities(memory, resumeWithheld, resumeCallerIdentity, approvedCallsIdentity,
+                                                resumeCallable)),
                                         resumeFinished, null),
                                 () -> committedResumeState.get() != null);
                     } finally {
@@ -1629,6 +1631,31 @@ class ConversationHitlService {
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not deliver the failed resume of %s", sanitize(memory.getConversationId()));
         }
+    }
+
+    /**
+     * The resumed turn with its identities bound: the turn's caller, the approver
+     * of the approved calls, and the withholding of both.
+     * <p>
+     * Whether the credentials are withheld is decided when this callable
+     * <em>runs</em> — on the thread that executes the turn, immediately before the
+     * identities are bound — and not only when the resume was queued: a member's
+     * resume in a group is judged like the member turn it continues, which decides
+     * at the start of the turn. {@code withheldWhenQueued} stays in force whatever
+     * the second decision says, so a change in between can only take credentials
+     * away.
+     */
+    private Callable<Void> bindResumeIdentities(IConversationMemory memory, boolean withheldWhenQueued, CallerIdentity turnCaller,
+                                                CallerIdentity approvedCallsCaller, Callable<Void> resumedTurn) {
+        return () -> {
+            boolean withheld = withheldWhenQueued || conversationService.resumeRunsWithheld(memory);
+            CallerIdentity caller = withheld && turnCaller != null ? turnCaller.withoutCredentials() : turnCaller;
+            CallerIdentity approver = withheld && approvedCallsCaller != null ? approvedCallsCaller.withoutCredentials() : approvedCallsCaller;
+            return callerIdentityContext.withIdentity(caller,
+                    callerIdentityContext.withApprover(approver,
+                            () -> CallerIdentityContext.withCredentialsWithheldIf(withheld, resumedTurn::call)))
+                    .call();
+        };
     }
 
     /**

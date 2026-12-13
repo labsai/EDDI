@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,10 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -131,10 +137,60 @@ class CallerTokenChainStartupCheckTest {
         releasedGroup.setResource(URI.create("eddi://ai.labs.group/groupstore/groups/" + released + "?version=1"));
         when(descriptorStore.readDescriptors(eq(CallerTokenChainStartupCheck.GROUP_TYPE), anyString(), eq(0), anyInt(), eq(false)))
                 .thenReturn(List.of(withheldGroup, releasedGroup));
-        when(policy.groupReleasesCallerTokens(withheld)).thenReturn(false);
-        when(policy.groupReleasesCallerTokens(released)).thenReturn(true);
+        String blocker = "agent 0000000000000000000000a9 version 3 (deployed) was saved before the upgrade";
+        when(policy.groupWithholdingBlockers(withheld)).thenReturn(List.of(blocker));
+        when(policy.groupWithholdingBlockers(released)).thenReturn(List.of());
 
-        assertEquals(List.of("support team (" + withheld + ")"), check.checkGroups());
+        // Named with what blocks it: an older version of a seat that is still deployed
+        // is otherwise invisible, and re-saving the agent does not retire it.
+        assertEquals(List.of("support team (" + withheld + "): " + blocker), check.checkGroups());
         assertEquals("ai.labs.group", CallerTokenChainStartupCheck.GROUP_TYPE);
+    }
+
+    @Test
+    @DisplayName("names at most a handful of blockers per group and counts the rest")
+    void capsTheBlockersNamedPerGroup() throws Exception {
+        String withheld = "0000000000000000000000b1";
+        var withheldGroup = new DocumentDescriptor();
+        withheldGroup.setName("support team");
+        withheldGroup.setResource(URI.create("eddi://ai.labs.group/groupstore/groups/" + withheld + "?version=1"));
+        when(descriptorStore.readDescriptors(eq(CallerTokenChainStartupCheck.GROUP_TYPE), anyString(), eq(0), anyInt(), eq(false)))
+                .thenReturn(List.of(withheldGroup));
+        List<String> blockers = new ArrayList<>();
+        for (int i = 0; i < CallerTokenChainStartupCheck.MAX_BLOCKERS_NAMED + 2; i++) {
+            blockers.add("blocker " + i);
+        }
+        when(policy.groupWithholdingBlockers(withheld)).thenReturn(blockers);
+
+        String entry = check.checkGroups().getFirst();
+        assertTrue(entry.endsWith("blocker " + (CallerTokenChainStartupCheck.MAX_BLOCKERS_NAMED - 1) + " and 2 more"), entry);
+    }
+
+    /**
+     * The sweep runs on its own thread, and a hand-off to another thread carries
+     * the organisation binding only when it is wrapped: it must read for the
+     * organisation the startup thread is bound to.
+     */
+    @Test
+    @DisplayName("the sweep runs off the startup thread, under that thread's organisation binding")
+    void sweepRunsOffTheStartupThreadUnderItsOrganisation() throws Exception {
+        when(policy.isActive()).thenReturn(true);
+        var swept = new CountDownLatch(1);
+        var sweepThread = new AtomicReference<Thread>();
+        var sweepOrganisation = new AtomicReference<Optional<OrgId>>();
+        when(descriptorStore.readDescriptors(eq(CallerTokenChainStartupCheck.GROUP_TYPE), anyString(), eq(0), anyInt(), eq(false)))
+                .thenAnswer(invocation -> {
+                    sweepThread.set(Thread.currentThread());
+                    sweepOrganisation.set(OrgContext.current());
+                    swept.countDown();
+                    return List.of();
+                });
+
+        OrgContext.runAs(OrgId.DEFAULT, () -> check.onStart(null));
+
+        assertTrue(swept.await(10, TimeUnit.SECONDS), "agents first, then groups");
+        assertNotSame(Thread.currentThread(), sweepThread.get());
+        assertTrue(sweepThread.get().isVirtual());
+        assertEquals(Optional.of(OrgId.DEFAULT), sweepOrganisation.get(), "the binding of the thread that started the sweep");
     }
 }

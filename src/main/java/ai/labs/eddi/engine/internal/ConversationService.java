@@ -23,6 +23,8 @@ import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -213,11 +215,23 @@ public class ConversationService implements IConversationService, UserErasurePar
      * still that member's turn, and what it produces stays in the conversation its
      * later group turns read.
      * <p>
-     * The group is the paused step's {@code groupId} context value, which only the
-     * group engine can set ({@code ClientContextGuard}). Agents that joined at
-     * runtime are judged as in a member turn while the discussion runs on this
-     * node; otherwise the discussion is not at hand and the group is judged by the
-     * seats it names. A group that cannot be judged withholds.
+     * The group and the discussion are the paused step's {@code groupId} and
+     * {@code groupConversationId} context values, which only the group engine can
+     * set ({@code ClientContextGuard}). The resume is judged by what a member turn
+     * of that discussion would be judged by, and that has to be established first:
+     * <ul>
+     * <li>while a leg of the discussion runs on this node, by the live discussion —
+     * the configuration that leg executes and everyone who joined it at runtime
+     * ({@link CallerTokenChainPolicy#discussionReleasesCallerTokens});</li>
+     * <li>while no leg runs anywhere, by the stored discussion, whose roster is
+     * then complete, and the group's current version, which the next leg or
+     * follow-up loads
+     * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}).</li>
+     * </ul>
+     * Anything else withholds: a step that names no discussion, a discussion that
+     * does not list this conversation as a member or belongs to another group, one
+     * that cannot be read, and one whose leg runs on another node (its roster there
+     * may be ahead of the stored one). An empty roster is never assumed.
      */
     boolean resumeRunsWithheld(IConversationMemory memory) {
         CallerTokenChainPolicy policy = callerTokenChainPolicy;
@@ -229,24 +243,56 @@ public class ConversationService implements IConversationService, UserErasurePar
             if (groupIds.isEmpty()) {
                 return false;
             }
-            Set<String> runtimeAgents = Set.of();
+            String groupId = groupIds.get(0);
             var step = memory.getCurrentStep();
             var discussion = step == null ? null : step.getData("context:" + GROUP_CONVERSATION_ID);
-            Object discussionId = discussion == null
+            Object discussionValue = discussion == null
                     ? null
                     : discussion.getResult() instanceof Context context ? context.getValue() : discussion.getResult();
-            LiveDiscussionRegistry registry = liveDiscussionRegistry;
-            if (registry != null && discussionId != null) {
-                runtimeAgents = registry.getForMember(String.valueOf(discussionId), memory.getConversationId())
-                        .map(GroupConversationService::runtimeAgentIds).orElse(Set.of());
+            String discussionId = discussionValue == null ? "" : String.valueOf(discussionValue);
+            if (discussionId.isBlank()) {
+                return withheldUnjudged(memory, "its paused step names a group but no discussion");
             }
-            return !policy.groupReleasesCallerTokens(groupIds.get(0), runtimeAgents);
-        } catch (RuntimeException e) {
+            LiveDiscussionRegistry registry = liveDiscussionRegistry;
+            GroupConversation live = registry == null ? null : registry.getForMember(discussionId, memory.getConversationId()).orElse(null);
+            if (live != null) {
+                if (!groupId.equals(live.getGroupId())) {
+                    return withheldUnjudged(memory, "its discussion belongs to another group");
+                }
+                return !policy.discussionReleasesCallerTokens(groupId, live.getGoverningConfig(), GroupConversationService.runtimeAgentIds(live));
+            }
+            IGroupConversationStore discussions = groupConversationStore;
+            GroupConversation stored = discussions == null ? null : discussions.read(discussionId);
+            if (stored == null || !groupId.equals(stored.getGroupId()) || stored.getMemberConversationIds() == null
+                    || !stored.getMemberConversationIds().containsValue(memory.getConversationId())) {
+                return withheldUnjudged(memory, "it is not a member conversation of a stored discussion of that group");
+            }
+            GroupConversation.GroupConversationState state = stored.getState();
+            if (state == null || state == GroupConversation.GroupConversationState.CREATED
+                    || state == GroupConversation.GroupConversationState.IN_PROGRESS
+                    || state == GroupConversation.GroupConversationState.SYNTHESIZING) {
+                return withheldUnjudged(memory, "its discussion is running, but not on this node, so who joined it is not known here");
+            }
+            return !policy.groupReleasesCallerTokens(groupId, GroupConversationService.runtimeAgentIds(stored));
+        } catch (RuntimeException | ResourceNotFoundException | ResourceStoreException e) {
             LOGGER.warnf("Could not decide whether the resume of conversation %s carries the caller's credentials; they are withheld: %s",
                     sanitize(memory.getConversationId()), sanitize(e.getMessage()));
             return true;
         }
     }
+
+    private static boolean withheldUnjudged(IConversationMemory memory, String why) {
+        LOGGER.infof("The resume of conversation %s runs without the caller's credentials: %s.", sanitize(memory.getConversationId()), why);
+        return true;
+    }
+
+    /**
+     * Stored discussions, to establish a paused member's discussion when no leg of
+     * it runs on this node ({@link #resumeRunsWithheld}). Field-injected; null in
+     * services built by hand, where such a resume runs withheld.
+     */
+    @Inject
+    IGroupConversationStore groupConversationStore;
     private final AuditLedgerService auditLedgerService;
     private final GdprComplianceService gdprComplianceService;
     private final TenantQuotaService tenantQuotaService;

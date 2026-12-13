@@ -244,15 +244,41 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     /**
-     * {@link #releasesCallerTokens(String)} for a running discussion: the agents
-     * that joined it at runtime (created, recruited, dynamic members) read its
-     * transcript too, so their current versions must be author-written as well.
+     * Whether a member turn of the running leg of {@code gc} may carry the chatting
+     * user's credentials
+     * ({@link CallerTokenChainPolicy#discussionReleasesCallerTokens}).
+     * <p>
+     * A leg executes the configuration it was started with
+     * ({@link GroupConversation#getGoverningConfig()}), so that is what is judged,
+     * together with the group's current version; without one the turn runs
+     * withheld. The agents that joined at runtime (created, recruited, dynamic
+     * members) read the transcript too, so they must be author-written as well.
      */
     public boolean releasesCallerTokens(GroupConversation gc) {
         if (callerTokenChainPolicy == null || gc == null) {
             return true;
         }
-        boolean releases = callerTokenChainPolicy.groupReleasesCallerTokens(gc.getGroupId(), runtimeAgentIds(gc));
+        return logWithheld(gc,
+                callerTokenChainPolicy.discussionReleasesCallerTokens(gc.getGroupId(), gc.getGoverningConfig(), runtimeAgentIds(gc)));
+    }
+
+    /**
+     * {@link #releasesCallerTokens(GroupConversation)} for a turn that runs outside
+     * a leg — a follow-up. It executes no group configuration of its own, so the
+     * group is judged by its current version; when the discussion object does carry
+     * the configuration of a leg, that one is judged too.
+     */
+    public boolean releasesCallerTokensOutsideLeg(GroupConversation gc) {
+        if (callerTokenChainPolicy == null || gc == null) {
+            return true;
+        }
+        AgentGroupConfiguration governing = gc.getGoverningConfig();
+        return logWithheld(gc, governing != null
+                ? callerTokenChainPolicy.discussionReleasesCallerTokens(gc.getGroupId(), governing, runtimeAgentIds(gc))
+                : callerTokenChainPolicy.groupReleasesCallerTokens(gc.getGroupId(), runtimeAgentIds(gc)));
+    }
+
+    private boolean logWithheld(GroupConversation gc, boolean releases) {
         if (!releases && withheldGroupsLogged.add(gc.getGroupId() + "/" + gc.getId())) {
             // Once per discussion: every member turn asks, and the turns that fail for it
             // (a ${caller:token} call, a CALLER_SUPPLIED connection, a tool calling EDDI
@@ -261,8 +287,10 @@ public class GroupConversationService implements IGroupConversationService, User
                 withheldGroupsLogged.clear();
             }
             LOGGER.infof("Group %s, discussion %s: member turns run without the caller's token and connection credentials, so "
-                    + "${caller:token} calls, CALLER_SUPPLIED connections and tools that call EDDI back fail in them. The group, or an "
-                    + "agent it seats in one of its deployed versions, was not saved by an author (%s); an author re-saves them.",
+                    + "${caller:token} calls, CALLER_SUPPLIED connections and tools that call EDDI back fail in them. The group — in "
+                    + "its current version or in the version this discussion started with — or an agent it seats in one of its "
+                    + "deployed versions, was not saved by an author (%s); an author re-saves them, and a new discussion runs the "
+                    + "re-saved group.",
                     LogSanitizer.sanitize(gc.getGroupId()), LogSanitizer.sanitize(gc.getId()), CallerTokenAuthorPolicy.AUTHOR_ROLES_PROPERTY);
         }
         return releases;
@@ -1096,6 +1124,9 @@ public class GroupConversationService implements IGroupConversationService, User
         // can pass it to member agents via context variables, allowing
         // AgentOrchestrator to enforce group-level guardrails on dynamic tools.
         gc.setDynamicAgentConfig(config.getDynamicAgents());
+        // And the configuration itself, for the caller-token release decision: this
+        // leg executes `config` to its end, whatever version is saved meanwhile.
+        gc.setGoverningConfig(config);
 
         // Populate member display name map (idempotent — safe on continuation rounds)
         if (gc.getMemberDisplayNames().isEmpty() && config.getMembers() != null) {

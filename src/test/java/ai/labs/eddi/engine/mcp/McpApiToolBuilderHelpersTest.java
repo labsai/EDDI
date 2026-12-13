@@ -172,6 +172,27 @@ class McpApiToolBuilderHelpersTest {
         assertFalse(nameA.equals(McpApiToolBuilder.toolNameOf(longB)), "two long ids with one prefix stay apart");
     }
 
+    /**
+     * Gemini refuses a function name that starts with neither a letter nor an
+     * underscore, for every request of the agent that holds the tool.
+     */
+    @Test
+    void aToolNameStartsWithALetterOrAnUnderscore() {
+        assertEquals("_3dSecure", McpApiToolBuilder.toolNameOf("3dSecure"));
+        assertEquals("_-internal", McpApiToolBuilder.toolNameOf("-internal"));
+        assertEquals("_private", McpApiToolBuilder.toolNameOf("_private"), "an underscore start is kept as it is");
+        assertEquals("getItems", McpApiToolBuilder.toolNameOf("getItems"), "and so is a letter start");
+
+        // 64 characters before the prefix: the bound applies to the prefixed name.
+        String prefixed = McpApiToolBuilder.toolNameOf("9" + "a".repeat(McpApiToolBuilder.MAX_TOOL_NAME_CHARS - 1));
+        assertEquals(McpApiToolBuilder.MAX_TOOL_NAME_CHARS, prefixed.length(), prefixed);
+        assertTrue(prefixed.startsWith("_9a"), prefixed);
+        assertTrue(prefixed.matches("[A-Za-z_][A-Za-z0-9_-]*"), prefixed);
+        // One character shorter fits with its prefix and is not cut.
+        assertEquals("_9" + "a".repeat(McpApiToolBuilder.MAX_TOOL_NAME_CHARS - 2),
+                McpApiToolBuilder.toolNameOf("9" + "a".repeat(McpApiToolBuilder.MAX_TOOL_NAME_CHARS - 2)));
+    }
+
     @Test
     void generatedToolsHaveValidNamesEvenWhenSuffixedForUniqueness() {
         String longId = "x".repeat(70);
