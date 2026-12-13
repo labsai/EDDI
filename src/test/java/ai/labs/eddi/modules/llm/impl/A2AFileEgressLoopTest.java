@@ -168,7 +168,7 @@ class A2AFileEgressLoopTest {
         peerConfig.setFiles(files);
         var spec = ToolSpecification.builder().name(TOOL).description("Reviews documents")
                 .parameters(JsonObjectSchema.builder().addStringProperty("message").build()).build();
-        ToolExecutor plain = (request, memoryId) -> "text only";
+        ToolExecutor plain = (_, _) -> "text only";
         when(a2aToolProviderManager.discoverTools(any())).thenReturn(new A2AToolProviderManager.A2AToolsResult(List.of(spec),
                 Map.of(TOOL, plain), Map.of(), Map.of(TOOL, new PeerBinding(new RemoteEndpoint(URL, RemoteDialect.V1_0), peerConfig))));
         when(a2aToolProviderManager.filePolicy(any())).thenReturn(new EgressGate.Policy(true, Set.of(), 5, 10_485_760L));
