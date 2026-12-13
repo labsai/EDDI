@@ -275,18 +275,38 @@ public class ChannelConnectionCredentials {
     }
 
     /**
+     * Whether the caller may name connection {@code value} in {@code field} of a
+     * channel integration that is not connection-backed (the email channel's mail
+     * login and S/MIME signing connection): null when it may, else the one refusal
+     * a missing and a forbidden connection share. Run it before any other check of
+     * that connection, so no later error describes a connection the caller may not
+     * use. A malformed name is null here; the field's own validation reports it.
+     */
+    public String useRefusal(String field, String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        Optional<ConnectionReference> parsed = connectionOf(Map.of(ChannelTypeDescriptor.KEY_CONNECTION, value));
+        return parsed.map(connection -> requireMayUse(connection, field).refusal()).orElse(null);
+    }
+
+    /**
      * The connection's id when the caller may use it, else the one message a
      * missing connection and a forbidden one share.
      */
     private UseCheck requireMayUse(ConnectionReference connection) {
-        String uniform = "platformConfig.connection: no usable connection '" + connection.name() + "' — it does not exist, or you "
+        return requireMayUse(connection, "platformConfig.connection");
+    }
+
+    private UseCheck requireMayUse(ConnectionReference connection, String field) {
+        String uniform = field + ": no usable connection '" + connection.name() + "' — it does not exist, or you "
                 + "may not use it. Ask its owner to share it with you, or create your own.";
         String id;
         try {
             id = connectionStore == null ? null : connectionStore.idOfName(connection.tenantId(), connection.name());
         } catch (IResourceStore.ResourceStoreException e) {
             LOGGER.warnf("Could not look up connection '%s' for a channel save: %s", sanitize(connection.name()), e.getMessage());
-            return UseCheck.refused("platformConfig.connection could not be checked right now. Please retry.");
+            return UseCheck.refused(field + " could not be checked right now. Please retry.");
         }
         if (id == null) {
             return UseCheck.refused(uniform);

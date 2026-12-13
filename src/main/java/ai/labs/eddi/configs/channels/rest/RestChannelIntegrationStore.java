@@ -36,6 +36,7 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.integrations.email.SenderPatterns;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
@@ -298,7 +299,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (decision == null || !EmailReviewState.DECISIONS.contains(decision)) {
             throw new BadRequestException("The body must be {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}.");
         }
-        requireReviewer(id);
+        // The one version this decision reads the allowlist at and, for runAndAllow,
+        // writes it at: a save landing in between is the write's 409, never
+        // overwritten unseen.
+        int readVersion = currentVersion(id);
+        ChannelIntegrationConfiguration current = requireReviewer(id, readVersion);
         LedgerEntry row = heldMail().heldRow(id, rowId).orElseThrow(() -> new NotFoundException("No held mail " + rowId + " on " + id + "."));
         String note = EmailHeldMailReview.cleanNote(request.note());
         Instant now = Instant.now();
@@ -314,6 +319,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                         .build();
             }
             case EmailReviewState.RUN_AND_ALLOW -> {
+                // Changing the allowlist needs an authoring role (eddi-admin, eddi-editor)
+                // as well as edit access. The write below is a call within this class,
+                // which the endpoint's role gate does not cover, and edit access alone
+                // admits every caller while workspaces are not enforced: so the role is
+                // checked here.
+                if (!hasEditorRole()) {
+                    throw new ForbiddenException("runAndAllow changes the sender allowlist, which needs the eddi-admin or eddi-editor "
+                            + "role and edit access to the integration. Use runOnce.");
+                }
                 restVersionInfo.requireEditAccess(id);
                 if (!EmailReviewState.alignedPass(row.authVerdict())) {
                     throw new BadRequestException("runAndAllow needs a sender whose DKIM and DMARC alignment passed; this mail's verdict is '"
@@ -322,18 +336,27 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 if (row.recipient() == null || row.recipient().isBlank()) {
                     throw new BadRequestException("This held mail names no sender to allow. Use runOnce.");
                 }
-                int version = currentVersion(id);
-                Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(version,
-                        new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
-                        note == null ? "held mail released and its sender allowed" : note, false));
-                if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
-                    throw new WebApplicationException("The integration changed while deciding; nothing was released. Try again.",
-                            Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN)
-                                    .entity("The integration changed while deciding; nothing was released. Try again.").build());
-                }
-                if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
-                    allowlistVersion = result.version();
-                    warnings.addAll(result.warnings());
+                // The allowlist as it is now, not as it was when the mail was held. An
+                // empty one admits every sender: adding this address would turn an
+                // integration that was opened on purpose into "only this sender". One
+                // that already matches needs no entry either. The mail is then just
+                // released.
+                List<String> allowlistNow = EmailChannelSettings.from(current).senderAllowlist();
+                if (allowlistNow.isEmpty() || SenderPatterns.matchesAny(row.recipient(), allowlistNow)) {
+                    warnings.add(allowlistNow.isEmpty() ? HELD_ALLOWLIST_OPEN : HELD_SENDER_ALREADY_ALLOWED);
+                } else {
+                    Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(readVersion,
+                            new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
+                            note == null ? "held mail released and its sender allowed" : note, false));
+                    if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                        throw new WebApplicationException("The integration changed while deciding; nothing was released. Try again.",
+                                Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN)
+                                        .entity("The integration changed while deciding; nothing was released. Try again.").build());
+                    }
+                    if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
+                        allowlistVersion = result.version();
+                        warnings.addAll(result.warnings());
+                    }
                 }
                 if (!heldMail().release(row, decision, note, now)) {
                     throw decidedMeanwhile("The sender was added to the allowlist, but the mail had been decided meanwhile.");
@@ -362,15 +385,23 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * @return the integration's current version
      */
     ChannelIntegrationConfiguration requireReviewer(String id) {
+        return requireReviewer(id, null);
+    }
+
+    /**
+     * {@link #requireReviewer(String)}, reading {@code version} of the integration
+     * ({@code null}: the current one).
+     */
+    private ChannelIntegrationConfiguration requireReviewer(String id, Integer version) {
         if (callerEdits(id)) {
             // An editor may know that the integration exists: a 404 is no leak.
-            return readEmailIntegration(id, currentVersion(id));
+            return readEmailIntegration(id, version != null ? version : currentVersion(id));
         }
         // Anyone else gets the same 403 for an integration that does not exist, is
         // not an email integration, or that they do not review: no existence oracle.
         ChannelIntegrationConfiguration current;
         try {
-            current = readEmailIntegration(id, currentVersion(id));
+            current = readEmailIntegration(id, version != null ? version : currentVersion(id));
         } catch (NotFoundException e) {
             throw notAReviewer();
         }
@@ -385,7 +416,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Whether the caller holds EDIT on the integration (authorization off: yes).
+     * Whether the caller is an editor of the integration: an authoring role
+     * <em>and</em> EDIT on it (no guard, or authorization off: yes). The role is
+     * asked as well as the guard because the guard answers EDIT for every caller
+     * unless workspaces are enforced ({@code eddi.workspaces.enabled}, off by
+     * default), and the held-mail endpoints also admit {@code eddi-approver}:
+     * without the role an approver would count as an editor, could run-and-allow
+     * and would never be held to {@code emailControl.review.reviewers}.
      */
     private boolean callerEdits(String id) {
         return resourceAccessGuard == null || (hasEditorRole() && resourceAccessGuard.hasAccess(id, AccessLevel.EDIT));
@@ -402,7 +439,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (identity == null || identity.isAnonymous()) {
             return true;
         }
-        return identity.hasRole("eddi-admin") || identity.hasRole("eddi-editor");
+        return identity.hasRole(ADMIN_ROLE) || identity.hasRole(EDITOR_ROLE);
     }
 
     /**
@@ -456,6 +493,22 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     /** The approver role (#1396). */
     static final String APPROVER_ROLE = "eddi-approver";
+
+    /** The roles that may write an integration (the class-level gate). */
+    static final String ADMIN_ROLE = "eddi-admin";
+    static final String EDITOR_ROLE = "eddi-editor";
+
+    /**
+     * {@code runAndAllow} released the mail without touching the allowlist: it is
+     * empty now, so every sender is admitted already.
+     */
+    static final String HELD_ALLOWLIST_OPEN = "email.held-allowlist-open";
+
+    /**
+     * {@code runAndAllow} released the mail without touching the allowlist: it
+     * already admits this sender.
+     */
+    static final String HELD_SENDER_ALREADY_ALLOWED = "email.held-sender-already-allowed";
 
     private EmailChannelSupport emailSupport() {
         if (emailSupport == null || !emailSupport.isResolvable()) {

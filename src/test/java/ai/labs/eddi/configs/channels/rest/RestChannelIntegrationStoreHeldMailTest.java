@@ -50,6 +50,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -101,6 +102,8 @@ class RestChannelIntegrationStoreHeldMailTest {
         identity = mock(SecurityIdentity.class);
         Principal principal = () -> "carol";
         when(identity.getPrincipal()).thenReturn(principal);
+        // An editor by default: an authoring role and (above) EDIT on the integration.
+        when(identity.hasRole("eddi-editor")).thenReturn(true);
         Instance<SecurityIdentity> identities = mock(Instance.class);
         when(identities.isResolvable()).thenReturn(true);
         when(identities.get()).thenReturn(identity);
@@ -178,6 +181,25 @@ class RestChannelIntegrationStoreHeldMailTest {
     }
 
     @Test
+    @DisplayName("runAndAllow writes at the version it judged the allowlist on: one emptied meanwhile is a 409, not closed again")
+    void runAndAllowWritesAtTheVersionItJudged() throws Exception {
+        LedgerEntry row = held(ID, "aligned-pass");
+        var emptied = email(null);
+        emptied.getPlatformConfig().remove("senderAllowlist");
+        when(channelStore.read(ID, 4)).thenReturn(emptied);
+        when(channelStore.update(eq(ID), eq(4), any())).thenReturn(5);
+        // The decision reads version 3; a save that empties the allowlist lands right
+        // after.
+        when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(3), resourceId(4));
+
+        var conflict = assertThrows(WebApplicationException.class, () -> sut.decideHeldEmail(ID, row.id(), decision("runAndAllow")));
+
+        assertEquals(409, conflict.getResponse().getStatus());
+        verify(channelStore, never()).update(anyString(), anyInt(), any());
+        assertEquals(State.HELD, ledger.findById(row.id()).orElseThrow().state(), "nothing was released");
+    }
+
+    @Test
     @DisplayName("runAndAllow adds the row's own sender through the sender-list path, then releases the mail")
     void runAndAllow() throws Exception {
         LedgerEntry row = held(ID, "aligned-pass");
@@ -222,6 +244,85 @@ class RestChannelIntegrationStoreHeldMailTest {
 
         assertEquals(200, sut.decideHeldEmail(ID, once.id(), decision("runOnce")).getStatus());
         assertTrue(ledger.findById(once.id()).orElseThrow().review().startsWith("released:runOnce:not_allowlisted:"));
+    }
+
+    /**
+     * The shipped default: workspaces are not enforced, so the guard grants EDIT to
+     * every caller (as the mock does here). An approver is then told apart from an
+     * editor by the role alone.
+     */
+    @Test
+    @DisplayName("workspaces not enforced: an approver-only caller is no editor - no run-and-allow, no offer, but run once")
+    void approverOnlyUnderANonEnforcingGuard() throws Exception {
+        when(identity.hasRole("eddi-editor")).thenReturn(false);
+        when(identity.hasRole("eddi-approver")).thenReturn(true);
+        LedgerEntry allow = held(ID, "aligned-pass");
+        LedgerEntry once = held(ID, "aligned-pass");
+
+        assertThrows(ForbiddenException.class, () -> sut.decideHeldEmail(ID, allow.id(), decision("runAndAllow")));
+        verify(channelStore, never()).update(anyString(), anyInt(), any());
+        assertEquals(State.HELD, ledger.findById(allow.id()).orElseThrow().state());
+        assertTrue(sut.readHeldEmail(ID, 50).items().stream().noneMatch(EmailHeldMailView.Item::runAndAllowOffered));
+
+        assertEquals(200, sut.decideHeldEmail(ID, once.id(), decision("runOnce")).getStatus());
+    }
+
+    @Test
+    @DisplayName("workspaces not enforced: emailControl.review.reviewers still keeps an unlisted approver out; an admin is an editor")
+    void reviewersRestrictUnderANonEnforcingGuard() throws Exception {
+        when(identity.hasRole("eddi-editor")).thenReturn(false);
+        when(identity.hasRole("eddi-approver")).thenReturn(true);
+        when(channelStore.read(ID, 3)).thenReturn(email(List.of("dave")));
+        LedgerEntry row = held(ID, "aligned-pass");
+
+        assertThrows(ForbiddenException.class, () -> sut.readHeldEmail(ID, 50));
+        assertThrows(ForbiddenException.class, () -> sut.readHeldEmailPreview(ID, row.id()));
+        assertThrows(ForbiddenException.class, () -> sut.decideHeldEmail(ID, row.id(), decision("runOnce")));
+        assertEquals(State.HELD, ledger.findById(row.id()).orElseThrow().state());
+
+        when(identity.hasRole("eddi-admin")).thenReturn(true);
+        assertEquals(1, sut.readHeldEmail(ID, 50).items().size());
+    }
+
+    @Test
+    @DisplayName("authorization off (an anonymous caller): everyone is an editor, as everywhere else")
+    void authorizationOff() throws Exception {
+        when(identity.hasRole("eddi-editor")).thenReturn(false);
+        when(identity.isAnonymous()).thenReturn(true);
+        LedgerEntry row = held(ID, "aligned-pass");
+
+        assertTrue(sut.readHeldEmail(ID, 50).items().get(0).runAndAllowOffered());
+        assertEquals(200, sut.decideHeldEmail(ID, row.id(), decision("runAndAllow")).getStatus());
+    }
+
+    @Test
+    @DisplayName("runAndAllow on an allowlist that is empty now, or already admits the sender, releases the mail and writes nothing")
+    void runAndAllowLeavesAnOpenAllowlistOpen() throws Exception {
+        ChannelIntegrationConfiguration open = email(null);
+        Map<String, String> noAllowlist = new HashMap<>(open.getPlatformConfig());
+        noAllowlist.remove("senderAllowlist");
+        open.setPlatformConfig(noAllowlist);
+        when(channelStore.read(ID, 3)).thenReturn(open);
+        LedgerEntry row = held(ID, "aligned-pass");
+
+        Response response = sut.decideHeldEmail(ID, row.id(), decision("runAndAllow"));
+
+        assertEquals(200, response.getStatus());
+        var result = (EmailHeldMailView.DecisionResult) response.getEntity();
+        assertEquals(List.of(RestChannelIntegrationStore.HELD_ALLOWLIST_OPEN), result.warnings());
+        assertNull(result.allowlistVersion());
+        verify(channelStore, never()).update(anyString(), anyInt(), any());
+        assertEquals(State.RECEIVED, ledger.findById(row.id()).orElseThrow().state());
+
+        ChannelIntegrationConfiguration admits = email(null);
+        Map<String, String> partnerAllowed = new HashMap<>(admits.getPlatformConfig());
+        partnerAllowed.put("senderAllowlist", "*@partner.com");
+        admits.setPlatformConfig(partnerAllowed);
+        when(channelStore.read(ID, 3)).thenReturn(admits);
+        LedgerEntry second = held(ID, "aligned-pass");
+        var again = (EmailHeldMailView.DecisionResult) sut.decideHeldEmail(ID, second.id(), decision("runAndAllow")).getEntity();
+        assertEquals(List.of(RestChannelIntegrationStore.HELD_SENDER_ALREADY_ALLOWED), again.warnings());
+        verify(channelStore, never()).update(anyString(), anyInt(), any());
     }
 
     @Test

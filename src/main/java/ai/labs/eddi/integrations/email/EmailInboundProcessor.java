@@ -183,6 +183,12 @@ public class EmailInboundProcessor {
     /** How long a temporary authentication result may defer a mail. */
     static final Duration MAX_TEMPORARY_DEFERRAL = Duration.ofDays(1);
 
+    /**
+     * The refusal of a mail that is unauthenticated only because of a MIME preamble
+     * under an unsigned {@code Content-Type}.
+     */
+    static final String REASON_MULTIPART_PREAMBLE = "unauthenticated:multipart_preamble";
+
     static final Duration RETRY_SHORT = Duration.ofMinutes(5);
     static final Duration RETRY_BUDGET = Duration.ofMinutes(15);
 
@@ -455,9 +461,17 @@ public class EmailInboundProcessor {
             if (!released && reviewable(failing, settings)) {
                 return hold(ctx, row, failing, authentication, rawHash, sender, now);
             }
-            return failing.get(0).equals(EmailReviewState.NOT_ALLOWLISTED)
-                    ? refuse(ctx, row, "blocked:not_allowlisted", EmailMetrics.BLOCKED, now)
-                    : refuse(ctx, row, "unauthenticated:" + verdictId(authentication), EmailMetrics.UNAUTHENTICATED, now);
+            if (failing.get(0).equals(EmailReviewState.NOT_ALLOWLISTED)) {
+                return refuse(ctx, row, "blocked:not_allowlisted", EmailMetrics.BLOCKED, now);
+            }
+            if (SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE.equals(authentication.reason())) {
+                // Its own reason and outcome. Usually the sender's client wrote a MIME
+                // preamble and their provider does not sign Content-Type; a signed mail
+                // whose Content-Type was swapped looks the same, which is why it is
+                // refused. A retry changes nothing; the owner has to see it as such.
+                return refuse(ctx, row, REASON_MULTIPART_PREAMBLE, EmailMetrics.UNAUTHENTICATED_PREAMBLE, now);
+            }
+            return refuse(ctx, row, "unauthenticated:" + verdictId(authentication), EmailMetrics.UNAUTHENTICATED, now);
         }
         boolean keyedOnSignedId = !parsed.syntheticMessageId() && authentication.signedHeaders().covers("message-id");
         List<String> digests = authentication.signedHeaders().signatureDigests();
@@ -606,9 +620,15 @@ public class EmailInboundProcessor {
         } else {
             owner = ownerOf(existingConversation);
             // Without the owner's agent its allowedSenders cannot be checked: when any
-            // target restricts its senders, the mail waits rather than skip the check.
-            if (owner.unreadable() || (owner.agentId() == null && anyTargetRestrictsSenders(ctx.integration()))) {
-                return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+            // target restricts its senders, the mail waits rather than skip the check —
+            // for as long as an unanswered DNS lookup may hold a mail, then it is
+            // refused. With no target restricting senders there is nothing to check,
+            // and the mail goes on as it did before the owner was read.
+            if ((owner.unreadable() || owner.agentId() == null) && anyTargetRestrictsSenders(ctx.integration())) {
+                if (row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                return refuse(ctx, row, "blocked:owner_unreadable", EmailMetrics.BLOCKED, now);
             }
             if (!ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated)) {
                 return refuse(ctx, row, "blocked:target_not_allowed", EmailMetrics.BLOCKED, now);

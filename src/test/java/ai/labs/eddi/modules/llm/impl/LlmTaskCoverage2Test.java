@@ -6,6 +6,13 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.apicalls.model.ApiCall;
+import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Scope;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -43,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
+import java.net.URI;
 import java.util.*;
 
 import dev.langchain4j.data.message.UserMessage;
@@ -268,6 +276,76 @@ class LlmTaskCoverage2Test {
         llmTask.execute(memory, new LlmConfiguration(List.of(t)));
 
         verify(agentOrchestrator).executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any());
+    }
+
+    /**
+     * The third way a named httpcall runs (after a rule and an http tool): the LLM
+     * task's httpCallRag, with the user's (the mail's) text as its input. A sender
+     * role's tool ceiling names the calls a turn may make, so it covers this one.
+     */
+    @Test
+    @DisplayName("httpCallRag under a sender role's tool ceiling: the named httpcall runs only when the role names it")
+    void httpCallRag_heldToTheToolCeiling() throws Exception {
+        wireStandardMemory(List.of("action1"));
+        agentReturns("done");
+        // An agent whose one workflow has an httpcalls step with the call "crm_lookup".
+        // WorkflowTraversal memoises per agent id, so the id is this test's own.
+        String agentId = "ceilingrag" + System.nanoTime();
+        when(memory.getAgentId()).thenReturn(agentId);
+        when(memory.getAgentVersion()).thenReturn(1);
+        IAgentStore agentStore = mock(IAgentStore.class);
+        IWorkflowStore workflowStore = mock(IWorkflowStore.class);
+        IApiCallExecutor executor = mock(IApiCallExecutor.class);
+        var agent = new AgentConfiguration();
+        agent.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=1")));
+        when(agentStore.read(agentId, 1)).thenReturn(agent);
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.httpcalls"));
+        step.setConfig(Map.of("uri", "eddi://ai.labs.httpcalls/httpcallsstore/httpcalls/h1?version=1"));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+        when(workflowStore.read("wf1", 1)).thenReturn(workflow);
+        var call = new ApiCall();
+        call.setName("crm_lookup");
+        var calls = new ApiCallsConfiguration();
+        calls.setTargetServerUrl("https://crm.example");
+        calls.setHttpCalls(List.of(call));
+        when(resourceClientLibrary.getResource(any(URI.class), eq(ApiCallsConfiguration.class))).thenReturn(calls);
+        when(executor.execute(any(), any(), any(), any())).thenReturn(Map.of("httpCode", 200));
+        when(jsonSerialization.serialize(any())).thenReturn("{}");
+        var scoped = new LlmTask(resourceClientLibrary, dataFactory, memoryItemConverter,
+                templatingEngine, jsonSerialization, prePostUtils, chatModelRegistry,
+                executor, agentStore, workflowStore,
+                ragContextProvider, new TokenCounterFactory(), conversationSummarizer,
+                promptSnippetService, globalVariableResolver, counterweightService,
+                identityMaskingService, agentOrchestrator, new ConversationHistoryBuilder(),
+                new SimpleMeterRegistry(), new CallerIdentityContext(null, null));
+        var t = task("taskA", List.of("action1"), null);
+        t.setHttpCallRag("crm_lookup");
+        var principals = new ResolutionPrincipalContext();
+        try {
+            // role "anonymous": no tool at all
+            principals.bind(new ResolutionPrincipal("email-anon:1", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL, Set.of()));
+            scoped.execute(memory, new LlmConfiguration(List.of(t)));
+            verify(executor, never()).execute(any(), any(), any(), any());
+
+            // a role limited to another tool
+            principals.bind(new ResolutionPrincipal("email:x:ann@customer-a.com", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
+                    Set.of("kb_search")));
+            scoped.execute(memory, new LlmConfiguration(List.of(t)));
+            verify(executor, never()).execute(any(), any(), any(), any());
+
+            // a role that names the call
+            principals.bind(new ResolutionPrincipal("email:x:cfo@customer-a.com", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
+                    Set.of("crm_lookup")));
+            scoped.execute(memory, new LlmConfiguration(List.of(t)));
+            verify(executor, times(1)).execute(any(), any(), any(), any());
+        } finally {
+            principals.clear();
+        }
+        // no ceiling: as before
+        scoped.execute(memory, new LlmConfiguration(List.of(t)));
+        verify(executor, times(2)).execute(any(), any(), any(), any());
     }
 
     // ============================================================

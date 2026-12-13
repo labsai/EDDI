@@ -30,6 +30,7 @@ const EMAIL_KEYS = [
   "pollSeconds", "requireAuthentication", "senderAllowlist", "senderBlocklist", "identityMode",
   "correlateThreads", "attachments", "attachmentMimeTypes", "maxMessageBytes", "stripQuotedHistory",
   "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses", "ownerDigest",
+  "smtpHost", "smtpPort", "fromName",
   ...EMAIL_CONVERSATION_KEYS,
 ];
 

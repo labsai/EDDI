@@ -6085,7 +6085,8 @@
       "targetAddressDuplicate": "Cada endereço de destino só pode endereçar um destino.",
       "targetAllowedSendersInvalid": "Cada remetente permitido de um destino deve ser user@domain, *@domain ou *@*.domain.",
       "smimeConnectionRequired": "A assinatura 'required' precisa de uma conexão de assinatura: sem ela, todo e-mail enviado ficaria retido.",
-      "smimeConnectionInvalid": "Um nome de conexão tem apenas letras, dígitos, '.', '_' e '-'."
+      "smimeConnectionInvalid": "Um nome de conexão tem apenas letras, dígitos, '.', '_' e '-'.",
+      "smimeNeedsSmtpHost": "A assinatura aplica-se ao e-mail enviado pelo relay SMTP: informe um host SMTP ou desative a assinatura."
     },
     "warning": {
       "openTrigger": "Salvo, mas qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail não autenticado é processado.",
@@ -6103,7 +6104,9 @@
       "smimeCertificateExpiring": "Salvo. O certificado S/MIME expira em até 30 dias: renove-o e atualize a conexão SMIME_SIGNING.",
       "smimeUntrustedChain": "Salvo, mas o certificado S/MIME não leva a uma raiz publicamente confiável, então os clientes de e-mail dos destinatários mostrarão a assinatura como não confiável.",
       "replyReviewNoInternalDomains": "Guardado. A revisão aplica-se a respostas externas, mas nenhum domínio interno está indicado: todas as respostas aguardam revisão.",
-      "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails não autenticados liberados da revisão nunca — ficam limitados às ferramentas somente leitura."
+      "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails não autenticados liberados da revisão nunca — ficam limitados às ferramentas somente leitura.",
+      "addressedNeedsSignedTo": "Salvo, mas “Apenas e-mails dirigidos ao {{productName}}” lê apenas o campo Para assinado pelo provedor de e-mail do remetente. Um primeiro e-mail para a caixa de um remetente cujo provedor não assina o campo Para é registrado como não dirigido e fica sem resposta.",
+      "guardedPathForeignHost": "Salvo, mas um agente que esta integração atende tem uma chamada HTTP que grava, no host de outro sistema, em um caminho protegido pela proteção de escalonamento de e-mail. Essa chamada é recusada na execução em um turno iniciado por um e-mail."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
     "triggerLabel": "Plus-tags ou palavras do assunto",
@@ -6117,6 +6120,7 @@
     "repliesSection": "Respostas",
     "smtpHost": "Host SMTP",
     "smtpHostHint": "Obrigatório. A lista de permissões da conexão também deve conter smtp://<host>:587 ou smtps://<host>; as mesmas credenciais fazem login.",
+    "smtpHostHintOptional": "A lista de permissões da conexão também deve conter smtp://<host>:587 ou smtps://<host>; as mesmas credenciais fazem login.",
     "smtpPort": "Porta SMTP",
     "fromName": "Nome do remetente",
     "fromNameHint": "Exibido ao lado do endereço da caixa postal em cada resposta.",
@@ -6145,7 +6149,7 @@
     "actWhen": "Agir sobre",
     "actWhenAddressed": "Apenas e-mails dirigidos ao {{productName}}",
     "actWhenAlways": "Todos os e-mails",
-    "actWhenHint": "Dirigido: uma resposta a um e-mail enviado pelo {{productName}}, uma menção a um destino (@finance) no texto do próprio remetente, ou a caixa adicionada agora em Para. Todo o resto — a caixa apenas em Cc na conversa de outra pessoa — é registrado como não dirigido e não executa nada. É um filtro de ruído: quem pode fazer um agente agir continua definido pelas configurações de remetentes.",
+    "actWhenHint": "Dirigido: uma resposta a um e-mail enviado pelo {{productName}}, uma menção a um destino (@finance) no texto do próprio remetente, ou a caixa adicionada agora em Para. Todo o resto — a caixa apenas em Cc na conversa de outra pessoa — é registrado como não dirigido e não executa nada. É um filtro de ruído: quem pode fazer um agente agir continua definido pelas configurações de remetentes. Só conta o campo Para assinado pelo provedor de e-mail do remetente: se um provedor não assina o campo Para, um primeiro e-mail para a caixa não é considerado dirigido e fica sem resposta.",
     "aliases": "Aliases",
     "aliasesHint": "Outros endereços que entregam nesta caixa (um alias, uma lista de distribuição), separados por vírgulas, no máximo 20. Contam como da própria caixa: e-mail para eles a endereça, e-mail deles é ignorado.",
     "targetMentions": "Menções",
