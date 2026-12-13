@@ -32,3 +32,4 @@
 - A model-change update compares the resolved storage locations (`${vars:…}` expanded) before it records the previous space, and is refused while a re-embed holds its claim.
 - A write whose vector-space record or winning record cannot be read now fails (`unreadable`) instead of going ahead.
 - A continued Slack group discussion runs on the admitted event worker and keeps its concurrency slot until it finishes.
+- A location that cannot be resolved before the write fails the update (it no longer compares as "different" and skips recording the previous space); the warning after the write stays best effort. The Slack slot test seeds the discussion mapping directly instead of waiting on a timer.
