@@ -481,6 +481,15 @@ public class RestScheduleStore implements IRestScheduleStore {
             // in-flight fire's state — re-opening a claim on a schedule that was
             // running. Carry them over from the stored row instead.
             carryOverNonEditableFields(stored, schedule);
+            // The administrator booking belongs to the administrator's own approval of
+            // what the schedule runs. An edit by anybody else that changes what it runs
+            // (the agent it targets, the message) is not that approval, so the flag does
+            // not survive it: the chain such a schedule starts is re-checked against the
+            // user it runs as. A rename or a timing change keeps the booking.
+            if (stored != null && stored.isCreatorAdmin() && !resourceAccessGuard.isAdmin()
+                    && (!Objects.equals(stored.getAgentId(), schedule.getAgentId()) || !Objects.equals(stored.getMessage(), schedule.getMessage()))) {
+                schedule.setCreatorAdmin(false);
+            }
 
             // The origin taint is sticky: an edit keeps the stored one whatever the body
             // says, and an edit from a tainted turn taints the schedule (email plan v3

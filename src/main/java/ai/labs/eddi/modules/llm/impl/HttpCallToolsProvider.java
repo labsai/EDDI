@@ -379,6 +379,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             return RefusalAwareToolExecutor.Outcome.ran(serialized);
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
             // Names the argument and the expectation, never the value.
+            ToolArgumentBodyEscaper.countRefusal(refused);
             LOGGER.warnf("Refusing httpcall tool '%s' before sending: %s", sanitize(apiCall.getName()), sanitize(refused.getMessage()));
             return RefusalAwareToolExecutor.Outcome.refused(errorResult(refused.getMessage()));
         } catch (Exception e) {
@@ -629,7 +630,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      */
     private String rejectUnparseableBody(ApiCall apiCall, Map<String, Object> templateData) {
         var request = apiCall.getRequest();
-        if (request == null || request.getBody() == null || !declaresJsonBody(request.getContentType())) {
+        if (request == null || request.getBody() == null || !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
             return null;
         }
         var matcher = WHOLE_BODY_TEMPLATE.matcher(request.getBody().trim());
@@ -1034,6 +1035,14 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             if (RESERVED_TEMPLATE_KEYS.contains(entry.getKey())) {
                 LOGGER.warnf("Blocked LLM tool argument '%s' — collides with reserved template key. " +
                         "Rename the httpcall parameter to avoid this conflict.", entry.getKey());
+                continue;
+            }
+            if (ToolArgumentBodyEscaper.isReservedDataKey(entry.getKey())) {
+                // The names the body guard binds its own values under. No declared
+                // parameter is called that; on an untyped call the model picks the
+                // keys, and one of these would stand where a rewritten expression
+                // reads. The key is model text: it is not logged.
+                LOGGER.warn("Blocked an LLM tool argument whose name starts with a prefix reserved for the request body guard.");
                 continue;
             }
             templateData.put(entry.getKey(), entry.getValue());

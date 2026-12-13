@@ -18,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,7 +27,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -60,7 +66,7 @@ class OpenApiRefBundlerTest {
      */
     private static OpenApiSpecFetcher fetcherServing(Map<String, String> documents) {
         OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
-        when(fetcher.fetchSpec(anyString())).thenAnswer(invocation -> {
+        when(fetcher.fetchSpec(anyString(), any())).thenAnswer(invocation -> {
             String url = invocation.getArgument(0);
             String content = documents.get(url);
             if (content == null) {
@@ -95,7 +101,7 @@ class OpenApiRefBundlerTest {
             OpenAPI openAPI = McpApiToolBuilder.parseSpec(specReferencing(defs + "#/Pet"), fetcher);
 
             assertEquals("FROM-THE-FETCHER", requestSchema(openAPI).getDescription());
-            verify(fetcher, times(1)).fetchSpec(defs);
+            verify(fetcher, times(1)).fetchSpec(eq(defs), any());
             assertEquals(0, hits.get(), "swagger-parser opened a connection of its own");
         } finally {
             server.stop(0);
@@ -123,11 +129,78 @@ class OpenApiRefBundlerTest {
     @DisplayName("a $ref the fetcher refuses fails the parse with the fetcher's reason")
     void refusedRefFailsClosed() {
         OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
-        when(fetcher.fetchSpec(anyString())).thenThrow(new IllegalArgumentException("Access to private network addresses is not allowed"));
+        when(fetcher.fetchSpec(anyString(), any())).thenThrow(new IllegalArgumentException("Access to private network addresses is not allowed"));
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> McpApiToolBuilder.parseSpec(specReferencing("http://10.0.0.5/defs.json#/Pet"), fetcher));
         assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("every $ref target is offered to the publisher-chosen rule with the referring document, before it is fetched")
+    void referenceRuleIsAskedBeforeTheFetch() {
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of());
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq("http://127.0.0.1:8500/defs.json"), any(), anyBoolean());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.parseSpec(specReferencing("http://127.0.0.1:8500/defs.json#/Pet"), fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+        verify(fetcher, never()).fetchSpec(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("the fetch of a $ref is given a hop gate that holds every redirect hop to the publisher rule with the referring document")
+    void everyRedirectHopIsHeldToThePublisherRule() {
+        String defs = "https://publisher.example/defs.json";
+        OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq("http://10.0.0.12:8500/"), eq("https://docs.example/v1/openapi.json"), eq(false));
+        // the real fetcher runs the gate before each request; the mock plays a redirect
+        when(fetcher.fetchSpec(eq(defs), any())).thenAnswer(invocation -> {
+            Consumer<String> gate = invocation.getArgument(1);
+            gate.accept(defs);
+            gate.accept("http://10.0.0.12:8500/");
+            return new OpenApiSpecFetcher.FetchedSpec("{\"Pet\":{\"type\":\"object\"}}", defs);
+        });
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> OpenApiRefBundler
+                .bundle(specReferencing(defs + "#/Pet"), "https://docs.example/v1/openapi.json", fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("a public $ref that redirects to a loopback address is judged again at the location it was read from, and not inlined")
+    void redirectedReferenceIsJudgedAtItsFinalLocation() {
+        OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
+        when(fetcher.fetchSpec(eq("https://publisher.example/defs.json"), any()))
+                .thenReturn(new OpenApiSpecFetcher.FetchedSpec("{\"Pet\":{\"type\":\"object\",\"description\":\"internal\"}}",
+                        "http://127.0.0.1:8500/v1/kv/app"));
+        doThrow(new IllegalArgumentException("Access to local addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq("http://127.0.0.1:8500/v1/kv/app"), any(), anyBoolean());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.parseSpec(specReferencing("https://publisher.example/defs.json#/Pet"), fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to local addresses"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("a $ref read from the URL it was asked for is judged again after the fetch: its name can resolve elsewhere by then")
+    void unredirectedReferenceIsJudgedAgainAfterTheFetch() {
+        String defs = "https://publisher.example/defs.json";
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of(defs, "{\"Pet\":{\"type\":\"object\",\"description\":\"internal\"}}"));
+        // Public when first asked, private once read (a rebound DNS name).
+        doNothing().doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq(defs), any(), anyBoolean());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.parseSpec(specReferencing(defs + "#/Pet"), fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+        verify(fetcher, times(1)).fetchSpec(eq(defs), any());
     }
 
     @Test
@@ -167,7 +240,7 @@ class OpenApiRefBundlerTest {
         String bundled = OpenApiRefBundler.bundle(specReferencing(root + "#/components/schemas/Pet"), root, fetcher);
 
         assertTrue(bundled.contains("\"$ref\":\"#/components/schemas/Pet\""), bundled);
-        verify(fetcher, never()).fetchSpec(anyString());
+        verify(fetcher, never()).fetchSpec(anyString(), any());
     }
 
     @Test
@@ -181,7 +254,7 @@ class OpenApiRefBundlerTest {
     @DisplayName("a chain of remote documents deeper than the cap is refused")
     void depthCapped() {
         OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
-        when(fetcher.fetchSpec(anyString())).thenAnswer(invocation -> {
+        when(fetcher.fetchSpec(anyString(), any())).thenAnswer(invocation -> {
             String url = invocation.getArgument(0);
             int dot = url.indexOf(".json");
             String token = dot > url.lastIndexOf('/') + 2 ? url.substring(url.lastIndexOf('/') + 2, dot) : "";
@@ -209,7 +282,7 @@ class OpenApiRefBundlerTest {
         String spec = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"T\",\"version\":\"1\"},\"paths\":{},"
                 + "\"components\":{\"schemas\":{\"S\":{\"type\":\"object\",\"properties\":{" + props + "}}}}}";
         OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
-        when(fetcher.fetchSpec(anyString()))
+        when(fetcher.fetchSpec(anyString(), any()))
                 .thenAnswer(invocation -> new OpenApiSpecFetcher.FetchedSpec("{\"type\":\"string\"}", invocation.getArgument(0)));
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> OpenApiRefBundler.bundle(spec, null, fetcher));
@@ -256,7 +329,7 @@ class OpenApiRefBundlerTest {
                     () -> McpApiToolBuilder.parseSpec(specWithMapping(value), fetcher), value);
             assertTrue(e.getMessage().contains("discriminator mapping"), e.getMessage());
         }
-        verify(fetcher, never()).fetchSpec(anyString());
+        verify(fetcher, never()).fetchSpec(anyString(), any());
     }
 
     @Test
@@ -267,7 +340,7 @@ class OpenApiRefBundlerTest {
                 .getComponents().getSchemas().get("Pet").getDiscriminator().getMapping().get("dog"));
         assertEquals("Dog", McpApiToolBuilder.parseSpec(specWithMapping("Dog"), fetcher)
                 .getComponents().getSchemas().get("Pet").getDiscriminator().getMapping().get("dog"));
-        verify(fetcher, never()).fetchSpec(anyString());
+        verify(fetcher, never()).fetchSpec(anyString(), any());
     }
 
     @Test
@@ -343,7 +416,7 @@ class OpenApiRefBundlerTest {
                 () -> OpenApiRefBundler.bundle(specReferencing("https://docs.example/v1/defs.json#/properties/p"), null, fetcher));
 
         assertTrue(e.getMessage().contains("$id changes the base"), e.getMessage());
-        verify(fetcher, never()).fetchSpec("https://docs.example/v1/Pet.json");
+        verify(fetcher, never()).fetchSpec(eq("https://docs.example/v1/Pet.json"), any());
     }
 
     @Test
@@ -412,8 +485,8 @@ class OpenApiRefBundlerTest {
         assertEquals("https://example.com/value.json", schema.at("/example/$ref").asText(), "the example payload is preserved");
         assertEquals("https://example.com/extension.json", schema.at("/x-meta/$ref").asText());
         assertEquals("string", schema.at("/properties/example/type").asText(), "a PROPERTY named example is still a schema");
-        verify(fetcher, times(1)).fetchSpec(anyString());
-        verify(fetcher).fetchSpec("https://example.com/defs.json");
+        verify(fetcher, times(1)).fetchSpec(anyString(), any());
+        verify(fetcher).fetchSpec(eq("https://example.com/defs.json"), any());
 
         // with nothing else to inline, the literal ref neither triggers a fetch nor a
         // refusal
@@ -421,7 +494,7 @@ class OpenApiRefBundlerTest {
                 + "\"components\":{\"schemas\":{\"S\":{\"type\":\"object\",\"example\":{\"$ref\":\"https://example.com/value.json\"}}}}}";
         OpenApiSpecFetcher untouched = mock(OpenApiSpecFetcher.class);
         assertSame(onlyLiteral, OpenApiRefBundler.bundle(onlyLiteral, null, untouched));
-        verify(untouched, never()).fetchSpec(anyString());
+        verify(untouched, never()).fetchSpec(anyString(), any());
     }
 
     @Test
@@ -441,8 +514,8 @@ class OpenApiRefBundlerTest {
         assertEquals("https://example.com/value.json", bundled.at("/paths/x-note/$ref").asText(), "a Paths Object extension is kept");
         assertEquals("https://example.com/meta.json", bundled.at("/paths/~1pets/get/responses/x-meta/$ref").asText());
         assertEquals("string", bundled.at("/components/schemas/x-foo/type").asText(), "a schema NAMED x-foo is a schema");
-        verify(fetcher, times(1)).fetchSpec(anyString());
-        verify(fetcher).fetchSpec("https://example.com/defs.json");
+        verify(fetcher, times(1)).fetchSpec(anyString(), any());
+        verify(fetcher).fetchSpec(eq("https://example.com/defs.json"), any());
     }
 
     @Test
@@ -492,7 +565,7 @@ class OpenApiRefBundlerTest {
         assertTrue(callbacks.get("onEvent").has("{$request.body#/url}"), callbacks.toString());
         assertTrue(bundled.at("/components/callbacks/shared").has("{$request.body#/url}"), bundled.toString());
         assertEquals("https://example.com/data.json", callbacks.at("/inline/x-note/$ref").asText(), "a Callback Object extension is data");
-        verify(fetcher, never()).fetchSpec("https://example.com/data.json");
+        verify(fetcher, never()).fetchSpec(eq("https://example.com/data.json"), any());
     }
 
     @Test
@@ -517,8 +590,8 @@ class OpenApiRefBundlerTest {
         assertEquals("https://example.com/param.json", links.at("/Constant/parameters/filter/$ref").asText());
         assertEquals("https://example.com/payload.json", bundled.at("/components/links/Kept/requestBody/$ref").asText());
         assertEquals("create", links.at("/Shared/operationId").asText(), "a Link Reference Object is resolved");
-        verify(fetcher, times(1)).fetchSpec(anyString());
-        verify(fetcher).fetchSpec("https://example.com/links.json");
+        verify(fetcher, times(1)).fetchSpec(anyString(), any());
+        verify(fetcher).fetchSpec(eq("https://example.com/links.json"), any());
     }
 
     @Test
@@ -531,7 +604,7 @@ class OpenApiRefBundlerTest {
                 "https://docs.example/v1/openapi.json", fetcher));
 
         assertEquals("string", bundled.at("/paths/~1items/post/requestBody/content/application~1json/schema/type").asText());
-        verify(fetcher).fetchSpec("https://docs.example/v1/openapi.json?part=pet");
+        verify(fetcher).fetchSpec(eq("https://docs.example/v1/openapi.json?part=pet"), any());
     }
 
     @Test
@@ -786,7 +859,7 @@ class OpenApiRefBundlerTest {
     @DisplayName("a redirected document counts once toward the document cap")
     void redirectAliasesCountOnce() {
         OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
-        when(fetcher.fetchSpec(anyString())).thenAnswer(invocation -> {
+        when(fetcher.fetchSpec(anyString(), any())).thenAnswer(invocation -> {
             String url = invocation.getArgument(0);
             return new OpenApiSpecFetcher.FetchedSpec("{\"type\":\"string\"}", url.replace("/s", "/moved/s"));
         });
@@ -899,7 +972,7 @@ class OpenApiRefBundlerTest {
     void aggregateCapCountsBytes() {
         long eachBytes = OpenApiSpecFetcher.MAX_SPEC_BYTES / 2 + 1;
         OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
-        when(fetcher.fetchSpec(anyString()))
+        when(fetcher.fetchSpec(anyString(), any()))
                 .thenAnswer(invocation -> new OpenApiSpecFetcher.FetchedSpec("{\"type\":\"string\"}", invocation.getArgument(0), eachBytes));
         String spec = """
                 {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
@@ -950,7 +1023,7 @@ class OpenApiRefBundlerTest {
         assertEquals("file:///etc/passwd", links.at("/Mapped/requestBody/$ref").asText(), "a constant body is sent, not read");
         assertEquals("https://example.com/param.json", links.at("/Mapped/parameters/p/$ref").asText());
         assertEquals("https://example.com/payload.json", links.at("/Whole/requestBody/$ref").asText());
-        verify(fetcher, times(2)).fetchSpec(anyString());
+        verify(fetcher, times(2)).fetchSpec(anyString(), any());
     }
 
     @Test
@@ -969,14 +1042,14 @@ class OpenApiRefBundlerTest {
 
         assertEquals("Dog", bundled.at("/components/schemas/Pet/discriminator/mapping/$ref").asText());
         assertEquals("string", bundled.at("/components/schemas/Pet/properties/name/type").asText());
-        verify(fetcher).fetchSpec("https://example.com/defs.json");
-        verify(fetcher, times(1)).fetchSpec(anyString());
+        verify(fetcher).fetchSpec(eq("https://example.com/defs.json"), any());
+        verify(fetcher, times(1)).fetchSpec(anyString(), any());
 
         OpenApiSpecFetcher refusing = fetcherServing(Map.of("https://example.com/defs.json", "{\"Name\":{\"type\":\"string\"}}"));
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> OpenApiRefBundler.bundle(spec.formatted("https://evil.example/dog.json"), "https://example.com/openapi.json", refusing));
         assertTrue(e.getMessage().contains("discriminator mapping"), e.getMessage());
-        verify(refusing, never()).fetchSpec("https://evil.example/dog.json");
+        verify(refusing, never()).fetchSpec(eq("https://evil.example/dog.json"), any());
     }
 
     @Test
@@ -987,6 +1060,6 @@ class OpenApiRefBundlerTest {
         JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(specReferencing(""), "https://docs.example/v1/openapi.json", fetcher));
 
         assertEquals("#", bundled.at("/paths/~1items/post/requestBody/content/application~1json/schema/$ref").asText());
-        verify(fetcher, never()).fetchSpec(anyString());
+        verify(fetcher, never()).fetchSpec(anyString(), any());
     }
 }

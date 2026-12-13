@@ -138,6 +138,34 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("a non-administrator's edit of what runs drops the administrator booking; a rename and an administrator's own edit keep it")
+        void editByANonAdministratorDropsTheAdministratorBooking() throws Exception {
+            var guard = mock(ResourceAccessGuard.class);
+            setField(sut, "resourceAccessGuard", guard);
+            var stored = makeCronSchedule("s1");
+            stored.setCreatorAdmin(true);
+            when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+
+            when(guard.isAdmin()).thenReturn(false);
+            var rename = makeCronSchedule("s1");
+            rename.setName("renamed");
+            rename.setAgentId(stored.getAgentId());
+            rename.setMessage(stored.getMessage());
+            sut.updateSchedule("s1", rename);
+            assertTrue(rename.isCreatorAdmin(), "a rename does not change what the schedule runs");
+
+            var byEditor = makeCronSchedule("s1");
+            byEditor.setAgentId("another-agent");
+            sut.updateSchedule("s1", byEditor);
+            assertFalse(byEditor.isCreatorAdmin(), "an edit of what runs is not the administrator's approval");
+
+            when(guard.isAdmin()).thenReturn(true);
+            var byAdmin = makeCronSchedule("s1");
+            sut.updateSchedule("s1", byAdmin);
+            assertTrue(byAdmin.isCreatorAdmin(), "the administrator's own edit keeps the booking");
+        }
+
+        @Test
         @DisplayName("should throw NotFoundException when schedule does not exist")
         void notFound() throws Exception {
             when(scheduleStore.readSchedule("missing"))

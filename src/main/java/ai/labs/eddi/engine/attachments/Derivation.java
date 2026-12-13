@@ -67,6 +67,20 @@ public record Derivation(String rootRef, String parentRef, Kind kind, String uni
         public static Kind fromStored(String stored) {
             return stored == null ? null : Kind.valueOf(stored.strip().toUpperCase(Locale.ROOT));
         }
+
+        /**
+         * {@link #fromStored}, but {@code null} for a name this release does not know
+         * (one a later release wrote): for accounting, where such a view counts in no
+         * category — as PostgreSQL's {@code kind IN (...)} treats it — rather than
+         * failing every upload of its owner.
+         */
+        public static Kind fromStoredOrNull(String stored) {
+            try {
+                return fromStored(stored);
+            } catch (IllegalArgumentException unknown) {
+                return null;
+            }
+        }
     }
 
     public Derivation {

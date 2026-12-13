@@ -22,6 +22,7 @@ import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
 import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
 import ai.labs.eddi.modules.llm.impl.RescueOptions;
 import ai.labs.eddi.modules.llm.impl.StreamTextFieldValidator;
+import ai.labs.eddi.modules.llm.model.A2AFilesConfigValidator;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfigValidator;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -113,6 +114,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 AgentOpsConfigValidator.validate(task.getAgentOps(), "langchain.task[" + i + "].agentOps");
                 DocumentsConfigValidator.validate(task.getDocuments(), "langchain.task[" + i + "].documents");
                 ToolContextConfigValidator.validate(task.getToolContext(), task.getMaxContextTokens(), "langchain.task[" + i + "].toolContext");
+                A2AFilesConfigValidator.validate(task.getA2aAgents(), "langchain.task[" + i + "].a2aAgents");
                 SecretScopeValidation.validate(task.getPreRequest(), "langchain.task[" + i + "].preRequest");
                 SecretScopeValidation.validate(task.getPostResponse(), "langchain.task[" + i + "].postResponse");
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");
