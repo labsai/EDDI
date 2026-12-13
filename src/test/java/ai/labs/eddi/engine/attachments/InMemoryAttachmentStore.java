@@ -29,6 +29,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     private final Map<String, Derivation> derivations = new LinkedHashMap<>();
     private final Map<String, Set<String>> grants = new LinkedHashMap<>();
     private final Map<String, Integer> pageCounts = new HashMap<>();
+    private final Map<String, OwnerRef> owners = new HashMap<>();
     private int sequence;
 
     /** Adds a root blob owned by {@code ownerConversationId}. */
@@ -202,7 +203,17 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         Attachment root = blobs.get(root(storageRef));
-        return new OwnerRef(OwnerScope.CONVERSATION, root.conversationId(), null);
+        OwnerRef override = owners.get(root.storageRef());
+        return override != null ? override : new OwnerRef(OwnerScope.CONVERSATION, root.conversationId(), null);
+    }
+
+    /**
+     * Sets the owner {@link #ownerOf} reports for a root (and so for its lineage);
+     * by default a root is owned by its conversation, with no user.
+     */
+    public InMemoryAttachmentStore owner(String rootRef, OwnerRef owner) {
+        owners.put(rootRef, owner);
+        return this;
     }
 
     @Override
