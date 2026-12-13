@@ -752,6 +752,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      */
     @Override
     public int sweepTombstones(int max) {
+        return sweepTombstones(max, null);
+    }
+
+    /**
+     * As {@link #sweepTombstones(int)}, limited to the tombstones of
+     * {@code ownerKeyOrNull} when given (the filter applies before the order and
+     * the limit, so other owners' markers cannot fill the batch).
+     */
+    private int sweepTombstones(int max, String ownerKeyOrNull) {
         if (max < 1) {
             return 0;
         }
@@ -760,8 +769,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(
                         "SELECT backend, blob_key FROM attachment_blob_tombstones WHERE not_before <= NOW() AND " + UNCLAIMED
-                                + " ORDER BY not_before LIMIT ?")) {
-            ps.setInt(1, max);
+                                + (ownerKeyOrNull != null ? " AND owner_key = ?" : "") + " ORDER BY not_before LIMIT ?")) {
+            int index = 1;
+            if (ownerKeyOrNull != null) {
+                ps.setString(index++, ownerKeyOrNull);
+            }
+            ps.setInt(index, max);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     due.add(new BlobLocator(rs.getString(1), rs.getString(2)));
@@ -806,10 +819,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         } catch (IOException | RuntimeException e) {
             try (Connection conn = dataSourceInstance.get().getConnection();
                     PreparedStatement ps = conn.prepareStatement("UPDATE attachment_blob_tombstones SET attempts = attempts + 1, "
-                            + "claimed_until = NULL, not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' "
+                            + "claimed_until = NOW(), not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' "
                             + "WHERE backend = ? AND blob_key = ? AND claimed_until = ?")) {
                 // Only the claim this sweep took: a delete that ran past it may find another
-                // sweep holding the tombstone now, and that claim and retry time stay.
+                // sweep holding the tombstone now, and that claim and retry time stay. The
+                // claim is lapsed, not cleared: a cleared one would reopen the upload's write
+                // fence (intentIsLive wants no claim), while a lapsed one still refuses a late
+                // chunk and lets the retry take the tombstone at once.
                 ps.setString(1, locator.backend());
                 ps.setString(2, locator.key());
                 ps.setTimestamp(3, claimed.until());
@@ -817,10 +833,17 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
             return false;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection()) {
-            removeTombstone(conn, locator);
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND claimed_until = ?")) {
+            // Only the claim this sweep took, and counted only when this sweep removed it:
+            // a claim that lapsed may have been taken over, and that sweep's removal is its
+            // own.
+            ps.setString(1, locator.backend());
+            ps.setString(2, locator.key());
+            ps.setTimestamp(3, claimed.until());
+            return ps.executeUpdate() > 0;
         }
-        return true;
     }
 
     private enum Claim {
@@ -1613,8 +1636,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         } catch (SQLException e) {
             throw new RuntimeException("Failed to make attachment blob tombstones due", e);
         }
-        for (int round = 0; round < ERASURE_SWEEP_ROUNDS && sweepTombstones(TOMBSTONE_SWEEP_BATCH) >= TOMBSTONE_SWEEP_BATCH; round++) {
-            // Until the batch comes back short: the owner's markers may sit behind others.
+        for (int round = 0; round < ERASURE_SWEEP_ROUNDS && sweepTombstones(TOMBSTONE_SWEEP_BATCH, ownerKey) >= TOMBSTONE_SWEEP_BATCH; round++) {
+            // The owner's markers only, so those of others cannot use up the batch; until
+            // it comes back short.
         }
         long pending = pendingTombstones(ownerKey);
         if (pending > 0) {

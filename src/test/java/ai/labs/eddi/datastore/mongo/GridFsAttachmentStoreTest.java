@@ -12,7 +12,9 @@ import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.BlobLocator;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.QuotaMode;
 import com.mongodb.MongoException;
 import com.mongodb.MongoOperationTimeoutException;
 import com.mongodb.client.FindIterable;
@@ -42,6 +44,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
@@ -115,6 +118,10 @@ class GridFsAttachmentStoreTest {
         Field reservationsField = GridFsAttachmentStore.class.getDeclaredField("reservationsCollection");
         reservationsField.setAccessible(true);
         reservationsField.set(store, mock(MongoCollection.class, RETURNS_DEEP_STUBS));
+        // No tombstones: an erasure's completeness check finds none pending.
+        Field tombstonesField = GridFsAttachmentStore.class.getDeclaredField("tombstonesCollection");
+        tombstonesField.setAccessible(true);
+        tombstonesField.set(store, mock(MongoCollection.class));
         return store;
     }
 
@@ -666,10 +673,19 @@ class GridFsAttachmentStoreTest {
         when(byRoot.first()).thenReturn(root);
         when(gridFSBucket.find(any(Bson.class))).thenReturn(bySlice, byRoot);
         GridFSDownloadStream download = mock(GridFSDownloadStream.class);
+        when(download.read(any(byte[].class), anyInt(), anyInt())).thenAnswer(invocation -> {
+            byte[] target = invocation.getArgument(0);
+            int offset = invocation.getArgument(1);
+            byte[] content = "%PDF".getBytes();
+            System.arraycopy(content, 0, target, offset, content.length);
+            return content.length;
+        }).thenReturn(-1);
         when(gridFSBucket.openDownloadStream(id)).thenReturn(download);
         when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("not primary"));
 
-        assertSame(download, sut.open("slice-1", "conv-1"));
+        try (InputStream opened = sut.open("slice-1", "conv-1")) {
+            assertArrayEquals("%PDF".getBytes(), opened.readAllBytes());
+        }
     }
 
     @Test
@@ -833,6 +849,59 @@ class GridFsAttachmentStoreTest {
         order.verify(locks).deleteOne(any(Bson.class));
         order.verify(filesCollection).deleteOne(any(Bson.class));
         assertEquals("conversation:conv-1", taken.getValue().getString("_id"));
+    }
+
+    @Test
+    @DisplayName("an erasure that cannot delete the owner's bytes fails, after sweeping the owner's tombstones only")
+    @SuppressWarnings("unchecked")
+    void deleteByConversation_pendingTombstones_sweepsTheOwnersOnlyThenFails() throws Exception {
+        setField("locksCollection", heldLocks());
+        setField("reservationsCollection", mock(MongoCollection.class));
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        when(tombstones.countDocuments(any(Bson.class))).thenReturn(1L);
+        when(tombstones.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(null);
+        setField("tombstonesCollection", tombstones);
+        whenFindIterate();
+
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> sut.deleteByConversation("conv-1"));
+
+        assertTrue(incomplete.getMessage().contains("retry"));
+        ArgumentCaptor<Bson> claim = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).findOneAndUpdate(claim.capture(), anyList(), any(FindOneAndUpdateOptions.class));
+        String json = claim.getValue().toBsonDocument().toJson();
+        assertTrue(json.contains("ownerKey") && json.contains("conv-1"), "the claim names the erased owner: " + json);
+    }
+
+    @Test
+    @DisplayName("a large upload whose reservation an erasure took while its type was sniffed writes no bytes and keeps no tombstone")
+    @SuppressWarnings("unchecked")
+    void store_streamedLarge_reservationGoneAfterTheMarker_writesNothing() throws Exception {
+        setLong("maxSizeBytes", 5L);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        FindIterable<Document> live = mock(FindIterable.class);
+        when(live.first()).thenReturn(new Document("_id", "res-1").append("ownerKey", "conv-1").append("bytes", 100L).append("count", 1)
+                .append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        FindIterable<Document> gone = mock(FindIterable.class);
+        when(gone.first()).thenReturn(null);
+        // the first lookup (the cover check) finds it, the recheck after the marker
+        // does not
+        when(reservations.find(any(Bson.class))).thenReturn(live, gone);
+        setField("reservationsCollection", reservations);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        setField("tombstonesCollection", tombstones);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("s3");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        sut.blobBackends = selector;
+        byte[] bytes = new byte[100];
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(new ByteArrayInputStream(bytes), bytes.length,
+                "application/octet-stream", "big.bin", "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        verify(tombstones).updateOne(any(Bson.class), anyList(), any(UpdateOptions.class));
+        verify(tombstones).deleteOne(any(Bson.class));
+        verify(backend, never()).put(anyString(), any(InputStream.class), anyLong(), anyLong());
     }
 
     @Test
@@ -1067,8 +1136,11 @@ class GridFsAttachmentStoreTest {
 
         ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         ArgumentCaptor<FindOneAndUpdateOptions> options = ArgumentCaptor.forClass(FindOneAndUpdateOptions.class);
-        verify(tombstones).findOneAndUpdate(any(Bson.class), anyList(), options.capture());
-        assertEquals(ReturnDocument.AFTER, options.getValue().getReturnDocument(), "the claim read back is the one just taken");
+        // the fixture hands out one marker, then none: two claim queries
+        verify(tombstones, times(2)).findOneAndUpdate(any(Bson.class), anyList(), options.capture());
+        for (FindOneAndUpdateOptions each : options.getAllValues()) {
+            assertEquals(ReturnDocument.AFTER, each.getReturnDocument(), "the claim read back is the one just taken");
+        }
         verify(tombstones).updateOne(filter.capture(), anyList());
         assertMatchesClaim(filter.getValue(), mine);
         verify(tombstones, never()).deleteOne(any(Bson.class));

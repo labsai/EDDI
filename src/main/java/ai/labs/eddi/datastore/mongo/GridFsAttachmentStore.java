@@ -725,6 +725,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         BlobLocator locator = new BlobLocator(backend.name(), BlobKeys.random());
         long length = upload.declaredLength();
         writeTombstone(locator, conversationId, reservation.expiresAt().plus(INTENT_GRACE));
+        if (reservationsCollection.find(Filters.and(Filters.eq("_id", reservation.id()), LIVE_RESERVATION)).first() == null) {
+            // An erasure (or a release) took the reservation while the type was sniffed.
+            // Checked
+            // after the marker is written, so an erasure that runs later finds the marker.
+            removeTombstone(locator);
+            throw reservationGone();
+        }
         try {
             try (InputStream fenced = new FencedInputStream(upload.stream(), FENCE_CHECK_BYTES, FENCE_CHECK_NANOS,
                     () -> intentIsLive(locator))) {
@@ -1137,12 +1144,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      */
     @Override
     public int sweepTombstones(int max) {
+        return sweepTombstones(max, null);
+    }
+
+    /**
+     * As {@link #sweepTombstones(int)}, limited to the tombstones of
+     * {@code ownerKeyOrNull} when given, so other owners' markers cannot use up an
+     * erasure's attempts.
+     */
+    private int sweepTombstones(int max, String ownerKeyOrNull) {
         int cleared = 0;
         for (int i = 0; i < max; i++) {
+            Bson due = Filters.and(Filters.expr(new Document("$lte", List.of("$" + TOMBSTONE_NOT_BEFORE, "$$NOW"))),
+                    Filters.or(Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false),
+                            Filters.expr(new Document("$lt", List.of("$" + TOMBSTONE_CLAIMED_UNTIL, "$$NOW")))));
             Document claimed = tombstonesCollection.findOneAndUpdate(
-                    Filters.and(Filters.expr(new Document("$lte", List.of("$" + TOMBSTONE_NOT_BEFORE, "$$NOW"))),
-                            Filters.or(Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false),
-                                    Filters.expr(new Document("$lt", List.of("$" + TOMBSTONE_CLAIMED_UNTIL, "$$NOW"))))),
+                    ownerKeyOrNull != null ? Filters.and(due, Filters.eq(TOMBSTONE_OWNER_KEY, ownerKeyOrNull)) : due,
                     List.of(new Document("$set", new Document(TOMBSTONE_CLAIMED_UNTIL,
                             new Document("$add", List.of("$$NOW", TOMBSTONE_CLAIM.toMillis()))))),
                     new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
@@ -1211,8 +1228,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         tombstonesCollection.updateMany(
                 Filters.and(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey), Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false)),
                 List.of(new Document("$set", new Document(TOMBSTONE_NOT_BEFORE, "$$NOW"))));
-        for (int round = 0; round < ERASURE_SWEEP_ROUNDS && sweepTombstones(TOMBSTONE_SWEEP_BATCH) >= TOMBSTONE_SWEEP_BATCH; round++) {
-            // Until the batch comes back short: the owner's markers may sit behind others.
+        for (int round = 0; round < ERASURE_SWEEP_ROUNDS && sweepTombstones(TOMBSTONE_SWEEP_BATCH, ownerKey) >= TOMBSTONE_SWEEP_BATCH; round++) {
+            // The owner's markers only, so those of others cannot use up the batch; until
+            // it comes back short.
         }
         long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
         if (pending > 0) {

@@ -5,6 +5,8 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.blob.BlobBackend;
+import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
@@ -21,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
@@ -281,8 +284,9 @@ class PostgresAttachmentStoreTest {
         sut.deleteByConversation("conv-1");
 
         assertEquals(List.of("lock", "bulkDelete"), executed);
-        // the cursor of the bulk delete is released, not left to the connection
-        verify(resultSet).close();
+        // the cursor of the bulk delete is released, not left to the connection (the
+        // completeness check's count closes the shared one as well)
+        verify(resultSet, atLeastOnce()).close();
     }
 
     @Test
@@ -556,8 +560,34 @@ class PostgresAttachmentStoreTest {
     }
 
     @Test
-    void sweepTombstones_failedDelete_releasesOnlyTheClaimItTook() throws Exception {
-        Timestamp claimedUntil = new Timestamp(1_700_000_000_000L);
+    void deleteByConversation_pendingTombstones_sweepsTheOwnersOnlyThenFails() throws Exception {
+        PreparedStatement count = mock(PreparedStatement.class);
+        ResultSet counted = mock(ResultSet.class);
+        when(counted.next()).thenReturn(true);
+        when(counted.getLong(1)).thenReturn(1L);
+        when(count.executeQuery()).thenReturn(counted);
+        when(connection.prepareStatement(contains("SELECT COUNT(*) FROM attachment_blob_tombstones"))).thenReturn(count);
+        PreparedStatement due = mock(PreparedStatement.class);
+        ResultSet none = mock(ResultSet.class);
+        when(none.next()).thenReturn(false);
+        when(due.executeQuery()).thenReturn(none);
+        when(connection.prepareStatement(contains("AND owner_key = ? ORDER BY not_before LIMIT ?"))).thenReturn(due);
+        givenTheAdvisoryLockHasItsOwnStatement();
+
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> sut.deleteByConversation("conv-1"));
+
+        assertTrue(incomplete.getMessage().contains("retry"));
+        // the owner's markers only, chosen before the limit: others' cannot fill the
+        // batch
+        verify(due).setString(1, "conv-1");
+        verify(due).setInt(eq(2), anyInt());
+    }
+
+    /**
+     * One due tombstone that no row references, claimed by the sweep until
+     * {@code claimedUntil}.
+     */
+    private void stubOneClaimableTombstone(Timestamp claimedUntil) throws Exception {
         PreparedStatement due = mock(PreparedStatement.class);
         ResultSet dueRows = mock(ResultSet.class);
         when(dueRows.next()).thenReturn(true, false);
@@ -585,6 +615,12 @@ class PostgresAttachmentStoreTest {
         when(claim.executeQuery()).thenReturn(claimRow);
         when(connection.prepareStatement(contains("RETURNING claimed_until"))).thenReturn(claim);
 
+    }
+
+    @Test
+    void sweepTombstones_failedDelete_releasesOnlyTheClaimItTook() throws Exception {
+        Timestamp claimedUntil = new Timestamp(1_700_000_000_000L);
+        stubOneClaimableTombstone(claimedUntil);
         PreparedStatement failure = mock(PreparedStatement.class);
         when(connection.prepareStatement(contains("attempts = attempts + 1"))).thenReturn(failure);
 
@@ -595,5 +631,44 @@ class PostgresAttachmentStoreTest {
         verify(connection).prepareStatement(contains("blob_key = ? AND claimed_until = ?"));
         verify(failure).setTimestamp(3, claimedUntil);
         verify(failure).executeUpdate();
+        // The claim lapses, it is not cleared: a cleared one would let the upload's
+        // late chunk through.
+        verify(connection, never()).prepareStatement(contains("claimed_until = NULL"));
+        verify(connection).prepareStatement(contains("claimed_until = NOW(), not_before"));
+    }
+
+    @Test
+    void sweepTombstones_countsATombstoneOnlyWhenThisSweepRemovedIt() throws Exception {
+        Timestamp claimedUntil = new Timestamp(1_700_000_000_000L);
+        stubOneClaimableTombstone(claimedUntil);
+        BlobBackend backend = mock(BlobBackend.class);
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        PreparedStatement remove = mock(PreparedStatement.class);
+        // another sweep took the lapsed claim over and removed the tombstone first
+        when(remove.executeUpdate()).thenReturn(0);
+        when(connection.prepareStatement(contains("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND claimed_until = ?")))
+                .thenReturn(remove);
+
+        assertEquals(0, sut.sweepTombstones(5));
+
+        verify(backend).delete("key-1");
+        verify(remove).setTimestamp(3, claimedUntil);
+    }
+
+    @Test
+    void sweepTombstones_countsATombstoneThisSweepRemoved() throws Exception {
+        Timestamp claimedUntil = new Timestamp(1_700_000_000_000L);
+        stubOneClaimableTombstone(claimedUntil);
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forLocator(any())).thenReturn(mock(BlobBackend.class));
+        sut.blobBackends = selector;
+        PreparedStatement remove = mock(PreparedStatement.class);
+        when(remove.executeUpdate()).thenReturn(1);
+        when(connection.prepareStatement(contains("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND claimed_until = ?")))
+                .thenReturn(remove);
+
+        assertEquals(1, sut.sweepTombstones(5));
     }
 }

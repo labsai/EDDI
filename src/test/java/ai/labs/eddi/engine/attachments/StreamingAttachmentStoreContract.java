@@ -410,12 +410,15 @@ public interface StreamingAttachmentStoreContract {
         streamLarge(OTHER_CONVERSATION, STREAM_USER, LARGE);
         blobBackend().failDeletes(true);
 
-        assertEquals(2, store().deleteByConversation(CONVERSATION));
+        // An erasure that leaves bytes in a backend is incomplete, and says so.
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> store().deleteByConversation(CONVERSATION));
+        assertTrue(incomplete.getMessage().contains("retry"));
 
         assertEquals(2, store().pendingTombstones(CONVERSATION));
         blobBackend().failDeletes(false);
-        makeTombstonesDue();
-        assertEquals(2, store().sweepTombstones(10));
+        // The retry (no rows left) reaches its own tombstones and clears them.
+        assertEquals(0, store().deleteByConversation(CONVERSATION));
+        assertEquals(0, store().pendingTombstones(CONVERSATION));
         assertEquals(1, blobBackend().keyCount(), "the other conversation's object stays");
         assertEquals(1, store().listByConversation(OTHER_CONVERSATION).size());
     }
