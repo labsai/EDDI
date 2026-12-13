@@ -5,8 +5,28 @@ import {
   describeRouteIntegrity,
   elementBefore,
   stripComments,
+  withoutIgnoredRegions,
   type Target,
 } from "@eddi/app-kit/test/route-integrity";
+
+describe("withoutIgnoredRegions", () => {
+  it("drops the fenced region but keeps its line breaks, so later lines keep their numbers", () => {
+    const src = [
+      "const a = 1;",
+      "// route-integrity:ignore-start (gate prefixes)",
+      'const SCREENS = [{ path: "/manage/x" }];',
+      "// route-integrity:ignore-end",
+      'navigate("/manage/agents");',
+      "",
+    ].join("\n");
+
+    const out = withoutIgnoredRegions(src);
+
+    expect(out).not.toContain("/manage/x");
+    expect(out.split("\n")).toHaveLength(src.split("\n").length);
+    expect(out.split("\n")[4]).toBe('navigate("/manage/agents");');
+  });
+});
 
 /**
  * Every link the Manager renders — its own and the shared components' — goes to

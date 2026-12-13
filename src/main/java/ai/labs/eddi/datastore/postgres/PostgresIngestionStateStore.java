@@ -18,7 +18,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -131,7 +130,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Inject
     public PostgresIngestionStateStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     /**
@@ -148,16 +147,17 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection();
-                Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_DOCUMENTS_TABLE);
-            statement.execute(CREATE_RUNS_TABLE);
-            statement.execute(CREATE_SOURCES_TABLE);
-            for (String alter : ADD_FENCING_COLUMNS) {
-                statement.execute(alter);
-            }
-            statement.execute(CREATE_RUNS_SOURCE_INDEX);
-            statement.execute(CREATE_ACTIVE_RUN_INDEX);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresIngestionStateStore", statement -> {
+                statement.execute(CREATE_DOCUMENTS_TABLE);
+                statement.execute(CREATE_RUNS_TABLE);
+                statement.execute(CREATE_SOURCES_TABLE);
+                for (String alter : ADD_FENCING_COLUMNS) {
+                    statement.execute(alter);
+                }
+                statement.execute(CREATE_RUNS_SOURCE_INDEX);
+                statement.execute(CREATE_ACTIVE_RUN_INDEX);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             // Thrown, not only logged: carrying on would fail every later call on a
@@ -274,9 +274,15 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified) {
+        // The validators only while the row still records what was embedded: once
+        // invalidateContent has cleared the hash, a run that read the row before that
+        // must not put back validators that would let the next request come back 304
+        // for a document whose chunks are gone.
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET last_run_id = ?, missed_runs = 0, tombstoned = FALSE, etag = ?, last_modified = ?
+                   SET last_run_id = ?, missed_runs = 0, tombstoned = FALSE,
+                       etag = CASE WHEN content_hash IS NULL THEN etag ELSE ? END,
+                       last_modified = CASE WHEN content_hash IS NULL THEN last_modified ELSE ? END
                  WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -353,6 +359,27 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             throw new IngestionStateStoreException("Failed to reconcile missing documents", e);
         }
         return gone;
+    }
+
+    @Override
+    public void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                                     String lastModified) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET content_hash = ?, etag = ?, last_modified = ?
+                 WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, contentHash);
+            statement.setString(2, etag);
+            statement.setString(3, lastModified);
+            statement.setString(4, sourceId);
+            statement.setString(5, documentId);
+            statement.setString(6, runId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a document's content version", e);
+        }
     }
 
     @Override

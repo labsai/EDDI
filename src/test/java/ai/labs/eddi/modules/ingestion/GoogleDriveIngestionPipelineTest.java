@@ -14,6 +14,8 @@ import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.drive.FakeDrive;
 import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.DocumentTextExtractor;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -26,16 +28,20 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -51,7 +57,8 @@ class GoogleDriveIngestionPipelineTest {
     private static final String DRIVE = "0AdriveAAA";
 
     private FakeDrive drive;
-    private InMemoryIngestionStateStore stateStore;
+    private MarkFailingStateStore stateStore;
+    private EmbeddingModel model;
     private RecordingEmbeddingStore embeddingStore;
     private IngestionPipeline pipeline;
     private IngestionSource source;
@@ -59,23 +66,24 @@ class GoogleDriveIngestionPipelineTest {
     @BeforeEach
     void setUp() {
         drive = new FakeDrive(DRIVE);
-        stateStore = new InMemoryIngestionStateStore();
+        stateStore = new MarkFailingStateStore();
         embeddingStore = new RecordingEmbeddingStore();
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
-        EmbeddingModel model = mock(EmbeddingModel.class);
+        model = mock(EmbeddingModel.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
 
         var connector = new GoogleDriveSourceConnector(drive,
                 new DocumentExtractors(List.of(new PlainTextExtractor())));
         pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
-                new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory,
+                new DocumentExtractors(List.of(new PlainTextExtractor(), new StubPdfExtractor())), modelFactory,
+                storeFactory,
                 new SimpleMeterRegistry());
         pipeline.sourceCredentials = (name, url) -> new ResolvedCredential("Authorization", "Bearer fixture-token");
 
@@ -94,6 +102,22 @@ class GoogleDriveIngestionPipelineTest {
         drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.")
                 .nativeFile("d1", "Leave policy", FakeDrive.DOC, DRIVE, 4,
                         Map.of("text/markdown", utf8("# Leave\n\nTwenty-five days a year.")));
+    }
+
+    /**
+     * Reads any PDF as one fixed line: these tests are about which files are read,
+     * not how.
+     */
+    private static final class StubPdfExtractor implements DocumentTextExtractor {
+        @Override
+        public boolean supports(String mimeType) {
+            return "application/pdf".equals(mimeType);
+        }
+
+        @Override
+        public String extract(byte[] content, ExtractionLimits limits) {
+            return "A scanned page.";
+        }
     }
 
     private static byte[] utf8(String text) {
@@ -137,10 +161,13 @@ class GoogleDriveIngestionPipelineTest {
                 Map.of("text/markdown", utf8("# Leave\n\nTwenty-five days a year.")));
         int exports = drive.countRequests("/export");
 
+        int embeddings = embedCalls();
+
         IngestionReport bumped = run(Mode.INGEST);
         assertEquals(exports + 1, drive.countRequests("/export"));
         assertEquals(0, bumped.documentsIngested());
         assertEquals(segments, embeddingStore.segments().size());
+        assertEquals(embeddings, embedCalls(), "the embedding model was not called");
 
         assertEquals("Leave policy (renamed)", titleOf("d1"), "the rename reached the citation");
 
@@ -156,17 +183,103 @@ class GoogleDriveIngestionPipelineTest {
         int segments = embeddingStore.segments().size();
         int downloads = drive.countRequests("alt=media");
         drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        int embeddings = embedCalls();
 
         IngestionReport renamed = run(Mode.INGEST);
 
         assertEquals(0, renamed.documentsIngested());
         assertEquals(downloads, drive.countRequests("alt=media"), "the checksum still says unchanged");
         assertEquals(segments, embeddingStore.segments().size());
+        assertEquals(embeddings, embedCalls(), "the embedding model was not called");
         assertEquals("travel-policy.txt", titleOf("f1"));
     }
 
+    private int embedCalls() {
+        return (int) Mockito.mockingDetails(model).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("embedAll")).count();
+    }
+
     @Test
-    @DisplayName("a Google Doc rename whose citation update fails is exported and updated again next run")
+    @DisplayName("a citation state write that fails does not stop the rest of the run's documents")
+    void citationStateWriteFailureDoesNotStopDiscovery() {
+        drive.file("f0", "first.txt", "text/plain", DRIVE, "The first document.");
+        drive.file("f2", "last.txt", "text/plain", DRIVE, "The last document.");
+        run(Mode.INGEST);
+        drive.file("f0", "first-renamed.txt", "text/plain", DRIVE, "The first document.");
+        drive.file("f2", "last-renamed.txt", "text/plain", DRIVE, "The last document.");
+        stateStore.failCitations = true;
+
+        run(Mode.INGEST);
+
+        assertEquals("first-renamed.txt", titleOf("f0"));
+        assertEquals("last-renamed.txt", titleOf("f2"), "the failed write did not end discovery");
+    }
+
+    @Test
+    @DisplayName("a rename whose citation is written to the chunks but not to the state is not believed when renamed back")
+    void citationStateWriteFailureIsRecoveredOnARenameBack() {
+        run(Mode.INGEST);
+        drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        stateStore.failCitations = true;
+
+        run(Mode.INGEST);
+        assertEquals("travel-policy.txt", titleOf("f1"), "the chunks were rewritten");
+        stateStore.failCitations = false;
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+
+        run(Mode.INGEST);
+
+        assertEquals("notes.txt", titleOf("f1"), "the state still vouched for the old title, so the chunks kept the new one");
+    }
+
+    @Test
+    @DisplayName("a file indexed because its bytes were a format the source read is read again when that format is dropped")
+    void droppingAFormatRechecksFilesWithAnUnchangedChecksum() {
+        byte[] pdf = "%PDF-1.4\n%\u0000\u0001binary\n".getBytes(StandardCharsets.ISO_8859_1);
+        drive.file("p1", "scan.txt", "text/plain", DRIVE, pdf);
+        source.getGoogleDrive().setMimeTypes(List.of("text", "pdf", "google-docs"));
+        run(Mode.INGEST);
+        assertFalse(embeddingStore.segmentsOf("p1").isEmpty(), "indexed as a PDF");
+        int downloads = drive.countRequests("alt=media");
+
+        source.getGoogleDrive().setMimeTypes(List.of("text", "google-docs"));
+        run(Mode.INGEST);
+
+        assertEquals(downloads + 2, drive.countRequests("alt=media"),
+                "both stored files are read once under the new filter, though their checksums did not change");
+        assertTrue(embeddingStore.segmentsOf("p1").isEmpty(), "the PDF is no longer indexed");
+
+        run(Mode.INGEST);
+        assertEquals(downloads + 2 + 1, drive.countRequests("alt=media"),
+                "then only the skipped file, which records no version, is read again");
+    }
+
+    @Test
+    @DisplayName("a stored file edited between listing and download, then edited back, is read again next run")
+    void editDuringTheRunIsNotRecordedUnderTheListedChecksum() {
+        drive.editOnNextDownload("f1", "Travel is booked by email.");
+        run(Mode.INGEST);
+        assertTrue(textOf("f1").contains("by email"), "the run indexed what it downloaded");
+        // Back to the bytes the first listing reported: that checksum must not read
+        // as "unchanged", since those bytes were never indexed.
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        int downloads = drive.countRequests("alt=media");
+
+        IngestionReport reverted = run(Mode.INGEST);
+
+        assertEquals(downloads + 1, drive.countRequests("alt=media"), "downloaded again");
+        assertEquals(1, reverted.documentsIngested());
+        assertTrue(textOf("f1").contains("through the portal"), textOf("f1"));
+    }
+
+    private String textOf(String documentId) {
+        List<TextSegment> segments = embeddingStore.segmentsOf(documentId);
+        assertEquals(1, segments.size());
+        return segments.getFirst().text().trim();
+    }
+
+    @Test
+    @DisplayName("a Google Doc rename whose citation update fails is exported and embedded again next run")
     void failedCitationUpdateIsRetried() {
         run(Mode.INGEST);
         drive.nativeFile("d1", "Leave policy (renamed)", FakeDrive.DOC, DRIVE, 5,
@@ -180,12 +293,67 @@ class GoogleDriveIngestionPipelineTest {
         IngestionReport retried = run(Mode.INGEST);
 
         assertEquals(exports + 1, drive.countRequests("/export"), "the new version was not recorded as seen");
-        assertEquals(0, retried.documentsIngested());
+        assertEquals(1, retried.documentsIngested(), "a failed update says nothing about the chunks: embedded again");
         assertEquals("Leave policy (renamed)", titleOf("d1"));
+    }
+
+    @Test
+    @DisplayName("a citation update applied but answered with an error is not believed undone when the title returns")
+    void citationUpdateWithLostAcknowledgementIsNotTrusted() {
+        run(Mode.INGEST);
+        drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        embeddingStore.failAfterNextMetadataUpdate();
+
+        run(Mode.INGEST);
+        assertEquals("travel-policy.txt", titleOf("f1"), "the update was applied before the store failed");
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+
+        run(Mode.INGEST);
+
+        assertEquals("notes.txt", titleOf("f1"), "the state vouched for the old title, so the chunks kept the new one");
+    }
+
+    @Test
+    @DisplayName("a content invalidation that lands during a citation update survives it")
+    void invalidationDuringACitationUpdateSurvives() {
+        run(Mode.INGEST);
+        drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+        embeddingStore.beforeNextMetadataUpdate(() -> stateStore.invalidateContent(sourceKey));
+
+        run(Mode.INGEST);
+
+        assertNull(stateStore.lookup(sourceKey, "f1").orElseThrow().contentHash(),
+                "the run put back the hash a cleanup had cleared");
+        int downloads = drive.countRequests("alt=media");
+        IngestionReport next = run(Mode.INGEST);
+        assertEquals(downloads + 1, drive.countRequests("alt=media"), "the cleared document is read again");
+        assertEquals(1, next.documentsIngested(), "f1, whose hash the run had put back, is embedded again");
     }
 
     private String titleOf(String documentId) {
         return embeddingStore.segmentsOf(documentId).getFirst().metadata().getString(IngestionPipeline.METADATA_TITLE);
+    }
+
+    @Test
+    @DisplayName("a changed file Drive answers 404 for keeps its chunks until a complete listing omits it")
+    void fileAnswering404IsKeptUntilTheListingOmitsIt() {
+        run(Mode.INGEST);
+        int chunks = embeddingStore.segmentsOf("f1").size();
+        assertTrue(chunks > 0);
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked by email.")
+                .script("files/f1?alt=media", FakeDrive.error(404, "notFound", "File not found: f1"));
+
+        IngestionReport denied = run(Mode.INGEST);
+
+        assertEquals(0, denied.documentsTombstoned(), String.valueOf(denied));
+        assertEquals(chunks, embeddingStore.segmentsOf("f1").size(), "still listed, so still indexed");
+
+        drive.trash("f1");
+        IngestionReport gone = run(Mode.INGEST);
+
+        assertEquals(1, gone.documentsTombstoned(), String.valueOf(gone));
+        assertTrue(embeddingStore.segmentsOf("f1").isEmpty());
     }
 
     @Test
@@ -203,6 +371,49 @@ class GoogleDriveIngestionPipelineTest {
         assertEquals(0, first.documentsTombstoned() + second.documentsTombstoned());
         assertEquals(segments, embeddingStore.segments().size());
         assertTrue(second.message().contains("not a member"), second.message());
+    }
+
+    @Test
+    @DisplayName("a listed file that failed to embed, and whose seen-mark could not be written, is not reconciled away")
+    void lostSeenMarkSuppressesReconciliation() {
+        run(Mode.INGEST);
+        int leaveChunks = embeddingStore.segmentsOf("d1").size();
+        assertTrue(leaveChunks > 0);
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, DRIVE, 5,
+                Map.of("text/markdown", utf8("# Leave\n\nThirty days a year.")));
+        doThrow(new IllegalStateException("embedding provider is down")).when(model).embedAll(any());
+        stateStore.failMarks = true;
+
+        IngestionReport report = run(Mode.INGEST);
+
+        assertTrue(report.tombstoningSkipped(), String.valueOf(report));
+        assertEquals(0, report.documentsTombstoned());
+        assertEquals(leaveChunks, embeddingStore.segmentsOf("d1").size(), "Drive still lists it");
+    }
+
+    /** A state store whose "looked at, not missing" marks can be made to fail. */
+    private static final class MarkFailingStateStore extends InMemoryIngestionStateStore {
+        boolean failMarks;
+        boolean failCitations;
+
+        @Override
+        public synchronized void recordCitation(String sourceId, String documentId, String runId,
+                                                String citationHash) {
+            // Only the final write: marking the row pending before the chunks change is
+            // what makes this failure recoverable.
+            if (failCitations && !IngestionPipeline.CITATION_PENDING.equals(citationHash)) {
+                throw new IllegalStateException("state store is unwell");
+            }
+            super.recordCitation(sourceId, documentId, runId, citationHash);
+        }
+
+        @Override
+        public synchronized void recordUnreachable(String sourceId, String documentId, String runId) {
+            if (failMarks) {
+                throw new IllegalStateException("state store is unwell");
+            }
+            super.recordUnreachable(sourceId, documentId, runId);
+        }
     }
 
     @Test

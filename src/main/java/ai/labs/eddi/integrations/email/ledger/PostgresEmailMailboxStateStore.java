@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.integrations.email.transport.MailboxCursor;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,7 +18,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
@@ -74,7 +75,7 @@ public class PostgresEmailMailboxStateStore implements IEmailMailboxStateStore {
 
     @Inject
     public PostgresEmailMailboxStateStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private Connection connection() throws SQLException {
@@ -86,10 +87,12 @@ public class PostgresEmailMailboxStateStore implements IEmailMailboxStateStore {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            for (String sql : SCHEMA) {
-                statement.execute(sql);
-            }
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresEmailMailboxStateStore", statement -> {
+                for (String sql : SCHEMA) {
+                    statement.execute(sql);
+                }
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             LOGGER.errorf(e, "Failed to create the %s schema", TABLE);
@@ -172,6 +175,20 @@ public class PostgresEmailMailboxStateStore implements IEmailMailboxStateStore {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to record mailbox spend", e);
+        }
+    }
+
+    @Override
+    public Optional<Instant> noticeClaimedAt(String integrationId, String noticeKey) {
+        String sql = "SELECT created_at FROM " + NOTICES + " WHERE integration_id = ? AND notice_key = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setString(2, noticeKey);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() && rows.getTimestamp(1) != null ? Optional.of(rows.getTimestamp(1).toInstant()) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read a mailbox notice", e);
         }
     }
 

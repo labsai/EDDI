@@ -41,7 +41,7 @@ class RestUserEventsTest {
 
     @BeforeEach
     @SuppressWarnings("unchecked")
-    void setUp() {
+    void setUp() throws Exception {
         hub = mock(UserEventHub.class);
         when(hub.isEnabled()).thenReturn(true);
         guard = mock(ResourceAccessGuard.class);

@@ -93,6 +93,82 @@ class AgentStoreTest {
         }
     }
 
+    /**
+     * create_sub_agent's provenance is recorded as the next version, guarded on the
+     * created one still being current: an in-place stamp left that version current,
+     * so a PUT that read it before the stamp passed its version check and erased
+     * the marker.
+     */
+    @Nested
+    @DisplayName("stampDynamicOrigin")
+    class StampDynamicOrigin {
+
+        private static final String ID = "aabbccdd11223344eeff5566";
+
+        private IResourceStorage<AgentConfiguration> primary;
+
+        @SuppressWarnings("unchecked")
+        @BeforeEach
+        void primaryView() {
+            primary = mock(IResourceStorage.class);
+            doReturn(primary).when(resourceStorage).primaryReads();
+        }
+
+        @SuppressWarnings("unchecked")
+        private void storedVersion(AgentConfiguration config) throws Exception {
+            IResourceStorage.IResource<AgentConfiguration> resource = mock(IResourceStorage.IResource.class);
+            when(resource.getId()).thenReturn(ID);
+            when(resource.getVersion()).thenReturn(1);
+            when(resource.getData()).thenReturn(config);
+            doReturn(resource).when(primary).read(ID, 1);
+        }
+
+        @Test
+        @DisplayName("a version that is not current is not found rather than written")
+        void missingVersionIsNotFound() throws Exception {
+            assertThrows(IResourceStore.ResourceNotFoundException.class,
+                    () -> agentStore.stampDynamicOrigin(ID, 1, new AgentConfiguration.DynamicOrigin("p", "c", null, "u")));
+            verify(primary, never()).storeHistoryAndUpdate(any(), any(), anyInt());
+            verify(primary, never()).storeIfCurrentVersion(any(), anyInt());
+        }
+
+        @SuppressWarnings("unchecked")
+        @Test
+        @DisplayName("writes the marked configuration as version + 1 on the primary, guarded on the created version")
+        void stampsTheNextVersion() throws Exception {
+            var config = new AgentConfiguration();
+            config.setWorkflows(new ArrayList<>());
+            config.setCompatibilityGeneration(1);
+            storedVersion(config);
+            IResourceStorage.IResource<AgentConfiguration> successor = mock(IResourceStorage.IResource.class);
+            var written = ArgumentCaptor.forClass(AgentConfiguration.class);
+            doReturn(successor).when(primary).newResource(eq(ID), eq(2), written.capture());
+            var origin = new AgentConfiguration.DynamicOrigin("parent", "conv-1", null, "user-1");
+
+            Integer marked = agentStore.stampDynamicOrigin(ID, 1, origin);
+
+            assertEquals(2, marked);
+            assertSame(origin, written.getValue().getDynamicOrigin());
+            assertEquals(1, written.getValue().getCompatibilityGeneration(), "the stamp is not a breaking change");
+            verify(primary).storeHistoryAndUpdate(any(), eq(successor), eq(1));
+            verify(primary, never()).storeIfCurrentVersion(any(), eq(1));
+            verify(resourceStorage, never()).storeHistoryAndUpdate(any(), any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a version no longer current is refused, not overwritten")
+        void refusesAReplacedVersion() throws Exception {
+            var config = new AgentConfiguration();
+            config.setWorkflows(new ArrayList<>());
+            storedVersion(config);
+            doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(primary)
+                    .storeHistoryAndUpdate(any(), any(), eq(1));
+
+            assertThrows(IResourceStore.ResourceModifiedException.class,
+                    () -> agentStore.stampDynamicOrigin(ID, 1, new AgentConfiguration.DynamicOrigin("p", "c", null, "u")));
+        }
+    }
+
     @Nested
     @DisplayName("update")
     class Update {
@@ -165,6 +241,33 @@ class AgentStoreTest {
             var written = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(resourceStorage).newResource(written.capture());
             assertEquals(1, written.getValue().getCompatibilityGeneration());
+        }
+
+        /**
+         * The in-use guard finds an agent's workflow by an exact match on the stored
+         * string; the runtime reads only the id and the version. Stored as sent, an
+         * extra query parameter hid the agent from the guard.
+         */
+        @Test
+        @DisplayName("a workflow reference is stored in its canonical form, extra query parameters dropped")
+        @SuppressWarnings("unchecked")
+        void createStoresCanonicalWorkflowUris() throws Exception {
+            IResourceStorage.IResource<AgentConfiguration> created = mock(IResourceStorage.IResource.class);
+            when(created.getId()).thenReturn(ID);
+            when(created.getVersion()).thenReturn(1);
+            doReturn(created).when(resourceStorage).newResource(any());
+            var config = new AgentConfiguration();
+            String canonical = "eddi://ai.labs.workflow/workflowstore/workflows/aaaaaaaaaaaaaaaaaaaaaaaa?version=1";
+            config.setWorkflows(new ArrayList<>(List.of(URI.create(canonical + "&extra=x"),
+                    URI.create("eddi://ai.labs.workflow/workflowstore/workflows/bbbbbbbbbbbbbbbbbbbbbbbb?version=2"))));
+
+            agentStore.create(config);
+
+            var written = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(resourceStorage).newResource(written.capture());
+            assertEquals(
+                    List.of(URI.create(canonical), URI.create("eddi://ai.labs.workflow/workflowstore/workflows/bbbbbbbbbbbbbbbbbbbbbbbb?version=2")),
+                    written.getValue().getWorkflows());
         }
 
         @Test
@@ -695,5 +798,28 @@ class AgentStoreTest {
                 return version;
             }
         };
+    }
+
+    /**
+     * The delete guard acts on this lookup, so it reads from the primary: on the
+     * client default (nearest) a lagging secondary could miss the agent version
+     * that lists the workflow being deleted.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("findAgentVersionsListing reads from the primary, not the nearest member")
+    void findAgentVersionsListing_readsFromThePrimary() {
+        IResourceStorage<AgentConfiguration> primary = mock(IResourceStorage.class);
+        doReturn(primary).when(resourceStorage).primaryReads();
+        List<String> uris = List.of("eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=1");
+        IResourceStore.IResourceId live = mock(IResourceStore.IResourceId.class);
+        when(primary.findResourceIdsContainingAny(AgentStore.WORKFLOWS_FIELD, uris)).thenReturn(List.of(live));
+        when(primary.findHistoryResourceIdsContainingAny(AgentStore.WORKFLOWS_FIELD, uris)).thenReturn(List.of());
+
+        var found = agentStore.findAgentVersionsListing(uris);
+
+        assertEquals(List.of(live), found.live());
+        verify(resourceStorage, never()).findResourceIdsContainingAny(anyString(), anyCollection());
+        verify(resourceStorage, never()).findHistoryResourceIdsContainingAny(anyString(), anyCollection());
     }
 }

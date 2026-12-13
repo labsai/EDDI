@@ -10,6 +10,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -94,7 +95,26 @@ public class IngestionSource {
      */
     private String cron;
 
+    /**
+     * Validates a source as new input: a save, an import. {@code maxBytesPerPage}
+     * above {@link IngestionSettings#MAX_BYTES_PER_PAGE_CEILING} is refused here.
+     */
     public void validate() {
+        validate(true);
+    }
+
+    /**
+     * Validates a source already stored, before it runs: the same checks, except
+     * that a {@code maxBytesPerPage} saved above the ceiling before it existed is
+     * not an error — it is clamped where it is read
+     * ({@code maxBytesPerPageOrDefault}, {@code CrawlRequest.Limits}), so the
+     * source keeps crawling within the limit.
+     */
+    public void validateStored() {
+        validate(false);
+    }
+
+    private void validate(boolean newInput) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("Ingestion source needs a name");
         }
@@ -120,7 +140,7 @@ public class IngestionSource {
                     "Unsupported ingestion source type '" + type + "' on source '" + name
                             + "'. Supported: " + TYPE_WEB + ", " + TYPE_UPLOAD + ", " + TYPE_GOOGLE_DRIVE);
         }
-        settings().validate(name);
+        settings().validate(name, newInput);
     }
 
     /**
@@ -155,6 +175,25 @@ public class IngestionSource {
      */
     public boolean sameTypeAs(IngestionSource other) {
         return other != null && Objects.equals(typeOrDefault(), other.typeOrDefault());
+    }
+
+    /**
+     * Whether two configurations of one source of the same type read the same
+     * documents, so that what a run of the first wrote still belongs to the second.
+     * Only a Google Drive source compares its scope (connection, drive, folders,
+     * formats, excluded names); the other types answer {@link #sameTypeAs}.
+     */
+    public boolean sameScopeAs(IngestionSource other) {
+        if (!sameTypeAs(other)) {
+            return false;
+        }
+        if (!TYPE_GOOGLE_DRIVE.equals(typeOrDefault())) {
+            return true;
+        }
+        if (googleDrive == null || other.googleDrive == null) {
+            return googleDrive == other.googleDrive;
+        }
+        return googleDrive.listsSameFilesAs(other.googleDrive);
     }
 
     public String typeOrDefault() {
@@ -804,6 +843,38 @@ public class IngestionSource {
             return all;
         }
 
+        /**
+         * Whether two configurations of one Drive source list the same files: the same
+         * connection, drive, effective root folders (an empty list is the drive's
+         * root), subfolder rule, formats and excluded names. Order and duplicates do
+         * not count, and an empty format list equals the full one it stands for. The
+         * limits ({@code maxFiles}, {@code maxFileBytes}) are not scope: they decide
+         * how much of the listing is read, not what it lists.
+         */
+        public boolean listsSameFilesAs(GoogleDriveSource other) {
+            return other != null && Objects.equals(connection, other.connection)
+                    && Objects.equals(sharedDriveId, other.sharedDriveId)
+                    && includeSubfolders == other.includeSubfolders
+                    && Objects.equals(new LinkedHashSet<>(rootFolderIds()), new LinkedHashSet<>(other.rootFolderIds()))
+                    && Objects.equals(formatsOrDefault(), other.formatsOrDefault())
+                    && Objects.equals(foldedPatterns(), other.foldedPatterns());
+        }
+
+        /**
+         * The excluded name patterns as the connector applies them: it matches
+         * case-insensitively, so {@code *DRAFT*} and {@code *draft*} exclude the same
+         * files.
+         */
+        private Set<String> foldedPatterns() {
+            Set<String> folded = new LinkedHashSet<>();
+            for (String pattern : excludeNamePatterns) {
+                // Runs of '*' match what one does: "draft**" excludes the same names as
+                // "draft*".
+                folded.add(pattern == null ? null : pattern.toLowerCase(Locale.ROOT).replaceAll("\\*{2,}", "*"));
+            }
+            return folded;
+        }
+
         /** The formats to read; never empty. */
         public Set<String> formatsOrDefault() {
             return mimeTypes.isEmpty() ? new LinkedHashSet<>(FORMATS) : new LinkedHashSet<>(mimeTypes);
@@ -1052,7 +1123,25 @@ public class IngestionSource {
         /** Wall-clock ceiling for one run. */
         private Integer timeBudgetMinutes = 10;
 
+        /**
+         * Leave out text the document hides from a reader. Unset means the default,
+         * which differs by source type: {@code true} for an upload (Word text marked
+         * hidden, hidden Excel sheets, rows and columns, hidden PowerPoint slides and
+         * shapes, hidden HTML elements), {@code false} for a crawl, where a page hides
+         * accordions and tabs that a script reveals and that a knowledge base wants.
+         * Retrieved text is prompt input, and hidden text is the classic carrier for
+         * instructions aimed at a model, so set it {@code true} on a web source for
+         * content you do not control, or {@code false} on an upload whose hidden sheets
+         * are data you do want. A PDF is not affected: its invisible text is also an
+         * OCR'd scan's only text.
+         */
+        private Boolean visibleTextOnly;
+
         void validate(String sourceName) {
+            validate(sourceName, true);
+        }
+
+        void validate(String sourceName, boolean newInput) {
             if (maxContentLength != null && maxContentLength <= 0) {
                 throw new IllegalArgumentException(
                         "maxContentLength of ingestion source '" + sourceName + "' must be positive");
@@ -1079,6 +1168,33 @@ public class IngestionSource {
                 throw new IllegalArgumentException(
                         "maxBytesPerPage of ingestion source '" + sourceName + "' must be positive");
             }
+            // Each page is buffered whole in memory up to this cap, so an unbounded value
+            // let one source pin the heap with a single large response.
+            if (newInput) {
+                UploadSource.requirePositiveAtMost(maxBytesPerPage, MAX_BYTES_PER_PAGE_CEILING, "maxBytesPerPage", sourceName);
+            }
+        }
+
+        /**
+         * The largest {@code maxBytesPerPage}: the same ceiling as an uploaded file.
+         * The crawler buffers a page in memory up to the cap.
+         */
+        public static final long MAX_BYTES_PER_PAGE_CEILING = 50L * 1024 * 1024;
+
+        /**
+         * Lowers a {@code maxBytesPerPage} above {@link #MAX_BYTES_PER_PAGE_CEILING} to
+         * the ceiling, the value a stored source already runs with
+         * ({@link #maxBytesPerPageOrDefault()}). For an archive from a release without
+         * the ceiling, which cannot be edited before it is imported.
+         *
+         * @return whether the value was changed
+         */
+        public boolean clampMaxBytesPerPage() {
+            if (maxBytesPerPage != null && maxBytesPerPage > MAX_BYTES_PER_PAGE_CEILING) {
+                maxBytesPerPage = MAX_BYTES_PER_PAGE_CEILING;
+                return true;
+            }
+            return false;
         }
 
         public int maxContentLengthOrDefault() {
@@ -1094,11 +1210,28 @@ public class IngestionSource {
         }
 
         public long maxBytesPerPageOrDefault() {
-            return maxBytesPerPage == null ? 5L * 1024 * 1024 : maxBytesPerPage;
+            // Clamped for documents stored before the ceiling was validated.
+            return maxBytesPerPage == null ? 5L * 1024 * 1024 : Math.min(maxBytesPerPage, MAX_BYTES_PER_PAGE_CEILING);
         }
 
         public int timeBudgetMinutesOrDefault() {
             return timeBudgetMinutes == null ? 10 : timeBudgetMinutes;
+        }
+
+        /**
+         * Whether hidden text is left out, for a source that is or is not an upload —
+         * see {@link #visibleTextOnly}.
+         */
+        public boolean visibleTextOnlyOrDefault(boolean upload) {
+            return visibleTextOnly == null ? upload : visibleTextOnly;
+        }
+
+        public Boolean getVisibleTextOnly() {
+            return visibleTextOnly;
+        }
+
+        public void setVisibleTextOnly(Boolean visibleTextOnly) {
+            this.visibleTextOnly = visibleTextOnly;
         }
 
         public Integer getMaxContentLength() {

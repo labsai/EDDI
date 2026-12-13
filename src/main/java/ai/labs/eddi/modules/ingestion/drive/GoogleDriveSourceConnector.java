@@ -36,12 +36,17 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -49,9 +54,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The {@code googleDrive} source: a Google Shared Drive, or folders of one,
@@ -79,16 +86,25 @@ import java.util.regex.Pattern;
  * <p>
  * A service account removed from a Shared Drive, or a folder moved out of it,
  * can produce an empty listing rather than an error. Believed, a complete
- * listing that finds nothing deletes the whole knowledge base. So a root whose
- * listing comes back empty has its access checked again explicitly
- * ({@code drives.get}, {@code files.get}) before the listing counts as
- * coverage, and the run fails if access is gone.
+ * listing that finds nothing deletes the whole knowledge base. So a folder
+ * whose first page comes back empty has its access checked again: a root with
+ * {@code drives.get} or {@code files.get}, failing the run if access is gone;
+ * any other folder with {@code files.get}, making the run partial (it deletes
+ * nothing) if the folder cannot be confirmed as listable and inside the drive.
+ * A confirmed folder is listed again, and only that second listing counts: if
+ * it finds files they are read, and if it is empty too, access is confirmed
+ * once more. Access lost during each listing and back by each check is the one
+ * case it cannot see.
  *
  * <h2>Change detection</h2>
  * <ul>
  * <li>A stored file's version is its {@code md5Checksum} (its
- * {@code headRevisionId} where Drive has no checksum), known from the listing:
- * an unchanged file is not downloaded.</li>
+ * {@code headRevisionId} where Drive has no checksum), known from the listing,
+ * tagged with the format it is listed as and the stored-file formats
+ * {@code mimeTypes} lets in: an unchanged file of an unchanged type under an
+ * unchanged filter is not downloaded. The type is part of it because it picks
+ * the extractor: {@code prices.txt} renamed {@code prices.csv} keeps its bytes
+ * and checksum but must be read as CSV.</li>
  * <li>A Google Doc, Sheet or Slides file has no checksum. Its {@code version}
  * is kept as the document's validator: an equal version is reported unchanged
  * without exporting. A different version is exported, and the hash of the
@@ -132,15 +148,30 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     /** The picker's name for the drive's top level. */
     public static final String PICKER_ROOT = "root";
 
+    /** A stored file's version token: Drive's MD5 of its bytes, in hex. */
+    private static final String MD5_PREFIX = "md5:";
+
+    /**
+     * Separates a stored file's version from the format filter it was read under
+     * ({@link #formatTag}).
+     */
+    private static final char FORMATS_SEPARATOR = '#';
+
+    /**
+     * Separates, after {@link #FORMATS_SEPARATOR}, the format a stored file was
+     * listed as from the filter it was read under.
+     */
+    private static final char FORMAT_FILTER_SEPARATOR = ';';
+
     /** How long a fetch may spend waiting on Drive's rate limit. */
     private static final Duration FETCH_RETRY_WINDOW = Duration.ofMinutes(2);
 
     /** A Markdown image reference definition holding a data URI. */
     private static final Pattern DATA_URI_DEFINITION = Pattern.compile(
-            "^\\s{0,3}\\[[^\\]\\n]{1,200}\\]:\\s{0,10}<?data:", Pattern.CASE_INSENSITIVE);
+            "^\\s{0,3}\\[([^\\]\\n]{1,200})\\]:\\s{0,10}<?data:", Pattern.CASE_INSENSITIVE);
 
     /** An image that points at a reference ({@code ![][image1]}). */
-    private static final Pattern REFERENCED_IMAGE = Pattern.compile("!\\[[^\\]\\n]{0,200}\\]\\[[^\\]\\n]{1,200}\\]");
+    private static final Pattern REFERENCED_IMAGE = Pattern.compile("!\\[[^\\]\\n]{0,200}\\]\\[([^\\]\\n]{1,200})\\]");
 
     private final DriveTransport transport;
     private final DocumentExtractors extractors;
@@ -150,6 +181,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
     /** Replaced in tests. */
     Supplier<Instant> clock = Instant::now;
+
+    /**
+     * The cooldown Drive gave each running run, keyed by source and run: every
+     * request of a run waits it out or is not sent ({@link DriveApi.Cooldown}). An
+     * entry outlives its run only until it expires, and expired entries are dropped
+     * whenever one is written, so the map holds at most the runs Drive is
+     * throttling right now.
+     */
+    private final Map<String, Instant> cooldowns = new ConcurrentHashMap<>();
 
     @Inject
     public GoogleDriveSourceConnector(DriveTransport transport, DocumentExtractors extractors) {
@@ -170,12 +210,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     @Override
     public void verifyAccess(SourceContext context, Partition partition) throws SourceException {
         GoogleDriveSource drive = drive(context);
-        DriveApi api = api(context, clock.get().plus(FETCH_RETRY_WINDOW));
+        DriveApi api = api(context, requestDeadline(context));
         requireDrive(api, drive);
+        Set<String> checked = new HashSet<>();
         // Folders named by path are resolved, and every configured folder checked,
         // by discovery, which has the recorded ids to resolve them with.
         for (String folderId : drive.rootFolderIds()) {
-            if (!folderId.equals(drive.getSharedDriveId())) {
+            if (!folderId.equals(drive.getSharedDriveId()) && checked.add(folderId)) {
                 requireFolder(api, drive, folderId);
             }
         }
@@ -199,6 +240,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         Deque<Folder> queue = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
+        // Shortcut targets whose empty listing was dismissed as out of the drive.
+        Set<String> outOfScope = new HashSet<>();
         for (DriveScope.Root root : scope.roots()) {
             if (visited.add(root.id())) {
                 queue.add(new Folder(root.id(), "", true, true, false, scope.chainOf(root.id())));
@@ -208,11 +251,16 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         StopReason stopReason = StopReason.COMPLETED;
         boolean complete = true;
         String incompleteReason = null;
-        Map<String, Integer> rootChildren = new LinkedHashMap<>();
 
         outer : while (!queue.isEmpty()) {
             Folder folder = queue.poll();
             String pageToken = null;
+            // Files this folder has listed so far, and the empty-listing confirmations it
+            // has had: an empty answer is judged once the listing ends, not on its first
+            // page, because an empty page may carry a token to pages that are not.
+            int filesSeen = 0;
+            boolean replacementListing = false;
+            Set<String> tokensSeen = new HashSet<>();
             do {
                 if (context.isCancelled()) {
                     stopReason = StopReason.CANCELLED;
@@ -247,37 +295,79 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     complete = false;
                     incompleteReason = "Google Drive reported an incomplete listing";
                 }
-                if (folder.verify() && folder.listable() && pageToken == null && page.files().isEmpty()) {
-                    // Reached by a shortcut, so nothing said whether this account may
-                    // list it: ask before an empty answer counts as coverage.
-                    try {
-                        JsonNode meta = api.getFile(folder.id());
-                        String targetDrive = meta.path("driveId").asText("");
-                        if (targetDrive.isEmpty()) {
-                            // Where the target lives is unconfirmed: not believed.
-                            complete = false;
-                            incompleteReason = "could not confirm where " + folder.label() + " lives";
-                        } else if (drive.getSharedDriveId().equals(targetDrive)
-                                && !meta.path("capabilities").path("canListChildren").asBoolean(false)) {
-                            complete = false;
-                            incompleteReason = "the service account cannot confirm it can list " + folder.label();
-                        }
-                    } catch (SourceException e) {
-                        if (e.error().kind() == SourceError.Kind.AUTH) {
-                            throw e;
-                        }
+                boolean emptyListing = page.nextPageToken() == null && filesSeen == 0 && page.files().isEmpty();
+                if (folder.listable() && emptyListing && replacementListing) {
+                    // The listing made after the confirmation ended empty too, on a later
+                    // page: access is checked once more rather than the listing restarted
+                    // again, which a Drive that keeps answering this shape never ends.
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    if (unconfirmed != null) {
                         complete = false;
-                        incompleteReason = "could not confirm access to " + folder.label();
+                        incompleteReason = unconfirmed;
+                    }
+                } else if (folder.listable() && emptyListing) {
+                    // A removed member, a moved folder or a revoked share lists nothing
+                    // rather than failing, and an empty listing believed deletes what was
+                    // indexed from the folder. So access is confirmed, the folder listed
+                    // again, and a second empty answer confirmed once more: only an
+                    // empty listing made between two confirmations counts.
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    if (unconfirmed == null) {
+                        if (context.isCancelled()) {
+                            stopReason = StopReason.CANCELLED;
+                            break outer;
+                        }
+                        if (clock.get().isAfter(context.deadline())) {
+                            stopReason = StopReason.TIME_LIMIT;
+                            break outer;
+                        }
+                        // The empty answer came before the check: access lost during the
+                        // listing and back by the check would pass. Only a listing made
+                        // after the confirmation counts, and one that finds files is read
+                        // like any other.
+                        try {
+                            page = api.listChildren(drive.getSharedDriveId(), folder.id(), null);
+                        } catch (SourceException e) {
+                            if (e.error().kind() == SourceError.Kind.AUTH) {
+                                throw e;
+                            }
+                            context.reportFailure(null, folder.label(), e.error());
+                            unconfirmed = "a folder of the drive could not be listed: " + e.error().reason();
+                            page = new Page(List.of(), null, false);
+                        }
+                        replacementListing = true;
+                        tokensSeen.clear();
+                        if (page.incompleteSearch()) {
+                            complete = false;
+                            incompleteReason = "Google Drive reported an incomplete listing";
+                        }
+                        if (unconfirmed == null && page.files().isEmpty() && page.nextPageToken() == null) {
+                            // Empty again: access lost after the confirmation would list
+                            // this way too, and is still lost now if so.
+                            unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                        }
+                    }
+                    if (unconfirmed != null) {
+                        complete = false;
+                        incompleteReason = unconfirmed;
                     }
                 }
-                if (!folder.listable() && pageToken == null && page.files().isEmpty()) {
+                if (folder.listable() && filesSeen > 0 && page.nextPageToken() == null && page.files().isEmpty()) {
+                    // An empty last page after listed files: access lost mid-listing answers
+                    // this way, and the unread pages would count as absent. Access is
+                    // confirmed before the listing may stand as full.
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    if (unconfirmed != null) {
+                        complete = false;
+                        incompleteReason = unconfirmed;
+                    }
+                }
+                filesSeen += page.files().size();
+                if (!folder.listable() && emptyListing) {
                     // Shown to the account but not listable by it: empty here is a
                     // lack of access, not a lack of files.
                     complete = false;
                     incompleteReason = "the service account cannot list " + folder.label();
-                }
-                if (folder.root()) {
-                    rootChildren.merge(folder.id(), page.files().size(), Integer::sum);
                 }
                 for (DriveFile file : page.files()) {
                     if (context.isCancelled()) {
@@ -294,7 +384,23 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     }
                 }
                 pageToken = page.nextPageToken();
+                if (pageToken != null && !tokensSeen.add(pageToken)) {
+                    // Drive answered with a continuation token this listing already
+                    // followed: asking again hears the same, until the budget is gone.
+                    complete = false;
+                    incompleteReason = "Google Drive repeated a page token while listing " + folder.label();
+                    break;
+                }
             } while (pageToken != null);
+        }
+
+        if (outOfScope.stream().anyMatch(listing.directFolders::contains)) {
+            // A folder reached first through a shortcut, then listed in the drive itself
+            // — on the same page or a later one. Its emptiness was dismissed as a
+            // target elsewhere, but a folder of this drive that answers from another
+            // one was moved out during the run, and what it held is not known to be gone.
+            complete = false;
+            incompleteReason = "a folder of the drive moved to another drive during the listing";
         }
 
         if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
@@ -305,27 +411,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         if (listing.incompleteReason != null) {
             complete = false;
             incompleteReason = listing.incompleteReason;
-        }
-        if (stopReason == StopReason.COMPLETED && complete) {
-            // An empty root is the one listing that could be an outage dressed as
-            // coverage: a removed member or a moved folder lists nothing rather than
-            // failing. Confirmed before it is believed.
-            for (String root : scope.roots().stream().map(DriveScope.Root::id).toList()) {
-                if (rootChildren.getOrDefault(root, 0) == 0) {
-                    if (root.equals(drive.getSharedDriveId())) {
-                        requireDrive(api, drive);
-                    } else {
-                        requireFolder(api, drive, root);
-                    }
-                }
-            }
-            // Those requests took time of their own: a stop that arrived during them
-            // must not be reported as complete coverage.
-            if (context.isCancelled()) {
-                stopReason = StopReason.CANCELLED;
-            } else if (clock.get().isAfter(context.deadline())) {
-                stopReason = StopReason.TIME_LIMIT;
-            }
         }
 
         Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
@@ -427,7 +512,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     validators, false, metadata);
         }
 
-        DriveApi api = api(context, clock.get().plus(FETCH_RETRY_WINDOW));
+        DriveApi api = api(context, requestDeadline(context));
         long maxBytes = drive.maxFileBytesOrDefault();
         DriveResponse response;
         try {
@@ -438,6 +523,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (e.hasReason(DriveApi.EXPORT_TOO_LARGE)) {
                 return skipped(item, context, name, "it is larger than Google's export limit", metadata);
             }
+            if (e.error().kind() == SourceError.Kind.NOT_FOUND) {
+                // The listing just returned this file, and Drive answers 404 both for a
+                // file deleted since and for one the service account can no longer
+                // read. Read as "gone", the second would lose its chunks this run; as a
+                // failure to look, the file is kept, and a deleted one is reconciled once
+                // a complete listing no longer returns it.
+                throw new SourceException(new SourceError.Auth("Google Drive no longer serves " + name
+                        + " (404): deleted since it was listed, or not readable by the service account"), e);
+            }
             throw e;
         }
         if (response.tooLarge()) {
@@ -445,13 +539,78 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     metadata);
         }
 
-        Content content = switch (format) {
-            case GOOGLE_DOCS -> googleDoc(response);
-            case GOOGLE_SHEETS -> new Content.FileBytes(response.body(), DriveFormat.XLSX_MIME);
-            case GOOGLE_SLIDES -> new Content.FileBytes(response.body(), "text/plain");
-            default -> storedFile(response.body(), name, format);
-        };
-        return new SourceDocument(item.documentId(), content, versionToken, validators, false, metadata);
+        Content content;
+        if (format.isNative()) {
+            content = switch (format) {
+                case GOOGLE_DOCS -> googleDoc(response);
+                case GOOGLE_SHEETS -> new Content.FileBytes(response.body(), DriveFormat.XLSX_MIME);
+                default -> new Content.FileBytes(response.body(), "text/plain");
+            };
+        } else {
+            String detectedMime = storedFileMime(response.body(), name, format);
+            DriveFormat detected = DriveFormat.of(baseMime(detectedMime));
+            if (detected != null && !drive.formatsOrDefault().contains(detected.key())) {
+                // googleDrive.mimeTypes chose formats, and the listing's type is only what
+                // the uploader's browser claimed: a PDF listed as text/plain would
+                // otherwise be indexed by a source told to read text only.
+                return skipped(item, context, name, "its content is " + detected.key()
+                        + ", which is not in googleDrive.mimeTypes", metadata);
+            }
+            content = new Content.FileBytes(response.body(), detectedMime);
+        }
+        return new SourceDocument(item.documentId(), content, downloadedVersion(versionToken, response.body()),
+                validators, false, metadata);
+    }
+
+    /**
+     * The version token to record with what was downloaded. The listing's token
+     * names the bytes Drive listed, and the download is a separate request: a file
+     * edited in between is downloaded new and would be recorded under the old
+     * checksum — and if it were then edited back, the next listing would match that
+     * checksum and never fetch it again, leaving the newer bytes indexed. So a
+     * checksum token is computed from the bytes actually downloaded, the same MD5
+     * Drive reports: equal to the listing's when nothing changed, and otherwise one
+     * the next listing will not match.
+     *
+     * <p>
+     * A {@code rev:} token (a file Drive keeps no checksum for) cannot be derived
+     * from bytes and is kept as listed: the window it leaves needs an edit between
+     * listing and download, then a revert before the next run.
+     *
+     * <p>
+     * The format filter the listing tagged the token with ({@link #formatTag}) is
+     * carried over unchanged: it describes the source, not the bytes.
+     */
+    static String downloadedVersion(String listedToken, byte[] downloaded) {
+        if (listedToken == null || !listedToken.startsWith(MD5_PREFIX)) {
+            return listedToken;
+        }
+        int tag = listedToken.indexOf(FORMATS_SEPARATOR);
+        return MD5_PREFIX + md5Hex(downloaded) + (tag < 0 ? "" : listedToken.substring(tag));
+    }
+
+    /**
+     * The stored-file formats {@code googleDrive.mimeTypes} lets in, as a tag for a
+     * stored file's version token. Which formats are read decides what a download
+     * is allowed to turn out to be: a file listed as {@code text/plain} whose bytes
+     * are a PDF is indexed while {@code pdf} is enabled and skipped once it is not
+     * ({@link #fetch}). That check runs only on a download, and an unchanged
+     * checksum skips the download — so without the filter in the token, removing
+     * {@code pdf} would leave that file indexed until its bytes changed. With it, a
+     * changed filter reads every stored file once more and then rests again.
+     */
+    static String formatTag(Set<String> formats) {
+        return Arrays.stream(DriveFormat.values()).filter(format -> !format.isNative())
+                .map(DriveFormat::key).filter(formats::contains).sorted().collect(Collectors.joining(","));
+    }
+
+    static String md5Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            // Every Java platform must provide MD5.
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -496,8 +655,27 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      */
     static String withoutEmbeddedImages(String markdown) {
         StringBuilder kept = new StringBuilder(markdown.length());
+        Set<String> dropped = new HashSet<>();
+        // The fence that is open, if any: its lines are code and kept as written.
+        String openFence = null;
         for (String line : markdown.split("\n", -1)) {
-            if (DATA_URI_DEFINITION.matcher(line).find()) {
+            String fence = fenceOf(line);
+            if (openFence != null) {
+                if (fence != null && fence.charAt(0) == openFence.charAt(0) && fence.length() >= openFence.length()
+                        && line.strip().length() == fence.length()) {
+                    openFence = null;
+                }
+                kept.append(line).append('\n');
+                continue;
+            }
+            if (fence != null) {
+                openFence = fence;
+                kept.append(line).append('\n');
+                continue;
+            }
+            Matcher definition = DATA_URI_DEFINITION.matcher(line);
+            if (definition.find()) {
+                dropped.add(definition.group(1).trim().toLowerCase(Locale.ROOT));
                 continue;
             }
             kept.append(removeInlineDataImages(line)).append('\n');
@@ -506,7 +684,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             kept.setLength(kept.length() - 1);
         }
         Matcher referenced = REFERENCED_IMAGE.matcher(kept);
-        return referenced.replaceAll("");
+        // Only a reference image whose definition was dropped goes with it; one that
+        // points at a real URL is content.
+        return referenced.replaceAll(
+                match -> dropped.contains(match.group(1).trim().toLowerCase(Locale.ROOT)) ? "" : Matcher.quoteReplacement(match.group()));
     }
 
     /**
@@ -514,43 +695,216 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * payload.
      */
     private static String removeInlineDataImages(String line) {
-        String current = line;
+        // One forward pass over the original line: no per-iteration copy or
+        // lower-casing.
+        StringBuilder out = null;
+        int copied = 0;
         int from = 0;
         int marker;
-        while ((marker = current.toLowerCase(Locale.ROOT).indexOf("](data:", from)) >= 0) {
-            int end = current.indexOf(')', marker);
-            int start = current.lastIndexOf("![", marker);
+        // The latest image opener before the marker, kept by one forward scan: a
+        // backwards search from every marker would rescan a long line of links.
+        int start = -1;
+        // The end of the alt text of the opener at altFor, found when a marker needs it
+        // and once per opener, so a run of openers is not rescanned.
+        int altEnd = -1;
+        int altFor = -1;
+        int scanned = 0;
+        int depth = 0;
+        int nextOpener = line.indexOf("![");
+        int[] codeSpans = null;
+        while ((marker = indexOfDataDestination(line, from)) >= 0) {
+            while (nextOpener >= 0 && nextOpener < marker) {
+                start = nextOpener;
+                nextOpener = line.indexOf("![", nextOpener + 1);
+            }
             // The opener must own this destination: a "](" between it and the marker
             // closes an earlier construct, and the prose after that is not ours to cut.
-            if (start >= 0 && current.indexOf("](", start) != marker) {
-                start = -1;
+            if (start >= 0 && altFor != start) {
+                altFor = start;
+                scanned = start + 2;
+                depth = 1;
+                altEnd = -1;
             }
-            if (end < 0) {
-                break;
+            // Brackets are counted once, resuming where the last marker's check ended,
+            // so the line is scanned a single time however many markers it holds.
+            while (start >= 0 && altEnd < 0 && scanned <= marker) {
+                char c = line.charAt(scanned);
+                if (c == '\\') {
+                    scanned++;
+                } else if (c == '[') {
+                    depth++;
+                } else if (c == ']' && --depth == 0) {
+                    altEnd = scanned;
+                }
+                scanned++;
             }
-            if (start < 0) {
+            if (start < copied || altEnd != marker) {
                 // A data link that is not an image: leave it, and look further on.
                 from = marker + 1;
                 continue;
             }
-            current = current.substring(0, start) + current.substring(end + 1);
-            from = start;
+            if (codeSpans == null) {
+                codeSpans = codeSpans(line);
+            }
+            if (inCodeSpan(codeSpans, start) || inCodeSpan(codeSpans, marker)) {
+                // An example of the markup, shown as code: literal text, not an image.
+                from = marker + 1;
+                continue;
+            }
+            // The image owns this marker; only now is its closing parenthesis looked for.
+            int end = line.indexOf(')', marker);
+            if (end < 0) {
+                break;
+            }
+            if (out == null) {
+                out = new StringBuilder(line.length());
+            }
+            out.append(line, copied, start);
+            copied = end + 1;
+            from = copied;
         }
-        return current;
+        if (out == null) {
+            return line;
+        }
+        return out.append(line, copied, line.length()).toString();
     }
 
     /**
-     * A stored file, its type confirmed from its bytes: Drive's MIME type is what
-     * the uploader's browser claimed, and a renamed file would otherwise reach the
+     * The inline code spans of a line as [start, end) pairs: a backtick run opens a
+     * span that the next run of the same length closes; a run with no partner is
+     * literal.
+     */
+    private static int[] codeSpans(String line) {
+        List<int[]> runs = new ArrayList<>();
+        for (int i = 0; i < line.length();) {
+            if (line.charAt(i) == '`') {
+                int j = i;
+                while (j < line.length() && line.charAt(j) == '`') {
+                    j++;
+                }
+                runs.add(new int[]{i, j - i});
+                i = j;
+            } else if (line.charAt(i) == '\\') {
+                i += 2;
+            } else {
+                i++;
+            }
+        }
+        // The next run of the same length after each run, found in one backward pass.
+        int[] partner = new int[runs.size()];
+        Map<Integer, Integer> nextOfLength = new HashMap<>();
+        for (int r = runs.size() - 1; r >= 0; r--) {
+            Integer next = nextOfLength.put(runs.get(r)[1], r);
+            partner[r] = next == null ? -1 : next;
+        }
+        List<Integer> spans = new ArrayList<>();
+        for (int r = 0; r < runs.size(); r++) {
+            if (partner[r] >= 0) {
+                int[] close = runs.get(partner[r]);
+                spans.add(runs.get(r)[0]);
+                spans.add(close[0] + close[1]);
+                r = partner[r];
+            }
+        }
+        return spans.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static boolean inCodeSpan(int[] spans, int position) {
+        int lo = 0;
+        int hi = spans.length / 2 - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (position < spans[2 * mid]) {
+                hi = mid - 1;
+            } else if (position >= spans[2 * mid + 1]) {
+                lo = mid + 1;
+            } else {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The fence marker a line opens or closes ({@code ```} or {@code ~~~}, three or
+     * more, after at most three spaces), or null.
+     */
+    private static String fenceOf(String line) {
+        int i = 0;
+        while (i < line.length() && i < 4 && line.charAt(i) == ' ') {
+            i++;
+        }
+        if (i > 3 || i >= line.length()) {
+            return null;
+        }
+        char c = line.charAt(i);
+        if (c != '`' && c != '~') {
+            return null;
+        }
+        int j = i;
+        while (j < line.length() && line.charAt(j) == c) {
+            j++;
+        }
+        // A backtick fence's info string holds no backtick: ```code``` is an inline
+        // span.
+        if (j - i < 3 || (c == '`' && line.indexOf('`', j) >= 0)) {
+            return null;
+        }
+        return line.substring(i, j);
+    }
+
+    /** The index of {@code ](data:} (any case) at or after {@code from}, or -1. */
+    private static int indexOfDataDestination(String line, int from) {
+        final String needle = "](data:";
+        int last = line.length() - needle.length();
+        for (int i = line.indexOf(']', from); i >= 0 && i <= last; i = line.indexOf(']', i + 1)) {
+            if (line.regionMatches(true, i, needle, 0, needle.length())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * A stored file's type, confirmed from its bytes: Drive's MIME type is what the
+     * uploader's browser claimed, and a renamed file would otherwise reach the
      * wrong extractor and fail as damaged.
      */
-    private Content storedFile(byte[] bytes, String name, DriveFormat format) throws SourceException {
+    private String storedFileMime(byte[] bytes, String name, DriveFormat format) throws SourceException {
         String fileName = name.toLowerCase(Locale.ROOT).endsWith(format.extension()) ? name : name + format.extension();
         try {
-            return new Content.FileBytes(bytes, extractors.resolveMimeType(fileName, bytes));
+            if (startsWithPdfHeader(bytes)) {
+                // Named like a text file, a PDF with no NUL byte early on would resolve as
+                // text and bypass the format filter. A text file that merely mentions
+                // "%PDF-" further in does not start with it.
+                return "application/pdf";
+            }
+            return extractors.resolveMimeType(fileName, bytes);
         } catch (UnreadableDocumentException e) {
             throw new SourceException(new SourceError.Permanent(e.getMessage()), e);
         }
+    }
+
+    private static boolean startsWithPdfHeader(byte[] bytes) {
+        byte[] header = {'%', 'P', 'D', 'F', '-'};
+        if (bytes == null || bytes.length < header.length) {
+            return false;
+        }
+        for (int i = 0; i < header.length; i++) {
+            if (bytes[i] != header[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A MIME type without its parameters ({@code ; charset=…}). */
+    private static String baseMime(String mime) {
+        if (mime == null) {
+            return null;
+        }
+        int semicolon = mime.indexOf(';');
+        return (semicolon < 0 ? mime : mime.substring(0, semicolon)).trim();
     }
 
     /**
@@ -603,6 +957,93 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return metadata;
     }
 
+    /**
+     * Why an empty folder below a root cannot count as coverage, or null when it
+     * can. Roots are confirmed by {@link #requireDrive} and {@link #requireFolder}
+     * instead, which fail the run.
+     *
+     * <p>
+     * Whether a folder may be listed was said by the listing of its parent — or by
+     * nothing, for one reached through a shortcut — and access can be taken away
+     * between that listing and this one. A folder whose children can no longer be
+     * listed lists as empty, and believed, that empty answer deletes everything
+     * indexed from it. So an empty folder is asked about once more
+     * ({@code files.get}) before it counts.
+     *
+     * <p>
+     * A shortcut can point out of the drive. Every listing is scoped to the drive,
+     * so such a target lists nothing whether or not it has files: its emptiness
+     * says nothing about the drive and does not make the run partial. Drive gives a
+     * {@code driveId} only to items in a Shared Drive, and the request asks for it,
+     * so a well-formed answer without one is a target in someone's My Drive. A
+     * folder listed directly in the drive must carry the drive's id.
+     */
+    private static String unconfirmedEmpty(DriveApi api, GoogleDriveSource drive, Folder folder,
+                                           Set<String> outOfScope)
+            throws SourceException {
+        if (!folder.root()) {
+            return unconfirmedEmptyFolder(api, drive, folder, outOfScope);
+        }
+        // A root whose access is gone fails the run, so the operator sees it.
+        if (folder.id().equals(drive.getSharedDriveId())) {
+            requireDrive(api, drive);
+        } else {
+            requireFolder(api, drive, folder.id());
+        }
+        return null;
+    }
+
+    private static String unconfirmedEmptyFolder(DriveApi api, GoogleDriveSource drive, Folder folder,
+                                                 Set<String> outOfScope)
+            throws SourceException {
+        JsonNode meta;
+        try {
+            meta = api.getFile(folder.id());
+        } catch (SourceException e) {
+            if (e.error().kind() == SourceError.Kind.AUTH) {
+                throw e;
+            }
+            return "could not confirm access to " + folder.label();
+        }
+        boolean wellFormed = folder.id().equals(meta.path("id").asText(null))
+                && DriveFormat.FOLDER_MIME.equals(meta.path("mimeType").asText(null));
+        if (!wellFormed) {
+            return "could not confirm where " + folder.label() + " lives";
+        }
+        String targetDrive = meta.path("driveId").asText("");
+        if (targetDrive.isEmpty()) {
+            // Outside every Shared Drive: out of scope for a shortcut, impossible for a
+            // folder listed in the drive.
+            return outOfScope(folder, outOfScope);
+        }
+        if (!drive.getSharedDriveId().equals(targetDrive)) {
+            // A shortcut into another Shared Drive is out of scope and lists as nothing.
+            // A folder listed directly in this drive that now answers from another one
+            // was moved out while the run listed it, and its emptiness says nothing.
+            return outOfScope(folder, outOfScope);
+        }
+        if (!meta.path("capabilities").path("canListChildren").isBoolean()
+                || !meta.path("capabilities").path("canListChildren").booleanValue()
+                || meta.path("trashed").asBoolean(false)) {
+            return "the service account cannot confirm it can list " + folder.label();
+        }
+        return null;
+    }
+
+    /**
+     * A folder that answers from outside the drive: out of scope when a shortcut
+     * led to it, unknown otherwise. A shortcut may name a folder before the drive
+     * lists it directly, so the dismissal is recorded, and {@link #discover} checks
+     * it against every folder listed directly once the listing is done.
+     */
+    private static String outOfScope(Folder folder, Set<String> outOfScope) {
+        if (!folder.verify()) {
+            return "could not confirm where " + folder.label() + " lives";
+        }
+        outOfScope.add(folder.id());
+        return null;
+    }
+
     private static void requireDrive(DriveApi api, GoogleDriveSource drive) throws SourceException {
         try {
             api.getDrive(drive.getSharedDriveId());
@@ -637,7 +1078,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             throw new SourceException(new SourceError.Rejected("Folder " + folderId + " is not in Shared Drive "
                     + drive.getSharedDriveId()));
         }
-        if (!folder.path("capabilities").path("canListChildren").asBoolean(false)) {
+        JsonNode canList = folder.path("capabilities").path("canListChildren");
+        if (!canList.isBoolean() || !canList.booleanValue()) {
             throw new SourceException(new SourceError.Auth("The service account cannot list the children of folder "
                     + folderId + ": Drive shows it but lists it as empty. Share the folder with the account."));
         }
@@ -647,8 +1089,37 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         }
     }
 
+    /**
+     * How long a request outside discovery's own loop — the access check, a fetch —
+     * may spend on Drive's rate limit: {@link #FETCH_RETRY_WINDOW}, but never past
+     * the run's deadline. A file reached in the run's last second must not open a
+     * fresh two-minute window that discovery then waits out.
+     */
+    private Instant requestDeadline(SourceContext context) {
+        Instant window = clock.get().plus(FETCH_RETRY_WINDOW);
+        Instant run = context.deadline();
+        return run != null && run.isBefore(window) ? run : window;
+    }
+
     private DriveApi api(SourceContext context, Instant deadline) {
-        return new DriveApi(transport, context, deadline, sleeper, clock);
+        return new DriveApi(transport, context, deadline, sleeper, clock, cooldown(context));
+    }
+
+    private DriveApi.Cooldown cooldown(SourceContext context) {
+        String key = context.sourceKey() + '|' + context.runId();
+        return new DriveApi.Cooldown() {
+            @Override
+            public Instant until() {
+                return cooldowns.get(key);
+            }
+
+            @Override
+            public void extend(Instant until) {
+                Instant now = clock.get();
+                cooldowns.values().removeIf(held -> !held.isAfter(now));
+                cooldowns.merge(key, until, (held, asked) -> asked.isAfter(held) ? asked : held);
+            }
+        };
     }
 
     private static GoogleDriveSource drive(SourceContext context) {
@@ -730,9 +1201,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         private final GoogleDriveSource drive;
         private final DriveScope scope;
         private final Set<String> formats;
+        private final String formatTag;
         private final List<String> excluded;
         private final Partition partition;
         private final Set<String> seenFiles = new HashSet<>();
+        /** Folders the drive listed as children of a folder, not through a shortcut. */
+        private final Set<String> directFolders = new HashSet<>();
         private final Map<String, Integer> acceptedByFormat = new TreeMap<>();
         private final Map<String, Integer> unsupportedByMime = new TreeMap<>();
         private int accepted;
@@ -753,6 +1227,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             this.drive = drive;
             this.scope = scope;
             this.formats = drive.formatsOrDefault();
+            this.formatTag = formatTag(formats);
             this.excluded = drive.getExcludeNamePatterns().stream().map(p -> p.toLowerCase(Locale.ROOT)).toList();
             this.partition = context.partition();
         }
@@ -768,6 +1243,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             String name = file.name() == null ? file.id() : file.name();
             if (DriveFormat.FOLDER_MIME.equals(file.mimeType())) {
+                directFolders.add(file.id());
                 if (!drive.isIncludeSubfolders()) {
                     return true;
                 }
@@ -877,17 +1353,22 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             } else {
                 // With its citation: a file renamed without a byte change keeps its
                 // checksum and is not downloaded, and only the listing knows its new name.
-                context.accept(WorkItem.upsert(file.id(), storedVersion(file), partition, hints,
+                context.accept(WorkItem.upsert(file.id(), storedVersion(file, format, formatTag), partition, hints,
                         citationOf(file.id(), hints)));
             }
             return true;
         }
 
-        private static String storedVersion(DriveFile file) {
+        private static String storedVersion(DriveFile file, DriveFormat format, String formatTag) {
+            String version;
             if (file.md5Checksum() != null) {
-                return "md5:" + file.md5Checksum();
+                version = MD5_PREFIX + file.md5Checksum();
+            } else if (file.headRevisionId() != null) {
+                version = "rev:" + file.headRevisionId();
+            } else {
+                return null;
             }
-            return file.headRevisionId() != null ? "rev:" + file.headRevisionId() : null;
+            return version + FORMATS_SEPARATOR + format.key() + FORMAT_FILTER_SEPARATOR + formatTag;
         }
 
         private static Map<String, String> hints(DriveFile file, String name, String path, long maxBytes) {

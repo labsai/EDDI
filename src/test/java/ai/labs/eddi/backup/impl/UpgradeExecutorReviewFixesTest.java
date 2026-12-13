@@ -18,7 +18,10 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
+import ai.labs.eddi.configs.apicalls.IApiCallsStore;
+import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
@@ -28,7 +31,9 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.RestUtilities;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -57,6 +62,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -211,6 +218,34 @@ class UpgradeExecutorReviewFixesTest {
     // ==================== direct creates ====================
 
     @Test
+    @DisplayName("a created knowledge base has a maxBytesPerPage above the ceiling lowered to it, as the import does")
+    void createdRagHasItsPageCapClamped() throws Exception {
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING + 1);
+        var source = new IngestionSource();
+        source.setName("public-docs");
+        source.setSettings(settings);
+        var rag = new RagConfiguration();
+        rag.setSources(List.of(source));
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+        when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+
+        var upgradeSource = newWorkflowWithRag(ragWorkflow());
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(upgradeSource, AGENT_ID, null, null));
+
+        assertTrue(result.failures().isEmpty(), "got: " + result.failures());
+        var stored = ArgumentCaptor.forClass(RagConfiguration.class);
+        verify(ragStore).create(stored.capture());
+        assertEquals(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING,
+                stored.getValue().getSources().get(0).getSettings().getMaxBytesPerPage());
+    }
+
+    @Test
     @DisplayName("a created extension is checked for ${caller:token} after decoding, and a RAG gets per-id storage")
     void createdExtensionIsCheckedDecodedAndRagIsolated() throws Exception {
         var policy = mock(CallerTokenAuthorPolicy.class);
@@ -230,11 +265,85 @@ class UpgradeExecutorReviewFixesTest {
 
         assertTrue(result.failures().isEmpty(), "got: " + result.failures());
         // The decoded object, not the raw text a JSON escape could hide a reference in.
-        verify(policy).requireMayAuthor(isA(RagConfiguration.class), eq("rag"));
+        // Twice: the new workflow's preflight, before anything is created, and the
+        // create itself.
+        verify(policy, times(2)).requireMayAuthor(isA(RagConfiguration.class), eq("rag"));
         verify(policy, never()).requireMayAuthor(isA(String.class), anyString());
         var stored = ArgumentCaptor.forClass(RagConfiguration.class);
         verify(ragStore).create(stored.capture());
         assertEquals(KnowledgeBaseStorage.NAMESPACE_ID, stored.getValue().getStoreNamespace());
+    }
+
+    @Test
+    @DisplayName("a created knowledge base naming a connection the caller may not use fails as that resource, unwritten")
+    void createdRagOnAnUnusableConnectionFailsAsThatResource() throws Exception {
+        var rag = new RagConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUseAll(rag);
+        executor.useSourceConnectionAccess(access);
+        var ragStore = mock(IRagStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+        when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+
+        var source = newWorkflowWithRag(ragWorkflow());
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        // Refused in the new workflow's preflight now, so it is the workflow that
+        // fails,
+        // before any of its extensions is written.
+        verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a refused connection on a knowledge base is caught in the workflow preflight, before an earlier extension is created")
+    void refusedConnectionOnARagLeavesNoEarlierExtensionBehind() throws Exception {
+        var rag = new RagConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+        when(jsonSerialization.deserialize(eq("{\"calls\":1}"), eq(ApiCallsConfiguration.class))).thenReturn(new ApiCallsConfiguration());
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUseAll(rag);
+        executor.useSourceConnectionAccess(access);
+        var ragStore = mock(IRagStore.class);
+        var callsStore = mock(IApiCallsStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+
+        var calls = new WorkflowConfiguration.WorkflowStep();
+        calls.setType(URI.create("eddi://ai.labs.httpcalls"));
+        calls.setConfig(new LinkedHashMap<>(Map.of("uri", "eddi://ai.labs.httpcalls/httpcallsstore/httpcalls/aabbccddeeff112233445566?version=1")));
+        WorkflowConfiguration config = ragWorkflow();
+        config.getWorkflowSteps().add(0, calls);
+
+        givenAgentWith(new ArrayList<>());
+        var keys = WorkflowExtensions.scan(config);
+        when(jsonSerialization.serialize(config)).thenReturn("wf-json");
+        when(jsonSerialization.deserialize("wf-json", WorkflowConfiguration.class))
+                .thenAnswer(inv -> new ObjectMapper().convertValue(config, WorkflowConfiguration.class));
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>();
+        for (var ref : keys) {
+            boolean isRag = ref.extensionUri().getHost().contains("rag");
+            extensions.put(ref.key(), isRag
+                    ? new ExtensionSourceData("src-rag", "KB", "rag", "eddi://ai.labs.rag", "{\"rag\":1}")
+                    : new ExtensionSourceData("src-calls", "Calls", "httpcalls", "eddi://ai.labs.httpcalls", "{\"calls\":1}"));
+        }
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, config, extensions)));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-calls", "httpcalls", "Calls", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        UpgradeResult result = withStoresInCdi(
+                Map.of(IRagStore.class, ragStore, IApiCallsStore.class, callsStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(callsStore, never()).create(any());
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
 
     @Test
@@ -285,6 +394,46 @@ class UpgradeExecutorReviewFixesTest {
 
         verify(ragStore, never()).create(any()); // refused before anything is written
         verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a new workflow whose later extension an authoring policy refuses creates none of its extensions")
+    void refusedLaterExtensionLeavesNoOrphans() throws Exception {
+        var policy = mock(LlmProviderAuthorPolicy.class);
+        executor.useLlmProviderAuthorPolicy(policy);
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var restricted = new LlmConfiguration(List.of());
+        when(jsonSerialization.deserialize(eq("{\"bedrock\":1}"), eq(LlmConfiguration.class))).thenReturn(restricted);
+        doThrow(new ForbiddenException("restricted provider")).when(policy).requireMayAuthor(same(restricted), isNull(), anyString());
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+
+        // An ordinary extension first, the restricted LLM config after it.
+        WorkflowConfiguration config = ragWorkflow();
+        config.getWorkflowSteps().addAll(llmWorkflow(LLM_ID).getWorkflowSteps());
+        var refs = WorkflowExtensions.scan(config);
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>();
+        extensions.put(refs.get(0).key(), new ExtensionSourceData("src-rag", "KB", "rag", "eddi://ai.labs.rag", "{\"rag\":1}"));
+        extensions.put(refs.get(1).key(), new ExtensionSourceData("src-llm", "LLM", "langchain", "eddi://ai.labs.llm", "{\"bedrock\":1}"));
+        givenAgentWith(new ArrayList<>());
+        when(jsonSerialization.serialize(config)).thenReturn("wf-json");
+        when(jsonSerialization.deserialize("wf-json", WorkflowConfiguration.class))
+                .thenAnswer(inv -> new ObjectMapper().convertValue(config, WorkflowConfiguration.class));
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, config, extensions)));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-llm", "langchain", "LLM", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
 

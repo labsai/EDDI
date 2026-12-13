@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.mcp;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.rest.IRestSecretStore;
 import io.quarkiverse.mcp.server.Tool;
@@ -37,6 +38,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
  */
 @ApplicationScoped
 @McpErrorResults
+@OrgBound
 public class McpVaultTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpVaultTools.class);
@@ -61,7 +63,7 @@ public class McpVaultTools {
             + "checksum. Reference a secret in a configuration as ${vault:<keyName>}. Storing or granting secrets is done in the "
             + "Manager (Secrets), never by a tool.")
     public String listVaultKeys(@ToolArg(description = "Tenant id (default: default)", required = false) String tenantId) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_vault_keys"));
         try {
             String tenant = tenantId == null || tenantId.isBlank() ? SecretReference.DEFAULT_TENANT : tenantId.trim();
             return responseJson(jsonSerialization, secretStore.listSecrets(tenant));

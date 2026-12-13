@@ -14,7 +14,10 @@ import { getAuthConfig, type AuthConfig } from "../../lib/auth-config";
 import { api } from "../../lib/api-client";
 import { clearWorkforcePins } from "../../lib/workforce-pins";
 import { clearWorkforceHandoffs } from "../../lib/workforce-handoffs";
+import { clearWorkforceThreads, principalOf } from "../../lib/workforce-threads-storage";
+import { emitSignOut } from "../../lib/session-events";
 import { mockRolesOverride } from "../../lib/mock-roles";
+import { realmRolesOf } from "../../lib/roles";
 import {
   AuthContext,
   GUEST_CONTEXT,
@@ -22,13 +25,21 @@ import {
   type AuthContextValue,
 } from "./auth-context";
 
+/** Which app the provider runs in: it decides where sign-out lands and what the errors call it. */
+export type AuthApp = "manager" | "workforce";
+
+/** Where each app's sign-out returns to: a path that serves its shell without a session. */
+const POST_LOGOUT_PATH: Record<AuthApp, string> = { manager: "/manage", workforce: "/workforce" };
+
 interface AuthProviderProps {
   children: ReactNode;
+  /** The app this provider runs in. Default: the Manager. */
+  app?: AuthApp;
   /** Override config for testing */
   configOverride?: AuthConfig;
 }
 
-export function AuthProvider({ children, configOverride }: AuthProviderProps) {
+export function AuthProvider({ children, configOverride, app = "manager" }: AuthProviderProps) {
   const config = useMemo(
     () => configOverride ?? getAuthConfig(),
     [configOverride]
@@ -53,16 +64,20 @@ export function AuthProvider({ children, configOverride }: AuthProviderProps) {
   }
 
   return (
-    <KeycloakAuthProvider config={config}>{children}</KeycloakAuthProvider>
+    <KeycloakAuthProvider config={config} app={app}>
+      {children}
+    </KeycloakAuthProvider>
   );
 }
 
 /** Internal component that handles Keycloak init lifecycle */
 function KeycloakAuthProvider({
   config,
+  app,
   children,
 }: {
   config: AuthConfig;
+  app: AuthApp;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -95,6 +110,16 @@ function KeycloakAuthProvider({
   const idTokenRef = useRef<string | undefined>(undefined);
 
   /**
+   * Set first thing in {@link logout}. From then on no token refresh may put a
+   * bearer back on the API client: a refresh that was already running, the
+   * pre-flight refresh of a request started before sign-out, keycloak's expiry
+   * timer. The provider stays mounted until the browser has left for the logout
+   * endpoint, and the access token is a JWT the backend verifies locally, so it
+   * stays usable until it expires whatever Keycloak does with the session.
+   */
+  const signedOutRef = useRef(false);
+
+  /**
    * The one `keycloak.init()` call, shared by every run of the effect below.
    *
    * keycloak-js refuses a second `init()` on the same instance. React's
@@ -117,8 +142,15 @@ function KeycloakAuthProvider({
         // while the tab was throttled is otherwise only noticed as a 401) and
         // once more, forced, after a 401.
         const syncTokens = (refreshed: boolean) => {
-          if (!mounted || !keycloak.token) return false;
+          if (!mounted || signedOutRef.current || !keycloak.token) return false;
           api.setAuthToken(keycloak.token);
+          // Roles can change while the tab lives (an administrator grants or
+          // removes one): follow the refreshed token. The same array is kept
+          // when nothing changed, so no consumer re-renders for it.
+          const fresh = realmRolesOf(keycloak.tokenParsed);
+          setRoles((prev) =>
+            prev.length === fresh.length && prev.every((r, i) => r === fresh[i]) ? prev : fresh,
+          );
           // Keep idTokenRef in sync — Keycloak may or may not return a
           // new id_token in the refresh response. We always preserve the
           // most recent one so logout can send id_token_hint.
@@ -131,6 +163,8 @@ function KeycloakAuthProvider({
           return true;
         };
         const refresh = async (force: boolean) => {
+          // Signed out: no new token is asked for, let alone installed.
+          if (signedOutRef.current) return false;
           const refreshed = await keycloak.updateToken(force ? -1 : 30);
           return syncTokens(refreshed);
         };
@@ -142,12 +176,13 @@ function KeycloakAuthProvider({
             })
             .catch(() => {
               console.warn("[EDDI Auth] Token refresh failed, session expired");
-              if (mounted) setSessionExpired(true);
+              if (mounted && !signedOutRef.current) setSessionExpired(true);
             });
         };
         api.setTokenRefresher(refresh);
         api.setUnauthorizedHandler(() => {
-          if (mounted) setSessionExpired(true);
+          // A request fenced off by sign-out is not a session that expired.
+          if (mounted && !signedOutRef.current) setSessionExpired(true);
         });
 
         initRef.current ??= keycloak.init({
@@ -181,6 +216,7 @@ function KeycloakAuthProvider({
           try {
             const info = await keycloak.loadUserInfo() as Record<string, string>;
             setUser({
+              sub: (info.sub ?? (keycloak.tokenParsed?.sub as string | undefined)) || undefined,
               username: info.preferred_username ?? (keycloak.tokenParsed?.preferred_username as string) ?? "",
               firstName: info.given_name ?? (keycloak.tokenParsed?.given_name as string) ?? "",
               lastName: info.family_name ?? (keycloak.tokenParsed?.family_name as string) ?? "",
@@ -190,6 +226,7 @@ function KeycloakAuthProvider({
           } catch {
             // Fallback to token claims if userinfo request fails
             setUser({
+              sub: (keycloak.tokenParsed?.sub as string | undefined) || undefined,
               username:
                 (keycloak.tokenParsed?.preferred_username as string) ?? "",
               firstName: (keycloak.tokenParsed?.given_name as string) ?? "",
@@ -200,9 +237,7 @@ function KeycloakAuthProvider({
           }
 
           // Extract realm roles
-          const realmRoles =
-            keycloak.tokenParsed?.realm_access?.roles ?? [];
-          setRoles(realmRoles);
+          setRoles(realmRolesOf(keycloak.tokenParsed));
         }
 
         setLoading(false);
@@ -231,23 +266,30 @@ function KeycloakAuthProvider({
   }, [keycloak]);
 
   const logout = useCallback(() => {
+    // Fence first: nothing that settles after this line may restore the bearer.
+    signedOutRef.current = true;
     api.clearAuthToken();
     // Pinned Workforce responses are agent output kept in localStorage, which
     // outlives the session. Whoever uses this browser next must not inherit them.
     clearWorkforcePins();
     // So are the hand-off markers (the start of each handed-over question).
     clearWorkforceHandoffs();
+    // And the pointers to each advisor's conversation, which name this person's chats.
+    clearWorkforceThreads(principalOf(user));
+    // In-memory per-person state (running Workforce threads) goes too.
+    emitSignOut();
     // Keycloak 26 only terminates the SSO session when id_token_hint is present.
     // keycloak.idToken may have been deleted by a token refresh that didn't
     // return a new id_token — restore it from the ref so the hint is always sent.
     if (!keycloak.idToken && idTokenRef.current) {
       keycloak.idToken = idTokenRef.current;
     }
-    // Redirect to /manage (the SPA root), not window.location.origin (bare
-    // origin = "/"), because the EDDI backend returns 401 for the root path
-    // when auth is enabled — only /manage and its sub-paths serve the SPA.
-    keycloak.logout({ redirectUri: `${window.location.origin}/manage` });
-  }, [keycloak]);
+    // Redirect to the app's own root, not window.location.origin (bare origin =
+    // "/"), because the EDDI backend returns 401 for the root path when auth is
+    // enabled — only the SPA paths serve a shell. Signing out of Workforce used
+    // to land in the Manager.
+    keycloak.logout({ redirectUri: `${window.location.origin}${POST_LOGOUT_PATH[app]}` });
+  }, [keycloak, app, user]);
 
   const contextValue = useMemo<AuthContextValue>(
     () => ({
@@ -289,10 +331,15 @@ function KeycloakAuthProvider({
             {t("auth.initFailedTitle", "Sign-in failed")}
           </h1>
           <p className="text-sm text-muted-foreground">
-            {t(
-              "auth.initFailedBody",
-              "The Manager could not complete sign-in. The login service may be unreachable or your session may have been rejected.",
-            )}
+            {app === "workforce"
+              ? t(
+                  "auth.initFailedBodyWorkforce",
+                  "Workforce could not complete sign-in. The login service may be unreachable or your session may have been rejected.",
+                )
+              : t(
+                  "auth.initFailedBody",
+                  "The Manager could not complete sign-in. The login service may be unreachable or your session may have been rejected.",
+                )}
           </p>
           <Button onClick={login} data-testid="auth-sign-in-again">
             {t("auth.signInAgain", "Sign in again")}

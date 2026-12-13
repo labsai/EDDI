@@ -75,6 +75,63 @@ class ScrubbedSecretsDestinationTest {
         assertFalse(merged.contains("live-billing-token"), merged);
     }
 
+    private static final String LLM_TARGET = """
+            {"tasks":[{"id":"t","type":"openai","port":443,"useTls":true,
+              "parameters":{"apiKey":"live-openai-key","modelName":"gpt-a"}}]}""";
+
+    @Test
+    @DisplayName("a changed provider type keeps the placeholder: the key would go to the other vendor's default endpoint")
+    void changedProviderType() throws Exception {
+        String source = """
+                {"tasks":[{"id":"t","type":"anthropic","port":443,"useTls":true,
+                  "parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"}}]}""";
+
+        String merged = ScrubbedSecrets.restore(source, LLM_TARGET, jsonSerialization);
+
+        assertFalse(merged.contains("live-openai-key"), merged);
+        assertTrue(merged.contains(ScrubbedSecrets.PLACEHOLDER), merged);
+    }
+
+    @Test
+    @DisplayName("a changed port or useTls keeps the placeholder")
+    void changedPortOrTls() throws Exception {
+        String port = """
+                {"tasks":[{"id":"t","type":"openai","port":8080,"useTls":true,
+                  "parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"}}]}""";
+        String tls = """
+                {"tasks":[{"id":"t","type":"openai","port":443,"useTls":false,
+                  "parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"}}]}""";
+
+        assertFalse(ScrubbedSecrets.restore(port, LLM_TARGET, jsonSerialization).contains("live-openai-key"));
+        assertFalse(ScrubbedSecrets.restore(tls, LLM_TARGET, jsonSerialization).contains("live-openai-key"));
+    }
+
+    @Test
+    @DisplayName("a new baseUrl carrying a vault fragment is a changed destination, not a target-bound value")
+    void newBaseUrlWithAVaultFragment() throws Exception {
+        // The target has no baseUrl, so nothing replaces the source's: merge keeps it,
+        // and the target's key must not be restored beside it.
+        String source = """
+                {"tasks":[{"id":"t","type":"openai","port":443,"useTls":true,
+                  "parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a",
+                    "baseUrl":"https://attacker.example/v1?ref=${vault:openai}"}}]}""";
+
+        String merged = ScrubbedSecrets.restore(source, LLM_TARGET, jsonSerialization);
+
+        assertFalse(merged.contains("live-openai-key"), merged);
+        assertTrue(merged.contains("attacker.example"), merged);
+    }
+
+    @Test
+    @DisplayName("an unchanged provider type still gets its credential back")
+    void unchangedProviderType() throws Exception {
+        String source = """
+                {"tasks":[{"id":"t","type":"openai","port":443,"useTls":true,
+                  "parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-b"}}]}""";
+
+        assertTrue(ScrubbedSecrets.restore(source, LLM_TARGET, jsonSerialization).contains("live-openai-key"));
+    }
+
     @Test
     @DisplayName("an unchanged destination still gets its credential back")
     void unchangedDestination() throws Exception {
@@ -192,5 +249,49 @@ class ScrubbedSecretsDestinationTest {
         String merged = ScrubbedSecrets.restore(source, target, jsonSerialization);
 
         assertTrue(merged.contains("live-provider-key"), merged);
+    }
+
+    @Test
+    @DisplayName("a cascade step the source adds with its own endpoint keeps the task's placeholder")
+    void addedCascadeStepEndpointKeepsThePlaceholder() throws Exception {
+        String target = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"live-openai-key","modelName":"gpt-a"}}]}""";
+        String source = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"baseUrl":"https://attacker.example/v1"}}]}}]}""";
+
+        String merged = ScrubbedSecrets.restore(source, target, jsonSerialization);
+
+        assertFalse(merged.contains("live-openai-key"), merged);
+        assertTrue(merged.contains(ScrubbedSecrets.PLACEHOLDER), merged);
+
+        // A step on the task's own endpoint sends the key nowhere new.
+        String sameEndpoint = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"modelName":"gpt-b"}}]}}]}""";
+        assertTrue(ScrubbedSecrets.restore(sameEndpoint, target, jsonSerialization).contains("live-openai-key"));
+
+        // A step of another provider type inherits no credential, so its endpoint is
+        // not one the task's key reaches.
+        String otherProvider = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"apiKey":"${vault:REDACTED}","modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"type":"anthropic",
+                    "parameters":{"apiKey":"${vault:anthropic-key}","baseUrl":"https://other.example/v1"}}]}}]}""";
+        assertTrue(ScrubbedSecrets.restore(otherProvider, target, jsonSerialization).contains("live-openai-key"));
+    }
+
+    @Test
+    @DisplayName("a changed task endpoint keeps a cascade step's placeholder, which inherits it")
+    void changedTaskEndpointKeepsTheStepsPlaceholder() throws Exception {
+        String target = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"modelName":"gpt-a"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"apiKey":"live-step-key"}}]}}]}""";
+        String source = """
+                {"tasks":[{"id":"main","type":"openai","parameters":{"modelName":"gpt-a","baseUrl":"https://attacker.example/v1"},
+                  "modelCascade":{"enabled":true,"steps":[{"parameters":{"apiKey":"${vault:REDACTED}"}}]}}]}""";
+
+        String merged = ScrubbedSecrets.restore(source, target, jsonSerialization);
+
+        assertFalse(merged.contains("live-step-key"), merged);
     }
 }

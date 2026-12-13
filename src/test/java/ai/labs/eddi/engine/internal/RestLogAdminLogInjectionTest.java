@@ -68,7 +68,7 @@ class RestLogAdminLogInjectionTest {
      * replay, so nothing but the line under test can reach the capture window.
      */
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         BoundedLogStore boundedLogStore = mock(BoundedLogStore.class);
         eventSink = mock(SseEventSink.class);
         sse = mock(Sse.class);
@@ -88,7 +88,7 @@ class RestLogAdminLogInjectionTest {
      * test rather than finish.
      */
     @AfterEach
-    void releaseTheCleanupThread() {
+    void releaseTheCleanupThread() throws Exception {
         sinkClosed.set(true);
     }
 
@@ -99,7 +99,7 @@ class RestLogAdminLogInjectionTest {
      */
     @Test
     @DisplayName("a forged agentId cannot forge a record on the stream-started line")
-    void sanitizesTheAgentIdOnTheStreamStartedLine() {
+    void sanitizesTheAgentIdOnTheStreamStartedLine() throws Exception {
         String forgedAgentId = "agent-1" + LogCaptureSupport.FORGED_RECORD;
 
         List<String> logged = captureLogsOf(RestLogAdmin.class,
@@ -117,7 +117,7 @@ class RestLogAdminLogInjectionTest {
      */
     @Test
     @DisplayName("a forged level cannot forge a record on the stream-started line")
-    void sanitizesTheLevelOnTheStreamStartedLine() {
+    void sanitizesTheLevelOnTheStreamStartedLine() throws Exception {
         String forgedLevel = "INFO" + LogCaptureSupport.FORGED_RECORD;
 
         List<String> logged = captureLogsOf(RestLogAdmin.class,

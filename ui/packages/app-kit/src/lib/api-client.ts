@@ -380,7 +380,9 @@ class ApiClient {
    * `ApiClientError` with status 0. Unlike them it returns any status — the
    * caller decides what a non-2xx means — and it leaves an abort an
    * `AbortError`, which a stream reader stopping on purpose relies on. Caller
-   * headers are kept; no `Content-Type` is added.
+   * headers are kept except `Authorization`, which is always this client's, read
+   * at send time: a bearer the caller captured before sign-out is dropped once
+   * {@link clearAuthToken} ran. No `Content-Type` is added.
    */
   async authorizedFetch(url: string, init: RequestInit = {}): Promise<Response> {
     await this.refreshToken(false);
@@ -389,6 +391,7 @@ class ApiClient {
       const headers = new Headers(init.headers);
       const auth = this.headers["Authorization"];
       if (auth) headers.set("Authorization", auth);
+      else headers.delete("Authorization");
       try {
         return await fetch(url, { ...init, headers });
       } catch (networkError) {
@@ -414,7 +417,33 @@ class ApiClient {
     return response;
   }
 
-  /** Get current auth header (if set). Used by modules that need raw fetch (SSE, text/plain). */
+  /**
+   * Renew the token if it is about to expire — for the one transport that cannot
+   * go through {@link authorizedFetch} (an XMLHttpRequest upload with progress).
+   */
+  async ensureFreshToken(): Promise<void> {
+    await this.refreshToken(false);
+  }
+
+  /** Report a 401 that survived a fresh token (raises the "session expired" state). */
+  reportUnauthorized(): void {
+    this.unauthorizedHandler?.();
+  }
+
+  /**
+   * A request was answered 401: force one token refresh, as every `ApiClient`
+   * call and {@link authorizedFetch} do. Resolves true when the caller should
+   * send the request once more. Without a refresher (auth disabled) nothing is
+   * reported, as there; a refresh that fails reports the session as expired.
+   */
+  async recoverFromUnauthorized(): Promise<boolean> {
+    if (!this.tokenRefresher) return false;
+    const refreshed = await this.refreshToken(true);
+    if (!refreshed) this.unauthorizedHandler?.();
+    return refreshed;
+  }
+
+  /** Get current auth header (if set). Prefer {@link authorizedFetch}: this one never renews the token. */
   getAuthHeader(): Record<string, string> {
     const auth = this.headers["Authorization"];
     return auth ? { Authorization: auth } : {};
@@ -441,6 +470,44 @@ class ApiClient {
   }
 
   /**
+   * One request through the token machinery: renew the token before sending
+   * (one that expired while the tab was throttled or asleep is not renewed by
+   * keycloak's timer until the tab wakes), and on a 401 force one refresh and
+   * retry once. If that does not help the session is over, and the owner of the
+   * auth flow (not this client) decides how to ask for a new one.
+   */
+  private async sendWithRefresh(
+    url: string,
+    method: string,
+    path: string,
+    body: unknown,
+    requestHeaders?: Record<string, string>,
+  ): Promise<Response> {
+    await this.refreshToken(false);
+    let response = await this.send(url, method, path, body, requestHeaders);
+    if (response.status === 401 && this.tokenRefresher) {
+      const refreshed = await this.refreshToken(true);
+      if (refreshed) {
+        response = await this.send(url, method, path, body, requestHeaders);
+      }
+      if (response.status === 401) this.unauthorizedHandler?.();
+    }
+    return response;
+  }
+
+  /**
+   * GET that hands back the raw `Response` — for downloads (CSV, a JSON file)
+   * that must not be parsed — through the same token refresh and 401 retry as
+   * every other call. A non-2xx throws the usual `ApiClientError`.
+   */
+  async getRaw(path: string, requestHeaders?: Record<string, string>): Promise<Response> {
+    const url = `${this.baseUrl}${path}`;
+    const response = await this.sendWithRefresh(url, "GET", path, undefined, requestHeaders);
+    if (!response.ok) throw await apiErrorFromResponse(response, response.statusText, url);
+    return response;
+  }
+
+  /**
    * As {@link request}, but keeps the status and headers.
    *
    * One implementation, not two: the body handling below is subtle enough
@@ -457,23 +524,7 @@ class ApiClient {
   ): Promise<ApiResponse<T>> {
     const url = `${this.baseUrl}${path}`;
 
-    // A token that expired while the tab was throttled or asleep is not renewed
-    // by keycloak's timer until the tab wakes, so renew it before the request
-    // rather than sending a stale one and failing with a 401.
-    await this.refreshToken(false);
-
-    let response = await this.send(url, method, path, body, requestHeaders);
-
-    if (response.status === 401 && this.tokenRefresher) {
-      // The server rejected the token anyway. Force one refresh and retry once;
-      // if that does not help the session is over, and the owner of the auth
-      // flow (not this client) decides how to ask for a new one.
-      const refreshed = await this.refreshToken(true);
-      if (refreshed) {
-        response = await this.send(url, method, path, body, requestHeaders);
-      }
-      if (response.status === 401) this.unauthorizedHandler?.();
-    }
+    const response = await this.sendWithRefresh(url, method, path, body, requestHeaders);
 
     if (!response.ok) {
       throw await apiErrorFromResponse(response, response.statusText, url);

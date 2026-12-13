@@ -8,6 +8,7 @@ import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.IMigrationManager;
 import ai.labs.eddi.configs.migration.TemplateSyntaxMigrator;
+import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -15,12 +16,14 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,7 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * An archive's ingestion crons are held to the same rule as an operator's.
@@ -42,6 +48,7 @@ import static org.mockito.Mockito.mock;
  * never matched, while every screen went on showing the source as scheduled.
  */
 @DisplayName("RestImportService — ingestion crons from an archive")
+@SharedWorkingDirTmp
 class RestImportServiceRagCronTest {
 
     private RestImportService importService;
@@ -120,6 +127,59 @@ class RestImportServiceRagCronTest {
 
         assertEquals(64, config.getChunkSize());
         assertEquals(32, config.getChunkOverlap());
+    }
+
+    @Test
+    @DisplayName("a maxBytesPerPage above the ceiling is clamped, not refused, on import")
+    void clampsMaxBytesPerPageFromAnEarlierRelease() {
+        // Before the 50 MiB ceiling any positive value was accepted; refusing it would
+        // make such an export impossible to import.
+        var config = knowledgeBaseWithCron(null);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING + 1);
+        config.getSources().get(0).setSettings(settings);
+
+        assertDoesNotThrow(() -> importService.prepareImportedRag(config));
+
+        assertEquals(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING, settings.getMaxBytesPerPage());
+    }
+
+    @Test
+    @DisplayName("every knowledge-base update of an import or upgrade clamps before the REST store validates")
+    void updatesClampBeforeTheRestStoreValidates() {
+        // The merge update, its rollback compensation (which writes back a document
+        // stored before the ceiling existed) and the upgrade all write through this.
+        // Unclamped, RestRagStore's validate() refused the value: the upgrade failed
+        // the knowledge base, and the rollback left the archive's version in place.
+        var config = knowledgeBaseWithCron(null);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING + 1);
+        config.getSources().get(0).setSettings(settings);
+        var store = mock(IRestRagStore.class);
+        var sentPageCap = new AtomicReference<Long>();
+        when(store.updateRag(eq("kb"), eq(3), any())).thenAnswer(call -> {
+            RagConfiguration sent = call.getArgument(2);
+            sentPageCap.set(sent.getSources().get(0).getSettings().getMaxBytesPerPage());
+            return Response.ok().build();
+        });
+
+        Response response = RestImportService.updateRagClamped(store, "kb", 3, config);
+
+        assertEquals(200, response.getStatus());
+        assertEquals(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING, sentPageCap.get());
+    }
+
+    @Test
+    @DisplayName("a maxBytesPerPage within the ceiling is imported as written")
+    void keepsMaxBytesPerPageWithinTheCeiling() {
+        var config = knowledgeBaseWithCron(null);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(1024L);
+        config.getSources().get(0).setSettings(settings);
+
+        importService.prepareImportedRag(config);
+
+        assertEquals(1024L, settings.getMaxBytesPerPage());
     }
 
     @Test

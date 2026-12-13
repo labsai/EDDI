@@ -137,6 +137,9 @@ $ProgressPreference = 'SilentlyContinue'
 if ($Database -and $Database -notin @("mongodb", "postgres")) {
     throw "Invalid -Database value '$Database'. Must be 'mongodb' or 'postgres'."
 }
+# -notin is not case-sensitive, and the value is written to EDDI_DATASTORE_TYPE, which
+# EDDI reads as exactly "postgres" (any other spelling selected MongoDB in older releases)
+$Database = $Database.ToLowerInvariant()
 
 # Host ports for the components the overlays publish. The *Requested values are
 # what the caller pinned (empty = "resolve it for me"); the plain ones carry the
@@ -400,6 +403,64 @@ function Test-PortOwnedByProject([int]$Port) {
     catch {
         return $false
     }
+}
+
+# Every request to the local Keycloak / Grafana carries an admin password or token,
+# so it never goes through a proxy: HTTP(S)_PROXY with NO_PROXY=localhost does not
+# exempt the literal 127.0.0.1 these URLs use, and the proxy (or anyone watching its
+# plain-http leg) would see the credentials. PowerShell 7 has -NoProxy; Windows
+# PowerShell 5.1 does not, so there the default proxy is set to a direct one for the
+# call and put back afterwards. Release downloads keep the normal proxy settings.
+function Invoke-LocalRestMethod {
+    if ((Get-Command -Name Invoke-RestMethod).Parameters.ContainsKey('NoProxy')) {
+        return Invoke-RestMethod @args -NoProxy
+    }
+    $previousProxy = [System.Net.WebRequest]::DefaultWebProxy
+    try {
+        [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+        return Invoke-RestMethod @args
+    }
+    finally {
+        [System.Net.WebRequest]::DefaultWebProxy = $previousProxy
+    }
+}
+
+# $true when Docker (the trusted source) reports a RUNNING container of THIS
+# installation's compose project for $Service publishing $Port. The installer sends
+# stored admin passwords to a local port; checking the daemon first means a different
+# local process squatting on a stopped service's port is not handed them, nor is a
+# same-named service of another compose project. Answers $false when the daemon
+# cannot be asked: the credentials are then withheld, not guessed at. Same contract
+# as compose_service_running in install.sh.
+# The port is checked on the container's actual binding (`docker port`): the host
+# port on 127.0.0.1 or 0.0.0.0, where the passwords go. `docker ps --filter publish=`
+# is not used: what it matches (host or container port) has differed between Docker
+# versions, and it ignores the address -- a container bound elsewhere leaves
+# 127.0.0.1:<port> to whoever listens there.
+function Test-ComposeServiceRunning([string]$Service, [int]$Port) {
+    try {
+        $project = Get-ComposeProjectName
+        # The name reaches cmd.exe below; Compose itself only accepts this alphabet.
+        if ($project -notmatch '^[a-z0-9][a-z0-9_-]*$' -or $Service -notmatch '^[a-z0-9_-]+$' -or $Port -le 0) { return $false }
+        $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project --filter label=com.docker.compose.service=$Service --filter status=running 2>nul"
+        foreach ($id in @($ids)) {
+            if ("$id" -notmatch '^[0-9a-f]+$') { continue }
+            if (Test-LoopbackBinding -PortLines @(cmd /c "docker port $id 2>nul") -Port $Port) { return $true }
+        }
+        return $false
+    }
+    catch {
+        return $false
+    }
+}
+
+# $true when one line of `docker port <id>` output ("8080/tcp -> 127.0.0.1:8180")
+# binds TCP host port $Port on 127.0.0.1 or on every IPv4 address (0.0.0.0).
+function Test-LoopbackBinding([string[]]$PortLines, [int]$Port) {
+    foreach ($line in $PortLines) {
+        if ("$line".Trim() -match "^\d+/tcp -> (127\.0\.0\.1|0\.0\.0\.0):$Port$") { return $true }
+    }
+    return $false
 }
 
 # Resolve one host port that the selected compose files publish. The wizard used
@@ -824,25 +885,43 @@ function Step-Ports {
 
 # -- Compose file management ------------------------------
 
-# Monitoring support files, in the order they are fetched. Single source of truth:
-# Get-ComposeFiles downloads these at install time, and Install-CliWrapper emits the
-# file-type ones into the generated wrapper so `eddi update` refreshes them too.
-#
-# This list must stay in step with every file-type bind mount in
-# docker-compose.monitoring.yml. When a bind-mount source is missing Docker creates
-# a *directory* at that path, which either silently drops the dashboard or fails the
-# mount outright depending on what the grafana-data volume already holds — and the
-# first case leaves a stale directory inside the volume that keeps failing the mount
-# even after the file is restored.
-$script:MonitoringFiles = @(
-    "docs/monitoring/prometheus.yml",
-    "docs/monitoring/eddi-alerts.yml",
-    "docs/monitoring/grafana-provisioning/dashboards/dashboards.yml",
-    "docs/monitoring/grafana-provisioning/datasources/datasources.yml",
-    "docs/monitoring/eddi-grafana-dashboard.json",
-    "docs/monitoring/eddi-operations-dashboard.json",
-    "docs/monitoring/eddi-full-metrics-dashboard.json"
-)
+# The monitoring files a release needs are the ones ITS docker-compose.monitoring.yml
+# bind-mounts as regular files, read from that file after it was fetched and verified
+# (an older release does not mount a dashboard a newer one added, so a fixed list would
+# make it uninstallable). Every mounted file stays required: when a bind-mount source
+# is missing Docker creates a *directory* at that path, which either silently drops the
+# dashboard or fails the mount outright. Paths that are absolute or contain `..` are
+# skipped. eddi-fetch.ps1 embeds this function, so `eddi update` reads the same way.
+function Get-MonitoringAssets([string]$ComposePath) {
+    $found = [System.Collections.Generic.SortedSet[string]]::new()
+    $optional = [System.Collections.Generic.SortedSet[string]]::new()
+    $text = Get-Content -LiteralPath $ComposePath -Raw
+    foreach ($match in [regex]::Matches($text, '\./(docs/monitoring/[A-Za-z0-9._/-]+\.(?:json|ya?ml))')) {
+        $rel = $match.Groups[1].Value
+        if ($rel -match '(^|/)\.\.(/|$)' -or $rel.StartsWith('/')) { continue }
+        [void]$found.Add($rel)
+    }
+    # A DIRECTORY mount (./docs/monitoring/grafana-provisioning/dashboards:/...) holds files
+    # the compose text never names, and raw.githubusercontent.com has no directory listing
+    # (the GitHub API would be one more rate-limited network dependency), so the files under
+    # each known provisioning directory come from this fixed table and are returned with a
+    # leading "?" = OPTIONAL: a release that does not carry one is skipped with a note.
+    # Without them Grafana starts with no dashboards and no datasource. A test fails when a
+    # file under a mounted provisioning directory is missing from the table (install.sh has
+    # the same table in monitoring_assets).
+    $directoryFiles = @{
+        'docs/monitoring/grafana-provisioning/dashboards'  = @('dashboards.yml')
+        'docs/monitoring/grafana-provisioning/datasources' = @('datasources.yml')
+    }
+    foreach ($match in [regex]::Matches($text, '\./(docs/monitoring/[A-Za-z0-9_/-]+):')) {
+        $dir = $match.Groups[1].Value
+        if ($dir -match '(^|/)\.\.(/|$)' -or $dir.StartsWith('/')) { continue }
+        if ($directoryFiles.ContainsKey($dir)) {
+            foreach ($file in $directoryFiles[$dir]) { [void]$optional.Add("?$dir/$file") }
+        }
+    }
+    return @(@($found) + @($optional))
+}
 
 # -- Release checksums ------------------------------------
 #
@@ -958,6 +1037,15 @@ function Save-VerifiedDownload {
     try {
         Invoke-WebRequest -Uri $Uri -OutFile $temporary -UseBasicParsing -ErrorAction Stop
         Confirm-DownloadChecksum -RelativePath $RelativePath -Path $temporary
+        # Docker leaves a DIRECTORY at a bind-mount path whose source was missing, and
+        # Move-Item would put the file INTO it. Only an EMPTY one is removed; one with
+        # files in it is refused and left as it is.
+        if (Test-Path -LiteralPath $Target -PathType Container) {
+            if (Get-ChildItem -LiteralPath $Target -Force | Select-Object -First 1) {
+                Write-Fail "$Target is a directory with files in it where $RelativePath belongs. Nothing was replaced; move its contents away and re-run."
+            }
+            Remove-Item -LiteralPath $Target -Force
+        }
         Move-Item -Path $temporary -Destination $Target -Force
     }
     finally {
@@ -1049,7 +1137,14 @@ function Get-ComposeFiles {
     if ($WithMonitoring) {
         Write-Information -MessageData ""
         Write-Information -MessageData "  Downloading monitoring configuration..."
-        foreach ($mf in $script:MonitoringFiles) {
+        $monitoringComposePath = Join-Path -Path $EddiDir -ChildPath "docker-compose.monitoring.yml"
+        $monitoringAssets = Get-MonitoringAssets $monitoringComposePath
+        if ($monitoringAssets.Count -eq 0) {
+            Write-Fail "docker-compose.monitoring.yml from '$EddiBranch' mounts no monitoring files, which cannot be right. Not continuing with a half-configured monitoring stack."
+        }
+        foreach ($mf in $monitoringAssets) {
+            $mfOptional = $mf.StartsWith('?')
+            if ($mfOptional) { $mf = $mf.Substring(1) }
             $mfTarget = Join-Path -Path $EddiDir -ChildPath $mf
             $mfLocalFile = if ($ScriptDir) { Join-Path -Path $ScriptDir -ChildPath $mf } else { "" }
             $mfDir = Split-Path -Path $mfTarget -Parent
@@ -1066,6 +1161,19 @@ function Get-ComposeFiles {
                     Write-Information -MessageData "✅"
                 }
                 catch {
+                    # A provisioning file of a directory mount that this ref does not carry
+                    # is skipped with a note; a checksum mismatch is never skipped.
+                    # Only a confirmed HTTP 404 counts as "not in this ref": the status comes from
+                    # the response of the failed request (PowerShell 7 and Windows PowerShell 5.1
+                    # both expose it there); a network error, a timeout or a 5xx has none or
+                    # another code and fails like a required file. An existing file is never
+                    # removed.
+                    $mfStatus = $null
+                    if ($_.Exception.Response) { $mfStatus = [int]$_.Exception.Response.StatusCode }
+                    if ($mfOptional -and $mfStatus -eq 404) {
+                        Write-Information -MessageData "  not in $EddiBranch (HTTP 404), skipped"
+                        continue
+                    }
                     # Bind-mounted as a FILE by docker-compose.monitoring.yml, so a
                     # missing one is worse than it sounds: Docker creates a
                     # *directory* at the mount path and the Grafana container then
@@ -1075,9 +1183,10 @@ function Get-ComposeFiles {
                     # missing one dashboard. Same reasoning as the Keycloak realm
                     # below.
                     #
-                    # This list must stay in step with every file-type bind mount in
-                    # docker-compose.monitoring.yml. Adding a dashboard there without
-                    # adding it here breaks -WithMonitoring outright.
+                    # The list is read from the selected ref's docker-compose.monitoring.yml,
+                    # so it is by construction every FILE bind mount of that release; the
+                    # files inside its DIRECTORY mounts come from the fixed table in
+                    # Get-MonitoringAssets and are optional (handled above).
                     # Only the EMPTY directory Docker leaves behind after a failed
                     # bind mount is removed, and only non-recursively: the installer
                     # does not own a directory with contents, and an existing FILE is
@@ -1122,6 +1231,11 @@ function Get-ComposeFiles {
 
     # Save config for CLI wrapper (vault key NOT stored here -- it's in .env only)
     $configPath = Join-Path -Path $EddiDir -ChildPath ".eddi-config"
+    # Both sensitive files exist owner-only BEFORE a byte is written (as install.sh
+    # does with `install -m 600`): written under the default umask and chmod-ed
+    # afterwards, the vault master key sat world/group-readable on a multi-user
+    # Linux or macOS host for the length of the run.
+    Initialize-SensitiveFile $configPath
     @"
 COMPOSE_FILES=$($ComposeFiles -join " ")
 EDDI_PORT=$EddiPort
@@ -1144,6 +1258,7 @@ EDDI_HTTPS_PORT=$EddiHttpsPort
 EDDI_VERSION=$EddiVersion
 "@
     $envPath = Join-Path -Path $EddiDir -ChildPath ".env"
+    Initialize-SensitiveFile $envPath
     $envContent | Set-Content -Path $envPath
 
     # Host ports for the containers the selected compose files publish. Only the
@@ -1191,12 +1306,57 @@ EDDI_VERSION=$EddiVersion
     }
 }
 
+# Creates (or empties) a file that is owner-only from the start, so a secret
+# written to it afterwards is never readable by anyone else, not even briefly.
+# pwsh on Linux/macOS: `install -m 600`, falling back to create + chmod 600 while
+# the file is still empty. Windows: the file is created empty, then its ACL is
+# restricted exactly as Protect-SensitiveFile does.
+function Initialize-SensitiveFile([string]$SecurePath) {
+    # -WhatIf: the Set-Content / Add-Content calls that would fill the file skip their
+    # writes, so creating or emptying it here would erase the saved vault key and
+    # admin passwords and put nothing back. Same decision as those writes: none.
+    if ($WhatIfPreference) {
+        Write-Information -MessageData "What if: would create or empty $SecurePath (owner-only) before writing it"
+        return
+    }
+    if (Test-Path -LiteralPath $SecurePath -PathType Leaf) {
+        # A re-run: restrict the EXISTING file first and empty it only once that worked. On
+        # Windows, write access and the right to change the ACL are separate; emptying first
+        # and failing to protect would leave an empty .env and lose the vault master key.
+        Protect-SensitiveFile $SecurePath
+        [System.IO.File]::WriteAllBytes($SecurePath, [byte[]]@())
+        return
+    }
+    if (-not $IsWindows -and $null -ne $IsWindows) {
+        & install -m 600 /dev/null $SecurePath 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            [System.IO.File]::WriteAllBytes($SecurePath, [byte[]]@())
+            & chmod 600 $SecurePath 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Fail "Could not restrict $SecurePath to its owner (chmod 600 failed). It will hold the vault master key and admin passwords, so the install stops here. Use an install directory on a filesystem that supports POSIX permissions."
+            }
+        }
+        return
+    }
+    [System.IO.File]::WriteAllBytes($SecurePath, [byte[]]@())
+    Protect-SensitiveFile $SecurePath
+}
+
 # Owner-only access to a file holding secrets. On Windows: drop the broad
 # Users/Everyone/Authenticated Users entries, keep SYSTEM and Administrators,
 # give the current user full control. Elsewhere (pwsh on Linux/macOS): chmod 600.
 function Protect-SensitiveFile([string]$SecurePath) {
+    # -WhatIf writes no secret (see Initialize-SensitiveFile), and on a fresh install
+    # the file does not even exist yet: nothing to restrict.
+    if ($WhatIfPreference) { return }
     if (-not $IsWindows -and $null -ne $IsWindows) {
         & chmod 600 $SecurePath 2>$null
+        # A mount without POSIX modes (some network and Windows-backed shares) accepts
+        # the call and changes nothing, or refuses it: either way the file would stay
+        # readable by others, and it holds the vault key and the admin passwords.
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail "Could not restrict $SecurePath to its owner (chmod 600 failed). It holds the vault master key and admin passwords, so the install stops here. Use an install directory on a filesystem that supports POSIX permissions."
+        }
         return
     }
     try {
@@ -1337,11 +1497,15 @@ function Wait-ForReady {
 # when it first creates the master realm — so it is tried next and, when it
 # works, rotated to KC_BOOTSTRAP_ADMIN_PASSWORD so .env tells the truth.
 function Connect-KeycloakAdmin([string]$KcBase) {
+    if (-not (Test-ComposeServiceRunning "keycloak" ([uri]$KcBase).Port)) {
+        Write-Warn "No running keycloak container found -- not sending Keycloak admin credentials to $KcBase."
+        return $null
+    }
     $tokenUri = "$KcBase/realms/master/protocol/openid-connect/token"
     $user = if ($KeycloakAdminUser) { $KeycloakAdminUser } else { "admin" }
     try {
         $body = @{ client_id = "admin-cli"; grant_type = "password"; username = $user; password = $KeycloakAdminSecret }
-        return (Invoke-RestMethod -Method Post -Uri $tokenUri -Body $body -TimeoutSec 10 -ErrorAction Stop).access_token
+        return (Invoke-LocalRestMethod -Method Post -Uri $tokenUri -Body $body -TimeoutSec 10 -ErrorAction Stop).access_token
     } catch {
         Write-Verbose "Keycloak admin login with KC_BOOTSTRAP_ADMIN_PASSWORD failed: $($_.Exception.Message)"
     }
@@ -1349,15 +1513,15 @@ function Connect-KeycloakAdmin([string]$KcBase) {
 
     try {
         $legacy = @{ client_id = "admin-cli"; grant_type = "password"; username = "admin"; password = "admin" }
-        $token = (Invoke-RestMethod -Method Post -Uri $tokenUri -Body $legacy -TimeoutSec 10 -ErrorAction Stop).access_token
+        $token = (Invoke-LocalRestMethod -Method Post -Uri $tokenUri -Body $legacy -TimeoutSec 10 -ErrorAction Stop).access_token
     } catch {
         return $null
     }
     try {
         $headers = @{ Authorization = "Bearer $token" }
-        $admin = @(Invoke-RestMethod -Uri "$KcBase/admin/realms/master/users?username=admin&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
+        $admin = @(Invoke-LocalRestMethod -Uri "$KcBase/admin/realms/master/users?username=admin&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
         $reset = @{ type = "password"; value = $KeycloakAdminSecret; temporary = $false } | ConvertTo-Json
-        Invoke-RestMethod -Method Put -Uri "$KcBase/admin/realms/master/users/$($admin.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Method Put -Uri "$KcBase/admin/realms/master/users/$($admin.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
         $script:KcAdminRotated = $true
         Write-Warn "Keycloak still had the old admin/admin console login -- changed it to KC_BOOTSTRAP_ADMIN_PASSWORD in $EddiDir\.env"
     } catch {
@@ -1375,7 +1539,10 @@ function Set-FirstLoginPassword {
     param()
     if (-not $WithAuth) { return }
     if (-not $PSCmdlet.ShouldProcess("Keycloak realm eddi", "Set first-login passwords")) { return }
-    $kcBase = "http://localhost:$KeycloakPort"
+    # 127.0.0.1, the address the ports are published on, not "localhost": that name
+    # can resolve to ::1 first, where a listener of another local user would hold
+    # the same port number.
+    $kcBase = "http://127.0.0.1:$KeycloakPort"
     $token = Connect-KeycloakAdmin $kcBase
     if (-not $token) {
         if ($KcAdminPasswordGenerated) {
@@ -1399,16 +1566,16 @@ function Set-FirstLoginPassword {
     if ($DemoUsers) { $accounts += @("viewer", "user") }
     foreach ($account in $accounts) {
         try {
-            $user = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
+            $user = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
             if (-not $user) { Write-Warn "Realm account '$account' not found."; continue }
-            $creds = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
+            $creds = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
             if ($creds.Count -gt 0) {
                 $script:FirstLogins += [pscustomobject]@{ Account = $account; Secret = "" }
                 continue
             }
             $secret = Get-StackPassword
             $reset = @{ type = "password"; value = $secret; temporary = $true } | ConvertTo-Json
-            Invoke-RestMethod -Method Put -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
+            Invoke-LocalRestMethod -Method Put -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
             $script:FirstLogins += [pscustomobject]@{ Account = $account; Secret = $secret }
         } catch {
             Write-Warn "Could not set a first-login password for '$account' ($($_.Exception.Message)) -- use the admin console."
@@ -1420,9 +1587,9 @@ function Set-FirstLoginPassword {
     if (-not $DemoUsers) {
         foreach ($account in @("viewer", "user")) {
             try {
-                $user = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
+                $user = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
                 if (-not $user) { continue }
-                $creds = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
+                $creds = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
                 if ($creds.Count -gt 0) { $script:LegacyFixtureLogins += $account }
             } catch {
                 Write-Verbose "Could not read the credentials of '$account': $($_.Exception.Message)"
@@ -1437,13 +1604,13 @@ function Set-FirstLoginPassword {
 # every path that reaches the Keycloak admin API.
 function Close-SpaPasswordGrant([string]$KcBase, [hashtable]$Headers) {
     try {
-        $client = @(Invoke-RestMethod -Uri "$KcBase/admin/realms/eddi/clients?clientId=eddi-frontend" -Headers $Headers -ErrorAction Stop | Write-Output)[0]
+        $client = @(Invoke-LocalRestMethod -Uri "$KcBase/admin/realms/eddi/clients?clientId=eddi-frontend" -Headers $Headers -ErrorAction Stop | Write-Output)[0]
         if (-not $client) { Write-Warn "eddi-frontend client not found -- password grant not checked."; return }
-        $full = Invoke-RestMethod -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -ErrorAction Stop
+        $full = Invoke-LocalRestMethod -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -ErrorAction Stop
         if (-not $full.directAccessGrantsEnabled) { return }
         $full.directAccessGrantsEnabled = $false
         # GET-modify-PUT the whole representation: a partial PUT wipes the rest.
-        Invoke-RestMethod -Method Put -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -Body ($full | ConvertTo-Json -Depth 20) -ContentType "application/json" -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Method Put -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -Body ($full | ConvertTo-Json -Depth 20) -ContentType "application/json" -ErrorAction Stop | Out-Null
         Write-Ok "Closed the password grant on eddi-frontend"
     } catch {
         Write-Warn "Could not close the password grant on eddi-frontend ($($_.Exception.Message)) -- turn off Direct access grants in the admin console."
@@ -1479,15 +1646,16 @@ function Repair-RunningStack {
         else {
             if (-not $script:KeycloakAdminSecret) { $script:KeycloakAdminSecret = Get-StackPassword }
             $script:KcAdminRotated = $false
-            $kcBase = "http://localhost:$($script:KeycloakPort)"
+            $kcBase = "http://127.0.0.1:$($script:KeycloakPort)"
             Connect-KeycloakAdmin $kcBase | Out-Null
             # Record the password only once Keycloak demonstrably accepts it: a
             # legacy admin/admin login whose rotation failed must not leave a
             # value in .env that nothing answers to.
             $accepted = $false
             try {
+                if (-not (Test-ComposeServiceRunning "keycloak" ([uri]$kcBase).Port)) { throw "no running keycloak container" }
                 $probe = @{ client_id = "admin-cli"; grant_type = "password"; username = $script:KeycloakAdminUser; password = $script:KeycloakAdminSecret }
-                $accepted = [bool](Invoke-RestMethod -Method Post -Uri "$kcBase/realms/master/protocol/openid-connect/token" -Body $probe -TimeoutSec 10 -ErrorAction Stop).access_token
+                $accepted = [bool](Invoke-LocalRestMethod -Method Post -Uri "$kcBase/realms/master/protocol/openid-connect/token" -Body $probe -TimeoutSec 10 -ErrorAction Stop).access_token
             } catch {
                 $accepted = $false
             }
@@ -1549,16 +1717,20 @@ function Update-LegacyGrafanaLogin {
     param()
     if (-not $WithMonitoring -or -not $GrafanaAdminSecret -or $GrafanaAdminSecret -eq "admin") { return }
     if (-not $PSCmdlet.ShouldProcess("Grafana", "Replace the legacy admin/admin login")) { return }
-    $gBase = "http://localhost:$GrafanaPort"
+    $gBase = "http://127.0.0.1:$GrafanaPort"
+    if (-not (Test-ComposeServiceRunning "grafana" ([uri]$gBase).Port)) {
+        Write-Warn "No running grafana container found -- not sending Grafana credentials to $gBase."
+        return
+    }
     $legacyAuth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$(Get-GrafanaAdminUser):admin")) }
     try {
-        Invoke-RestMethod -Uri "$gBase/api/user" -Headers $legacyAuth -TimeoutSec 10 -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Uri "$gBase/api/user" -Headers $legacyAuth -TimeoutSec 10 -ErrorAction Stop | Out-Null
     } catch {
         return
     }
     try {
         $change = @{ oldPassword = "admin"; newPassword = $GrafanaAdminSecret; confirmNew = $GrafanaAdminSecret } | ConvertTo-Json
-        Invoke-RestMethod -Method Put -Uri "$gBase/api/user/password" -Headers $legacyAuth -Body $change -ContentType "application/json" -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Method Put -Uri "$gBase/api/user/password" -Headers $legacyAuth -Body $change -ContentType "application/json" -ErrorAction Stop | Out-Null
         $script:GrafanaRotated = $true
         Write-Warn "Grafana still had the old admin/admin login -- changed it to GRAFANA_ADMIN_PASSWORD in $EddiDir\.env"
     } catch {
@@ -1570,7 +1742,7 @@ function Update-LegacyGrafanaLogin {
 function Test-GrafanaLogin([string]$GrafanaBase, [string]$Secret) {
     $auth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$(Get-GrafanaAdminUser):$Secret")) }
     try {
-        Invoke-RestMethod -Uri "$GrafanaBase/api/user" -Headers $auth -TimeoutSec 10 -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Uri "$GrafanaBase/api/user" -Headers $auth -TimeoutSec 10 -ErrorAction Stop | Out-Null
         return $true
     } catch {
         return $false
@@ -1598,11 +1770,15 @@ function Confirm-GrafanaLogin {
     param()
     if (-not $WithMonitoring -or -not $GrafanaAdminSecret -or $GrafanaAdminSecret -eq "admin") { return }
     if (-not $PSCmdlet.ShouldProcess("Grafana", "Confirm the admin login in .env")) { return }
-    $gBase = "http://localhost:$GrafanaPort"
+    $gBase = "http://127.0.0.1:$GrafanaPort"
+    if (-not (Test-ComposeServiceRunning "grafana" ([uri]$gBase).Port)) {
+        Write-Warn "No running grafana container found -- not sending Grafana credentials to $gBase."
+        return
+    }
     $up = $false
     for ($waited = 0; $waited -le 60; $waited += 2) {
         try {
-            Invoke-RestMethod -Uri "$gBase/api/health" -TimeoutSec 5 -ErrorAction Stop | Out-Null
+            Invoke-LocalRestMethod -Uri "$gBase/api/health" -TimeoutSec 5 -ErrorAction Stop | Out-Null
             $up = $true
             break
         } catch {
@@ -1673,8 +1849,7 @@ function Write-Success {
         if ($toFile -and ($FirstLogins | Where-Object { $_.Secret })) {
             # Replaced, not appended to: an earlier run's one-time password is
             # used up or superseded.
-            Set-Content -Path $secretsFile -Value $null
-            Protect-SensitiveFile $secretsFile
+            Initialize-SensitiveFile $secretsFile
         }
         foreach ($entry in $FirstLogins) {
             if (-not $entry.Secret) {
@@ -1767,11 +1942,8 @@ function Install-CliWrapper {
     param()
     $cliPath = Join-Path -Path $EddiDir -ChildPath "eddi.cmd"
 
-    # Individual files only — a directory mount cannot be fetched as a unit, but the
-    # files inside grafana-provisioning/* can be and are, which keeps the provisioning
-    # config current too. Emitted into the wrapper as a space-separated batch list so
-    # 'eddi update' needs no parsing of the compose file at runtime.
-    $monAssets = ($script:MonitoringFiles | Where-Object { $_ -match '\.(json|ya?ml)$' }) -join ' '
+    # The monitoring assets are NOT listed here: eddi-fetch.ps1 reads them out of the
+    # monitoring compose file of the ref being fetched (Get-MonitoringAssets).
 
     $cliContent = @"
 @echo off
@@ -1801,6 +1973,13 @@ for /f "usebackq tokens=1,* delims==" %%A in ("%CONFIG_FILE%") do (
 set "BRANCH_FROM_ENV="
 if defined EDDI_BRANCH (set "BRANCH_FROM_ENV=1") else (
     if defined CFG_BRANCH (set "EDDI_BRANCH=!CFG_BRANCH!") else (set "EDDI_BRANCH=main")
+)
+rem A value set as `set EDDI_BRANCH=main & eddi update` (unquoted) carries a trailing space:
+rem trim it, or the ref check below rejects it.
+:trim_branch
+if defined EDDI_BRANCH if "!EDDI_BRANCH:~-1!"==" " (
+    set "EDDI_BRANCH=!EDDI_BRANCH:~0,-1!"
+    goto trim_branch
 )
 call :check_ref || exit /b 1
 set "COMPOSE_BASE_URL=https://raw.githubusercontent.com/labsai/EDDI/!EDDI_BRANCH!"
@@ -1884,6 +2063,20 @@ if defined LATEST_TAG (
     set "EDDI_BRANCH=!LATEST_TAG!"
     set "CFG_SOURCE=latest-release"
 ) else (
+    rem An install that tracks releases must not slide onto main because one API call
+    rem failed: main has no SHA256SUMS, so its compose files, which run with the vault
+    rem key and the database credentials, would be unverified. Refuse instead.
+    rem An operator who wants main on purpose says so: set "EDDI_BRANCH=main" ^& eddi update
+    set "PINNED="
+    if /i "!CFG_SOURCE!"=="version" set "PINNED=1"
+    if /i "!CFG_SOURCE!"=="latest-release" set "PINNED=1"
+    if "!EDDI_BRANCH:~0,1!" GEQ "0" if "!EDDI_BRANCH:~0,1!" LEQ "9" set "PINNED=1"
+    if defined PINNED (
+        echo Could not look up the newest EDDI release, and this install is pinned to release !EDDI_BRANCH!.
+        echo Not falling back to main: its compose files are not checksum-verified. Nothing was changed.
+        echo Retry later, or run: set "EDDI_BRANCH=main" ^& eddi update ^& set "EDDI_BRANCH="
+        exit /b 1
+    )
     set "EDDI_BRANCH=main"
     set "CFG_SOURCE=fallback-main"
     echo Warning: could not look up the newest EDDI release; refreshing compose files from main,
@@ -1892,23 +2085,52 @@ if defined LATEST_TAG (
 :update_ref_set
 call :check_ref || exit /b 1
 set "COMPOSE_BASE_URL=https://raw.githubusercontent.com/labsai/EDDI/!EDDI_BRANCH!"
-rem Persist so start/restart/update know which ref the files came from.
-findstr /v /b /c:"EDDI_BRANCH=" /c:"EDDI_BRANCH_SOURCE=" "%CONFIG_FILE%" > "%CONFIG_FILE%.tmp"
->> "%CONFIG_FILE%.tmp" echo EDDI_BRANCH=!EDDI_BRANCH!
->> "%CONFIG_FILE%.tmp" echo EDDI_BRANCH_SOURCE=!CFG_SOURCE!
-type "%CONFIG_FILE%.tmp" > "%CONFIG_FILE%"
-del "%CONFIG_FILE%.tmp" >nul 2>nul
+rem The ref is persisted for start/restart/update only AFTER the files from it were
+rem verified and moved into place (see below): a refused update must leave the
+rem recorded ref as it was.
+set "PERSIST_REF=1"
 :update_ref_done
 echo Compose files from: !EDDI_BRANCH!
 echo Refreshing compose files from GitHub...
+rem The files are checked against the SHA256SUMS of the release, and the list's cosign
+rem signature when cosign is installed, exactly as install.ps1 does for a fresh install:
+rem eddi-fetch.ps1 (written next to this file) does the download and the check. It gets
+rem the compose files AND the monitoring assets in ONE call and moves nothing into place
+rem unless every one of them passed.
+if not exist "%EDDI_DIR%\eddi-fetch.ps1" (
+    echo eddi-fetch.ps1 is missing from %EDDI_DIR%: re-run install.ps1 to restore it. Nothing was changed.
+    exit /b 1
+)
+set "FETCH_ITEMS="
+for %%F in (%COMPOSE_FILES%) do set FETCH_ITEMS=!FETCH_ITEMS! "%%~nxF|%%~fF"
+rem The monitoring assets have to be on disk BEFORE the containers are recreated:
+rem Docker creates a directory at a missing bind-mount path, which either silently
+rem drops the dashboard or fails the mount depending on the grafana-data volume's
+rem contents. (No backticks in this here-string: PowerShell would eat them.)
+set "MON_COMPOSE="
 for %%F in (%COMPOSE_FILES%) do (
-    for %%N in (%%~nxF) do (
-        echo   Updating %%N...
-        curl -fsSL "%COMPOSE_BASE_URL%/%%N" -o "%%F.tmp" 2>nul && move /y "%%F.tmp" "%%F" >nul 2>nul || (
-            del "%%F.tmp" 2>nul
-            echo   Warning: could not update %%N, keeping existing file
-        )
-    )
+    if /i "%%~nxF"=="docker-compose.monitoring.yml" set "MON_COMPOSE=%%F"
+)
+if defined MON_COMPOSE (
+    for %%F in ("!MON_COMPOSE!") do set "MON_DIR=%%~dpF"
+    rem no trailing backslash: it would escape the closing quote of the argument
+    if "!MON_DIR:~-1!"=="\" set "MON_DIR=!MON_DIR:~0,-1!"
+    rem the helper reads the asset list out of the fetched monitoring compose file
+    set FETCH_ITEMS=!FETCH_ITEMS! "::monitoring::!MON_DIR!"
+)
+echo Fetching and verifying...
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%EDDI_DIR%\eddi-fetch.ps1" -Ref "!EDDI_BRANCH!" -BaseUrl "%COMPOSE_BASE_URL%" !FETCH_ITEMS!
+if "!errorlevel!"=="3" goto update_assets_missing
+if "!errorlevel!"=="4" goto update_rollback_failed
+if "!errorlevel!"=="5" goto update_backup_present
+if errorlevel 1 goto update_refused
+
+if defined PERSIST_REF (
+    findstr /v /b /c:"EDDI_BRANCH=" /c:"EDDI_BRANCH_SOURCE=" "%CONFIG_FILE%" > "%CONFIG_FILE%.tmp"
+    >> "%CONFIG_FILE%.tmp" echo EDDI_BRANCH=!EDDI_BRANCH!
+    >> "%CONFIG_FILE%.tmp" echo EDDI_BRANCH_SOURCE=!CFG_SOURCE!
+    type "%CONFIG_FILE%.tmp" > "%CONFIG_FILE%"
+    del "%CONFIG_FILE%.tmp" >nul 2>nul
 )
 
 rem An install from before docker-compose.postgres-only.yml required POSTGRES_PASSWORD
@@ -1924,26 +2146,6 @@ if defined NEED_PG (
         echo       database volume still accepts it. Rotate it when convenient.
     )
 )
-
-rem Refreshing the compose files above can introduce new file-type bind mounts, so
-rem the monitoring assets have to be on disk BEFORE the containers are recreated.
-rem Refreshing compose on its own is what breaks a previously working Grafana:
-rem Docker creates a directory at the missing mount path, which either silently
-rem drops the dashboard or fails the mount outright depending on the grafana-data
-rem volume's contents. (No backticks in this here-string: PowerShell would eat
-rem them as escape characters.)
-set "MISSING_ASSETS="
-set "MON_COMPOSE="
-for %%F in (%COMPOSE_FILES%) do (
-    if /i "%%~nxF"=="docker-compose.monitoring.yml" set "MON_COMPOSE=%%F"
-)
-if defined MON_COMPOSE (
-    echo.
-    echo Refreshing monitoring assets...
-    for %%F in ("!MON_COMPOSE!") do set "MON_DIR=%%~dpF"
-    for %%A in ($monAssets) do call :refresh_asset "%%A"
-)
-if defined MISSING_ASSETS goto update_assets_missing
 
 echo.
 echo Pulling latest images...
@@ -1979,40 +2181,41 @@ exit /b 0
 echo Invalid EDDI_BRANCH: !EDDI_BRANCH!
 exit /b 1
 
-:refresh_asset
-set "REL=%~1"
-set "RELWIN=!REL:/=\!"
-set "TGT=!MON_DIR!!RELWIN!"
-for %%X in ("!TGT!") do set "TGTDIR=%%~dpX"
-if not exist "!TGTDIR!" mkdir "!TGTDIR!" >nul 2>nul
-rem rmdir, not del: what is in the way is most likely a DIRECTORY left behind by an
-rem earlier failed mount, and del cannot remove one.
-if exist "!TGT!\" rmdir /s /q "!TGT!" >nul 2>nul
-curl -fsSL "%COMPOSE_BASE_URL%/!REL!" -o "!TGT!.tmp" 2>nul
-set "ASSET_OK="
-if exist "!TGT!.tmp" for %%S in ("!TGT!.tmp") do if %%~zS GTR 0 set "ASSET_OK=1"
-if defined ASSET_OK (
-    move /y "!TGT!.tmp" "!TGT!" >nul 2>nul
-    echo   Updating !REL!... ok
-) else (
-    del "!TGT!.tmp" 2>nul
-    if exist "!TGT!" (
-        echo   Updating !REL!... warning: keeping existing file
-    ) else (
-        echo   Updating !REL!... FAILED
-        set "MISSING_ASSETS=!MISSING_ASSETS! !REL!"
-    )
-)
-goto :eof
-
 :update_assets_missing
 echo.
-echo Aborting before restart. These files are bind-mounted by
-echo docker-compose.monitoring.yml but are not on disk and could not be downloaded:
-for %%A in (!MISSING_ASSETS!) do echo   - %%A
-echo Starting now would leave Grafana unable to mount them, so the running stack
-echo has been left untouched. Re-run once GitHub is reachable, or re-run the
-echo install script.
+echo Aborting before restart. The files listed above could not be downloaded
+echo ^(compose files and the monitoring files they bind-mount are all required^).
+echo Nothing was replaced or recorded and the running stack was left untouched.
+echo Re-run once GitHub is reachable, or re-run the install script.
+echo If GitHub is reachable, a compose file listed above is not a file of this release ^(renamed
+echo by hand, or a docker-compose.override.yml that no longer exists^): every entry of the
+echo COMPOSE_FILES line in %CONFIG_FILE% must be a compose file of the release,
+echo docker-compose.local.yml or an existing docker-compose.override.yml. Correct that line
+echo ^(put the release file name back, or remove the entry^), then run eddi update again.
+exit /b 1
+
+:update_backup_present
+echo.
+echo UPDATE NOT STARTED: an earlier update left original files as ^<name^>.eddi-old ^(see above^).
+echo Replacing files now would overwrite them. Move each .eddi-old file back over its file
+echo ^(or delete it if you no longer need it^), then run eddi update again. Nothing was changed.
+exit /b 1
+
+:update_rollback_failed
+echo.
+echo UPDATE FAILED AND COULD NOT BE ROLLED BACK. Some files were replaced and the files listed
+echo above could not be restored. The recorded version and ref were NOT changed. Do not start
+echo the stack until you have fixed each one: a file listed with "the original is kept at"
+echo goes back by moving that ^<name^>.eddi-old file over it; a file listed as "a new file that
+echo could not be removed" had no original, so delete it. Then run eddi update again.
+exit /b 1
+
+:update_refused
+echo.
+echo Update refused: a downloaded file failed verification against the release checksums,
+echo the checksums could not be verified, or a file could not be replaced, see above.
+echo Nothing was replaced ^(files moved before a failure were restored^) and the running
+echo stack was left untouched. Retry later; if it persists, report it.
 exit /b 1
 
 :cmd_uninstall
@@ -2050,6 +2253,211 @@ echo   uninstall   Remove EDDI and all data
 goto :eof
 "@
     $cliContent | Set-Content -Path $cliPath -Encoding ASCII
+
+    # `eddi update` downloads and verifies through this script rather than through
+    # curl: it reuses the installer's own functions (the text of the three below is
+    # copied in, so the check cannot drift from the fresh-install one) and so
+    # compares every file with the cosign-verified SHA256SUMS of the release.
+    # Exit codes: 0 done, 2 refused (a mismatch or an unverifiable list), 3 a
+    # monitoring asset that is not on disk could not be downloaded, 4 a rollback
+    # that failed, 5 backups left by an earlier update. Two updates at once are not
+    # supported (docs/security.md).
+    $fetchPath = Join-Path -Path $EddiDir -ChildPath "eddi-fetch.ps1"
+    $fetchHead = @'
+# Written by install.ps1 -- used by `eddi update`. Do not edit.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Ref,
+    [Parameter(Mandatory)][string]$BaseUrl,
+    [Parameter(ValueFromRemainingArguments)][string[]]$Item
+)
+$ErrorActionPreference = 'Stop'
+$EddiBranch = $Ref
+$script:ReleaseChecksums = $null
+$script:ReleaseChecksumsLoaded = $false
+$script:ReleaseSignerIdentityPrefix = "https://github.com/labsai/EDDI/.github/workflows/ci.yml@refs/tags/"
+$script:FirstSignedRelease = [version]"6.6.0"
+$script:ReleaseSignerIssuer = "https://token.actions.githubusercontent.com"
+function Write-Warn($msg) { Write-Warning -Message $msg }
+# Throws only: the catch at the end prints every failure's message exactly once.
+function Write-Fail($msg) { throw $msg }
+'@
+    $fetchMain = @'
+
+# Items before the `::assets::` marker are compose files, the rest monitoring assets
+# that must be on disk before the containers are recreated. EVERYTHING is staged and
+# verified first; nothing is replaced unless every item passed.
+$staged = @()
+$missing = @()
+# Optional files this ref does not have (HTTP 404): never replaced, but still checked
+# for a <name>.eddi-old an interrupted earlier update left behind.
+$skipped = @()
+$inAssets = $false
+$script:rollbackFailed = $false
+$script:backupBlocked = $false
+$list = [System.Collections.ArrayList]@($Item)
+try {
+    Initialize-ReleaseChecksums
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $entry = $list[$i]
+        if ($entry -eq '::assets::') { $inAssets = $true; continue }
+        if ($entry.StartsWith('::monitoring::')) {
+            # Required assets = the regular files the monitoring compose of THIS ref mounts:
+            # its fetched (staged) copy, or the installed one when it is not being updated.
+            $monDir = $entry.Substring('::monitoring::'.Length)
+            $monCompose = $null
+            foreach ($s in $staged) { if ($s[2] -eq 'docker-compose.monitoring.yml') { $monCompose = $s[0] } }
+            if (-not $monCompose) { $monCompose = Join-Path -Path $monDir -ChildPath 'docker-compose.monitoring.yml' }
+            if (-not (Test-Path -LiteralPath $monCompose -PathType Leaf)) { throw "no monitoring compose file to read the assets from" }
+            $derived = Get-MonitoringAssets $monCompose
+            if ($derived.Count -eq 0) { throw "the monitoring compose file mounts no files" }
+            foreach ($rel in $derived) {
+                # "?" marks an optional provisioning file (see Get-MonitoringAssets); it stays
+                # in front of the entry so the loop below can tell.
+                $optionalMark = if ($rel.StartsWith('?')) { '?' } else { '' }
+                $rel = $rel.TrimStart('?')
+                [void]$list.Add($optionalMark + $rel + '|' + (Join-Path -Path $monDir -ChildPath ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)))
+            }
+            $inAssets = $true
+            continue
+        }
+        $rel, $target = $entry -split '\|', 2
+        $entryOptional = $false
+        if ($rel -and $rel.StartsWith('?')) { $entryOptional = $true; $rel = $rel.Substring(1) }
+        if (-not $rel -or -not $target) { continue }
+        $Assets = $inAssets
+        # Files generated on this machine are not release files: the -Local overlay is the
+        # checkout's own file, and docker-compose.override.yml is written by a provisioner
+        # (the GCP one) and listed in COMPOSE_FILES. They are kept as they are and never
+        # downloaded; they do not pin an image, so they cannot drift from the release.
+        if (-not $Assets -and ($rel -eq 'docker-compose.local.yml' -or $rel -eq 'docker-compose.override.yml') -and
+            (Test-Path -LiteralPath $target -PathType Leaf)) {
+            Write-Host "  $rel : generated locally, not a release file, kept"
+            continue
+        }
+        if ($Assets) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+        }
+        # This run's pid in the name: the staged bytes belong to this invocation only.
+        $temporary = "$target.$PID.download"
+        $downloaded = $false
+        $status = $null
+        try {
+            Invoke-WebRequest -Uri "$BaseUrl/$rel" -OutFile $temporary -UseBasicParsing -ErrorAction Stop
+            $downloaded = (Test-Path -LiteralPath $temporary) -and ((Get-Item -LiteralPath $temporary).Length -gt 0)
+        }
+        catch {
+            $downloaded = $false
+            # The HTTP status of the failed request, if there was a response at all.
+            if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+        }
+        if ($downloaded) {
+            Confirm-DownloadChecksum -RelativePath $rel -Path $temporary
+            $staged += , @($temporary, $target, $rel, $Assets)
+        }
+        else {
+            Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+            # Every other item is REQUIRED: keeping an old file while the new ref is recorded
+            # would run the new image with old files. Nothing is replaced or recorded.
+            if ($entryOptional -and $status -eq 404) {
+                # Provisioning file of a directory mount: a ref that predates it has none (a
+                # confirmed HTTP 404); the installed copy (if any) stays. Any other failure
+                # (network error, timeout, 5xx) is a failure like a required file's.
+                Write-Host "  $rel : not in this ref (HTTP 404), skipped"
+                $skipped += $target
+                continue
+            }
+            Write-Host "  $rel : FAILED, could not be downloaded"
+            $missing += $rel
+        }
+    }
+    if ($missing.Count -gt 0) { throw "monitoring assets missing" }
+    # An earlier failed rollback, or an update killed in the middle of the swap, leaves an
+    # original as <name>.eddi-old; moving the current file onto that path would destroy
+    # it. Refuse BEFORE anything is touched (docs/security.md has the recovery step).
+    $blocking = @($staged | Where-Object { Test-Path -LiteralPath "$($_[1]).eddi-old" } | ForEach-Object { "$($_[1]).eddi-old" })
+    # A skipped optional file is checked too: its original may sit there as the only copy.
+    $blocking += @($skipped | Where-Object { Test-Path -LiteralPath "$_.eddi-old" } | ForEach-Object { "$_.eddi-old" })
+    if ($blocking.Count -gt 0) {
+        Write-Host "  Not starting: these backups from an earlier failed update exist and must not be overwritten:"
+        foreach ($b in $blocking) { Write-Host "    $b" }
+        $script:backupBlocked = $true
+        throw "recovery backups present"
+    }
+    # Every item passed. A DIRECTORY where an asset belongs is what Docker leaves
+    # behind after a failed mount; only an EMPTY one is removed (non-recursive, so a
+    # directory with content throws and ends the update with nothing replaced yet).
+    # A directory at a COMPOSE file's path is refused outright: Move-Item would put the
+    # new file inside it and Compose would still be handed a directory.
+    foreach ($s in $staged) {
+        if (-not $s[3] -and (Test-Path -LiteralPath $s[1] -PathType Container)) {
+            throw "$($s[1]) is a directory where a compose file belongs. Nothing was changed; move it away and retry."
+        }
+    }
+    foreach ($s in $staged) {
+        if ($s[3] -and (Test-Path -LiteralPath $s[1] -PathType Container)) { Remove-Item -LiteralPath $s[1] -Force }
+    }
+    # Replace with ROLLBACK: each existing file is set aside as <name>.eddi-old before its
+    # replacement is moved in, and every one is put back if any move fails, so the
+    # update is all-or-nothing even when a later Move-Item (locked file, full disk) fails.
+    $moved = @()
+    try {
+        foreach ($s in $staged) {
+            $backup = $null
+            if (Test-Path -LiteralPath $s[1] -PathType Leaf) {
+                $backup = "$($s[1]).eddi-old"
+                Move-Item -LiteralPath $s[1] -Destination $backup -Force
+            }
+            $moved += , @($s[1], $backup)
+            Move-Item -LiteralPath $s[0] -Destination $s[1] -Force
+            Write-Host "  Updated $($s[2])"
+        }
+        foreach ($m in $moved) { if ($m[1]) { Remove-Item -LiteralPath $m[1] -Force -ErrorAction SilentlyContinue } }
+        $staged = @()
+    }
+    catch {
+        # Restore in reverse order, and REPORT every restore that fails: a backup that
+        # could not be put back is kept (<name>.eddi-old) and named, never claimed restored.
+        $rollbackErrors = @()
+        [Array]::Reverse($moved)
+        foreach ($m in $moved) {
+            try {
+                if ($m[1] -and (Test-Path -LiteralPath $m[1])) { Move-Item -LiteralPath $m[1] -Destination $m[0] -Force -ErrorAction Stop }
+                # No original: the file is new in this update. Already absent (the move that
+                # failed never created it) is the rolled-back state, not a failure.
+                elseif (-not $m[1] -and (Test-Path -LiteralPath $m[0])) { Remove-Item -LiteralPath $m[0] -Force -ErrorAction Stop }
+            }
+            catch {
+                $rollbackErrors += "$($m[0])" + $(if ($m[1]) { " (the original is kept at $($m[1]))" } else { " (a new file that could not be removed)" })
+            }
+        }
+        if ($rollbackErrors.Count -gt 0) {
+            Write-Host "  ROLLBACK FAILED. These files could NOT be restored and are left in an inconsistent state:"
+            foreach ($e in $rollbackErrors) { Write-Host "    $e" }
+            $script:rollbackFailed = $true
+        }
+        else {
+            Write-Host "  A file could not be replaced; every file already replaced was restored."
+        }
+        throw
+    }
+}
+catch {
+    $failed = $true
+    # The one place a failure is printed: a checksum or signature refusal (Write-Fail), a
+    # directory with files in the way, or the Move-Item error that started a rollback.
+    [Console]::Error.WriteLine($_.Exception.Message)
+}
+finally {
+    foreach ($s in $staged) { Remove-Item -LiteralPath $s[0] -Force -ErrorAction SilentlyContinue }
+}
+if ($failed) { if ($script:rollbackFailed) { exit 4 } elseif ($script:backupBlocked) { exit 5 } elseif ($missing.Count -gt 0) { exit 3 } else { exit 2 } }
+exit 0
+'@
+    $fetchFunctions = (@('Confirm-ReleaseChecksumsSignature', 'Initialize-ReleaseChecksums', 'Confirm-DownloadChecksum', 'Get-MonitoringAssets') | ForEach-Object {
+            "function $_ {" + [Environment]::NewLine + (Get-Command -Name $_ -CommandType Function).ScriptBlock.ToString() + [Environment]::NewLine + "}"
+        }) -join ([Environment]::NewLine + [Environment]::NewLine)
+    ($fetchHead, $fetchFunctions, $fetchMain) -join ([Environment]::NewLine + [Environment]::NewLine) | Set-Content -Path $fetchPath -Encoding UTF8
 
     # Add to user PATH if not already there (use exact boundary match).
     # SetEnvironmentVariable is a .NET call, so -WhatIf does not cover it the way

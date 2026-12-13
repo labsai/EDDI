@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
+import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
@@ -16,9 +18,11 @@ import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * @author ginccc
@@ -164,6 +168,31 @@ public interface IConversationMemoryStore {
             }
         }
         return summaries;
+    }
+
+    /**
+     * Which of {@code conversationIds} are stored, read from the authoritative
+     * copy: on MongoDB the replica-set primary with the default read concern,
+     * whatever the client's read preference (nearest); on PostgreSQL the database
+     * itself. For a caller that deletes what is <em>not</em> stored — the Agent
+     * Health orphan sweep — a lagging secondary that has not seen a new
+     * conversation yet would read as "deleted" and cost it its history. A majority
+     * read concern is deliberately not used: a conversation written a moment ago
+     * may not be majority-committed yet, and here a false "missing" deletes, while
+     * a false "exists" only keeps rows until the next check.
+     * <p>
+     * The default answers from {@link #loadListingSummaries} and is only there so a
+     * test fake keeps working; both stores override it with a single query that
+     * reads the ids only.
+     *
+     * @param conversationIds
+     *            the conversations to look up
+     * @return the ids that are stored; an id the store does not hold — or cannot
+     *         hold, such as a malformed one — is absent. Never a partial answer: a
+     *         read that fails throws.
+     */
+    default Set<String> existingConversationIds(Collection<String> conversationIds) throws IResourceStore.ResourceStoreException {
+        return new HashSet<>(loadListingSummaries(conversationIds).keySet());
     }
 
     /**
@@ -352,8 +381,17 @@ public interface IConversationMemoryStore {
      * @param revision
      *            as {@link #getRevision}: {@code null} means "unknown", never
      *            "changed"
+     * @param fence
+     *            the stored {@code _fence}, or {@code null} when there is none or
+     *            the store does not report it — so a queued single-node turn writes
+     *            with a fence raised over an abandoned write even when this node no
+     *            longer remembers the raise
      */
-    record StateAndRevision(ConversationState state, Long revision) {
+    record StateAndRevision(ConversationState state, Long revision, Long fence) {
+        /** Without a fence, as a store that does not report one answers. */
+        public StateAndRevision(ConversationState state, Long revision) {
+            this(state, revision, null);
+        }
     }
 
     /**
@@ -433,6 +471,40 @@ public interface IConversationMemoryStore {
             throws IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #compareAndSetState} to {@code ENDED}, and only while the conversation
+     * carries no HITL pause bookmark ({@code hitlPausedAt}), as one atomic write.
+     * The bookmark outlives the {@code AWAITING_HUMAN} state while a resume runs
+     * ({@code IN_PROGRESS}, before it commits or puts the pause back) and after a
+     * resume crashed: the approval is still pending then, and an end must not
+     * resolve it as a side effect.
+     *
+     * @return true if the conversation was ended
+     */
+    boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * A conversation's state and whether it carries a HITL pause bookmark
+     * ({@code hitlPausedAt}).
+     *
+     * @param paused
+     *            the bookmark is set: an approval is pending even when the state no
+     *            longer says {@code AWAITING_HUMAN} (a resume running or crashed)
+     */
+    record StateAndPause(ConversationState state, boolean paused) {
+    }
+
+    /**
+     * The state and the pause bookmark, read together from the authoritative copy:
+     * on MongoDB the replica-set primary, whatever the client's read preference
+     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
+     * that has to tell a pending approval from a state that moved reads the same
+     * document it writes, never a lagging secondary.
+     *
+     * @return null when the conversation does not exist
+     */
+    StateAndPause getStateAndPauseFromPrimary(String conversationId);
+
+    /**
      * Cluster mode: record that the lease holder carrying {@code fence} has started
      * its turn, by raising the document's {@code _fence} to at least that value
      * (never lowering it, never touching the revision).
@@ -445,16 +517,55 @@ public interface IConversationMemoryStore {
      * when the successor starts closes that gap: from then on the predecessor's
      * write is refused. No-op for stores without fencing and for a missing
      * document.
+     * <p>
+     * The answer tells the caller whether the raise moved the fence. Below
+     * {@code fence}: it did, and no other holder carries this token. Otherwise it
+     * is the fence the document carries, at least {@code fence}, and the raise did
+     * not move it. Above {@code fence} means either a newer holder started (this
+     * lease is gone) or the lease's revision is below a fence handed out from a
+     * revision range the KV bucket no longer has — a JetStream stream-leader change
+     * can acknowledge writes at sequences its successor never had, and reissue
+     * them. Equal to {@code fence} is this very lease raising again (a turn it was
+     * handed), or another holder carrying the same number: a reissued revision, or
+     * a {@link #liftFence lifted} fence the sequence later reached. The caller
+     * tells those apart; it must not run a turn on a fence it cannot claim as its
+     * own.
      *
      * @param conversationId
      *            the conversation
      * @param fence
      *            the lease's fencing token
+     * @return a value below {@code fence} when the raise moved the stored fence
+     *         (and for stores without fencing, and a missing document); otherwise
+     *         the stored fence, at least {@code fence}
      * @throws IResourceStore.ResourceStoreException
      *             on persistence failures
      */
-    default void raiseFence(String conversationId, long fence) throws IResourceStore.ResourceStoreException {
+    default long raiseFence(String conversationId, long fence) throws IResourceStore.ResourceStoreException {
         // single-node stores have nothing to fence
+        return 0;
+    }
+
+    /**
+     * Cluster mode: moves the document's {@code _fence} from exactly
+     * {@code expected} to {@code lifted} — a compare-and-set, so of two holders
+     * lifting from the same value only one wins, and a raise that landed in between
+     * makes it miss.
+     * <p>
+     * Only for a holder that has just confirmed with the lease bucket's stream
+     * leader that it still holds its lease, after {@link #raiseFence} answered a
+     * fence above its own: no holder after it can exist, so the stored fence came
+     * from a revision range the bucket lost, and its holder — if it still runs —
+     * must be fenced out by a value above it.
+     *
+     * @return {@code true} when the fence was {@code expected} and is now
+     *         {@code lifted}
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    default boolean liftFence(String conversationId, long expected, long lifted) throws IResourceStore.ResourceStoreException {
+        // single-node stores have nothing to fence
+        return true;
     }
 
     /**
@@ -485,6 +596,25 @@ public interface IConversationMemoryStore {
      *             on persistence failures
      */
     List<String> findConversationIdsByState(ConversationState state)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * The ids of at most {@code limit} conversations currently in {@code state}, in
+     * no particular order — a bounded {@link #findConversationIdsByState}.
+     * <p>
+     * The conversation listing asks for one more id than it can use, so a result of
+     * exactly {@code limit} ids tells it the set is larger than it will push into a
+     * query. Implementations answer from the state index alone where the backend
+     * can (MongoDB's {@code {conversationState: 1, _id: 1}} makes it a covered
+     * query), never by loading conversation documents.
+     *
+     * @param state
+     *            the state to filter by; required
+     * @param limit
+     *            the most ids to return; at least 1
+     * @return matching ids (never null)
+     */
+    List<String> findConversationIdsByState(ConversationState state, int limit)
             throws IResourceStore.ResourceStoreException;
 
     /**
@@ -539,6 +669,142 @@ public interface IConversationMemoryStore {
      *             on persistence failures
      */
     void clearHitlBookmark(String conversationId) throws IResourceStore.ResourceStoreException;
+
+    // === Self-continuation outbox (#1180) ===
+
+    /**
+     * Conversations that carry an unhandled {@link PendingContinuation} whose
+     * {@link PendingContinuation#getSweepAt() sweepAt} lies before
+     * {@code dueBefore} (epoch milliseconds), lowest {@code sweepAt} first, at most
+     * {@code limit}. Backs the continuation recovery sweep, so it must be served by
+     * an index on the record's {@code sweepAt} — the sweep runs every minute and
+     * may never scan the collection — and must return projections, never full
+     * documents.
+     * <p>
+     * A record in the index that cannot be read is returned all the same, with a
+     * {@link PendingContinuation} that carries only its {@code sweepAt} and
+     * {@code sweepAttempts} and no number: left out, it would keep its place at the
+     * head of the index and take a slot of every read, so the sweep moves it back
+     * ({@link #deferPendingContinuation}).
+     *
+     * @return the candidates (never null)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    List<PendingContinuationCandidate> findPendingContinuations(long dueBefore, int limit) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Moves an unhandled {@link PendingContinuation} back in the recovery sweep's
+     * queue: sets its {@code sweepAt} and {@code sweepAttempts}, while it still
+     * stands at {@code expectedSweepAt} — a record a mark took out of the index, or
+     * a newer turn replaced, is left alone. A narrow field update: neither the
+     * revision nor the fence moves.
+     *
+     * @param number
+     *            the continuation the record must name, with {@code decisionId}
+     *            ({@code null} matches a record without one); {@code null} for a
+     *            record that could not be read, which is then matched by its
+     *            {@code sweepAt} alone
+     * @return whether the record was moved
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    /**
+     * Keeps the recovery sweep's place of a decision that is written again.
+     * {@link #deferPendingContinuation} moves a record back without moving the
+     * revision, so a later write of the same conversation from a copy loaded before
+     * that move — a turn's re-store that clears its owed long-term markers, say —
+     * would put the record's old {@code sweepAt} and {@code sweepAttempts} back,
+     * and with them the record at the head of the queue before its wait is over.
+     * Called by the stores right before such a write: when {@code snapshot} carries
+     * an unhandled decision and the stored record names the same decision (number
+     * and decision id) with a later place, the stored place and attempts are copied
+     * into {@code snapshot}. A new decision keeps its own place (its decision
+     * time); a handled record is not looked at.
+     * <p>
+     * Not atomic with the write: a move that lands between this read and the write
+     * is still lost, which costs that record one early attempt — the next pass
+     * moves it back again. Never throws: a read that fails leaves {@code snapshot}
+     * as it is.
+     */
+    static void carryQueuePlace(IConversationMemoryStore store, ConversationMemorySnapshot snapshot) {
+        PendingContinuation writing = snapshot != null ? snapshot.getPendingContinuation() : null;
+        if (writing == null || snapshot.getConversationId() == null || writing.getDecidedAt() == null || writing.getNumber() == null) {
+            return;
+        }
+        PendingContinuation stored;
+        try {
+            PendingContinuationCandidate candidate = store.readPendingContinuation(snapshot.getConversationId());
+            stored = candidate != null ? candidate.pending() : null;
+        } catch (Exception e) {
+            return;
+        }
+        if (stored == null || stored.getDecidedAt() == null || stored.getSweepAt() == null
+                || !Objects.equals(stored.getNumber(), writing.getNumber()) || !Objects.equals(stored.getDecisionId(), writing.getDecisionId())) {
+            return;
+        }
+        if (writing.getSweepAt() == null || stored.getSweepAt() > writing.getSweepAt()) {
+            writing.setSweepAt(stored.getSweepAt());
+            writing.setSweepAttempts(stored.getSweepAttempts());
+        }
+    }
+
+    boolean deferPendingContinuation(String conversationId, Integer number, String decisionId, long expectedSweepAt, long sweepAt,
+                                     int attempts)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * The conversation's {@link PendingContinuation}, handled or not, with the
+     * conversation's owner, agent and state — a projection by id, never the full
+     * document. A read only: what a cancel withdraws and what a recovery checks
+     * before it lets its schedule fire.
+     *
+     * @return the record, or {@code null} when the conversation carries none (or
+     *         does not exist)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    PendingContinuationCandidate readPendingContinuation(String conversationId) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Marks the conversation's {@link PendingContinuation} as handled — its
+     * schedule is known to exist — by removing the record's {@code decidedAt} and
+     * {@code sweepAt}, which takes it out of the sweep's index. The record itself
+     * stays until a cancel, an end or the next committed turn removes it, so its
+     * presence still tells a sweep that nobody withdrew the continuation. A narrow
+     * field update: neither the revision nor the fence moves, so a turn in flight
+     * is never refused for it.
+     *
+     * @param decisionId
+     *            the decision the record must name, besides {@code number}
+     *            ({@code null} matches a record without one)
+     * @return whether the conversation still carries a record naming this decision
+     *         (handled before or not) — {@code false} when a cancel, an end or a
+     *         newer turn removed or replaced it
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean markPendingContinuationHandled(String conversationId, int number, String decisionId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Removes the conversation's {@link PendingContinuation} with a narrow field
+     * update that moves neither the revision nor the fence.
+     *
+     * @param expectedNumber
+     *            remove it only while it names this continuation; {@code null}
+     *            removes whatever is there (end, cancel)
+     * @param expectedDecisionId
+     *            with {@code expectedNumber}: remove it only while it names this
+     *            decision ({@code null} matches a record without one); ignored when
+     *            {@code expectedNumber} is {@code null}
+     * @return whether the record removed was still unhandled — a continuation that
+     *         was decided and whose schedule nobody had confirmed yet
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean clearPendingContinuation(String conversationId, Integer expectedNumber, String expectedDecisionId)
+            throws IResourceStore.ResourceStoreException;
 
     // === GDPR ===
 

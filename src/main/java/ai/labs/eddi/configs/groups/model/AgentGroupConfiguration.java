@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.hitl.HitlRejectionPolicy;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ApprovalContextBlock;
 import ai.labs.eddi.configs.hitl.model.GroupHitlReviewConfig;
+import ai.labs.eddi.configs.hitl.model.HitlNotifyConfig;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Size;
 
@@ -720,9 +721,18 @@ public class AgentGroupConfiguration {
      *            discussion cap because the failure modes differ — a runaway turn
      *            files twenty tasks in one breath, where a discussion-long drift
      *            files one per turn for forty turns
+     * @param onUnparseableVerdict
+     *            what a TASK_FORCE VERIFY pass does with the tasks its verdict did
+     *            not settle: {@code PASS} (default, the behaviour before this
+     *            option) auto-verifies them when the verifier's reply is not a
+     *            readable verdict; {@code FAIL} fails them instead, and also reads
+     *            a verdict entry without a {@code passed} field as not passed. FAIL
+     *            is the recommended setting wherever the verifier is the check that
+     *            matters: under PASS, a verifier talked out of the JSON format (by
+     *            a member result it is reviewing, for instance) approves everything
      */
     public record GroupTaskConfig(boolean allowAgentTaskCreation, int maxAgentAddedTasksPerDiscussion, int maxPerTurn,
-            AssignmentMode assignmentMode) {
+            AssignmentMode assignmentMode, UnparseableVerdictPolicy onUnparseableVerdict) {
 
         public static final int DEFAULT_MAX_PER_DISCUSSION = 20;
         public static final int DEFAULT_MAX_PER_TURN = 3;
@@ -743,6 +753,15 @@ public class AgentGroupConfiguration {
             if (assignmentMode == null) {
                 assignmentMode = AssignmentMode.ROLE;
             }
+            if (onUnparseableVerdict == null) {
+                onUnparseableVerdict = UnparseableVerdictPolicy.PASS;
+            }
+        }
+
+        /** Backward-compatible constructor without {@code onUnparseableVerdict}. */
+        public GroupTaskConfig(boolean allowAgentTaskCreation, int maxAgentAddedTasksPerDiscussion, int maxPerTurn,
+                AssignmentMode assignmentMode) {
+            this(allowAgentTaskCreation, maxAgentAddedTasksPerDiscussion, maxPerTurn, assignmentMode, UnparseableVerdictPolicy.PASS);
         }
 
         /** Backward-compatible constructor without {@code assignmentMode} (I18). */
@@ -754,6 +773,17 @@ public class AgentGroupConfiguration {
         public GroupTaskConfig() {
             this(false, DEFAULT_MAX_PER_DISCUSSION, DEFAULT_MAX_PER_TURN);
         }
+    }
+
+    /**
+     * What a VERIFY pass does with tasks an unreadable verdict left unsettled — see
+     * {@link GroupTaskConfig#onUnparseableVerdict()}.
+     */
+    public enum UnparseableVerdictPolicy {
+        /** Auto-verify them (the behaviour before this option). */
+        PASS,
+        /** Fail them; a verdict entry without {@code passed} is not a pass. */
+        FAIL
     }
 
     /**
@@ -2109,6 +2139,25 @@ public class AgentGroupConfiguration {
         }
 
         /**
+         * Who is told when this group pauses for approval — {@code notify.slack} (a
+         * Slack approval card posted by the named channel integration, wherever the
+         * discussion was started). {@code notify.email} is refused for groups. Absent =
+         * the deployment default ({@code eddi.slack.hitl.notify.default-integration}),
+         * and without one nobody is notified.
+         *
+         * @since 6.8.0
+         */
+        private HitlNotifyConfig notify;
+
+        public HitlNotifyConfig getNotify() {
+            return notify;
+        }
+
+        public void setNotify(HitlNotifyConfig notify) {
+            this.notify = notify;
+        }
+
+        /**
          * Standing teams only: whether a backlog task that a person approved at a
          * TASK-granularity gate counts as done when its cadence run is written back.
          * <p>
@@ -2134,6 +2183,69 @@ public class AgentGroupConfiguration {
 
         public void setApprovalCompletesBacklogTask(boolean approvalCompletesBacklogTask) {
             this.approvalCompletesBacklogTask = approvalCompletesBacklogTask;
+        }
+
+        /** Upper bound for {@link #maxPausedCadenceRuns}. */
+        public static final int MAX_PAUSED_CADENCE_RUNS = 10;
+
+        /**
+         * Standing teams only: how many cadence runs may wait at a HITL pause
+         * ({@code AWAITING_APPROVAL} or {@code AWAITING_HUMAN_INPUT}) while a later
+         * cadence fire starts a new run.
+         * <p>
+         * Absent or {@code 0} (the default, and what every stored config reads as)
+         * keeps the original rule: a paused run holds the whole team, and every later
+         * fire is skipped until the pause is decided or the claim TTL
+         * ({@code eddi.groups.cadence.claim-ttl}) reclaims it. With {@code n > 0}, a
+         * fire that finds the running discussion paused <em>parks</em> it — the run
+         * keeps the backlog tasks it pulled (they stay {@code IN_PROGRESS}, so no other
+         * run takes them) and is written back on its own when it ends — and starts a
+         * new run from the tasks nobody holds. Once {@code n} runs are parked, fires
+         * are skipped as before. Each parked run keeps its own claim time, so the claim
+         * TTL still reclaims a pause nobody decides. Between {@code 0} and
+         * {@link #MAX_PAUSED_CADENCE_RUNS}.
+         *
+         * @since 6.8.0
+         */
+        private Integer maxPausedCadenceRuns;
+
+        public Integer getMaxPausedCadenceRuns() {
+            return maxPausedCadenceRuns;
+        }
+
+        public void setMaxPausedCadenceRuns(Integer maxPausedCadenceRuns) {
+            this.maxPausedCadenceRuns = maxPausedCadenceRuns;
+        }
+
+        /**
+         * Standing teams only: whether a cadence run that ends without completing keeps
+         * the backlog tasks it already finished.
+         * <p>
+         * {@code false} (the default) keeps the original rule: a run that ends
+         * {@code FAILED}, {@code CANCELLED} or {@code REJECTED} returns every task it
+         * pulled to {@code PENDING}, so the next run does — and pays for — all of it
+         * again, including tasks that were verified or approved before the run stopped.
+         * {@code true} writes those tasks back by the rule a completed run uses: a
+         * {@code VERIFIED} task stays verified, and a task a person approved stays done
+         * when {@link #approvalCompletesBacklogTask} is on too. Only the rest — the
+         * undecided tasks among them — return to {@code PENDING}.
+         * <p>
+         * Applies to runs that time out ({@code AUTO_REJECT} or {@code ABORT}), are
+         * cancelled, are reclaimed past the claim TTL, or fail, and to a run a person
+         * rejected at a {@code TASK}-granularity pause. A run rejected at a
+         * {@code PHASE} pause keeps the original rule: that person declined the phase's
+         * output, not one undecided task.
+         *
+         * @since 6.8.0
+         */
+        private boolean stoppedRunKeepsFinishedTasks;
+
+        public boolean isStoppedRunKeepsFinishedTasks() {
+            return stoppedRunKeepsFinishedTasks;
+        }
+
+        public void setStoppedRunKeepsFinishedTasks(boolean stoppedRunKeepsFinishedTasks) {
+            this.stoppedRunKeepsFinishedTasks = stoppedRunKeepsFinishedTasks;
         }
     }
 

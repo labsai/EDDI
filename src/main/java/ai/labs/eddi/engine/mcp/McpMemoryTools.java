@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import io.quarkiverse.mcp.server.Tool;
@@ -25,8 +26,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static ai.labs.eddi.engine.mcp.McpToolUtils.MAX_PAGE_SIZE;
+import static ai.labs.eddi.engine.mcp.McpToolUtils.clampLimit;
 import static ai.labs.eddi.engine.mcp.McpToolUtils.errorJson;
 import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
+import static ai.labs.eddi.engine.mcp.McpToolUtils.safeMessage;
+import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
 
 /**
  * MCP tools for managing persistent user memories. Exposes CRUD, search, and
@@ -45,6 +50,8 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
+@OrgBound
 public class McpMemoryTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpMemoryTools.class);
@@ -68,42 +75,63 @@ public class McpMemoryTools {
         this.authEnabled = authEnabled;
     }
 
-    @Tool(name = "list_user_memories", description = "List all persistent memory entries for a user. "
-            + "Returns structured facts, preferences, and context that agents have remembered about the user.")
+    /** {@link #listUserMemories(String, Integer, Integer)} from the first entry. */
+    public String listUserMemories(String userId, Integer limit) {
+        return listUserMemories(userId, limit, null);
+    }
+
+    @Tool(name = "list_user_memories", description = "List persistent memory entries for a user, one page at a time, newest update first. "
+            + "Returns structured facts, preferences, and context that agents have remembered about the user. "
+            + "The result carries total, offset, limit and truncated=true when more entries follow: ask for the next page with "
+            + "offset = offset + count.")
     public String listUserMemories(@ToolArg(description = "User ID (required)") String userId,
-                                   @ToolArg(description = "Maximum number of entries to return (default: 50)", required = false) Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+                                   @ToolArg(description = "Maximum number of entries to return (default: 50, max: 200)",
+                                            required = false) Integer limit,
+                                   @ToolArg(description = "Number of entries to skip, for paging (default: 0)", required = false) Integer offset) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_user_memories"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         ownershipValidator.validateUserAccess(identity, userId);
         try {
-            var entries = userMemoryStore.getAllEntries(userId);
-            int maxEntries = limit != null && limit > 0 ? limit : 50;
-            if (entries.size() > maxEntries) {
-                entries = entries.subList(0, maxEntries);
-            }
+            // Only the page is loaded (the store pages, newest update first), plus a count.
+            long total = userMemoryStore.countEntries(userId);
+            int maxEntries = clampLimit(limit, 50, MAX_PAGE_SIZE);
+            int from = Math.max(offset != null ? offset : 0, 0);
+            var page = userMemoryStore.getEntriesPage(userId, from, maxEntries);
+            long to = (long) from + page.size();
 
             var result = new LinkedHashMap<String, Object>();
             result.put("userId", userId);
-            result.put("count", entries.size());
-            result.put("memories", entries);
+            result.put("count", page.size());
+            result.put("total", total);
+            result.put("offset", from);
+            result.put("limit", maxEntries);
+            result.put("truncated", to < total);
+            if (to < total) {
+                result.put("hint", "More entries follow: call again with offset=" + to + ".");
+            }
+            result.put("memories", page);
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             LOGGER.error("MCP list_user_memories failed for user: " + userId, e);
-            return errorJson("Failed to list memories", e);
+            return toolFailure(LOGGER, "list_user_memories", "Failed to list memories", e);
         }
     }
 
     @Tool(name = "get_visible_memories", description = "Get memories visible to a specific agent, "
             + "considering self/group/global visibility scopes. "
             + "Returns the memories that would be injected into a conversation with this agent.")
+    // Not a pure read: with order=most_accessed the store counts the read
+    // as an access (accessCount + 1), which changes what is recalled into
+    // later conversations — so it is audited like the mutators.
+    @McpAudited(subject = 0, target = 1)
     public String getVisibleMemories(@ToolArg(description = "User ID (required)") String userId,
                                      @ToolArg(description = "Agent ID to check visibility for (required)") String agentId,
                                      @ToolArg(description = "Comma-separated group IDs (optional)", required = false) String groupIds,
                                      @ToolArg(description = "Recall order: 'most_recent' or 'most_accessed' (default: most_recent)",
                                               required = false) String order,
                                      @ToolArg(description = "Maximum number of entries (default: 50)", required = false) Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_visible_memories"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         ownershipValidator.validateUserAccess(identity, userId);
@@ -120,7 +148,7 @@ public class McpMemoryTools {
                 return errorJson("Access denied: you do not have access to one of the named groups");
             }
             String recallOrder = order != null && !order.isBlank() ? order : "most_recent";
-            int maxEntries = limit != null && limit > 0 ? limit : 50;
+            int maxEntries = clampLimit(limit, 50, MAX_PAGE_SIZE);
 
             var entries = userMemoryStore.getVisibleEntries(userId, agentId, groups, recallOrder, maxEntries);
 
@@ -132,38 +160,56 @@ public class McpMemoryTools {
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             LOGGER.error("MCP get_visible_memories failed", e);
-            return errorJson("Failed to get visible memories", e);
+            return toolFailure(LOGGER, "get_visible_memories", "Failed to get visible memories", e);
         }
     }
 
-    @Tool(name = "search_user_memories", description = "Search user memories by keyword. " + "Filters across memory keys and values.")
+    /**
+     * {@link #searchUserMemories(String, String, Integer)} with the default limit.
+     */
+    public String searchUserMemories(String userId, String query) {
+        return searchUserMemories(userId, query, null);
+    }
+
+    @Tool(name = "search_user_memories", description = "Search user memories by keyword. " + "Filters across memory keys and values. "
+            + "At most 'limit' entries are returned (default 50, max 200); truncated=true says more matched — narrow the query.")
     public String searchUserMemories(@ToolArg(description = "User ID (required)") String userId,
-                                     @ToolArg(description = "Search query (required)") String query) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+                                     @ToolArg(description = "Search query (required)") String query,
+                                     @ToolArg(description = "Maximum number of entries to return (default: 50, max: 200)",
+                                              required = false) Integer limit) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("search_user_memories"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         ownershipValidator.validateUserAccess(identity, userId);
         if (query == null || query.isBlank())
             return errorJson("query is required");
         try {
-            var entries = userMemoryStore.filterEntries(userId, query);
+            var matches = userMemoryStore.filterEntries(userId, query);
+            int maxEntries = clampLimit(limit, 50, MAX_PAGE_SIZE);
+            var entries = matches.size() > maxEntries ? matches.subList(0, maxEntries) : matches;
 
             var result = new LinkedHashMap<String, Object>();
             result.put("userId", userId);
             result.put("query", query);
             result.put("count", entries.size());
+            result.put("total", matches.size());
+            result.put("limit", maxEntries);
+            result.put("truncated", matches.size() > maxEntries);
+            if (matches.size() > maxEntries) {
+                result.put("hint", "More entries matched: narrow the query.");
+            }
             result.put("memories", entries);
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             LOGGER.error("MCP search_user_memories failed", e);
-            return errorJson("Failed to search memories", e);
+            return toolFailure(LOGGER, "search_user_memories", "Failed to search memories", e);
         }
     }
 
     @Tool(name = "get_memory_by_key", description = "Get a specific memory entry by its key name.")
     public String getMemoryByKey(@ToolArg(description = "User ID (required)") String userId,
                                  @ToolArg(description = "Memory key name (required)") String key) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_memory_by_key"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         ownershipValidator.validateUserAccess(identity, userId);
@@ -178,12 +224,13 @@ public class McpMemoryTools {
             }
         } catch (Exception e) {
             LOGGER.error("MCP get_memory_by_key failed", e);
-            return errorJson("Failed to get memory", e);
+            return toolFailure(LOGGER, "get_memory_by_key", "Failed to get memory", e);
         }
     }
 
     @Tool(name = "upsert_user_memory", description = "Insert or update a user memory entry. "
             + "Upsert semantics: self/group memories are keyed by (userId, key, agentId); " + "global memories are keyed by (userId, key).")
+    @McpAudited(subject = 0)
     public String upsertUserMemory(@ToolArg(description = "User ID (required)") String userId,
                                    @ToolArg(description = "Memory key/name (required)") String key,
                                    @ToolArg(description = "Memory value (required)") String value,
@@ -194,7 +241,7 @@ public class McpMemoryTools {
                                             required = false) String visibility,
                                    @ToolArg(description = "Comma-separated group IDs (optional; required for 'group' visibility, which no one can read without one)",
                                             required = false) String groupIds) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("upsert_user_memory"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         if (key == null || key.isBlank())
@@ -203,8 +250,8 @@ public class McpMemoryTools {
             return errorJson("value is required");
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
-        if (IUserMemoryStore.isReservedKey(key))
-            return errorJson(new IUserMemoryStore.ReservedMemoryKeyException(key).getMessage());
+        if (IUserMemoryStore.isRefusedWriteKey(key))
+            return errorJson(safeMessage(new IUserMemoryStore.ReservedMemoryKeyException(key), "The key is reserved"));
         try {
             var vis = visibility != null && !visibility.isBlank() ? Visibility.valueOf(visibility.trim().toLowerCase()) : Visibility.self;
             List<String> groups = groupIds == null || groupIds.isBlank()
@@ -226,13 +273,14 @@ public class McpMemoryTools {
             return errorJson("Invalid visibility value. Use: self, group, or global");
         } catch (Exception e) {
             LOGGER.error("MCP upsert_user_memory failed", e);
-            return errorJson("Failed to upsert memory", e);
+            return toolFailure(LOGGER, "upsert_user_memory", "Failed to upsert memory", e);
         }
     }
 
     @Tool(name = "delete_user_memory", description = "Delete a specific memory entry by its database ID.")
+    @McpAudited(target = 0)
     public String deleteUserMemory(@ToolArg(description = "Memory entry ID (required)") String entryId) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_user_memory"));
         if (entryId == null || entryId.isBlank())
             return errorJson("entryId is required");
         try {
@@ -246,22 +294,23 @@ public class McpMemoryTools {
             if (IUserMemoryStore.isReservedKey(existing.get().key())) {
                 // The Art. 18 flag is lifted through the GDPR admin unrestrict endpoint, which
                 // audits it.
-                return errorJson(new IUserMemoryStore.ReservedMemoryKeyException(existing.get().key()).getMessage());
+                return errorJson(safeMessage(new IUserMemoryStore.ReservedMemoryKeyException(existing.get().key()), "The key is reserved"));
             }
             userMemoryStore.deleteEntry(entryId);
             return jsonSerialization.serialize(Map.of("entryId", entryId, "status", "deleted"));
         } catch (Exception e) {
             LOGGER.error("MCP delete_user_memory failed", e);
-            return errorJson("Failed to delete memory", e);
+            return toolFailure(LOGGER, "delete_user_memory", "Failed to delete memory", e);
         }
     }
 
     @Tool(name = "delete_all_user_memories", description = "Delete ALL memories for a user. "
             + "This action is irreversible! GDPR bookkeeping entries (keys starting with '_gdpr_') are kept; "
             + "use delete_user_data for a full GDPR Art. 17 erasure.")
+    @McpAudited(subject = 0)
     public String deleteAllUserMemories(@ToolArg(description = "User ID (required)") String userId,
                                         @ToolArg(description = "Confirmation: must be 'CONFIRM' to proceed") String confirmation) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_all_user_memories"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         if (!"CONFIRM".equals(confirmation)) {
@@ -275,13 +324,13 @@ public class McpMemoryTools {
             return jsonSerialization.serialize(Map.of("userId", userId, "entriesDeleted", count, "status", "deleted"));
         } catch (Exception e) {
             LOGGER.error("MCP delete_all_user_memories failed", e);
-            return errorJson("Failed to delete memories", e);
+            return toolFailure(LOGGER, "delete_all_user_memories", "Failed to delete memories", e);
         }
     }
 
     @Tool(name = "count_user_memories", description = "Count the number of memory entries for a user.")
     public String countUserMemories(@ToolArg(description = "User ID (required)") String userId) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("count_user_memories"));
         if (userId == null || userId.isBlank())
             return errorJson("userId is required");
         ownershipValidator.validateUserAccess(identity, userId);
@@ -290,7 +339,7 @@ public class McpMemoryTools {
             return jsonSerialization.serialize(Map.of("userId", userId, "count", count));
         } catch (Exception e) {
             LOGGER.error("MCP count_user_memories failed", e);
-            return errorJson("Failed to count memories", e);
+            return toolFailure(LOGGER, "count_user_memories", "Failed to count memories", e);
         }
     }
 }

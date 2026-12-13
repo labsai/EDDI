@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.org.OrgBound;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -16,6 +17,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 
 import static ai.labs.eddi.engine.mcp.McpToolUtils.errorJson;
 import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
@@ -33,6 +35,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
  */
 @ApplicationScoped
 @McpErrorResults
+@OrgBound
 public class McpGdprTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpGdprTools.class);
@@ -62,6 +65,12 @@ public class McpGdprTools {
     static final int OUTCOME_REFUSED = 403;
     static final int OUTCOME_FAILED = 500;
 
+    /**
+     * The most characters {@code export_user_data} returns ({@value}); a larger
+     * bundle is replaced by its counts and flags, marked {@code truncated}.
+     */
+    static final int MAX_EXPORT_CHARS = 250_000;
+
     private final GdprComplianceService gdprComplianceService;
     private final IJsonSerialization jsonSerialization;
     private final SecurityIdentity identity;
@@ -89,13 +98,14 @@ public class McpGdprTools {
             + "Returns status='completed' only when every step succeeded; "
             + "status='partially_completed' with a non-empty 'failedSteps' means "
             + "some of the user's data still exists and the erasure must NOT be "
-            + "reported to the data subject as fulfilled.")
+            + "reported to the data subject as fulfilled. A non-empty 'notices' names data "
+            + "a step deliberately did not erase and the remedy; act on it before reporting.")
     public String deleteUserData(
                                  @ToolArg(description = "User ID to erase (required)") String userId,
                                  @ToolArg(description = "Must be 'CONFIRM' to proceed") String confirmation) {
         int outcome = OUTCOME_REFUSED;
         try {
-            requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+            requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_user_data"));
             outcome = OUTCOME_INVALID;
             if (userId == null || userId.isBlank()) {
                 return errorJson("userId is required");
@@ -141,6 +151,9 @@ public class McpGdprTools {
                 map.put("connectionGrantsDeleted", result.connectionGrantsDeleted());
                 map.put("autoVaultedSecretsDeleted", result.autoVaultedSecretsDeleted());
                 map.put("additionalDeleted", result.additionalDeleted());
+                // Same field as the REST body: data a step deliberately left (an unverified
+                // e-mail address) and what the operator does about it.
+                map.put("notices", result.notices());
                 map.put("completedAt", result.completedAt().toString());
                 if (!result.complete()) {
                     LOGGER.warnf("MCP delete_user_data: erasure cascade incomplete — failed steps: %s",
@@ -170,12 +183,13 @@ public class McpGdprTools {
             + "with 'totalConversations' saying how many the user has, and "
             + "'failedConversationIds' names conversations that could not be loaded at all; "
             + "'groupConversationsTruncated', 'sharedArtifactsTruncated' and 'failedCategories' "
-            + "do the same for the group sections.")
+            + "do the same for the group sections. A non-empty 'notices' names data a "
+            + "section deliberately did not export and the remedy.")
     public String exportUserData(
                                  @ToolArg(description = "User ID to export (required)") String userId) {
         int outcome = OUTCOME_REFUSED;
         try {
-            requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+            requireAnyRole(identity, authEnabled, McpToolTiers.of("export_user_data"));
             outcome = OUTCOME_INVALID;
             if (userId == null || userId.isBlank()) {
                 return errorJson("userId is required");
@@ -221,6 +235,22 @@ public class McpGdprTools {
                 map.put("sharedArtifacts", export.sharedArtifacts());
                 map.put("sharedArtifactsTruncated", export.sharedArtifactsTruncated());
                 map.put("failedCategories", export.failedCategories());
+                map.put("notices", export.notices());
+                String json = jsonSerialization.serialize(map);
+                if (json.length() <= MAX_EXPORT_CHARS) {
+                    return json;
+                }
+                // Too large for an LLM context: the counts and the completeness flags stay,
+                // the bulky sections go, and the bundle says it is not the Art. 15 bundle.
+                for (String bulky : List.of("memories", "conversations", "managedConversations", "connectionGrants", "additionalData",
+                        "groupConversations", "sharedArtifacts")) {
+                    map.remove(bulky);
+                }
+                map.put("complete", false);
+                map.put("truncated", true);
+                map.put("totalChars", json.length());
+                map.put("hint", "The bundle is too large to return here, so its sections are omitted and it is NOT a complete Art. 15 bundle. "
+                        + "Fetch it through the REST export (GET /admin/gdpr/{userId}/export).");
                 return jsonSerialization.serialize(map);
             } catch (Exception e) {
                 // As in delete_user_data: a reply that cannot be written leaves the

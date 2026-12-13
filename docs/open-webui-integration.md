@@ -305,7 +305,11 @@ Every property has an environment-variable form: `eddi.openai-compat.api-key` �
 
 The header value is namespaced to `openwebui:<id>`, so a header can never name an
 OIDC principal or any other identity source. The prefix is reserved: an OIDC
-principal that begins with `openwebui:` is refused with `401`.
+principal that begins with `openwebui:` is refused with `401`. So is an OIDC
+principal whose name equals `default-user` (ignoring case): it would otherwise own
+every anonymous conversation. That name is reserved deployment-wide like
+`anonymous` — the shipped `openai-anonymous` and a configured one alike — so such an
+account is refused on every endpoint, not only on `/v1`.
 
 Chats created before header ids were namespaced are mapped under the raw id. Such
 a mapping does not record whether the header or an OIDC principal (while `/v1`
@@ -380,7 +384,7 @@ So instead of `what is this pdf about?`, your agent receives `{memory.current.in
 - "RAG_SYSTEM_CONTEXT=true"
 ```
 
-With it set, the context lands in the system message, the adapter maps it to the `openai_system_message` context entry, and the agent decides whether to use it — `{context.openai_system_message}` — or ignore it. The user's actual text stays the user's actual text.
+With it set, the context lands in the system message, the adapter maps it to the `openai_system_message` context entry, and the agent decides whether to use it — `{context.openai_system_message}` — or ignore it. The user's actual text stays the user's actual text. The system message is held to the same ceiling as the input, `eddi.conversations.max-input-chars` (200,000 characters by default); a longer one is refused with `400 input_too_large`, because it is stored with every turn.
 
 If you are using EDDI's own RAG pipeline instead, this still matters: without it, Open WebUI's retrieval output pollutes the input regardless.
 
@@ -530,6 +534,8 @@ The conversation id is also on every response as `X-EDDI-Conversation-Id`.
 | **Regenerate** | Sends the message to EDDI **again** — a genuine new turn. Behavior rules advance and tools re-run. Inherent to a stateful backend. |
 | **Edit and resend** | Same: a new turn, not a rewrite of history. |
 | **Deleting a chat in Open WebUI** | Does not end the EDDI conversation. It is abandoned and reaped by normal conversation lifecycle policy. |
+| **Stop / closing the tab mid-stream** | EDDI notices at the next token it fails to write and cancels the turn, as the native `/stream` endpoint does (`eddi.streaming.cancel-on-client-disconnect`, default `true`). No further model round and no further tool call starts; a tool call already running finishes, and the model call in progress runs to its end with its tokens dropped. The cancelled turn is **discarded, not saved** — the conversation settles on `EXECUTION_INTERRUPTED`, and the next message in the chat runs normally, without the stopped exchange in its history. With the switch `false` the turn finishes and is stored even though nobody receives it. A disconnect during a silent stretch (a tool chain before the first token) is only noticed when the next token is written; a non-streamed request whose client disconnects is not noticed at all, and its turn runs to completion. Counted as `outcome=client_gone`. |
+| **The request timeout** (`request-timeout-seconds`) | The client gets `504` (on a stream, a timeout error event). A turn still queued behind another turn of the chat by then is dropped unrun. A **streamed** turn already running is cancelled as on a disconnect; a **non-streamed** one runs on and is stored, so the next message sees an answer the client never received. |
 | **Documents dropped into chat** | Handled entirely by Open WebUI's own RAG (upload → chunk → embed → inject into the prompt). **By default it injects into the *user* message, not the system message** — set `RAG_SYSTEM_CONTEXT=true` (§5) or your agent receives the whole `<source>` blob as its input. For production document RAG, use EDDI's own pipeline. |
 | **Two SDK chats without a chat id** | Two conversations, one per chat (§2) — unless both open with the same system and first user message *at the same time*. |
 | **A failing agent** | An OpenAI error (`500`, `code: agent_error`, the failing task's sanitized reason as `message`) — on a stream, an error event. Never a reply with `finish_reason: "stop"`. |

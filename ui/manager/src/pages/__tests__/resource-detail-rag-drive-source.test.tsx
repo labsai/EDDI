@@ -19,7 +19,7 @@ function renderRagPage(id: string) {
 
 async function openTheSource(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByTestId("rag-editor")).toBeInTheDocument());
-  await user.click(screen.getByRole("button", { name: /ingestion sources/i }));
+  await user.click(screen.getByTestId("rag-sources-section-toggle"));
   await waitFor(() => expect(screen.getByTestId("ingestion-source-0")).toBeInTheDocument());
   await user.click(screen.getByTestId("ingestion-source-0-toggle"));
 }

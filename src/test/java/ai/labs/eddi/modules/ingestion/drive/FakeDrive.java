@@ -54,6 +54,7 @@ public final class FakeDrive implements DriveTransport {
     final String driveId;
     final Map<String, Item> items = new LinkedHashMap<>();
     final Map<String, byte[]> contents = new LinkedHashMap<>();
+    final Map<String, String> pendingEdits = new LinkedHashMap<>();
     final Map<String, Deque<DriveResponse>> scripted = new LinkedHashMap<>();
     public final List<URI> requests = new ArrayList<>();
     final List<String> authorizations = new ArrayList<>();
@@ -71,7 +72,23 @@ public final class FakeDrive implements DriveTransport {
 
     public FakeDrive file(String id, String name, String mimeType, String parent, String content) {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        return file(id, name, mimeType, parent, bytes, "md5-" + id);
+        // The real digest, as Drive reports it: the connector records the MD5 of what
+        // it downloaded, and a made-up one would never match the next listing.
+        return file(id, name, mimeType, parent, bytes, GoogleDriveSourceConnector.md5Hex(bytes));
+    }
+
+    /**
+     * Edits a stored file the moment it is next downloaded — after the listing
+     * reported its old checksum, before the bytes are served.
+     */
+    public FakeDrive editOnNextDownload(String id, String content) {
+        pendingEdits.put(id, content);
+        return this;
+    }
+
+    /** A stored file with the real digest of {@code bytes}. */
+    public FakeDrive file(String id, String name, String mimeType, String parent, byte[] bytes) {
+        return file(id, name, mimeType, parent, bytes, GoogleDriveSourceConnector.md5Hex(bytes));
     }
 
     public FakeDrive file(String id, String name, String mimeType, String parent, byte[] bytes, String md5) {
@@ -175,6 +192,38 @@ public final class FakeDrive implements DriveTransport {
         return this;
     }
 
+    /** Folders in someone's My Drive: {@code files.get} reports no driveId. */
+    final Set<String> outsideSharedDrives = new HashSet<>();
+
+    /**
+     * Folders whose parent's listing still says they can be listed, while
+     * {@code files.get} — asked later — says they cannot: access taken away between
+     * the two requests.
+     */
+    final Set<String> revokedAfterListing = new HashSet<>();
+
+    public FakeDrive outsideSharedDrives(String id) {
+        outsideSharedDrives.add(id);
+        return this;
+    }
+
+    public FakeDrive revokedAfterListing(String id) {
+        revokedAfterListing.add(id);
+        return this;
+    }
+
+    /**
+     * Folders moved to another Shared Drive after their parent was listed:
+     * {@code files.get} reports that drive's id, and a listing scoped to this drive
+     * finds nothing in them.
+     */
+    final Set<String> movedToOtherDrive = new HashSet<>();
+
+    public FakeDrive movedToOtherDrive(String id) {
+        movedToOtherDrive.add(id);
+        return this;
+    }
+
     public int countRequests(String fragment) {
         return (int) requests.stream().filter(uri -> uri.toString().contains(fragment)).count();
     }
@@ -218,19 +267,31 @@ public final class FakeDrive implements DriveTransport {
             return error(404, "notFound", "File not found: " + id);
         }
         if ("media".equals(query.get("alt"))) {
+            String edit = pendingEdits.remove(id);
+            if (edit != null) {
+                file(id, item.name(), item.mimeType(), item.parent(), edit);
+            }
             byte[] content = contents.get(id);
             return content.length > maxBytes
                     ? DriveResponse.ofTooLarge(200)
                     : new DriveResponse(200, Map.of(), content, false);
         }
         ObjectNode file = JSON.createObjectNode().put("id", id).put("name", item.name())
-                .put("mimeType", item.mimeType()).put("driveId", otherDrive.contains(id) ? "0AotherDrive" : driveId)
-                .put("trashed", item.trashed());
+                .put("mimeType", item.mimeType()).put("trashed", item.trashed());
+        if (movedToOtherDrive.contains(id)) {
+            file.put("driveId", "0AotherBBB");
+        } else if (otherDrive.contains(id)) {
+            file.put("driveId", "0AotherDrive");
+        } else if (!outsideSharedDrives.contains(id)) {
+            // Drive gives a driveId to Shared Drive items only.
+            file.put("driveId", driveId);
+        }
         if (item.parent() != null) {
             file.putArray("parents").add(item.parent());
         }
         if (!omitCapabilities) {
-            file.putObject("capabilities").put("canListChildren", !unlistable.contains(id));
+            file.putObject("capabilities").put("canListChildren",
+                    !unlistable.contains(id) && !revokedAfterListing.contains(id));
         }
         return ok(file, maxBytes);
     }
@@ -250,7 +311,12 @@ public final class FakeDrive implements DriveTransport {
         }
         String parentId = foldersOnly ? folders.group(1) : parent.group(1);
         List<Item> children = new ArrayList<>();
-        if (driveVisible) {
+        String listed = parent.group(1);
+        // Scoped to the drive: a folder in someone's My Drive lists nothing. And a
+        // folder the account cannot list children of lists nothing either.
+        boolean listable = !outsideSharedDrives.contains(listed) && !unlistable.contains(listed)
+                && !revokedAfterListing.contains(listed) && !movedToOtherDrive.contains(listed);
+        if (driveVisible && listable) {
             for (Item item : items.values()) {
                 if (parentId.equals(item.parent()) && !item.trashed() && (!foldersOnly || FOLDER.equals(item.mimeType()))) {
                     children.add(item);

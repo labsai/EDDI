@@ -51,7 +51,7 @@ class RestGroupConversationTest {
     private ResourceAccessGuard resourceAccessGuard;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         groupService = mock(IGroupConversationService.class);
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         jsonSerialization = mock(IJsonSerialization.class);
@@ -836,7 +836,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("followUp — 400 (not 500) when targetAgentId is missing")
-        void followUp_missingTargetAgentId_returns400() {
+        void followUp_missingTargetAgentId_returns400() throws Exception {
             Response response = restGroupConversation.followUpWithMember("group-1", "gc-1",
                     new FollowUpRequest("what did you mean?", null, "user-1"));
 
@@ -845,7 +845,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("followUp — 400 when question is blank")
-        void followUp_blankQuestion_returns400() {
+        void followUp_blankQuestion_returns400() throws Exception {
             Response response = restGroupConversation.followUpWithMember("group-1", "gc-1",
                     new FollowUpRequest("  ", "agentA", "user-1"));
 
@@ -854,7 +854,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("continue — 400 when question is blank")
-        void continue_blankQuestion_returns400() {
+        void continue_blankQuestion_returns400() throws Exception {
             Response response = restGroupConversation.continueDiscussion("group-1", "gc-1",
                     new DiscussRequest("", "user-1"));
 
@@ -964,7 +964,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("discuss rejects an oversized question with 400 and never starts a discussion")
-        void discussRejectsOversizedQuestion() {
+        void discussRejectsOversizedQuestion() throws Exception {
             Response response = restGroupConversation.discuss("group-1",
                     new DiscussRequest(oversizedQuestion(), "user-1"));
 
@@ -987,7 +987,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("discuss rejects a null body with 400 rather than NPE-ing into a 500")
-        void discussRejectsNullBody() {
+        void discussRejectsNullBody() throws Exception {
             Response response = restGroupConversation.discuss("group-1", null);
 
             assertEquals(400, response.getStatus());
@@ -996,7 +996,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("discuss rejects an oversized userId")
-        void discussRejectsOversizedUserId() {
+        void discussRejectsOversizedUserId() throws Exception {
             Response response = restGroupConversation.discuss("group-1",
                     new DiscussRequest("Q", "u".repeat(IRestGroupConversation.MAX_IDENTIFIER_CHARS + 1)));
 
@@ -1006,7 +1006,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("continueDiscussion rejects an oversized question")
-        void continueRejectsOversizedQuestion() {
+        void continueRejectsOversizedQuestion() throws Exception {
             Response response = restGroupConversation.continueDiscussion("group-1", "gc-1",
                     new DiscussRequest(oversizedQuestion(), "user-1"));
 
@@ -1016,7 +1016,7 @@ class RestGroupConversationTest {
 
         @Test
         @DisplayName("followUpWithMember rejects an oversized question and an oversized targetAgentId")
-        void followUpRejectsOversizedFields() {
+        void followUpRejectsOversizedFields() throws Exception {
             Response oversizedQuestion = restGroupConversation.followUpWithMember("group-1", "gc-1",
                     new FollowUpRequest(oversizedQuestion(), "Analyst", "user-1"));
             assertEquals(400, oversizedQuestion.getStatus());

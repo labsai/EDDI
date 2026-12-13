@@ -83,6 +83,9 @@ class McpConversationToolsTest {
         userConversationStore = mock(IUserConversationStore.class);
         // The claim is the store's default method; let it run over the stubs below.
         lenient().when(userConversationStore.createOrAdopt(any())).thenCallRealMethod();
+        // The claim path's primary read defaults to readUserConversation, so the
+        // stubs of that read decide it too.
+        lenient().doCallRealMethod().when(userConversationStore).readUserConversationFromPrimary(any(), any());
         RestAgentEngine = mock(IRestAgentEngine.class);
         // Default: lenient serialize returns empty JSON
         lenient().when(jsonSerialization.serialize(any())).thenReturn("{}");
@@ -130,7 +133,7 @@ class McpConversationToolsTest {
         String result = tools.listAgents("production");
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Service down"));
+        assertFalse(result.contains("Service down"), "an internal failure is not echoed to the caller");
     }
 
     // --- listAgentConfigs ---
@@ -198,7 +201,7 @@ class McpConversationToolsTest {
         when(jsonSerialization.serialize(any(LinkedHashMap.class)))
                 .thenReturn("{\"conversationState\":\"READY\",\"response\":{\"conversationSteps\":[]}}");
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello agent!", "production");
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello agent!", "production", null);
 
         assertNotNull(result);
         assertTrue(result.contains("conversationState"));
@@ -218,7 +221,7 @@ class McpConversationToolsTest {
             return null;
         }).when(conversationService).say(any(), anyBoolean(), anyBoolean(), anyList(), any(), anyBoolean(), any(ConversationResponseHandler.class));
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertTrue(result.contains("error"));
         assertTrue(result.contains("null response"));
@@ -229,10 +232,11 @@ class McpConversationToolsTest {
         doThrow(new RuntimeException("Connection lost")).when(conversationService).say(any(), anyBoolean(), anyBoolean(), anyList(), any(),
                 anyBoolean(), any());
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Connection lost"));
+        assertFalse(result.contains("Connection lost"), "an internal failure is not echoed to the caller");
+        assertTrue(result.contains("reference"), result);
     }
 
     // --- chatWithAgent (composite) ---
@@ -253,7 +257,7 @@ class McpConversationToolsTest {
 
         when(jsonSerialization.serialize(any(Map.class))).thenReturn("{\"conversationId\":\"test-conv-id\",\"response\":{}}");
 
-        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, "production");
+        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, "production", null);
 
         assertNotNull(result);
         assertTrue(result.contains("test-conv-id"));
@@ -272,7 +276,7 @@ class McpConversationToolsTest {
 
         when(jsonSerialization.serialize(any(Map.class))).thenReturn("{\"conversationId\":\"test-conv-id\"}");
 
-        tools.chatWithAgent(AGENT_ID, "Follow-up", CONV_ID, null);
+        tools.chatWithAgent(AGENT_ID, "Follow-up", CONV_ID, null, null);
 
         // Should NOT create a new conversation
         verify(conversationService, never()).startConversation(any(), any(), any(), anyMap());
@@ -347,7 +351,7 @@ class McpConversationToolsTest {
 
     @Test
     void readConversationLog_returnsText() throws Exception {
-        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), isNull()))
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50)))
                 .thenReturn(new IConversationService.ConversationLogResult("User: Hi\nAgent: Hello!", "text/plain"));
 
         String result = tools.readConversationLog(CONV_ID, null);
@@ -357,47 +361,47 @@ class McpConversationToolsTest {
 
     @Test
     void readConversationLog_handlesException() throws Exception {
-        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), isNull())).thenThrow(new RuntimeException("Conversation not found"));
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50))).thenThrow(new RuntimeException("Conversation not found"));
 
         String result = tools.readConversationLog(CONV_ID, null);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Conversation not found"));
+        assertFalse(result.contains("Conversation not found"), "an internal failure is not echoed to the caller");
     }
 
     // --- input validation ---
 
     @Test
     void talkToAgent_nullAgentId_returnsError() {
-        String result = tools.talkToAgent(null, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(null, CONV_ID, "Hello!", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("agentId is required"));
     }
 
     @Test
     void talkToAgent_nullConversationId_returnsError() {
-        String result = tools.talkToAgent(AGENT_ID, null, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, null, "Hello!", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("conversationId is required"));
     }
 
     @Test
     void talkToAgent_nullMessage_returnsError() {
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, null, null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("message is required"));
     }
 
     @Test
     void chatWithAgent_nullAgentId_returnsError() {
-        String result = tools.chatWithAgent(null, "Hello!", null, null);
+        String result = tools.chatWithAgent(null, "Hello!", null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("agentId is required"));
     }
 
     @Test
     void chatWithAgent_nullMessage_returnsError() {
-        String result = tools.chatWithAgent(AGENT_ID, null, null, null);
+        String result = tools.chatWithAgent(AGENT_ID, null, null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("message is required"));
     }
@@ -407,7 +411,7 @@ class McpConversationToolsTest {
         when(conversationService.startConversation(any(), eq(AGENT_ID), isNull(), anyMap()))
                 .thenThrow(new IConversationService.AgentNotReadyException("Agent not deployed"));
 
-        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, null);
+        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, null, null);
 
         assertTrue(result.contains("error"));
         assertTrue(result.contains("Agent not deployed"));
@@ -451,7 +455,7 @@ class McpConversationToolsTest {
         String result = tools.readAgentLogs(AGENT_ID, null, null, 10);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Ring buffer error"));
+        assertFalse(result.contains("Ring buffer error"), "an internal failure is not echoed to the caller");
     }
 
     // --- readAuditTrail ---
@@ -802,7 +806,7 @@ class McpConversationToolsTest {
         verify(userConversationStore, never()).deleteUserConversationIfMatches(any(), any(), any());
         verify(conversationService, never()).startConversation(any(), any(), any(), anyMap());
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Database connection timeout"));
+        assertFalse(result.contains("Database connection timeout"), "an internal failure is not echoed to the caller");
     }
 
     @Test
@@ -987,5 +991,61 @@ class McpConversationToolsTest {
         verify(conversationService).endConversation("own-conv-id", "system:lost-create-race");
         verify(conversationService, never()).say(any(), anyBoolean(), anyBoolean(), anyList(), any(InputData.class), anyBoolean(),
                 any(ConversationResponseHandler.class));
+    }
+
+    @Test
+    void chatManaged_claimFailsButMappingNamesOwnConversation_leavesItRunning() throws Exception {
+        // The insert committed and the store failed afterwards: the mapping names the
+        // conversation started here, and a concurrent call may already be using it.
+        var own = new UserConversation("support", "user1", Environment.production, AGENT_ID, "own-conv-id");
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null).thenReturn(own);
+        givenSupportTrigger();
+        when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
+                .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));
+        doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                .when(userConversationStore).createUserConversation(any());
+
+        String result = tools.chatManaged("support", "user1", "Hello!", "production");
+
+        assertTrue(result.contains("error"), result);
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void chatManaged_claimFailsAndMappingOnlyOnPrimary_leavesItRunning() throws Exception {
+        // A lagging secondary still sees no mapping; the primary holds the committed
+        // one.
+        var own = new UserConversation("support", "user1", Environment.production, AGENT_ID, "own-conv-id");
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null);
+        // doReturn: when(...) would run the real default, and the stub would bind to
+        // the readUserConversation call inside it.
+        doReturn(own).when(userConversationStore).readUserConversationFromPrimary("support", "user1");
+        givenSupportTrigger();
+        when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
+                .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));
+        doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                .when(userConversationStore).createUserConversation(any());
+
+        String result = tools.chatManaged("support", "user1", "Hello!", "production");
+
+        assertTrue(result.contains("error"), result);
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void chatManaged_claimFailsAndMappingCannotBeReRead_leavesItRunning() throws Exception {
+        // Whether the mapping names the conversation is unknown, so it is not ended.
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null)
+                .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        givenSupportTrigger();
+        when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
+                .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));
+        doThrow(new IResourceStore.ResourceStoreException("write timeout"))
+                .when(userConversationStore).createUserConversation(any());
+
+        String result = tools.chatManaged("support", "user1", "Hello!", "production");
+
+        assertTrue(result.contains("error"), result);
+        verify(conversationService, never()).endConversation(any(), any());
     }
 }

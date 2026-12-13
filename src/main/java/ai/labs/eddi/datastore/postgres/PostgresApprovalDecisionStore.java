@@ -19,7 +19,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -64,8 +63,19 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
                     + "WHERE group_id IS NOT NULL",
             "CREATE INDEX IF NOT EXISTS idx_approval_decisions_decided ON approval_decisions (decided_at DESC)",
             "CREATE INDEX IF NOT EXISTS idx_approval_decisions_user ON approval_decisions (user_id) WHERE user_id IS NOT NULL",
-            "CREATE INDEX IF NOT EXISTS idx_approval_decisions_decider ON approval_decisions (decided_by)"
+            "CREATE INDEX IF NOT EXISTS idx_approval_decisions_decider ON approval_decisions (decided_by)",
+            // Added after 6.7.0's first schema: rows awaiting the erased-subject check.
+            "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS pending_check BOOLEAN",
+            "CREATE INDEX IF NOT EXISTS idx_approval_decisions_pending_check ON approval_decisions (id) WHERE pending_check",
+            "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS settle_version BIGINT",
+            // Whether settling a pending row owes earned autonomy a hand-off (NULL: true).
+            "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS hand_off BOOLEAN"
     };
+
+    /** Rows that are not pending — what every read sees. */
+    static final String SETTLED = "pending_check IS NOT TRUE";
+    /** Increments a row's settlement version. */
+    private static final String BUMP = "settle_version = COALESCE(settle_version, 0) + 1";
 
     private static final String COLUMNS = "id, agent_id, group_id, category, decided_at, surface, pause_type, channel, agent_version, "
             + "user_id, decided_by, data";
@@ -75,18 +85,20 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Inject
     public PostgresApprovalDecisionStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            for (String index : CREATE_INDEXES) {
-                stmt.execute(index);
-            }
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresApprovalDecisionStore", stmt -> {
+                stmt.execute(CREATE_TABLE);
+                for (String index : CREATE_INDEXES) {
+                    stmt.execute(index);
+                }
+            });
             schemaInitialized = true;
             LOGGER.info("PostgresApprovalDecisionStore schema initialized");
         } catch (SQLException e) {
@@ -96,8 +108,22 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Override
     public boolean insertIfAbsent(ApprovalDecision d) {
+        return insert(d, false, false);
+    }
+
+    @Override
+    public boolean insertPendingIfAbsent(ApprovalDecision d, boolean handOff, long version) {
+        return insert(d, true, handOff, version);
+    }
+
+    private boolean insert(ApprovalDecision d, boolean pending, boolean handOff) {
+        return insert(d, pending, handOff, INITIAL_VERSION);
+    }
+
+    private boolean insert(ApprovalDecision d, boolean pending, boolean handOff, long version) {
         ensureSchema();
-        String sql = "INSERT INTO approval_decisions (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING";
+        String sql = "INSERT INTO approval_decisions (" + COLUMNS + ", pending_check, settle_version, hand_off) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, d.id());
             ps.setString(2, d.agentId());
@@ -115,6 +141,17 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
             ps.setString(10, d.userId());
             ps.setString(11, d.decidedBy());
             ps.setString(12, OversightJson.write(d.withoutPersonalFields()));
+            if (pending) {
+                ps.setBoolean(13, true);
+            } else {
+                ps.setNull(13, Types.BOOLEAN);
+            }
+            ps.setLong(14, version);
+            if (pending) {
+                ps.setBoolean(15, handOff);
+            } else {
+                ps.setNull(15, Types.BOOLEAN);
+            }
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to store approval decision", e);
@@ -123,9 +160,18 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Override
     public List<ApprovalDecision> query(DecisionFilter filter, int skip, int limit) {
+        return select(filter, true, skip, limit);
+    }
+
+    @Override
+    public List<ApprovalDecision> queryIncludingPending(DecisionFilter filter, int skip, int limit) {
+        return select(filter, false, skip, limit);
+    }
+
+    private List<ApprovalDecision> select(DecisionFilter filter, boolean settledOnly, int skip, int limit) {
         ensureSchema();
         List<Object> params = new ArrayList<>();
-        String where = where(filter, params);
+        String where = where(filter, params, settledOnly);
         params.add(Math.max(0, limit));
         params.add(Math.max(0, skip));
         return select("SELECT " + COLUMNS + " FROM approval_decisions" + where + " ORDER BY decided_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -156,21 +202,84 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
     @Override
     public List<ApprovalDecision> readByUser(String userId, int limit) {
         ensureSchema();
-        return select("SELECT " + COLUMNS + " FROM approval_decisions WHERE user_id = ? OR decided_by = ? LIMIT ?",
+        return select("SELECT " + COLUMNS + " FROM approval_decisions WHERE (user_id = ? OR decided_by = ?) AND " + SETTLED + " LIMIT ?",
                 List.of(userId, userId, Math.max(0, limit)));
     }
 
     @Override
     public long eraseUser(String userId, String pseudonym) {
         ensureSchema();
-        long changed = update("UPDATE approval_decisions SET user_id = NULL WHERE user_id = ?", List.of(userId));
-        changed += update("UPDATE approval_decisions SET decided_by = ? WHERE decided_by = ?", List.of(pseudonym, userId));
+        long changed = update("UPDATE approval_decisions SET user_id = NULL, " + BUMP + " WHERE user_id = ?", List.of(userId));
+        changed += update("UPDATE approval_decisions SET decided_by = ?, " + BUMP + " WHERE decided_by = ?", List.of(pseudonym, userId));
         return changed;
     }
 
-    /** The WHERE clause of a filter; appends its parameters. */
+    @Override
+    public boolean updateIdentities(String id, long expectedVersion, String userId, String decidedBy, boolean pending) {
+        ensureSchema();
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+        params.add(decidedBy);
+        params.add(id);
+        params.add(expectedVersion);
+        return update("UPDATE approval_decisions SET user_id = ?, decided_by = ?, pending_check = " + (pending ? "TRUE" : "NULL")
+                + (pending ? "" : ", hand_off = NULL") + ", "
+                + BUMP + " WHERE id = ? AND COALESCE(settle_version, 0) = ?", params) > 0;
+    }
+
+    @Override
+    public List<Pending> pendingCheck(String afterId, int limit, Instant from, Instant to) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        ensureSchema();
+        // decided_at 0 is a row without a decision time: the caller places it.
+        String sql = "SELECT " + COLUMNS + ", COALESCE(settle_version, 0) AS settle_version, "
+                + "COALESCE(hand_off, TRUE) AS hand_off FROM approval_decisions WHERE pending_check"
+                + (afterId != null ? " AND id > ?" : "") + (from != null ? " AND (decided_at >= ? OR decided_at = 0)" : "")
+                + (to != null ? " AND (decided_at < ? OR decided_at = 0)" : "") + " ORDER BY id LIMIT ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            int i = 1;
+            if (afterId != null) {
+                ps.setString(i++, afterId);
+            }
+            if (from != null) {
+                ps.setLong(i++, from.toEpochMilli());
+            }
+            if (to != null) {
+                ps.setLong(i++, to.toEpochMilli());
+            }
+            ps.setInt(i, Math.max(0, limit));
+            List<Pending> rows = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ApprovalDecision stored = OversightJson.read(rs.getString("data"), ApprovalDecision.class);
+                    // COALESCE in the query: a wasNull() here would test the last column read.
+                    long version = rs.getLong("settle_version");
+                    rows.add(new Pending(stored.withPersonalFields(rs.getString("user_id"), rs.getString("decided_by")), version,
+                            rs.getBoolean("hand_off")));
+                }
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read pending approval decisions", e);
+        }
+    }
+
+    /** The WHERE clause of a filter (settled rows only); appends its parameters. */
     public static String where(DecisionFilter f, List<Object> params) {
+        return where(f, params, true);
+    }
+
+    /**
+     * The WHERE clause of a filter; with {@code settledOnly}, pending rows are left
+     * out. Appends its parameters.
+     */
+    static String where(DecisionFilter f, List<Object> params, boolean settledOnly) {
         List<String> parts = new ArrayList<>();
+        if (settledOnly) {
+            parts.add(SETTLED);
+        }
         addEq(parts, params, "agent_id", f.agentId());
         addEq(parts, params, "group_id", f.groupId());
         addEq(parts, params, "category", f.category());
