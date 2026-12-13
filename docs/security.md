@@ -568,6 +568,15 @@ A tool call that carries a file out of the deployment, or adds a document to a t
 - **Bound to the call.** The arguments of a mandatory call cannot be amended at approval, and a reissue of an executed one needs a new approval.
 - **Residual risk.** The hook covers file *arguments*. An agent that can read a document and also holds outbound tools (HTTP calls, A2A, MCP) can still send the document's *text*; the control for that is which tools the designer gives such an agent, plus the ordinary tool approvals.
 
+**A2A outbound files** are the first path that uses it ([A2A — Sending files to a peer](a2a-protocol.md#sending-files-to-a-peer)). Every byte of a file that leaves for a peer comes out of `EgressGate`, the one place the decision is made — the A2A sender takes nothing but the gate's `ClearedFile`s, which no other code can construct. The gate requires, in this order and all at once:
+
+- **Designer opt-in** (the peer's `files.allow`), and **an approval to ask for**: tool HITL on and the agent's *effective* tool-approval config with a non-empty `requireApproval`. Without the latter the `attachments` argument is not even offered (design question Q5: unavailable, not operator-overridable).
+- **The approval itself.** The tool's mandatory rule (`file-egress`, `ANY_PERMITTED_APPROVER`) pauses every call whose `attachments` is non-empty — or unreadable: the rule and the executor share one strict parser, which also refuses duplicate keys, so the paused call and the executed call cannot be read differently. The gate then refuses unless the call is running as the approved execution of a mandatorily gated call (`ApprovedCallScope.attribution()`), so a call that reached the executor any other way sends nothing.
+- **Per file, on the root:** an exact listed name (never a listing number), a whole file (no page ranges yet), not withheld, readable, and owned by this conversation or its own user. A file another user owns never leaves; a team file only with the team's `allowExternalShare`, which defaults to refusing until the team library ships it. One refusal refuses the call: an approver approved the call with every file it names.
+- **Bounded:** the peer's media types, `eddi.attachments.max-per-turn` files and `eddi.a2a.files.outbound.max-bytes-per-call` bytes per call (a peer may only lower it), checked on the listed sizes and again on the loaded bytes.
+- **Inline bytes only.** There is no code path that puts a URL into an outbound file part, so no peer is ever handed a link into this deployment. A pre-0.2 peer gets no files at all.
+- **Recorded** in the conversation's audit ledger (`attachment.egress`: destination, media types, sizes, approver; no names, refs or bytes) and counted in `eddi_a2a_files_total{direction="outbound"}`.
+
 ---
 
 ### Files between conversations
@@ -1022,7 +1031,7 @@ stored, unauthenticated senders without memory, the sender in the thread key (hi
 | Threat | Guard |
 |---|---|
 | Backscatter to a forged `From` | `requireAuthentication` is forced on: an unauthenticated mail never reaches a turn. The reply decision (`EmailReplyRecipients`) also requires an authenticated email identity (never `email-anon:`) and the `aligned-pass` verdict on the answered mail's step, so a reply cannot be produced even for a turn that should not have run |
-| The model choosing a recipient | No tool or output field names one. The one recipient is the authenticated `From` of the answered mail (from the ledger, cross-checked with the step); never `Cc`; the `Reply-To` only with `honorReplyTo` and exactly one address (warned at save) |
+| The model choosing a recipient | No tool or output field names one. The `To` is the authenticated `From` of the answered mail (from the ledger, cross-checked with the step); the `Reply-To` only with `honorReplyTo` and exactly one address (warned at save). `Cc` only with `replyAudience: thread`: the answered mail's DKIM-signed `To`/`Cc` recipients matching `replyAllowedRecipients`, derived by one pure function, never widened on a retry, and only for a conversation that runs as the integration's memory-less `email-thread:` identity ([email-integration.md](email-integration.md#replying-to-the-thread)) |
 | Thread hijack with a known Message-ID | A mail continues a conversation through EDDI's own Message-IDs only when its authenticated sender started it, or with `anyAuthenticatedParticipant` received a reply in it; everyone else gets their own conversation |
 | Reply loops | `Auto-Submitted: auto-replied` on every reply, the inbound loop guard, and `maxRepliesPerThreadPerHour` counted from the ledger |
 | Spoofed bounces suppressing someone | A delivery report counts only for a Message-ID this integration minted (random) and only for that reply's recipient |
