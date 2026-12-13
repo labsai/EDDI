@@ -249,7 +249,8 @@ What the H2b backend does where this contract leaves room, and its answers to §
   interactive traffic in the period (or none at all) is `support` and counts `api`, `v1`, `mcp`, `email`, `slack`; an
   agent driven only by schedules, webhooks, A2A, groups or delegation is `task` and counts every origin but
   `agent-test`. `preset` and the effective `origins` are in the response.
-- **§11.6 Version compare — confirmed:** a version without turns gets a side with empty values (all `value: null`),
+- **§11.6 Version compare — confirmed:** a version without turns gets a side with empty values (rates `value: null`; the count measures `sessions`,
+  `engagedSessions` and `distinctUsers` `value: 0` with `n: 0` while the window is inside the turn-row retention),
   never a 5xx. An unknown *agent* is `404`.
 - **§11.8 Check states — confirmed:** `PASS`, `FAIL`, `UNKNOWN`.
 - **§11.1 Resolution breakdown — unchanged until H3:** the four keys are present with `value: null, n: 0`.

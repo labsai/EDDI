@@ -65,7 +65,7 @@ describe("health handlers", () => {
 
   it("sorts the portfolio by name and by traffic before paging", async () => {
     const byName = await getPortfolio({ sort: "name" });
-    const names = byName.items.map((i) => i.agentName);
+    const names = byName.items.map((i) => i.agentName ?? "");
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     expect(names[0]).toBe("Brand New Agent");
     expect(byName.nextCursor).toBe("3");
