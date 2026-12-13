@@ -201,4 +201,26 @@ class OutboundDriveTransportTest {
         assertEquals(200, response.status());
         assertEquals(0, response.body().length);
     }
+
+    @Test
+    @DisplayName("a successful answer is read only one byte past the cap, so a later stream failure is not met")
+    void successIsReadOnlyOneByteOverTheCap() throws Exception {
+        int[] served = {0};
+        InputStream failsAfterTheCap = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                if (served[0] > CAP + 1) {
+                    throw new IOException("connection reset");
+                }
+                served[0]++;
+                return 'x';
+            }
+        };
+        ScriptedEngine engine = new ScriptedEngine().respond(200, Map.of(), failsAfterTheCap);
+
+        DriveResponse response = get(engine);
+
+        assertTrue(response.tooLarge());
+        assertEquals(200, response.status());
+    }
 }

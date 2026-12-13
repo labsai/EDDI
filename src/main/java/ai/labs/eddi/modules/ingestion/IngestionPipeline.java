@@ -1403,10 +1403,19 @@ public class IngestionPipeline {
                 Optional<DocumentState> unchanged = item.versionToken() == null
                         ? Optional.empty()
                         : unchangedVersion(item.documentId(), item.versionToken());
-                if (unchanged.isPresent() && (item.citation() == null
-                        || refreshCitation(unchanged.get(), item.citation().title(), item.citation().url()) != CitationCheck.REEMBED)) {
-                    onUnchanged(item.documentId());
-                    return;
+                if (unchanged.isPresent()) {
+                    CitationCheck citation = item.citation() == null
+                            ? CitationCheck.CURRENT
+                            : refreshCitation(unchanged.get(), item.citation().title(), item.citation().url());
+                    if (citation == CitationCheck.PENDING) {
+                        seen++;
+                        onCitationPending(item.documentId());
+                        return;
+                    }
+                    if (citation != CitationCheck.REEMBED) {
+                        onUnchanged(item.documentId());
+                        return;
+                    }
                 }
                 try {
                     document = connector.fetch(item, context);
@@ -1475,8 +1484,10 @@ public class IngestionPipeline {
          * trying, so a preview counts that document as unchanged.
          *
          * @return whether the document can be treated as unchanged
-         *         ({@link CitationCheck#CURRENT}, {@link CitationCheck#UPDATED},
-         *         {@link CitationCheck#PENDING}) or has to be embedded again
+         *         ({@link CitationCheck#CURRENT}, {@link CitationCheck#UPDATED}), is
+         *         left {@link CitationCheck#PENDING} because the refresh did not land
+         *         (reported as a failure, retried next run), or has to be embedded
+         *         again
          */
         private CitationCheck refreshCitation(DocumentState known, String title, String url) {
             String chunkTitle = cap(title, MAX_TITLE_LENGTH);
@@ -1620,6 +1631,21 @@ public class IngestionPipeline {
          */
         void onSkipped() {
             skipped++;
+            reportProgress(false);
+        }
+
+        /**
+         * A document whose citation refresh did not land: counted as a failure, so the
+         * run does not end as clean, but seen, and retried by the next run (its row is
+         * pending or still holds the old fingerprint).
+         */
+        private void onCitationPending(String documentId) {
+            failed++;
+            inconclusive++;
+            meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
+            if (mode == Mode.INGEST) {
+                stateStore.recordSeen(sourceKey, documentId, runId);
+            }
             reportProgress(false);
         }
 
@@ -1909,9 +1935,15 @@ public class IngestionPipeline {
             CitationCheck citation = !reembedAll && existing.isPresent() && !existing.get().hasChanged(changeKey)
                     ? refreshCitation(existing.get(), title, url)
                     : CitationCheck.REEMBED;
+            if (citation == CitationCheck.PENDING) {
+                // The rename did not land: the document is not unchanged, and the run says
+                // so. The seen marker is kept, so reconciliation does not delete the file.
+                onCitationPending(documentId);
+                return;
+            }
             if (citation != CitationCheck.REEMBED) {
                 unchanged++;
-                if (mode == Mode.INGEST && fromResponse && citation != CitationCheck.PENDING) {
+                if (mode == Mode.INGEST && fromResponse) {
                     // The page was downloaded again, so the validators the server sent
                     // this time are the ones worth sending back next time — unless the
                     // new citation did not land. For a Google Doc the validator is its

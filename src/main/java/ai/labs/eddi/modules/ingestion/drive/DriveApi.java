@@ -320,22 +320,24 @@ final class DriveApi {
             } catch (SourceException e) {
                 failure = e;
             }
+            // Retry-After counts from the answer, not from after the waiting it caused.
+            Instant arrived = clock.get();
             SourceError error = failure.error();
             boolean retryable = error.kind() == SourceError.Kind.THROTTLED
                     || error.kind() == SourceError.Kind.TRANSIENT;
             if (!retryable || attempt >= MAX_RETRIES) {
-                throw givingUp(failure);
+                throw givingUp(failure, arrived);
             }
             Duration hinted = error.retryAfter().filter(hint -> !hint.isNegative()).orElse(null);
             if (hinted != null && hinted.compareTo(MAX_BACKOFF) > 0) {
                 // The provider asked for longer than this run will wait: retrying
                 // sooner only hears the same answer.
-                throw givingUp(failure);
+                throw givingUp(failure, arrived);
             }
             Duration wait = backoff(error, attempt);
             if (clock.get().plus(wait).isAfter(deadline)) {
                 // Waiting would outlive the run; the next run starts fresh.
-                throw givingUp(failure);
+                throw givingUp(failure, arrived);
             }
             try {
                 sleeper.sleep(wait);
@@ -343,11 +345,11 @@ final class DriveApi {
                 Thread.currentThread().interrupt();
                 // Records the Retry-After hint, so the run's next request does not start
                 // inside it.
-                throw givingUp(failure);
+                throw givingUp(failure, arrived);
             }
             if (!clock.get().isBefore(deadline)) {
                 // The sleep overran: no budget is left for another request.
-                throw givingUp(failure);
+                throw givingUp(failure, arrived);
             }
         }
     }
@@ -386,11 +388,11 @@ final class DriveApi {
      * The failure a request ends with, after it records a {@code Retry-After} it
      * could not wait out, so the run's next request does not start inside it.
      */
-    private SourceException givingUp(SourceException failure) {
+    private SourceException givingUp(SourceException failure, Instant arrived) {
         SourceError error = failure.error();
         if (error.kind() == SourceError.Kind.THROTTLED || error.kind() == SourceError.Kind.TRANSIENT) {
             error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero()).ifPresent(hint -> {
-                Instant now = clock.get();
+                Instant now = arrived;
                 // The cooldown is shared by the whole run, so it is capped at the run's own
                 // deadline, not at this request's shorter window: the window limits how long
                 // this request waits, not how long Drive asked the run to stay away. A hint

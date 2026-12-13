@@ -395,6 +395,20 @@ class IngestionCitationRefreshTest {
     }
 
     @Test
+    @DisplayName("a rename that did not land is a failure of the run, not an unchanged document")
+    void failedCitationRefreshIsReported() {
+        run();
+        connector.name = "policy.txt";
+        embeddingStore.failAfterNextMetadataUpdate();
+
+        IngestionReport report = run();
+
+        assertEquals(0, report.documentsUnchanged());
+        assertEquals(1, report.documentsFailed(), "the old title is still what retrieval returns");
+        assertEquals(1, report.documentsSeen());
+    }
+
+    @Test
     @DisplayName("a pending citation is embedded again even when the next listing carries no citation")
     void pendingCitationWithoutACitationIsNotUnchanged() {
         run();

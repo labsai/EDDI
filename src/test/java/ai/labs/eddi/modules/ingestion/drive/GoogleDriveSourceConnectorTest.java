@@ -1345,6 +1345,92 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("an empty last page after listed files is confirmed before the listing is full")
+        void emptyLastPageAfterFilesIsConfirmed() throws SourceException {
+            fake.script("%27" + DRIVE + "%27",
+                    json("{\"files\":[{\"id\":\"f1\",\"name\":\"a.txt\",\"mimeType\":\"text/plain\"}],"
+                            + "\"nextPageToken\":\"t1\"}"),
+                    json("{\"files\":[]}"));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+            assertTrue(fake.countRequests("/drive/v3/drives/") >= 1, "the empty last page was confirmed");
+        }
+
+        @Test
+        @DisplayName("access lost after the first page cannot end a listing as full through an empty last page")
+        void lostAccessBehindAnEmptyLastPageIsNotFull() {
+            fake.driveVisible = false;
+            fake.script("%27" + DRIVE + "%27",
+                    json("{\"files\":[{\"id\":\"f1\",\"name\":\"a.txt\",\"mimeType\":\"text/plain\"}],"
+                            + "\"nextPageToken\":\"t1\"}"),
+                    json("{\"files\":[]}"));
+
+            assertThrows(SourceException.class, () -> discover());
+        }
+
+        @Test
+        @DisplayName("a folder listed several times in the configuration is checked once by the access check")
+        void repeatedFolderIsCheckedOnce() throws SourceException {
+            fake.folder("fa", "A", DRIVE);
+            config.setFolderIds(List.of("fa", "fa", "fa"));
+
+            connector.verifyAccess(context(false), new Partition(DRIVE, null));
+
+            assertEquals(1, fake.countRequests("/drive/v3/files/fa?"));
+        }
+
+        @Test
+        @DisplayName("data images are stripped outside code and kept inside code spans and fences")
+        void codeExamplesKeepTheirImages() {
+            String example = "![x](data:image/png;base64,AA)";
+            assertEquals("see `" + example + "` here ",
+                    GoogleDriveSourceConnector.withoutEmbeddedImages("see `" + example + "` here " + example));
+            assertEquals("``a ` " + example + "``",
+                    GoogleDriveSourceConnector.withoutEmbeddedImages("``a ` " + example + "``"));
+            assertEquals("```code``` text ", GoogleDriveSourceConnector.withoutEmbeddedImages("```code``` text " + example));
+            String fenced = "```\n" + example + "\n[ref]: <data:image/png;base64,AA>\n```";
+            assertEquals(fenced, GoogleDriveSourceConnector.withoutEmbeddedImages(fenced));
+            assertEquals(fenced + "\nafter ", GoogleDriveSourceConnector.withoutEmbeddedImages(fenced + "\nafter " + example));
+        }
+
+        @Test
+        @DisplayName("many data-link openers with one distant closing parenthesis stay untouched, in linear time")
+        void distantTerminatorIsLinear() {
+            String line = "[l](data:text/plain,hi ".repeat(200_000) + ")";
+
+            assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertEquals(line, GoogleDriveSourceConnector.withoutEmbeddedImages(line)));
+        }
+
+        @Test
+        @DisplayName("a Retry-After counts from the answer, not from the wait it interrupted")
+        void retryAfterKeepsItsOriginalExpiry() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            Instant[] now = {Instant.now()};
+            connector.clock = () -> now[0];
+            // The wait is cut short after five seconds.
+            connector.sleeper = wait -> {
+                now[0] = now[0].plusSeconds(5);
+                throw new InterruptedException();
+            };
+            var run = new SourceContext(source, "kb/handbook", "run-1", false, credentials,
+                    now[0].plus(Duration.ofHours(1)));
+            fake.script("f1?alt=media", FakeDrive.error(429, "rateLimitExceeded", "Rate Limit Exceeded", "10"));
+
+            assertThrows(SourceException.class, () -> connector.fetch(listing.item("f1"), run));
+            assertTrue(Thread.interrupted());
+            waits.clear();
+            connector.sleeper = waits::add;
+            connector.fetch(listing.item("f2"), run);
+
+            assertEquals(List.of(Duration.ofSeconds(5)), waits, "only what is left of the original ten seconds");
+        }
+
+        @Test
         @DisplayName("a long line of data links that are not images is handled in linear time and left alone")
         void longLineOfDataLinksIsLinear() {
             String links = "[l](data:text/plain,hi) ".repeat(20_000);

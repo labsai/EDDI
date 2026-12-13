@@ -81,7 +81,11 @@ public class OutboundDriveTransport implements DriveTransport {
                 }
                 try {
                     // An error body is read to the error allowance only, whatever the file cap.
-                    byte[] bytes = success ? body.readAllBytes() : body.readNBytes((int) ERROR_BODY_BYTES + 1);
+                    // A success is read to one byte past the cap, which tells an exact fit
+                    // from an oversized body without reading the rest of it.
+                    byte[] bytes = success
+                            ? body.readNBytes(maxBytes >= Integer.MAX_VALUE - 8 ? Integer.MAX_VALUE - 8 : (int) maxBytes + 1)
+                            : body.readNBytes((int) ERROR_BODY_BYTES + 1);
                     if (!success && bytes.length > ERROR_BODY_BYTES) {
                         return new DriveResponse(status, response.headers(), new byte[0], false);
                     }

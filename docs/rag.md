@@ -1012,7 +1012,9 @@ known: an upload source and a Drive stored file from the listing (so the file is
 Doc and a crawled page whose `<title>` changed from the fetched content. On a vector store that cannot
 update metadata in place (see [Store support](#store-support-for-replacement)) the renamed document is
 embedded again instead, once. Rows written before the fingerprint existed adopt the current one on the
-next run rather than counting as renamed, so an upgrade rewrites nothing. The rewrite is a
+next run rather than counting as renamed, so an upgrade rewrites nothing. That adoption trusts the source's current citation: a document renamed at its source
+before its first run after the upgrade keeps its old title in retrieval until its content or citation changes again, or the
+knowledge base is re-embedded. The rewrite is a
 compare-and-set: every chunk carries the fingerprint it was written or last re-cited with
 (`citationHash` in its metadata), and only chunks that still carry the one the run read are rewritten.
 A run superseded between its ownership check and the write therefore changes nothing while the chunks

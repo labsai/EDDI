@@ -40,6 +40,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
@@ -187,8 +188,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         GoogleDriveSource drive = drive(context);
         DriveApi api = api(context, requestDeadline(context));
         requireDrive(api, drive);
+        Set<String> checked = new HashSet<>();
         for (String folderId : drive.getFolderIds()) {
-            requireFolder(api, drive, folderId);
+            if (checked.add(folderId)) {
+                requireFolder(api, drive, folderId);
+            }
         }
     }
 
@@ -308,6 +312,16 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                             unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
                         }
                     }
+                    if (unconfirmed != null) {
+                        complete = false;
+                        incompleteReason = unconfirmed;
+                    }
+                }
+                if (folder.listable() && filesSeen > 0 && page.nextPageToken() == null && page.files().isEmpty()) {
+                    // An empty last page after listed files: access lost mid-listing answers
+                    // this way, and the unread pages would count as absent. Access is
+                    // confirmed before the listing may stand as full.
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
                     if (unconfirmed != null) {
                         complete = false;
                         incompleteReason = unconfirmed;
@@ -534,7 +548,23 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     static String withoutEmbeddedImages(String markdown) {
         StringBuilder kept = new StringBuilder(markdown.length());
         Set<String> dropped = new HashSet<>();
+        // The fence that is open, if any: its lines are code and kept as written.
+        String openFence = null;
         for (String line : markdown.split("\n", -1)) {
+            String fence = fenceOf(line);
+            if (openFence != null) {
+                if (fence != null && fence.charAt(0) == openFence.charAt(0) && fence.length() >= openFence.length()
+                        && line.strip().length() == fence.length()) {
+                    openFence = null;
+                }
+                kept.append(line).append('\n');
+                continue;
+            }
+            if (fence != null) {
+                openFence = fence;
+                kept.append(line).append('\n');
+                continue;
+            }
             Matcher definition = DATA_URI_DEFINITION.matcher(line);
             if (definition.find()) {
                 dropped.add(definition.group(1).trim().toLowerCase(Locale.ROOT));
@@ -573,11 +603,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         int scanned = 0;
         int depth = 0;
         int nextOpener = line.indexOf("![");
+        int[] codeSpans = null;
         while ((marker = indexOfDataDestination(line, from)) >= 0) {
-            int end = line.indexOf(')', marker);
-            if (end < 0) {
-                break;
-            }
             while (nextOpener >= 0 && nextOpener < marker) {
                 start = nextOpener;
                 nextOpener = line.indexOf("![", nextOpener + 1);
@@ -608,6 +635,19 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 from = marker + 1;
                 continue;
             }
+            if (codeSpans == null) {
+                codeSpans = codeSpans(line);
+            }
+            if (inCodeSpan(codeSpans, start) || inCodeSpan(codeSpans, marker)) {
+                // An example of the markup, shown as code: literal text, not an image.
+                from = marker + 1;
+                continue;
+            }
+            // The image owns this marker; only now is its closing parenthesis looked for.
+            int end = line.indexOf(')', marker);
+            if (end < 0) {
+                break;
+            }
             if (out == null) {
                 out = new StringBuilder(line.length());
             }
@@ -619,6 +659,90 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             return line;
         }
         return out.append(line, copied, line.length()).toString();
+    }
+
+    /**
+     * The inline code spans of a line as [start, end) pairs: a backtick run opens a
+     * span that the next run of the same length closes; a run with no partner is
+     * literal.
+     */
+    private static int[] codeSpans(String line) {
+        List<int[]> runs = new ArrayList<>();
+        for (int i = 0; i < line.length();) {
+            if (line.charAt(i) == '`') {
+                int j = i;
+                while (j < line.length() && line.charAt(j) == '`') {
+                    j++;
+                }
+                runs.add(new int[]{i, j - i});
+                i = j;
+            } else if (line.charAt(i) == '\\') {
+                i += 2;
+            } else {
+                i++;
+            }
+        }
+        // The next run of the same length after each run, found in one backward pass.
+        int[] partner = new int[runs.size()];
+        Map<Integer, Integer> nextOfLength = new HashMap<>();
+        for (int r = runs.size() - 1; r >= 0; r--) {
+            Integer next = nextOfLength.put(runs.get(r)[1], r);
+            partner[r] = next == null ? -1 : next;
+        }
+        List<Integer> spans = new ArrayList<>();
+        for (int r = 0; r < runs.size(); r++) {
+            if (partner[r] >= 0) {
+                int[] close = runs.get(partner[r]);
+                spans.add(runs.get(r)[0]);
+                spans.add(close[0] + close[1]);
+                r = partner[r];
+            }
+        }
+        return spans.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static boolean inCodeSpan(int[] spans, int position) {
+        int lo = 0;
+        int hi = spans.length / 2 - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (position < spans[2 * mid]) {
+                hi = mid - 1;
+            } else if (position >= spans[2 * mid + 1]) {
+                lo = mid + 1;
+            } else {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The fence marker a line opens or closes ({@code ```} or {@code ~~~}, three or
+     * more, after at most three spaces), or null.
+     */
+    private static String fenceOf(String line) {
+        int i = 0;
+        while (i < line.length() && i < 4 && line.charAt(i) == ' ') {
+            i++;
+        }
+        if (i > 3 || i >= line.length()) {
+            return null;
+        }
+        char c = line.charAt(i);
+        if (c != '`' && c != '~') {
+            return null;
+        }
+        int j = i;
+        while (j < line.length() && line.charAt(j) == c) {
+            j++;
+        }
+        // A backtick fence's info string holds no backtick: ```code``` is an inline
+        // span.
+        if (j - i < 3 || (c == '`' && line.indexOf('`', j) >= 0)) {
+            return null;
+        }
+        return line.substring(i, j);
     }
 
     /** The index of {@code ](data:} (any case) at or after {@code from}, or -1. */
