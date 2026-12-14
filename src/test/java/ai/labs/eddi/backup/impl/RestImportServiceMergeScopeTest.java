@@ -129,6 +129,19 @@ class RestImportServiceMergeScopeTest {
     }
 
     @Test
+    @DisplayName("a deleted resource is no merge target, with workspaces off or on: its store cannot read it")
+    void deletedResourceIsNoMergeTarget() {
+        var deleted = descriptor("aaaaaaaaaaaaaaaaaaaaaaab", null);
+        deleted.setDeleted(true);
+        when(guard.canAccess(deleted, AccessLevel.EDIT)).thenReturn(true);
+
+        when(settings.isEnforcing()).thenReturn(false);
+        assertFalse(service.isMergeTarget(deleted));
+        when(settings.isEnforcing()).thenReturn(true);
+        assertFalse(service.isMergeTarget(deleted));
+    }
+
+    @Test
     @DisplayName("a zip-slip archive is refused with 400 and the reason, not 500")
     void zipSlipIsABadRequest() throws Exception {
         IZipArchive zip = mock(IZipArchive.class);

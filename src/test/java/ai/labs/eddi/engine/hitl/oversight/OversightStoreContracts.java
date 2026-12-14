@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.gdpr.IErasedSubjectStore;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalBackfillService;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalDecision;
+import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalDecision.DeciderKind;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalDecisionProjector;
 import ai.labs.eddi.engine.hitl.oversight.analytics.DecisionFilter;
 import ai.labs.eddi.engine.hitl.oversight.analytics.IApprovalDecisionStore;
@@ -113,6 +114,40 @@ public final class OversightStoreContracts {
             assertNull(after.userId());
             assertEquals("gdpr:y", after.decidedBy());
             assertTrue(decisions().readByUser("user-1", 10).isEmpty());
+        }
+
+        @Test
+        default void aChannelDeciderIsReadAndErasedByItsOwnForm() {
+            ApprovalDecision overMcp = OversightFixtures.decision("APPROVED", NOW, "mcp:alice", DeciderKind.HUMAN_VERIFIED, "MCP", null);
+            ApprovalDecision overRest = decision("REJECTED", NOW.minusSeconds(60));
+            decisions().insertIfAbsent(overMcp);
+            decisions().insertIfAbsent(overRest);
+
+            // The bare id does not reach the row decided over MCP.
+            assertEquals(List.of(overRest.id()), decisions().readByUser("alice", 10).stream().map(ApprovalDecision::id).toList());
+            assertEquals(List.of(overMcp.id()), decisions().readByDecider("mcp:alice", 10).stream().map(ApprovalDecision::id).toList());
+            assertTrue(decisions().readByDecider("mcp:alice", 0).isEmpty());
+
+            assertEquals(1, decisions().eraseDecider("mcp:alice", "gdpr:y"));
+
+            assertTrue(decisions().readByDecider("mcp:alice", 10).isEmpty());
+            ApprovalDecision erased = decisions().readByDecider("gdpr:y", 10).getFirst();
+            assertEquals(overMcp.id(), erased.id());
+            assertEquals("user-1", erased.userId(), "the conversation owner is somebody else and stays");
+            assertEquals("alice", decisions().readByUser("alice", 10).getFirst().decidedBy(), "the REST decision is not this form");
+        }
+
+        @Test
+        default void aPendingChannelDeciderRowIsHidden_andErasureBeatsAStaleSettlement() {
+            ApprovalDecision raw = OversightFixtures.decision("APPROVED", NOW, "mcp:alice", DeciderKind.HUMAN_VERIFIED, "MCP", null);
+            decisions().insertPendingIfAbsent(raw);
+
+            assertTrue(decisions().readByDecider("mcp:alice", 10).isEmpty(), "a pending row is not exported");
+            assertEquals(1, decisions().eraseDecider("mcp:alice", "gdpr:y"));
+
+            assertFalse(decisions().updateIdentities(raw.id(), 0, "user-1", "mcp:alice", false),
+                    "a settlement that read before the erasure must not restore the channel form");
+            assertEquals("gdpr:y", decisions().pendingCheck(null, 10).getFirst().row().decidedBy());
         }
 
         @Test
