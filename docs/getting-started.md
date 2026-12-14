@@ -127,7 +127,7 @@ eddi update --eddi-version=latest   # follow the newest release
 eddi update --eddi-version=6.7.0    # pin a specific release
 ```
 
-> **Upgrading across releases?** Read the upgrade guide first: [Upgrading from 6.5](upgrading-from-6.5.md) covers a 6.5 deployment moving to 6.6 or 6.7, and [Upgrading from 6.4](upgrading-from-6.4.md) lists what an existing deployment must change, because several defaults now fail closed (a Keycloak realm imported from 6.1–6.4 needs a repair that re-running the installer applies and `eddi update` does not). A database that comes from EDDI 5 starts with [Upgrading from 5.x](upgrading-from-5x.md).
+> **Upgrading across releases?** Read the upgrade guide first: [Upgrading from 6.5](upgrading-from-6.5.md) covers a 6.5 deployment moving to 6.6 or 6.7, and [Upgrading from 6.4](upgrading-from-6.4.md) lists what an existing deployment must change, because several defaults now fail closed (a Keycloak realm imported from 6.1–6.4 needs a repair that re-running `install.sh` applies; `install.ps1` and `eddi update` do not, so on Windows run the repair script the guide links to). A database that comes from EDDI 5 starts with [Upgrading from 5.x](upgrading-from-5x.md).
 
 > **`eddi` command not found?** The CLI lives at `~/.eddi/eddi` (Linux/macOS) or `~/.eddi/eddi.cmd` (Windows). Either restart your terminal so the PATH takes effect, or use the full path:
 >

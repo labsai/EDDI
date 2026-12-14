@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -172,6 +172,26 @@ describe("AgentDetailPage — switching versions", () => {
       args.some((a) => typeof a === "string" && a.includes("same key")),
     );
     expect(duplicateKeyWarnings).toEqual([]);
+  });
+
+  it("offers no Switch to latest while an edit is pending, an unsavable HITL value included", async () => {
+    agentAtLatest((version) => ({
+      ...agentDoc(version),
+      hitlConfig: { approvalTimeout: "PT15M", timeoutPolicy: "REJECT", notify: { slack: { integration: "ops-slack" } } },
+    }));
+
+    renderDetail();
+    const picker = await screen.findByTestId("version-picker");
+    await waitFor(() => expect(screen.getByTestId("max-cost-per-conversation")).toHaveValue(LATEST));
+    await userEvent.selectOptions(picker, "2");
+    await waitFor(() => expect(screen.getByTestId("max-cost-per-conversation")).toHaveValue(2));
+    expect(await screen.findByTestId("switch-to-latest")).toBeEnabled();
+
+    // Not in the draft: only the section holds it, and a version switch remounts the section.
+    fireEvent.change(await screen.findByTestId("hitl-notify-slack-integration"), { target: { value: "ops|slack" } });
+
+    expect(screen.getByTestId("switch-to-latest")).toBeDisabled();
+    expect(screen.getByTestId("version-picker")).toBeDisabled();
   });
 });
 

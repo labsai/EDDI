@@ -7,6 +7,9 @@ package ai.labs.eddi.connections.oauth;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.getUtc;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.datastore.postgres.PostgresText;
 import ai.labs.eddi.datastore.postgres.PostgresTimestamps;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -19,8 +22,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -96,28 +99,46 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
 
     @Inject
     public PostgresOAuthStateStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(ADD_NONCE_COLUMN);
-            statement.execute(ADD_CONNECTION_ID_COLUMN);
-            statement.execute(ADD_MAILBOX_ADDRESS_COLUMN);
-            statement.execute(ADD_LINKER_EMAIL_HASH_COLUMN);
-            statement.execute(CREATE_INDEX);
+        try {
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresOAuthStateStore", "connection_oauth_states",
+                    List.of("nonce_hash", "connection_id", "mailbox_address", "linker_email_hash"), statement -> {
+                        statement.execute(CREATE_TABLE);
+                        statement.execute(ADD_NONCE_COLUMN);
+                        statement.execute(ADD_CONNECTION_ID_COLUMN);
+                        statement.execute(ADD_MAILBOX_ADDRESS_COLUMN);
+                        statement.execute(ADD_LINKER_EMAIL_HASH_COLUMN);
+                        statement.execute(CREATE_INDEX);
+                    });
             schemaInitialized = true;
         } catch (SQLException e) {
-            LOGGER.errorf(e, "Failed to create the connection_oauth_states schema");
+            throw new IllegalStateException("Failed to create the connection_oauth_states schema", e);
         }
+    }
+
+    /**
+     * Whether {@code principal} is stored exactly as given. The sanitising data
+     * source replaces U+0000 and unpaired surrogates with U+FFFD, which is not
+     * injective, and the callback links the account to the principal this store
+     * hands back. A principal that would change is therefore refused, as
+     * {@code PostgresConnectionGrantStore} refuses it, never rewritten into another
+     * principal's name.
+     */
+    private static boolean storable(String principal) {
+        return principal == null || PostgresText.text(principal).equals(principal);
     }
 
     @Override
     public void create(OAuthState state) {
+        if (!storable(state.getPrincipal())) {
+            throw new IllegalArgumentException("An OAuth state principal must not contain U+0000 or an unpaired surrogate");
+        }
         createSchema();
         String sql = """
                 INSERT INTO connection_oauth_states
@@ -196,6 +217,9 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
 
     @Override
     public int deleteByPrincipal(String principal) {
+        if (!storable(principal)) {
+            return 0; // nothing can have been stored under it
+        }
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM connection_oauth_states WHERE principal = ?")) {

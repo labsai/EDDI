@@ -13,6 +13,11 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
+import ai.labs.eddi.modules.rag.OperatorFailureException;
+import ai.labs.eddi.modules.rag.RagFailures;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.KnowledgeBaseReference;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.RagDefaults;
 import dev.langchain4j.data.segment.TextSegment;
@@ -59,6 +64,23 @@ public class RagContextProvider {
     private final EmbeddingModelFactory embeddingModelFactory;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final IDataFactory dataFactory;
+
+    /**
+     * Refuses retrieval from a vector store that holds another embedding model's
+     * vectors. Field-injected so the constructor keeps its shape; null when built
+     * by hand, which skips the check.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
+
+    /**
+     * Redacts a retrieval failure for the log line, which never gets the exception
+     * object: an embedding provider's or a store's message can quote a key.
+     * Field-injected; null when built by hand, which then redacts credential shapes
+     * only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
 
     /**
      * Workflow steps already warned about for naming a document index: one WARN per
@@ -215,6 +237,12 @@ public class RagContextProvider {
                 // configuration's id — never by its name, which another knowledge base
                 // may share.
                 String ragConfigId = ragConfigIdOf(step.stepConfig());
+                if (vectorSpaceGuard != null) {
+                    // Another model's vectors rank by meaningless scores: better no
+                    // knowledge-base context, with the reason in the trace and the log,
+                    // than context that looks right and is not.
+                    vectorSpaceGuard.requireCompatible(ragConfigId, ragConfig);
+                }
                 EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY);
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig);
 
@@ -231,6 +259,13 @@ public class RagContextProvider {
 
                 // Step 5: Retrieve
                 List<Content> relevant = retriever.retrieve(Query.from(userQuery));
+                if (vectorSpaceGuard != null && !relevant.isEmpty()) {
+                    // Chunks came back, so the store holds vectors: a knowledge base with no
+                    // recorded model is pinned to the configured one now, not before.
+                    // The space the query model was built in, not the configuration
+                    // resolved again now (see VectorSpaceGuard#requireCompatibleForWrite).
+                    vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, ragConfig, embeddingModelFactory.spaceOf(embeddingModel));
+                }
 
                 LOGGER.debugf("RAG retrieval from KB '%s': %d results (maxResults=%d, minScore=%.2f)", kbName, relevant.size(), maxResults, minScore);
 
@@ -247,11 +282,21 @@ public class RagContextProvider {
                 allResults.addAll(relevant.stream().map(c -> new RetrievalResult(kbName, c)).toList());
 
             } catch (Exception e) {
-                LOGGER.warnf(e, "Failed to retrieve from KB '%s': %s", kbName, e.getMessage());
+                if (e instanceof VectorSpaceMismatchException || e instanceof OperatorFailureException) {
+                    // Refused on every turn, so said once a minute and without a stack trace.
+                    if (vectorSpaceGuard != null) {
+                        vectorSpaceGuard.logRefusal(ragConfigIdOrName(step.stepConfig(), kbName), kbName, e);
+                    }
+                } else {
+                    LOGGER.warnf("Failed to retrieve from KB '%s': %s", LogSanitizer.sanitize(kbName),
+                            KnowledgeBaseFailureRedactor.logText(failureRedactor, ragConfig, e));
+                }
 
                 Map<String, Object> errorTrace = new HashMap<>();
                 errorTrace.put("kb", kbName);
-                errorTrace.put("error", e.getMessage());
+                // What the trace stores is read by whoever may read the conversation: never
+                // the raw exception text, which can hold driver output.
+                errorTrace.put("error", RagFailures.clientMessage(e));
                 traceEntries.add(errorTrace);
             }
         }
@@ -278,6 +323,14 @@ public class RagContextProvider {
         currentStep.storeData(ragContextData);
 
         return formattedContext;
+    }
+
+    private static String ragConfigIdOrName(Map<String, Object> stepConfig, String fallback) {
+        try {
+            return ragConfigIdOf(stepConfig);
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
     }
 
     /**

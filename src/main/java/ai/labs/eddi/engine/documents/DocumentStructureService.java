@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.documents.SelectorException.Reason;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -67,9 +68,10 @@ import java.util.Set;
  * A node-local cache keyed {@code (ownerKey, rootRef, split hash)} sits in
  * front of the store. It is never authoritative and never consulted before the
  * store has confirmed that the requesting conversation may read the file: every
- * call asks the store first. Its values hold no storage reference. It is
+ * call asks the store first. Its values hold no storage reference. An entry is
  * flushed per root on {@link AttachmentRootDeleted} and
- * {@link AttachmentOwnerChanged}, and per owner by {@link #evictOwner}.
+ * {@link AttachmentOwnerChanged}, and otherwise leaves by expiry; the store
+ * check before every read is what decides whether a caller may have the answer.
  * <p>
  * {@link #resolve} applies the selector rule ({@link SelectorResolver}): pages
  * are authoritative; a unit without pages becomes the pages of that unit under
@@ -538,7 +540,7 @@ public class DocumentStructureService {
         return new SplitConfig(strategy, split.pagesPerUnit(), split.maxUnitTokens(), split.minUnitTokens(), split.maxUnits());
     }
 
-    /** Drops every cached manifest of one owner (erasure, owner change). */
+    /** Drops every cached manifest of one owner. */
     public void evictOwner(String ownerKey) {
         if (ownerKey != null) {
             cache.asMap().keySet().removeIf(k -> ownerKey.equals(k.ownerKey()));
@@ -627,6 +629,11 @@ public class DocumentStructureService {
         byte[] bytes;
         try {
             bytes = store.load(root, conversationId);
+        } catch (AttachmentTooLargeForMemoryException e) {
+            // The conversation can read the file; it is the structure that cannot be built,
+            // whole in memory, above the guard. "Not found" would be a wrong answer.
+            throw new SelectorException(Reason.UNREADABLE,
+                    "the file is too large to read its structure: %d bytes, limit %d".formatted(e.getSizeBytes(), e.getLimitBytes()), e);
         } catch (AttachmentStoreException e) {
             throw notFound(e);
         }

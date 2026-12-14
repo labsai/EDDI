@@ -97,7 +97,10 @@ class A2aEndpointPermissionsTest {
     @BeforeAll
     static void buildMatcherFromShippedConfig() throws Exception {
         var properties = applicationProperties();
-        var builder = ImmutablePathMatcher.<List<Entry>>builder().handlerAccumulator(List::addAll);
+        // Quarkus always gives the matcher the (normalized) root path, and puts it in
+        // front of a permission path written without a leading slash, as the Teams
+        // permit is; "/" is the default root.
+        var builder = ImmutablePathMatcher.<List<Entry>>builder().handlerAccumulator(List::addAll).rootPath("/");
 
         for (var name : permissionNames(properties)) {
             var prefix = "quarkus.http.auth.permission." + name + ".";

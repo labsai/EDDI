@@ -192,6 +192,20 @@ class ErasureGuardTest {
             assertTrue(guard.beforeWrite(USER, CONVERSATION, NOW).allowed());
             assertEquals(1, guard.deleteExpiredTombstones());
         }
+
+        @Test
+        @DisplayName("erasedConversations answers a batch: the conversations with a live tombstone, none for an empty batch, and throws "
+                + "when the tombstones cannot be read")
+        void erasedConversations() {
+            guard.tombstoneConversations(List.of("a", "c"));
+            guard.tombstoneUser(USER, List.of("d"));
+            assertEquals(Set.of("a", "c", "d"), guard.erasedConversations(List.of("a", "b", "c", "d")));
+            assertTrue(guard.erasedConversations(List.of()).isEmpty());
+            clockNow = NOW.plus(Duration.ofDays(400));
+            assertTrue(guard.erasedConversations(List.of("a", "c", "d")).isEmpty(), "expired");
+            store.failReads = true;
+            assertThrows(IllegalStateException.class, () -> guard.erasedConversations(List.of("a")));
+        }
     }
 
     @Nested

@@ -25,23 +25,37 @@ name: Auto-approve (Copilot-reviewed)
 #        - Pull requests: Read and write   (list reviews, submit the approval)
 #        - Checks:        Read-only         (read CI check-run conclusions)
 #        - Metadata:      Read-only         (mandatory baseline)
-#      Store it as the repo secret AUTO_APPROVE_BOT_TOKEN. Do NOT use a classic
-#      `repo`-scoped PAT — keep the blast radius to one repo.
+#      Store it as the secret AUTO_APPROVE_BOT_TOKEN of the `auto-approve`
+#      ENVIRONMENT (Settings → Environments), not as a repository secret, and
+#      limit that environment's deployment branches to `main`. Do NOT use a
+#      classic `repo`-scoped PAT — keep the blast radius to one repo.
 #   3. Set the repo variable AUTO_APPROVE_BOT_LOGIN to that bot's username.
 #   If either is missing the workflow is inert (the step is skipped) — no red check.
 #
-# Note: the `workflow_run` trigger only fires once this file is on the default branch
-# (main). It will not run against its own introducing PR — expected for workflow_run.
+# Why an environment secret, and why only `workflow_run`. Every gate below is a
+# line in this file, so the gates hold only for runs that execute main's copy of
+# it, and the bot token is meant to reach only those runs. So:
+#   - this workflow is triggered by `workflow_run` alone, which always executes
+#     the default branch's file. A submitted review reaches it through
+#     auto-approve-review-signal.yml, a workflow that holds no secret and does
+#     nothing but complete;
+#   - the job names the `auto-approve` environment. Once the PAT is stored there
+#     and the environment admits `main` only, no run on another ref can read it,
+#     whatever its workflow file says. An administrator applies that half as a
+#     repository setting; see docs/release-versioning.md, "Environments".
+#
+# Note: `workflow_run` only fires once this file is on the default branch (main).
+# It will not run against its own introducing PR — expected for workflow_run.
 
 on:
-  # Fires when Copilot (or a human) submits a review.
-  pull_request_review:
-    types: [submitted]
-  # Fires when the CI/CD workflow finishes — the "CI just turned green" re-trigger.
+  # Fires when the CI/CD workflow finishes — the "CI just turned green" re-trigger —
+  # and when a review was submitted (Copilot's or a human's), signalled by the
+  # secret-less auto-approve-review-signal.yml. Both names must match the `name:`
+  # of those workflows; WorkflowSecretEnvironmentTest checks they do.
   # (check_suite/check_run are NOT used: GitHub suppresses those events for check
   # suites produced by GitHub Actions, so they would never fire for our own CI.)
   workflow_run:
-    workflows: ["CI/CD"]
+    workflows: ["CI/CD", "Auto-approve review signal"]
     types: [completed]
 
 # GITHUB_TOKEN is essentially unused (all API calls below use the bot PAT); keep it
@@ -52,7 +66,7 @@ permissions:
 concurrency:
   # Key on the head commit so a review event and a CI-completion event for the SAME
   # commit serialize, preventing a duplicate-approval race.
-  group: auto-approve-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.run_id }}
+  group: auto-approve-${{ github.event.workflow_run.head_sha || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -62,6 +76,9 @@ jobs:
     runs-on: ubuntu-latest
     # Inert unless a bot login is configured (forks/clones stay quiet).
     if: ${{ vars.AUTO_APPROVE_BOT_LOGIN != '' }}
+    # Where AUTO_APPROVE_BOT_TOKEN belongs (see the header). A skipped job, which is
+    # every run while no bot login is configured, does not touch the environment.
+    environment: auto-approve
     env:
       # Surfaced as env so the step below can be skipped when the secret is absent —
       # secrets cannot be referenced from an `if:` directly, but env can.
@@ -86,6 +103,11 @@ jobs:
             // This job's own check-run name — excluded from the CI gate (it is itself
             // "in_progress" on the head commit while this code runs).
             const SELF_CHECK_NAME = 'auto-approve';
+            // The check-run of auto-approve-review-signal.yml, which lands on the PR's
+            // head commit. It says a review was submitted and nothing about the code,
+            // so it is not part of the CI gate either: a second review arriving while
+            // this one is evaluated must not read as "CI still running".
+            const SIGNAL_CHECK_NAME = 'auto-approve-signal';
             // Only auto-approve PRs from authors already trusted with the repo — this
             // is a PUBLIC repo, so external contributors must never be auto-approved.
             // OWNER and MEMBER only: COLLABORATOR is anyone granted repository access,
@@ -144,7 +166,9 @@ jobs:
             // (the required-checks list, a test the build skips, a base image, the
             // installer users pipe into bash) while every check stays green. Globs:
             // `*` stays inside one path segment, `**` crosses segments, and a leading
-            // `**/` also matches at the repository root.
+            // `**/` also matches at the repository root. Matching ignores case: a
+            // Windows or macOS checkout loads `Agents.md` or `.Claude/` just as it
+            // loads the canonical spelling, so a case variant must not slip past.
             const PROTECTED_GLOBS = [
               '.github/**', '.githooks/**', 'scripts/**',
               '**/pom.xml', '.mvn/**', 'mvnw*', 'checkstyle.xml', 'eclipse-formatter.xml',
@@ -179,6 +203,45 @@ jobs:
               'src/main/java/ai/labs/eddi/connections/**',
               'src/main/resources/application.properties',
               '**/*Guard*.java',
+              // The rest of the trust boundary, and what the gates are written
+              // against. Each of these can switch a control off or hide that it
+              // did while every check stays green: the URL validator beside the
+              // SSRF client, every inbound integration (Slack, e-mail, webhooks,
+              // OpenAI-compatible, channels), outbound mail, the human-approval
+              // gates, the template engine (the runtime sandbox), the public REST
+              // and MCP surface, export/import, the shipped resources and
+              // defaults, and the tests themselves (an @Disabled or a loosened
+              // assertion turns a red job green).
+              'src/main/java/ai/labs/eddi/modules/llm/tools/UrlValidationUtils.java',
+              'src/main/java/ai/labs/eddi/integrations/**',
+              'src/main/java/ai/labs/eddi/engine/mail/**',
+              'src/main/java/ai/labs/eddi/engine/hitl/**',
+              'src/main/java/ai/labs/eddi/engine/internal/ConversationHitlService.java',
+              'src/main/java/ai/labs/eddi/modules/templating/**',
+              'src/main/java/ai/labs/eddi/engine/api/**',
+              // The REST surface lives in every package, not only engine/api: each
+              // store's IRest* interface carries its @Path and @RolesAllowed, and
+              // its Rest* implementation runs the per-resource access checks
+              // (configs/*/rest/, engine/gdpr, engine/audit, ui/...). Dropping a
+              // role or an ownership check there stays green on every job.
+              'src/main/java/**/IRest*.java', 'src/main/java/**/Rest*.java',
+              'src/main/java/**/rest/**',
+              'src/main/java/ai/labs/eddi/engine/mcp/**',
+              'src/main/java/ai/labs/eddi/backup/**',
+              'src/main/resources/**',
+              'src/test/**',
+              // The Platform Operator (its prompt and its endpoint allow-list), the
+              // HTML entry points that carry the Content-Security-Policy, and the
+              // design-system sync package.
+              'ui/*/src/lib/operator/**', 'ui/*/*.html', 'ui/manager/.ds-sync/package.json',
+              // Docs build, container and compose helpers, the env reference, and the
+              // instructions AI assistants are loaded with, at any depth (e.g.
+              // ui/manager/AGENTS.md, ui/manager/.claude/skills/), for every
+              // assistant the repository configures.
+              'docs-site/**', 'docker/**', '.env.example',
+              '**/.claude/**', '**/.cursor/**', '**/AGENTS.md', '**/CLAUDE.md',
+              '.amazonq/**', '.claude-plugin/**',
+              'integrations/claude-plugin/**', 'docs/monitoring/**',
             ];
             function globToRegExp(glob) {
               let re = '';
@@ -196,7 +259,7 @@ jobs:
                   re += c;
                 }
               }
-              return new RegExp('^' + re + '$');
+              return new RegExp('^' + re + '$', 'i');
             }
             const PROTECTED_PATTERNS = PROTECTED_GLOBS.map(g => ({ glob: g, re: globToRegExp(g) }));
             function protectedGlobFor(path) {
@@ -209,20 +272,23 @@ jobs:
             if (!BOT_LOGIN) { core.info('AUTO_APPROVE_BOT_LOGIN not set; skipping.'); return; }
             const { owner, repo } = context.repo;
 
-            // 1) Candidate PR numbers from the triggering event.
+            // 1) Candidate PR numbers from the triggering event. Both triggering
+            // workflows (CI/CD and the review signal) ran for a pull request, and
+            // GitHub records the PR's head commit as that run's head_sha. Nothing
+            // else is taken from the triggering run: every candidate is evaluated
+            // below from the API, so a run that names the wrong pull request can at
+            // most cause one more evaluation, never an approval.
+            //
+            // The bot's own approval is a submitted review too and comes back here
+            // once. It ends at the "already approved at head" check below, which
+            // submits nothing, so there is no loop.
             const prNumbers = new Set();
-            if (context.eventName === 'pull_request_review') {
-              // Skip the event caused by our own approval to avoid a re-trigger loop.
-              if (context.payload.review?.user?.login === BOT_LOGIN) {
-                core.info('Triggered by our own approval; skipping.');
-                return;
+            if (context.eventName === 'workflow_run') {
+              for (const pr of context.payload.workflow_run?.pull_requests || []) {
+                if (Number.isInteger(pr?.number)) prNumbers.add(pr.number);
               }
-              if (context.payload.pull_request?.number) {
-                prNumbers.add(context.payload.pull_request.number);
-              }
-            } else if (context.eventName === 'workflow_run') {
-              // CI just finished — resolve the PR(s) at that head commit. Works for
-              // same-repo and fork PRs (unlike check_suite.pull_requests).
+              // Resolve the PR(s) at that head commit as well: workflow_run.pull_requests
+              // is empty for a fork PR, and this works for same-repo and fork PRs alike.
               const headSha = context.payload.workflow_run?.head_sha;
               if (headSha) {
                 const assoc = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
@@ -322,7 +388,7 @@ jobs:
                 const checkRuns = await github.paginate(github.rest.checks.listForRef, {
                   owner, repo, ref: headSha, per_page: 100,
                 });
-                const relevant = checkRuns.filter(c => c.name !== SELF_CHECK_NAME);
+                const relevant = checkRuns.filter(c => c.name !== SELF_CHECK_NAME && c.name !== SIGNAL_CHECK_NAME);
                 if (relevant.length === 0) { core.info(`PR #${number}: no CI check-runs yet.`); continue; }
                 const stillRunning = relevant.filter(c => c.status !== 'completed');
                 if (stillRunning.length > 0) {
@@ -352,11 +418,12 @@ jobs:
                 }
 
                 // Never auto-approve a PR that touches CI/CD, the build or the deploy
-                // artifacts (PROTECTED_GLOBS above). A change under .github/** can edit
-                // this file to approve itself; a change to pom.xml, a script, a
+                // artifacts (PROTECTED_GLOBS above). A change to pom.xml, a script, a
                 // Dockerfile or the installer can weaken what CI checks or what users
                 // run, and the checks above would still be green. These need a human
-                // reviewer regardless of Copilot + CI status.
+                // reviewer regardless of Copilot + CI status. (A change under
+                // .github/** cannot edit this check away for itself: only main's copy
+                // of this file ever runs with the bot token, see the header.)
                 const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
                   owner, repo, pull_number: number, per_page: 100,
                 });

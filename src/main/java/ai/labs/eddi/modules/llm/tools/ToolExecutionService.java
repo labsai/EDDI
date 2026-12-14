@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EscalationGuard;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
@@ -370,6 +372,31 @@ public class ToolExecutionService {
         String toolName = invocation.dispatchName();
         long startTime = System.currentTimeMillis();
 
+        // The escalation guard (email plan v3 §5.3), first and unconditionally: a turn
+        // a mail started never changes a channel integration or its senders, and never
+        // decides an approval. Every tool source passes through here — the LLM tool
+        // loop, the HITL resume loop, mcpcalls — so this is the boundary; the
+        // save-time check in EmailAgentToolsInspector is best effort on top of it.
+        // A configuration tool passes only as the approved execution of a gated call
+        // of this very conversation (ToolLoopResumer binds ApprovedCallScope).
+        Optional<String> escalation = EscalationGuard.refuseTool(toolName, ApprovedCallScope.isActiveFor(conversationId));
+        if (escalation.isPresent()) {
+            meterRegistry.counter("eddi.tool.execution.escalation_refused", "tool", toolName).increment();
+            LOGGER.warnf("Refused tool %s in conversation %s: the turn was started by an email", sanitize(toolName),
+                    sanitize(conversationId));
+            return "Error: " + escalation.get();
+        }
+        // The tool ceiling of an email sender role (email plan v3 §9): a turn runs only
+        // the tools the sender's role names, whatever the agent has. Checked by the
+        // dispatch name the model called; a role names tools as the model sees them.
+        Optional<String> outsideRole = TurnToolCeiling.refuseTool(toolName);
+        if (outsideRole.isPresent()) {
+            meterRegistry.counter("eddi.tool.execution.sender_role_refused", "tool", toolName).increment();
+            LOGGER.warnf("Refused tool %s in conversation %s: the email sender role does not allow it", sanitize(toolName),
+                    sanitize(conversationId));
+            return "Error: " + outsideRole.get();
+        }
+
         // Caching additionally requires a scope tag to partition the entry by. When
         // one cannot be resolved the cache is skipped on both the read and the write
         // side, so an unattributable result is neither served nor stored.
@@ -429,7 +456,10 @@ public class ToolExecutionService {
             }
             String result;
             try {
-                result = executeBounded(toolExecution, timeoutMs);
+                // Bound on the thread the tool runs on (executeBounded may hand it to a
+                // worker): what tells an approved call's own requests from those of a
+                // conversation it runs inline (ApprovedCallScope#approvesHere).
+                result = executeBounded(() -> ApprovedCallScope.inConversation(conversationId, toolExecution), timeoutMs);
             } catch (ToolTimedOut | InterruptedException unknownOutcome) {
                 // Outcome unknown: the worker may still finish the side effect (an interrupt
                 // abandons it exactly as a timeout does). Keep the count.
@@ -639,6 +669,18 @@ public class ToolExecutionService {
      */
     public static boolean isInternalFailure(String result, String toolName) {
         return result != null && result.startsWith(internalFailurePrefix(toolName));
+    }
+
+    /** What every guard refusal of {@link #executeToolWrapped} starts with. */
+    public static final String GUARD_REFUSAL_PREFIX = "Error: Refused";
+
+    /**
+     * Whether {@code result} is a refusal of the escalation guard or of an email
+     * sender role's tool ceiling — the call never ran, so a caller that stores the
+     * result (the {@code mcpcalls} task) must treat it as a failure.
+     */
+    public static boolean isGuardRefusal(String result) {
+        return result != null && result.startsWith(GUARD_REFUSAL_PREFIX);
     }
 
     /** Longest argument-error detail handed back to the model. */

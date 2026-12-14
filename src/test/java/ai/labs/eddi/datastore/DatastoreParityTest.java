@@ -37,6 +37,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -150,6 +151,36 @@ class DatastoreParityTest extends MongoTestBase {
 
         store.deleteAllPermanently(id);
         assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.getNewestVersionIncludingDeleted(id), backend);
+    }
+
+    /**
+     * Finishing a partial permanent delete: the history goes only while the id has
+     * no current version, and a current version is never removed.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("resourceStorages")
+    @DisplayName("history-only removal: refused while a current version exists, done once it is gone")
+    void historyIsRemovedOnlyWithoutACurrentVersion(String backend, Supplier<IResourceStorage<Map<String, Object>>> factory) throws Exception {
+        var storage = factory.get();
+        var store = new HistorizedResourceStore<>(storage);
+        String id = store.create(new HashMap<>(Map.of("name", "first"))).getId();
+        store.update(id, 1, new HashMap<>(Map.of("name", "second")));
+
+        assertFalse(store.deleteHistoryIfNoCurrentVersion(id), backend + ": a current version refuses the removal");
+        assertTrue(store.hasCurrentVersionOnPrimary(id), backend);
+        assertEquals(2, storage.getCurrentVersion(id), backend + ": the current version is untouched");
+        assertNotNull(storage.readHistory(id, 1), backend + ": and so is the history");
+
+        // The first step of a permanent delete went through, the second did not.
+        storage.remove(id);
+        assertFalse(store.hasCurrentVersionOnPrimary(id), backend);
+        assertTrue(store.deleteHistoryIfNoCurrentVersion(id), backend);
+        assertNull(storage.readHistoryLatest(id), backend + ": no history left");
+        assertTrue(store.deleteHistoryIfNoCurrentVersion(id), backend + ": idempotent");
+
+        for (String unknown : FOREIGN_OR_MALFORMED_IDS) {
+            assertTrue(storage.removeHistoryIfNoCurrentVersion(unknown), backend + " " + unknown);
+        }
     }
 
     // ─── sort order ─────────────────────────────────────────────
@@ -312,6 +343,44 @@ class DatastoreParityTest extends MongoTestBase {
         store.upsert(entry(user, "trip", "4 seats"));
         assertEquals(List.of(), store.findEntryById(id).orElseThrow().sourceEntryIds(),
                 backend + ": an ordinary rewrite states the fact anew, so it has no sources");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("userMemoryStores")
+    @DisplayName("user-memory origin: a tainted value round-trips through every value write, is left out of the untainted recall "
+            + "before the limit, and an untainted rewrite clears it")
+    void userMemoryOriginRoundTripAndRecall(String backend, Supplier<IUserMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        String user = "parity-origin-" + UUID.randomUUID();
+        store.upsert(entry(user, "language", "de"));
+        String id = store.upsert(entry(user, "payee", "ACME Ltd").withOrigin("email"));
+        assertEquals("email", store.findEntryById(id).orElseThrow().origin(), backend);
+
+        List<String> untainted = store.getVisibleEntries(user, "parity-agent", List.of(), "most_recent", 1).stream().map(UserMemoryEntry::key)
+                .toList();
+        assertEquals(List.of("language"), untainted, backend + ": the newer tainted entry does not take the only place");
+        assertEquals(2, store.getVisibleEntries(user, "parity-agent", List.of(), "most_recent", 10, true).size(), backend);
+        assertEquals(1, store.getVisibleEntriesForVerifyingReader(user, "parity-agent", List.of(), "most_recent", 10).size(), backend);
+
+        UserMemoryEntry tainted = store.findEntryById(id).orElseThrow();
+        assertTrue(store.setAssessmentIfUnchanged(id, Assessment.CONTESTED, null, tainted.updatedAt()), backend);
+        assertEquals("email", store.findEntryById(id).orElseThrow().origin(), backend + ": an assessment keeps the origin");
+
+        UserMemoryEntry contested = store.findEntryById(id).orElseThrow();
+        assertTrue(store.replaceIfUnchanged(id, entry(user, "payee", "Other Ltd").withOrigin("email"), contested.updatedAt()), backend);
+        assertEquals("email", store.findEntryById(id).orElseThrow().origin(), backend);
+
+        store.upsert(entry(user, "payee", "Clean Ltd"));
+        assertNull(store.findEntryById(id).orElseThrow().origin(), backend + ": an untainted rewrite clears the taint");
+
+        String inserted = store.insertIfAbsent(entry(user, "iban-note", "x").withOrigin("email"));
+        assertEquals("email", store.findEntryById(inserted).orElseThrow().origin(), backend);
+
+        var props = new Properties();
+        props.put("city", "Graz");
+        store.mergeProperties(user, props, "email");
+        assertEquals("email", store.getAllEntries(user).stream().filter(e -> "city".equals(e.key())).findFirst().orElseThrow().origin(),
+                backend);
     }
 
     @ParameterizedTest(name = "{0}")

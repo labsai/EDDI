@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
@@ -43,6 +45,8 @@ import java.util.Stack;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -80,6 +84,12 @@ public class ConversationMemory implements IConversationMemory {
     private final IConversationProperties conversationProperties = new ConversationProperties(this);
     private ConversationState conversationState;
     private ResolutionPrincipal.Provenance resolutionProvenance;
+    /** The origin taint (TurnOrigin), sticky once set. */
+    private String origin;
+    /** The tool ceiling (TurnToolCeiling), sticky and only narrowing. */
+    private Set<String> toolCeiling;
+    /** The email approval gate of the latest mail turn, sticky once set. */
+    private Map<String, Object> emailApprovalGate;
     /** Raised by compare-and-set, so the listeners run exactly once. */
     private final transient AtomicBoolean cancelled = new AtomicBoolean();
     /**
@@ -106,6 +116,8 @@ public class ConversationMemory implements IConversationMemory {
      * {@link #setLeaseLostCheck}.
      */
     private transient volatile BooleanSupplier leaseLostCheck;
+    /** See {@link #deferUntilCommitted}. */
+    private final transient AtomicReference<AfterCommit> afterCommit = new AtomicReference<>();
     /**
      * Optimistic-concurrency revision of the document this memory was loaded from.
      * See {@link IConversationMemory#getRevision()}.
@@ -138,6 +150,10 @@ public class ConversationMemory implements IConversationMemory {
     private final transient TenantCostHolds tenantCostHolds = new TenantCostHolds();
     /** The agent's self-continuation settings; NOT persisted. */
     private transient ContinuationPolicy continuationPolicy = ContinuationPolicy.OFF;
+    /** The outbox record of the continuation the current step decided on. */
+    private PendingContinuation pendingContinuation;
+    /** See {@link #continuationCommitLock()}; never persisted. */
+    private final transient ReentrantLock continuationCommitLock = new ReentrantLock();
 
     /** Transient — never serialized to MongoDB. Set per-turn for audit capture. */
     private transient IAuditEntryCollector auditCollector;
@@ -254,14 +270,16 @@ public class ConversationMemory implements IConversationMemory {
     /**
      * The priced spend a step records: its own {@link MemoryKeys#AUDIT_COST} plus
      * the {@link MemoryKeys#AUDIT_DISCARDED_COST} it inherited from an abandoned
-     * timeline. Non-finite and negative values count as nothing — one NaN would
+     * timeline and the {@link MemoryKeys#AUDIT_DELEGATED_COST} its delegations were
+     * charged back. Non-finite and negative values count as nothing — one NaN would
      * otherwise disable every ceiling compared against the total.
      */
     public static double recordedSpend(IConversationStep step) {
         if (step == null) {
             return 0.0;
         }
-        return nonNegative(step.getData(MemoryKeys.AUDIT_COST)) + nonNegative(step.getData(MemoryKeys.AUDIT_DISCARDED_COST));
+        return nonNegative(step.getData(MemoryKeys.AUDIT_COST)) + nonNegative(step.getData(MemoryKeys.AUDIT_DISCARDED_COST))
+                + nonNegative(step.getData(MemoryKeys.AUDIT_DELEGATED_COST));
     }
 
     private static double nonNegative(IData<Object> data) {
@@ -535,6 +553,40 @@ public class ConversationMemory implements IConversationMemory {
     }
 
     @Override
+    public String getOrigin() {
+        return this.origin;
+    }
+
+    @Override
+    public void setOrigin(String origin) {
+        if (origin != null) {
+            this.origin = origin;
+        }
+    }
+
+    @Override
+    public Map<String, Object> getEmailApprovalGate() {
+        return this.emailApprovalGate;
+    }
+
+    @Override
+    public void setEmailApprovalGate(Map<String, Object> gate) {
+        if (gate != null) {
+            this.emailApprovalGate = new LinkedHashMap<>(gate);
+        }
+    }
+
+    @Override
+    public Set<String> getToolCeiling() {
+        return this.toolCeiling;
+    }
+
+    @Override
+    public void setToolCeiling(Set<String> toolCeiling) {
+        this.toolCeiling = TurnToolCeiling.intersect(this.toolCeiling, toolCeiling);
+    }
+
+    @Override
     public Integer getAgentVersion() {
         return agentVersion;
     }
@@ -687,6 +739,21 @@ public class ConversationMemory implements IConversationMemory {
     public void setContinuationPolicy(ContinuationPolicy continuationPolicy) {
         this.continuationPolicy = continuationPolicy != null ? continuationPolicy : ContinuationPolicy.OFF;
 
+    }
+
+    @Override
+    public ReentrantLock continuationCommitLock() {
+        return continuationCommitLock;
+    }
+
+    @Override
+    public PendingContinuation getPendingContinuation() {
+        return pendingContinuation;
+    }
+
+    @Override
+    public void setPendingContinuation(PendingContinuation pendingContinuation) {
+        this.pendingContinuation = pendingContinuation;
     }
 
     @Override
@@ -851,6 +918,17 @@ public class ConversationMemory implements IConversationMemory {
     }
 
     @Override
+    public boolean deferUntilCommitted(AfterCommit action) {
+        afterCommit.set(action);
+        return true;
+    }
+
+    @Override
+    public AfterCommit takeAfterCommit() {
+        return afterCommit.getAndSet(null);
+    }
+
+    @Override
     public boolean isLeaseLost() {
         BooleanSupplier check = leaseLostCheck;
         return check != null && check.getAsBoolean();
@@ -872,6 +950,29 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setPendingLongTermWrites(Set<String> keys) {
         this.pendingLongTermWrites = keys == null ? new LinkedHashSet<>() : new LinkedHashSet<>(keys);
+    }
+
+    /**
+     * See {@link IConversationMemory#getPendingLongTermWritesSince()}; persisted
+     * like the keys.
+     */
+    private transient Map<String, Long> pendingLongTermWritesSince = new LinkedHashMap<>();
+
+    @Override
+    public Map<String, Long> getPendingLongTermWritesSince() {
+        return pendingLongTermWritesSince;
+    }
+
+    @Override
+    public void setPendingLongTermWritesSince(Map<String, Long> since) {
+        this.pendingLongTermWritesSince = since == null ? new LinkedHashMap<>() : new LinkedHashMap<>(since);
+    }
+
+    @Override
+    public void assignConversationId(String conversationId) {
+        if (this.conversationId == null) {
+            this.conversationId = conversationId;
+        }
     }
 
     // === HITL pause bookmark ===

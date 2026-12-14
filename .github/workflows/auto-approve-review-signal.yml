@@ -1,0 +1,35 @@
+name: Auto-approve review signal
+
+# Tells auto-approve-copilot.yml that a review was submitted, and does nothing else.
+#
+# GitHub runs `pull_request_review` with the pull request's own copy of the
+# workflow file. A workflow that decides anything, or holds a token, must not be
+# triggered that way: the change under review could rewrite the decision. So the
+# review event lands here, in a workflow with no secret, no permission and no
+# logic, and auto-approve-copilot.yml picks its completion up through
+# `workflow_run`, which always executes the default branch's file.
+#
+# Keep it that way. Nothing in this file may read a secret, check out code or
+# call the API: whatever it does, a pull request can change for its own run.
+# WorkflowSecretEnvironmentTest fails if a secret or a permission appears here.
+#
+# The `name:` above is what auto-approve-copilot.yml lists under
+# `workflow_run.workflows`; rename both together.
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  signal:
+    # ⚠️ If you rename this, also update SIGNAL_CHECK_NAME in auto-approve-copilot.yml.
+    name: auto-approve-signal
+    runs-on: ubuntu-latest
+    # Skipped, at no runner cost, unless a bot login is configured: the same switch
+    # as the workflow it signals. A skipped job still completes the run.
+    if: ${{ vars.AUTO_APPROVE_BOT_LOGIN != '' }}
+    steps:
+      - name: Signal
+        run: echo "A review was submitted. The Auto-approve workflow evaluates this pull request from main's copy."

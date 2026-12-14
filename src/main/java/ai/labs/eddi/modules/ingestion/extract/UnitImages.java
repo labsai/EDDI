@@ -166,10 +166,10 @@ final class UnitImages {
     /**
      * One page's text blocks and image blocks in reading order, {@code order}
      * counted from 0: each image goes before the first text block that starts below
-     * its top — but never before the note that opens a unit mid-page, whose order
-     * is negative.
+     * its top — but never before the notes that open a page, whose orders are
+     * negative.
      */
-    static List<Block> merge(List<TextBlock> text, List<Block> images) {
+    static List<Block> merge(List<? extends Block> text, List<Block> images) {
         if (images.isEmpty()) {
             return List.copyOf(text);
         }
@@ -177,9 +177,10 @@ final class UnitImages {
         sorted.sort((a, b) -> Float.compare(a.y(), b.y())); // stable: drawing order among equals
         List<Block> merged = new ArrayList<>(text.size() + sorted.size());
         int t = 0;
-        if (!text.isEmpty() && text.getFirst().order() < 0) {
-            merged.add(text.getFirst());
-            t = 1;
+        // The notes that open the page (a column note, the mid-page note), whose orders
+        // are negative, stay in front.
+        while (t < text.size() && text.get(t).order() < 0) {
+            merged.add(text.get(t++));
         }
         int i = 0;
         while (t < text.size() || i < sorted.size()) {

@@ -5,8 +5,10 @@
 package ai.labs.eddi.configs.connections.names;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -66,7 +68,8 @@ public class InMemoryConnectionNameClaimStore implements IConnectionNameClaimSto
         if (current == null || !current.token().equals(token)) {
             return false;
         }
-        claims.put(key(tenantId, name), new NameClaim(tenantId, name, token, connectionId));
+        put(current, connectionId, current.reliedOnConnectionId(), current.withdrawingConnectionId(), current.reliants(),
+                current.abandonedConnectionId());
         return true;
     }
 
@@ -88,6 +91,80 @@ public class InMemoryConnectionNameClaimStore implements IConnectionNameClaimSto
         }
         claims.remove(key(tenantId, name));
         return true;
+    }
+
+    @Override
+    public synchronized Reliance markReliedOn(String tenantId, String name, String connectionId, String relianceToken) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current != null && connectionId.equals(current.connectionId()) && !current.withdrawing()) {
+            Reliant reliant = new Reliant(connectionId, relianceToken);
+            List<Reliant> reliants = new ArrayList<>(current.reliants());
+            if (!reliants.contains(reliant)) {
+                reliants.add(reliant);
+            }
+            current = put(current, current.connectionId(), current.reliedOnConnectionId(), current.withdrawingConnectionId(), reliants,
+                    current.abandonedConnectionId());
+        }
+        return IConnectionNameClaimStore.relianceOf(current, connectionId);
+    }
+
+    @Override
+    public synchronized boolean confirmReliance(String tenantId, String name, String connectionId, String relianceToken) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current == null) {
+            return false;
+        }
+        boolean holds = connectionId.equals(current.connectionId());
+        current = put(current, current.connectionId(), holds ? connectionId : current.reliedOnConnectionId(), current.withdrawingConnectionId(),
+                without(current, relianceToken), current.abandonedConnectionId());
+        return holds;
+    }
+
+    @Override
+    public synchronized boolean releaseReliance(String tenantId, String name, String connectionId, String relianceToken) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current == null) {
+            return false;
+        }
+        boolean handOff = current.handsOffWithdrawal(connectionId, relianceToken);
+        put(current, current.connectionId(), current.reliedOnConnectionId(), handOff ? connectionId : current.withdrawingConnectionId(),
+                without(current, relianceToken), current.abandonedConnectionId());
+        return handOff;
+    }
+
+    @Override
+    public synchronized Withdrawal withdraw(String tenantId, String name, String connectionId) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current == null || !connectionId.equals(current.connectionId()) || current.withdrawing()) {
+            return Withdrawal.REFUSED;
+        }
+        if (current.reliedOn()) {
+            put(current, connectionId, current.reliedOnConnectionId(), current.withdrawingConnectionId(), current.reliants(), connectionId);
+            return Withdrawal.LEFT_TO_RELIERS;
+        }
+        put(current, connectionId, current.reliedOnConnectionId(), connectionId, current.reliants(), current.abandonedConnectionId());
+        return Withdrawal.WITHDRAWN;
+    }
+
+    @Override
+    public synchronized boolean cancelWithdrawal(String tenantId, String name, String connectionId) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current == null || !connectionId.equals(current.connectionId()) || !current.withdrawing()) {
+            return false;
+        }
+        put(current, connectionId, current.reliedOnConnectionId(), null, current.reliants(), current.abandonedConnectionId());
+        return true;
+    }
+
+    private NameClaim put(NameClaim current, String connectionId, String reliedOn, String withdrawing, List<Reliant> reliants, String abandoned) {
+        NameClaim next = new NameClaim(current.tenantId(), current.name(), current.token(), connectionId, reliedOn, withdrawing, reliants,
+                abandoned);
+        claims.put(key(current.tenantId(), current.name()), next);
+        return next;
+    }
+
+    private static List<Reliant> without(NameClaim current, String relianceToken) {
+        return current.reliants().stream().filter(r -> !relianceToken.equals(r.token())).toList();
     }
 
     /** Places a claim directly, for arranging a test. */

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import io.quarkus.vertx.http.runtime.filters.Filters;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -29,6 +30,7 @@ import java.util.Locale;
  * that already do are left exactly as they are.
  */
 @ApplicationScoped
+@OrgNeutral("adds streaming headers by media type; reads no stored data")
 public class SseResponseHeadersFilter {
 
     static final String EVENT_STREAM = "text/event-stream";

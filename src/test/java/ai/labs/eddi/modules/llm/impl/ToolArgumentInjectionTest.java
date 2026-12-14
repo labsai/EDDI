@@ -44,6 +44,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.service.tool.ToolExecutor;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.qute.Engine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -274,8 +277,8 @@ class ToolArgumentInjectionTest {
         SecretResolver secretResolver = mock(SecretResolver.class);
         GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
         CallerIdentityResolver callerIdentityResolver = mock(CallerIdentityResolver.class);
-        when(secretResolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
-        when(secretResolver.resolveValue("${vault:limit}")).thenReturn("5");
+        when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secretResolver.resolveValue(eq("${vault:limit}"), any())).thenReturn("5");
         // Deployment variables as configured: values are not JSON-escaped when they
         // expand, and one may hold a line break.
         when(globalVariableResolver.resolveValue(anyString())).thenAnswer(inv -> {
@@ -525,6 +528,75 @@ class ToolArgumentInjectionTest {
         FakeRequest sentRequest = built.getLast();
         assertEquals(ResolvedRequest.of(sentRequest.method, sentRequest.uri.toString(), Map.of(), Map.of(), sent.getFirst(), true).fingerprint(),
                 atGate.fingerprint(), "the pinned fingerprint covers exactly the executed body");
+    }
+
+    @Test
+    void anArgumentNameChosenByTheModelCannotRedirectAnAuthorExpression() throws Exception {
+        // An untyped call: the model picks the keys.
+        // "properties.tenantId" matched the author's {properties.tenantId} whole, the
+        // rewrite pointed it at eddiJsonVal_properties, and a second argument of that
+        // name supplied the value - sent with the agent's credentials.
+        when(memoryItemConverter.convert(any())).thenAnswer(inv -> {
+            Map<String, Object> data = new HashMap<>();
+            data.put("properties", new HashMap<>(Map.of("tenantId", 7)));
+            return data;
+        });
+        ApiCall call = call("{\"tenant\":{properties.tenantId},\"note\":\"{note}\"}");
+
+        String result = executorFor(call).execute(
+                toolCall("{\"note\":\"hi\",\"properties.tenantId\":\"x\",\"eddiJsonVal_properties\":{\"tenantId\":42},"
+                        + "\"eddiJsonRaw_properties\":{\"tenantId\":42}}"),
+                "m");
+
+        assertFalse(isRefusal(result), result);
+        assertEquals(1, sent.size(), sent.toString());
+        JsonNode body = WHOLE_DOCUMENT.readTree(sent.getFirst());
+        assertEquals(7, body.get("tenant").asInt(), "the conversation's own value is sent: " + sent.getFirst());
+        assertEquals("hi", body.get("note").asText());
+    }
+
+    @Test
+    void aJsonContentTypeSetThroughTheHeadersIsGuardedToo() throws Exception {
+        // contentType left empty, the header says JSON. The
+        // header is what the wire carries, and the body went out unescaped.
+        ApiCall call = call("{\"name\":\"{name}\"}");
+        call.getRequest().setContentType("");
+        call.getRequest().getHeaders().put("content-type", "application/json; charset=utf-8");
+
+        String result = executorFor(call).execute(toolCall("{\"name\":\"x\\\",\\\"role\\\":\\\"admin\"}"), "m");
+
+        assertFalse(isRefusal(result), result);
+        assertEquals(1, sent.size(), sent.toString());
+        JsonNode body = WHOLE_DOCUMENT.readTree(sent.getFirst());
+        assertEquals(1, body.size(), sent.getFirst());
+        assertEquals("x\",\"role\":\"admin", body.get("name").asText());
+    }
+
+    @Test
+    void aRefusedCallIsCountedOnceHoweverOftenItsRequestWasRendered() throws Exception {
+        // The tool loop renders an ungated call's request
+        // once to see whether it targets its own conversation and once to send it.
+        // Counting where the refusal was thrown counted this one call twice.
+        var registry = new SimpleMeterRegistry();
+        Metrics.globalRegistry.add(registry);
+        try {
+            var discovered = provider(call("{\"ids\":[{id ?: 0}]}")).discover(memory);
+            ToolExecutionRequest request = toolCall("{\"id\":\"1,2,3\"}");
+            try {
+                discovered.toolRequestResolvers().get(TOOL).resolve(request);
+                fail("expected a refusal");
+            } catch (ArgumentRefusedException lookedAtOnly) {
+                // what the self-conversation check does with it: nothing
+            }
+
+            String result = discovered.executors().get(TOOL).execute(request, "m");
+
+            assertTrue(isRefusal(result), result);
+            double counted = registry.find("eddi.httpcalls.tool.argument.refused").counters().stream().mapToDouble(Counter::count).sum();
+            assertEquals(1.0, counted, "one refused call, one count");
+        } finally {
+            Metrics.globalRegistry.remove(registry);
+        }
     }
 
     @Test

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
@@ -51,9 +53,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
+import ai.labs.eddi.engine.cluster.KvKeys;
+import java.time.Duration;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 /**
  * Unit tests for {@link GdprComplianceService}. Verifies cascade deletion order
@@ -2050,7 +2060,7 @@ class GdprComplianceServiceTest {
     class ErasedSubjectRecord {
 
         @Test
-        @DisplayName("erasure records the user at the start and again just before the participants pseudonymise the stored rows")
+        @DisplayName("erasure records the user at the start, just before the participants pseudonymise the stored rows, and after them")
         void recordedBeforeParticipants() throws Exception {
             var erasedSubjects = mock(ErasedSubjects.class);
             service.erasedSubjects = erasedSubjects;
@@ -2070,7 +2080,9 @@ class GdprComplianceServiceTest {
             var order = inOrder(erasedSubjects, participant);
             order.verify(erasedSubjects, times(2)).record(eq("alice"), any(Instant.class));
             order.verify(participant).erase("alice");
-            verify(erasedSubjects, times(2)).record(anyString(), any());
+            // and once more after them, so a decision stamped while they ran is covered
+            order.verify(erasedSubjects).record(eq("alice"), any(Instant.class));
+            verify(erasedSubjects, times(3)).record(anyString(), any());
             assertTrue(result.complete(), result.failedSteps().toString());
         }
 
@@ -2173,6 +2185,46 @@ class GdprComplianceServiceTest {
             verify(directory, never()).erase(anyString());
             assertFalse(result.complete());
             assertTrue(result.failedSteps().contains("databaseLogs"), result.failedSteps().toString());
+            assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
+        }
+
+        @Test
+        @DisplayName("a LAST participant is kept when the final erased-subject record fails, so a retry still finds the account")
+        void lastParticipantIsKeptWhenTheFinalRecordFails() throws Exception {
+            var ledger = participant("emailLedger", 1, null);
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(directory, ledger);
+            var erasedSubjects = mock(ErasedSubjects.class);
+            // the records before the participants succeed; the one after the ledger fails
+            doAnswer(invocation -> null).doAnswer(invocation -> null).doThrow(new IllegalStateException("down")).when(erasedSubjects)
+                    .record(anyString(), any());
+            service.erasedSubjects = erasedSubjects;
+
+            GdprDeletionResult result = service.deleteUserData("ann@example.com");
+
+            verify(ledger).erase("ann@example.com");
+            verify(directory, never()).erase(anyString());
+            assertFalse(result.complete());
+            assertTrue(result.failedSteps().contains("erasedSubjectRecord"), result.failedSteps().toString());
+            assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
+        }
+
+        @Test
+        @DisplayName("a LAST participant is kept when the pending-removal check fails, so a retry still finds the account")
+        void lastParticipantIsKeptWhenThePendingRemovalCheckFails() throws Exception {
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(directory);
+            var guard = mock(ErasureGuard.class);
+            doThrow(new IllegalStateException("a removal is pending")).when(guard).verifyNoPendingRemovals(anyString());
+            service.erasureGuard = guard;
+
+            GdprDeletionResult result = service.deleteUserData("ann@example.com");
+
+            verify(directory, never()).erase(anyString());
+            assertFalse(result.complete());
+            assertTrue(result.failedSteps().contains("asyncWritePending"), result.failedSteps().toString());
             assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
         }
 
@@ -2360,5 +2412,53 @@ class GdprComplianceServiceTest {
 
             assertTrue(result.failedSteps().contains("databaseLogs"));
         }
+    }
+
+    @Test
+    void auditPseudonymisationUsesTheIdAsTheStoreHoldsIt() throws Exception {
+        // PostgreSQL stores a NUL as U+FFFD: the rows hold that form, and the v1-v4
+        // HMAC covers the unkeyed pseudonym of it
+        String raw = "us" + (char) 0 + "er";
+        String stored = "us\uFFFDer";
+        when(auditStore.storableText()).thenReturn(text -> text.replace((char) 0, '\uFFFD'));
+
+        service.deleteUserData(raw);
+
+        verify(auditStore).pseudonymizeByUserId(stored, AuditHmac.pseudonymFor(stored));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theClusterStopAlsoNamesTheIdAsTheAuditStoreHoldsIt() throws Exception {
+        IClusterRpc rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        when(rpc.expectedPeerIds()).thenReturn(Set.of("n2"));
+        when(rpc.callAllAwaiting(eq(IClusterRpc.GDPR_STOP), anyMap(), any(Duration.class), anySet())).thenReturn(Map.of("n2", Map.of("stopped", 0)));
+        service.clusterRpc = rpc;
+        when(auditStore.storableText()).thenReturn(text -> text.replace((char) 0, '\uFFFD'));
+
+        service.deleteUserData("us" + (char) 0 + "er");
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP), request.capture(), any(Duration.class), anySet());
+        assertEquals(KvKeys.sha256("us" + (char) 0 + "er"), request.getValue().get("userIdHash"));
+        assertEquals(KvKeys.sha256("us\uFFFDer"), request.getValue().get("storedUserIdHash"),
+                "a peer's queued audit entries carry the stored form");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theClusterStopSendsNoStoredFormWhenTheStoreKeepsTheId() throws Exception {
+        IClusterRpc rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        when(rpc.expectedPeerIds()).thenReturn(Set.of("n2"));
+        when(rpc.callAllAwaiting(eq(IClusterRpc.GDPR_STOP), anyMap(), any(Duration.class), anySet())).thenReturn(Map.of("n2", Map.of("stopped", 0)));
+        service.clusterRpc = rpc;
+
+        service.deleteUserData(USER_ID);
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP), request.capture(), any(Duration.class), anySet());
+        assertFalse(request.getValue().containsKey("storedUserIdHash"));
     }
 }

@@ -141,8 +141,9 @@ export function createConversationTransport(
     ...common(calls),
     sendsIdempotencyKeys: () => defaultHttp.sendsIdempotencyKeys(),
     start: () => calls().startConversation(target.environment, target.agentId, target.userId),
+    // The controller handles stream_retracted (CLEAR_LAST_AGENT_TEXT), so it opts in.
     stream: (id, text, { context, signal, idempotencyKey }) =>
-      calls().sendMessageStreaming(id ?? "", text, { context, signal, idempotencyKey }),
+      calls().sendMessageStreaming(id ?? "", text, { context, signal, idempotencyKey, retractable: true }),
     say: (id, text, { context, signal, idempotencyKey }) =>
       calls().sendMessage(id ?? "", text, { userId: target.userId, context, signal, idempotencyKey }),
   };

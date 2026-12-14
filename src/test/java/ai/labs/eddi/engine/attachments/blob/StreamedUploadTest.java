@@ -16,8 +16,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -147,6 +150,33 @@ class StreamedUploadTest {
         assertThrows(IOException.class, () -> StreamedUpload.copyToNewFile(breaks, workDir));
         try (var files = Files.list(workDir)) {
             assertEquals(1, files.count(), "only the complete copy is left");
+        }
+    }
+
+    @Test
+    void readingTheUploadToItsEndLeavesTheCallersStreamOpen() throws Exception {
+        byte[] sent = pdf(5_000);
+        AtomicBoolean closed = new AtomicBoolean();
+        InputStream in = new FilterInputStream(new ByteArrayInputStream(sent)) {
+            @Override
+            public void close() throws IOException {
+                closed.set(true);
+                super.close();
+            }
+        };
+        StreamedUpload upload = StreamedUpload.begin(in, sent.length, "application/pdf");
+
+        assertArrayEquals(sent, upload.readFully());
+        upload.stream().close();
+
+        assertFalse(closed.get(), "the store does not own the caller's stream");
+    }
+
+    @Test
+    void theCopyKeepsOwnerOnlyAccessWhereTheFileSystemHasPosixModes(@TempDir Path workDir) throws Exception {
+        Path file = StreamedUpload.copyToNewFile(new ByteArrayInputStream(pdf(2_000)), workDir);
+        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            assertEquals(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE), Files.getPosixFilePermissions(file));
         }
     }
 

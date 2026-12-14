@@ -38,6 +38,13 @@ import static org.junit.jupiter.api.Assertions.*;
 @DisplayName("KvLeaseManager — admin operations")
 class KvLeaseManagerAdminTest {
 
+    /**
+     * How long a renewal pass whose outcome the test asserts may take: a loaded
+     * runner can stall the I/O executor past the one-heartbeat budget of the real
+     * tick.
+     */
+    private static final Duration RENEWALS_DONE = Duration.ofSeconds(10);
+
     private ScheduledExecutorService scheduler;
     private ExecutorService io;
     private InMemorySharedKv kv;
@@ -124,7 +131,7 @@ class KvLeaseManagerAdminTest {
         LeaseHandle held = get(a.acquire("conv1", Duration.ofSeconds(1)));
         long seen = held.fence();
         // the holder renews (what its heartbeat does)
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         KvLeaseManager.ForceRelease result = manager("b", "b1").forceRelease("c.conv1", seen);
         assertEquals(ForceReleaseOutcome.RENEWED, result.outcome());
         assertTrue(result.currentRevision() > seen);

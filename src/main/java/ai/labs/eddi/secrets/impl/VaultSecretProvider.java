@@ -34,6 +34,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -65,11 +66,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * master key and does not touch any ciphertext.
  * <p>
  * <b>Access model:</b> {@code allowedAgents} is not consulted here — this class
- * resolves secrets and does not police who asked. It is checked one level up,
+ * resolves secrets and does not police who asked. It is checked one level up:
  * when an agent is deployed, by {@link ai.labs.eddi.secrets.VaultGrantGate},
- * which blocks or merely logs according to
- * {@code eddi.vault.grant-enforcement}. "Not enforced at resolution time" is a
- * statement about this class, not about the field.
+ * and whenever a reference is resolved, by
+ * {@link ai.labs.eddi.secrets.SecretResolver} for the {@code SecretAccess} the
+ * caller names. Both block or merely log according to
+ * {@code eddi.vault.grant-enforcement}. Internal readers that call this class
+ * directly (agent signing keys) read a namespace the resolver refuses.
  * <p>
  * The KEK (Master Key) is supplied via the {@code EDDI_VAULT_MASTER_KEY}
  * environment variable. If not set, the provider is disabled and all operations
@@ -305,6 +308,24 @@ public class VaultSecretProvider implements ISecretProvider {
 
     @Override
     public String resolve(SecretReference reference) throws SecretNotFoundException, SecretProviderException {
+        return resolveRecord(reference, null).plaintext();
+    }
+
+    /**
+     * One read of the stored row: {@code beforeDecrypt} sees its metadata, and the
+     * plaintext is decrypted from the same row, so the two are one state of the
+     * secret (#1179). A legacy row re-sealed by this read reports the keyed
+     * checksum the guarded write just gave it, which is what the row holds from
+     * then on.
+     */
+    @Override
+    public ResolvedSecret resolveWithMetadata(SecretReference reference, Consumer<SecretMetadata> beforeDecrypt)
+            throws SecretNotFoundException, SecretProviderException {
+        return resolveRecord(reference, beforeDecrypt);
+    }
+
+    private ResolvedSecret resolveRecord(SecretReference reference, Consumer<SecretMetadata> beforeDecrypt)
+            throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
         resolveCounter.increment();
         Timer.Sample sample = Timer.start(meterRegistry);
@@ -316,6 +337,10 @@ public class VaultSecretProvider implements ISecretProvider {
             }
 
             EncryptedSecret secret = secretOpt.get();
+            SecretMetadata metadata = metadataOf(secret);
+            if (beforeDecrypt != null) {
+                beforeDecrypt.accept(metadata);
+            }
 
             // Decrypt: KEK → the DEK generation this row names → plaintext. Not the
             // newest generation: a row the last rotation's sweep has not reached yet is
@@ -324,13 +349,17 @@ public class VaultSecretProvider implements ISecretProvider {
             Opened opened = openSecret(secret, dek);
             String plaintext = opened.plaintext();
             if (opened.legacy()) {
-                retireLegacySealing(secret, dek, plaintext);
+                String upgradedChecksum = retireLegacySealing(secret, dek, plaintext);
+                if (upgradedChecksum != null) {
+                    metadata = new SecretMetadata(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(),
+                            metadata.lastRotatedAt(), upgradedChecksum, metadata.description(), metadata.allowedAgents(), metadata.allowedHosts());
+                }
             }
 
             // Update last accessed timestamp (best-effort, fire-and-forget)
             updateLastAccessed(secret);
 
-            return plaintext;
+            return new ResolvedSecret(plaintext, metadata);
         } catch (SecretNotFoundException e) {
             // Not a vault failure: the store answered, and the answer is "no such
             // key". Counting it made eddi.vault.errors.count useless as a signal —
@@ -564,7 +593,7 @@ public class VaultSecretProvider implements ISecretProvider {
                     throw grantConflict(reference, existing.getAllowedAgents());
                 }
                 if (!persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected, grant,
-                        effectiveDescription)) {
+                        description)) {
                     var now = persistence.findSecret(reference.tenantId(), reference.keyName());
                     if (now.isEmpty()) {
                         throw new SecretNotFoundException("Secret not found: " + describe(reference));
@@ -630,14 +659,17 @@ public class VaultSecretProvider implements ISecretProvider {
             if (secretOpt.isEmpty()) {
                 throw new SecretNotFoundException("Secret not found: " + describe(reference));
             }
-            EncryptedSecret s = secretOpt.get();
-            return new SecretMetadata(s.getTenantId(), s.getKeyName(), s.getCreatedAt(), s.getLastAccessedAt(), s.getLastRotatedAt(), s.getChecksum(),
-                    s.getDescription(), s.getAllowedAgents(), s.getAllowedHosts());
+            return metadataOf(secretOpt.get());
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while reading metadata for " + describe(reference),
                     e);
         }
+    }
+
+    private static SecretMetadata metadataOf(EncryptedSecret s) {
+        return new SecretMetadata(s.getTenantId(), s.getKeyName(), s.getCreatedAt(), s.getLastAccessedAt(), s.getLastRotatedAt(), s.getChecksum(),
+                s.getDescription(), s.getAllowedAgents(), s.getAllowedHosts());
     }
 
     @Override
@@ -2306,7 +2338,12 @@ public class VaultSecretProvider implements ISecretProvider {
      * leaves the row on the legacy path, where the next read or rotation retries —
      * resolution never fails because of this.
      */
-    private void retireLegacySealing(EncryptedSecret secret, byte[] dek, String plaintext) {
+    /**
+     * @return the keyed checksum the row was given when this read re-sealed it and
+     *         upgraded a legacy checksum; {@code null} when the row's checksum is
+     *         unchanged (already keyed, absent, or the write did not land)
+     */
+    private String retireLegacySealing(EncryptedSecret secret, byte[] dek, String plaintext) {
         String id = secret.getTenantId() + "/" + secret.getKeyName();
         try {
             EnvelopeCrypto.EncryptionResult bound = EnvelopeCrypto.encrypt(plaintext, dek,
@@ -2329,6 +2366,7 @@ public class VaultSecretProvider implements ISecretProvider {
                             + "re-seals every such row.", sanitize(id));
                 }
             }
+            return written ? keyedChecksum : null;
         } catch (RuntimeException e) {
             // PersistenceException, CryptoException, or an unchecked error a store did
             // not wrap (a driver or pool exception): the write-back is best effort and
@@ -2337,6 +2375,7 @@ public class VaultSecretProvider implements ISecretProvider {
                 LOGGER.warnf("[VAULT] Secret '%s' was sealed before row binding (no AAD) and could not be re-sealed on read: %s. "
                         + "POST /secretstore/secrets/{tenantId}/rotate-dek re-seals every such row.", sanitize(id), sanitize(e.getMessage()));
             }
+            return null;
         }
     }
 

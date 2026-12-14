@@ -6,6 +6,7 @@ package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.backup.model.ImportPreview;
 import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.llm.rest.RestLlmStore;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
@@ -37,7 +38,8 @@ final class PreviewRedaction {
      */
     private static final Map<String, Set<String>> SKIPPED_PATHS = Map.of(
             AbstractBackupService.LLM_EXT, RestLlmStore.NOT_CONFIGURATION,
-            AbstractBackupService.HTTPCALLS_EXT, RestApiCallsStore.NOT_CONFIGURATION);
+            AbstractBackupService.HTTPCALLS_EXT, RestApiCallsStore.NOT_CONFIGURATION,
+            AbstractBackupService.AGENT_EXT, RestAgentStore.NOT_CONFIGURATION);
 
     private PreviewRedaction() {
     }

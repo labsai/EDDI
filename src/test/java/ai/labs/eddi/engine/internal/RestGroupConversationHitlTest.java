@@ -63,7 +63,7 @@ class RestGroupConversationHitlTest {
     private ResourceAccessGuard resourceAccessGuard;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         groupService = mock(IGroupConversationService.class);
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         jsonSerialization = mock(IJsonSerialization.class);
@@ -96,7 +96,7 @@ class RestGroupConversationHitlTest {
     }
 
     /** Configures identity to return the given principal name. */
-    private void asUser(String userId) {
+    private void asUser(String userId) throws Exception {
         var principal = mock(Principal.class);
         when(principal.getName()).thenReturn(userId);
         when(identity.getPrincipal()).thenReturn(principal);
@@ -104,7 +104,7 @@ class RestGroupConversationHitlTest {
     }
 
     /** Configures identity as admin. */
-    private void asAdmin(String userId) {
+    private void asAdmin(String userId) throws Exception {
         var principal = mock(Principal.class);
         when(principal.getName()).thenReturn(userId);
         when(identity.getPrincipal()).thenReturn(principal);
@@ -149,7 +149,7 @@ class RestGroupConversationHitlTest {
 
         @Test
         @DisplayName("Empty body returns 400 before any ownership check")
-        void emptyBodyRejectedBeforeAuthz() {
+        void emptyBodyRejectedBeforeAuthz() throws Exception {
             asUser(ATTACKER_ID);
 
             var response = restGroupConversation.approveGroupPhase(GROUP_ID, GC_ID, new GroupApprovalRequest());
@@ -410,7 +410,7 @@ class RestGroupConversationHitlTest {
     class ApprovalStatusReadScope {
 
         /** Configures identity as an approver who is NOT the owner and NOT admin. */
-        private void asApprover(String userId) {
+        private void asApprover(String userId) throws Exception {
             var principal = mock(Principal.class);
             when(principal.getName()).thenReturn(userId);
             when(identity.getPrincipal()).thenReturn(principal);
@@ -700,7 +700,7 @@ class RestGroupConversationHitlTest {
 
         @Test
         @DisplayName("only the review validation's own refusal is shown: capped and control-stripped; any other IllegalArgumentException gets the fixed hint")
-        void curatedOnly() {
+        void curatedOnly() throws Exception {
             String capped = RestGroupConversation.invalidApprovalDetail(new ReviewRefusalException("x".repeat(500)));
             assertEquals("Invalid approval request: ".length() + 300, capped.length());
             assertEquals("Invalid approval request: a b",

@@ -90,7 +90,8 @@ export function SectionCard({ agentId, sectionId, section, query, onDrill, onMap
             <ul className="mt-0.5 space-y-0.5">
               {series.markers.map((m) => (
                 <li key={m.id}>
-                  <span className="tabular-nums">{formatShortDate(m.at)}</span>: {m.label}
+                  {/* The UTC day, as on the sparkline, which places a marker by its instant's UTC day. */}
+                  <span className="tabular-nums">{formatShortDate(m.at.slice(0, 10))}</span>: {m.label}
                 </li>
               ))}
             </ul>

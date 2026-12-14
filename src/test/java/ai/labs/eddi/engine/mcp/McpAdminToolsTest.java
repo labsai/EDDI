@@ -32,6 +32,9 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import jakarta.ws.rs.core.Response;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.WebApplicationException;
+import java.util.LinkedHashMap;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import org.junit.jupiter.api.BeforeEach;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -319,6 +322,80 @@ class McpAdminToolsTest {
         verify(AgentStore).deleteAgent(AGENT_ID, 2, true, true);
     }
 
+    /**
+     * The in-use guard refuses with a 409 whose body names what still uses the
+     * resource and the argument that deletes anyway. The tool used to report it as
+     * an INTERNAL failure with a reference id (a plain WebApplicationException is
+     * not caller-facing), dropping the body the tool's description promises.
+     */
+    @Test
+    void deleteAgent_openConversationsRefusalKeepsTheGuardsBody() throws IOException {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("error", "1 active conversation(s) are open on this deployed agent and it was not deleted.");
+        body.put("code", "AGENT_HAS_OPEN_CONVERSATIONS");
+        body.put("openConversationsCount", 1L);
+        body.put("override", "endAllActiveConversations=true");
+        when(AgentStore.deleteAgent(AGENT_ID, 1, false, false)).thenThrow(new WebApplicationException(
+                "refused", Response.status(409).entity(body).build()));
+        var mapper = new ObjectMapper();
+        when(jsonSerialization.serialize(any())).thenAnswer(inv -> mapper.writeValueAsString(inv.getArgument(0)));
+
+        var result = mapper.readTree(tools.deleteAgent(AGENT_ID, 1, false, false));
+
+        assertEquals("AGENT_HAS_OPEN_CONVERSATIONS", result.path("errorCode").asText(), result.toString());
+        assertEquals("endAllActiveConversations=true", result.path("override").asText(), result.toString());
+        assertEquals(1, result.path("openConversationsCount").asInt(), result.toString());
+        assertTrue(result.path("error").asText().contains("not deleted"), result.toString());
+    }
+
+    /**
+     * When the refusal body cannot be serialised, the fallback keeps the guard's
+     * own message and code, and answers a stable message when the body's
+     * {@code error} is not a string — never the text of an arbitrary object.
+     */
+    @Test
+    void inUseRefusal_serialisationFailureFallsBackToTheGuardsMessageOrAStableOne() throws IOException {
+        when(jsonSerialization.serialize(any())).thenThrow(new IOException("boom"));
+        var mapper = new ObjectMapper();
+
+        var authored = new LinkedHashMap<String, Object>();
+        authored.put("error", "Still used by 2 workflow(s).");
+        authored.put("code", "RESOURCE_IN_USE");
+        var kept = mapper.readTree(tools.inUseRefusal(Response.status(409).entity(authored).build()));
+        assertEquals("Still used by 2 workflow(s).", kept.path("error").asText(), kept.toString());
+        assertEquals("RESOURCE_IN_USE", kept.path("errorCode").asText(), kept.toString());
+
+        var odd = new LinkedHashMap<String, Object>();
+        odd.put("error", new StringBuilder("internal detail"));
+        odd.put("code", "RESOURCE_IN_USE");
+        var stable = mapper.readTree(tools.inUseRefusal(Response.status(409).entity(odd).build()));
+        assertEquals("The resource is in use", stable.path("error").asText(), stable.toString());
+        assertEquals("RESOURCE_IN_USE", stable.path("errorCode").asText(), stable.toString());
+    }
+
+    @Test
+    void deleteAgent_aRefusalTheStoreReturnsIsNotReportedAsDeleted() throws IOException {
+        when(AgentStore.deleteAgent(AGENT_ID, 1, false, false)).thenReturn(Response.status(409).entity("stale version").build());
+        when(jsonSerialization.serialize(any())).thenReturn("{\"action\":\"deleted\"}");
+
+        String result = tools.deleteAgent(AGENT_ID, 1, false, false);
+
+        assertFalse(result.contains("deleted\""), result);
+        assertTrue(result.contains("CONFLICT"), result);
+    }
+
+    @Test
+    void deleteAgent_aServerErrorTheStoreReturnsKeepsOnlyItsStatus() throws IOException {
+        when(AgentStore.deleteAgent(AGENT_ID, 1, false, false))
+                .thenReturn(Response.status(500).entity("com.mongodb.MongoTimeoutException at db-internal:27017").build());
+
+        String result = tools.deleteAgent(AGENT_ID, 1, false, false);
+
+        assertFalse(result.contains("db-internal"), result);
+        assertTrue(result.contains("HTTP 500"), result);
+        assertTrue(result.contains("INTERNAL"), result);
+    }
+
     @Test
     void deleteAgent_handlesException() {
         when(AgentStore.deleteAgent(any(), anyInt(), anyBoolean(), anyBoolean())).thenThrow(new RuntimeException("Not found"));
@@ -600,13 +677,13 @@ class McpAdminToolsTest {
 
     @Test
     void updateChannelIntegration_blankResourceId_returnsError() {
-        String result = tools.updateChannelIntegration(null, 1, "{}");
+        String result = tools.updateChannelIntegration(null, 1, "{}", null);
         assertTrue(result.contains("error"));
     }
 
     @Test
     void updateChannelIntegration_blankConfig_returnsError() {
-        String result = tools.updateChannelIntegration("id", 1, null);
+        String result = tools.updateChannelIntegration("id", 1, null, null);
         assertTrue(result.contains("error"));
     }
 

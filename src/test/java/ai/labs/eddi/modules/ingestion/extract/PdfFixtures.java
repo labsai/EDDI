@@ -169,6 +169,32 @@ public final class PdfFixtures {
     }
 
     /**
+     * {@code chapters} chapters of {@code pagesEach} pages, each with
+     * {@code sections} sections of {@code subsections} subsections: more outline
+     * entries below the chapters than the outline cap, nested so that a depth-first
+     * read would spend the cap inside the first chapters. Section s of chapter c
+     * starts on page {@code s % pagesEach} of the chapter.
+     */
+    public static byte[] nestedOutline(int chapters, int pagesEach, int sections, int subsections) {
+        return build(document -> {
+            List<PDPage> pages = addTextPages(document, chapters * pagesEach);
+            PDDocumentOutline outline = outline(document);
+            for (int c = 0; c < chapters; c++) {
+                PDOutlineItem chapter = item("Chapter " + (c + 1), pages.get(c * pagesEach));
+                outline.addLast(chapter);
+                for (int s = 0; s < sections; s++) {
+                    PDPage page = pages.get(c * pagesEach + s % pagesEach);
+                    PDOutlineItem section = item("Section " + (c + 1) + "." + (s + 1), page);
+                    chapter.addLast(section);
+                    for (int u = 0; u < subsections; u++) {
+                        section.addLast(item("Subsection " + (c + 1) + "." + (s + 1) + "." + (u + 1), page));
+                    }
+                }
+            }
+        });
+    }
+
+    /**
      * A loadable one-page PDF whose only content stream is Flate and inflates to
      * {@code inflatedBytes} of no-op operators. Built by hand: PDFBox would not
      * write a stream like this.
@@ -403,6 +429,31 @@ public final class PdfFixtures {
                 ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
                 ascii("<</Type/Pages/Kids[4 0 R 3 0 R]/Count 1>>"),
                 ascii("<</Type/Page/MediaBox[0 0 612 792]>>")));
+    }
+
+    /**
+     * One page, and {@code branches} distinct {@code /Pages} nodes that all share
+     * one {@code /Kids} array of {@code integers} numbers: a small file whose page
+     * tree has {@code branches × integers} entries for an iterator to walk, none of
+     * them a page. Written by hand.
+     */
+    public static byte[] sharedKidsOfNumbers(int branches, int integers) {
+        List<String> objects = new ArrayList<>();
+        int shared = 3;
+        int firstBranch = 4;
+        int page = firstBranch + branches;
+        objects.add("<</Type/Catalog/Pages 2 0 R>>");
+        StringBuilder rootKids = new StringBuilder(page + " 0 R ");
+        for (int i = 0; i < branches; i++) {
+            rootKids.append(firstBranch + i).append(" 0 R ");
+        }
+        objects.add("<</Type/Pages/Kids[" + rootKids + "]/Count 1>>");
+        objects.add("[" + "7 ".repeat(integers) + "]");
+        for (int i = 0; i < branches; i++) {
+            objects.add("<</Type/Pages/Kids " + shared + " 0 R/Count 0>>");
+        }
+        objects.add("<</Type/Page/MediaBox[0 0 612 792]>>");
+        return rawPdf(objects.stream().map(PdfFixtures::ascii).toList());
     }
 
     /**
@@ -724,6 +775,100 @@ public final class PdfFixtures {
         });
     }
 
+    /**
+     * {@link #twoColumn()} with a running header above the columns: one body-size
+     * line spanning both of them.
+     */
+    public static byte[] twoColumnWithHeader() {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var page = new PDPage();
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(font, BODY_SIZE);
+                content.newLineAtOffset(50, 760);
+                content.showText("Journal of Examples, volume 12, issue 3, a running header that spans both columns of "
+                        + "this page");
+                content.endText();
+                for (String side : List.of("Left", "Right")) {
+                    content.beginText();
+                    content.setFont(font, BODY_SIZE);
+                    content.setLeading(14);
+                    content.newLineAtOffset("Left".equals(side) ? 50 : 320, 700);
+                    for (int line = 1; line <= 12; line++) {
+                        content.showText(side + " " + line + " short column text here");
+                        content.newLine();
+                    }
+                    content.endText();
+                }
+            }
+        });
+    }
+
+    /**
+     * Four pages without an outline, chapters at 18 pt and parts at 13 pt. "2
+     * Short" and "3 Long" both start on page 2, and "3 Long" has the parts "3.1
+     * First" (page 2) and "3.2 Second" (page 3). Page 4: "4 End".
+     */
+    public static byte[] twoChaptersOnOnePage() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            layoutPage(document, List.of(scaled(18, "2 Short")), 3, 11, List.of(scaled(18, "3 Long")), 3, 14,
+                    List.of(styled(13, "3.1 First")), 3, 17);
+            layoutPage(document, List.of(styled(13, "3.2 Second")), 10, 20);
+            layoutPage(document, List.of(scaled(18, "4 End")), 10, 30);
+        });
+    }
+
+    /**
+     * Three pages without an outline, chapters at 18 pt: "1 Start" on page 1, every
+     * one of {@code titles} as a chapter of its own on page 2, each above three
+     * body lines, and "End" on page 3.
+     */
+    public static byte[] chaptersOnOnePage(String... titles) {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            Object[] layout = new Object[titles.length * 3];
+            for (int i = 0; i < titles.length; i++) {
+                layout[i * 3] = List.of(scaled(18, titles[i]));
+                layout[i * 3 + 1] = 3;
+                layout[i * 3 + 2] = 11 + i * 3;
+            }
+            layoutPage(document, layout);
+            layoutPage(document, List.of(scaled(18, "End")), 10, 60);
+        });
+    }
+
+    /**
+     * Four pages without an outline, chapters at 18 pt and parts at 13 pt. "2
+     * Short" and "3 Long" both start on page 2, each with a part that starts there
+     * too ("2.1 First", "3.1 Second"); "3.2 Third" starts on page 3. Page 4: "4
+     * End".
+     */
+    public static byte[] twoChaptersWithPartsOnOnePage() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            layoutPage(document, List.of(scaled(18, "2 Short")), 2, 11, List.of(styled(13, "2.1 First")), 2, 13,
+                    List.of(scaled(18, "3 Long")), 2, 15, List.of(styled(13, "3.1 Second")), 2, 17);
+            layoutPage(document, List.of(styled(13, "3.2 Third")), 10, 20);
+            layoutPage(document, List.of(scaled(18, "4 End")), 10, 30);
+        });
+    }
+
+    /**
+     * Three pages without an outline, chapters at 18 pt. Page 2 has one body line —
+     * a running header — above "2 Next"; page 3 has "Part Two" (26 pt) above "3
+     * Last". Neither page begins with the end of the chapter before.
+     */
+    public static byte[] headerAboveChapters() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 First")), 10, 1);
+            layoutPage(document, List.of(), 1, 90, List.of(scaled(18, "2 Next")), 10, 11);
+            layoutPage(document, List.of(styled(26, "Part Two"), scaled(18, "3 Last")), 10, 21);
+        });
+    }
+
     /** A line of {@link #headingsOnly()} in a given size. */
     private record Styled(float size, String text, boolean scaledByMatrix) {
     }
@@ -918,6 +1063,37 @@ public final class PdfFixtures {
     }
 
     /**
+     * As {@link #singleImage}, with a {@code /ColorSpace} resource dictionary on
+     * the page: {@code colourSpaces} is the text between its {@code <<} and
+     * {@code >>}, for example {@code /CS0 /DeviceGray}.
+     */
+    public static byte[] singleImageWithColourSpaces(String colourSpaces, String entries, byte[] data, String filter) {
+        String dictionary = "/Type /XObject /Subtype /Image " + entries + (filter == null ? "" : " /Filter " + filter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>"
+                        + "/ColorSpace<<" + colourSpaces + ">>>>/Contents 4 0 R>>"),
+                stream("", content), stream(" " + dictionary, data)));
+    }
+
+    /**
+     * One page drawing a 10 × 10 gray image whose {@code /SMask} is a stream with
+     * exactly these dictionary entries, data and filter.
+     */
+    public static byte[] imageWithMaskStream(String maskEntries, byte[] maskData, String maskFilter) {
+        String mask = "/Type /XObject /Subtype /Image " + maskEntries
+                + (maskFilter == null ? "" : " /Filter " + maskFilter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", content),
+                stream(" /Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8"
+                        + " /ColorSpace /DeviceGray /SMask 6 0 R /Filter /FlateDecode", zlib(new byte[100])),
+                stream(" " + mask, maskData)));
+    }
+
+    /**
      * One page drawing form A, where A draws a 2 × 2 image and form B, B draws A
      * again, and form C — drawn by B too — draws itself.
      */
@@ -1097,6 +1273,40 @@ public final class PdfFixtures {
             writeRaw(mask, zlib(new byte[100]), COSName.FLATE_DECODE);
             COSStream image = imageXObject(document, width, height, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
                     zlib(solid(width * height * 3, (byte) 1)));
+            image.setItem(COSName.SMASK, mask);
+            addImagePage(document, image);
+        });
+    }
+
+    /**
+     * As {@link #operandFlood}, with the Flate stream the one member of a
+     * {@code /Contents} array.
+     */
+    public static byte[] operandFloodInContentsArray(long inflatedBytes) {
+        byte[] content = zlibRepeated("1 ".getBytes(StandardCharsets.US_ASCII), inflatedBytes);
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents [4 0 R]>>"),
+                stream(" /Filter /FlateDecode", content)));
+    }
+
+    /**
+     * One page with a {@code width × height} gray Flate image whose {@code /SMask}
+     * declares {@code maskWidth × maskHeight} gray but holds {@code maskData} under
+     * {@code maskFilter} — a JPEG whose own frame may say something else.
+     */
+    public static byte[] imageWithMaskStream(int width, int height, long maskWidth, long maskHeight, byte[] maskData,
+                                             COSName maskFilter) {
+        return build(document -> {
+            COSStream mask = document.getDocument().createCOSStream();
+            mask.setItem(COSName.TYPE, COSName.XOBJECT);
+            mask.setItem(COSName.SUBTYPE, COSName.IMAGE);
+            mask.setLong(COSName.WIDTH, maskWidth);
+            mask.setLong(COSName.HEIGHT, maskHeight);
+            mask.setInt(COSName.BITS_PER_COMPONENT, 8);
+            mask.setItem(COSName.COLORSPACE, COSName.DEVICEGRAY);
+            writeRaw(mask, maskData, maskFilter);
+            COSStream image = imageXObject(document, width, height, 8, COSName.DEVICEGRAY, COSName.FLATE_DECODE,
+                    zlib(solid(width * height, (byte) 1)));
             image.setItem(COSName.SMASK, mask);
             addImagePage(document, image);
         });
