@@ -851,7 +851,7 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > hosts to the list, because with protection on an in-cluster Service name is
 > refused: an httpCall's API, an Ollama at `http://ollama.<ns>.svc:11434`, the
 > chart's PostgreSQL used as a pgvector store. **Upgrading a chart install that has
-> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 2.15.0), so
+> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 3.0.0), so
 > those calls start failing after the upgrade unless their hosts are listed first.
 > An in-cluster MCP server or A2A peer can be listed like any other host on an image
 > that carries the MCP and A2A allow-list support described above. Images up to and

@@ -59,11 +59,12 @@ EDDI is distributed on **two registries**: Docker Hub (`labsai/eddi`, published 
 
 The workflow certifies the image that was **already released** — it never rebuilds. A rebuild would have a different digest, would not be covered by the release's cosign signature or SLSA attestation, and would put bytes in Red Hat's catalog that differ from what Docker Hub users pull. Instead it:
 
-1. **Pull** — Pulls the released `docker.io/labsai/eddi:<version>` and records its registry digest
-2. **Verify** — Checks the Red Hat labels and the `/licenses` directory inside the pulled image
-3. **Publish** — Retags to `quay.io/redhat-isv-containers/<project-id>` as `<version>` and `<version>-<release>` (a retag reuses the manifest, so the hosted tags carry the *same digest* as the release — asserted after pushing) 
-4. **Preflight** — Runs the [Red Hat preflight tool](https://github.com/redhat-openshift-ecosystem/openshift-preflight) against the hosted `<version>-<release>` coordinate
-5. **Submit** — Submits the results to Red Hat Partner Connect for review (`submit: true`, the default)
+1. **Resolve** — Reads the registry digest of `docker.io/labsai/eddi:<version>` once; every later step works on that digest, not on the tag
+2. **Verify the signature** — `cosign verify` checks that the digest carries the signature `ci.yml` made on that release tag; nothing is pulled or pushed otherwise
+3. **Pull and check** — Pulls the image by digest and checks the Red Hat labels and the `/licenses` directory inside it
+4. **Publish** — Retags to `quay.io/redhat-isv-containers/<project-id>` as `<version>-<release>`, asserts the pushed digest is the verified one, then adds `<version>` (a retag reuses the manifest, so the hosted tags carry the *same digest* as the release) 
+5. **Preflight** — Runs the [Red Hat preflight tool](https://github.com/redhat-openshift-ecosystem/openshift-preflight) against the hosted `<version>-<release>` coordinate
+6. **Submit** — Submits the results to Red Hat Partner Connect for review (`submit: true`, the default)
 
 `ci.yml`'s `redhat-publish` job runs this automatically for every stable release tag (`X.Y.Z`, no pre-release suffix) once the image has passed its smoke test, with `release: 1` and `submit: true`. To re-submit a version by hand, go to **Actions → Red Hat Certification Release → Run workflow** and provide:
 
@@ -76,6 +77,10 @@ The workflow certifies the image that was **already released** — it never rebu
 Every push to `main` or release tag that produces a Docker image is validated by a **preflight check** in CI (`preflight-push`). Pull requests that change code also run a preflight dry-run against the image CI built (`preflight-check`). This catches certification regressions before they reach production (e.g., missing labels, license issues, prohibited packages).
 
 ### Required GitHub Secrets
+
+All six belong in the `release` environment, not at repository level: the jobs that read
+them name that environment. An administrator moves them there by hand, in the order
+[Release Versioning → Environments](release-versioning.md#environments) gives.
 
 | Secret                     | Purpose                                                                                     |
 | -------------------------- | ------------------------------------------------------------------------------------------- |
