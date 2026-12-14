@@ -125,3 +125,5 @@ listing; the work queue, the change feed and the folder index are later phases.
 - **Answered, not changed:** a 404 on a shortcut target or on a recorded path is ambiguous in Drive; both
   stay as designed (skip, with a warning) and the reasoning is on the review threads. Superseded runs
   writing the resolved scope need a run-fenced store write, tracked as follow-up.
+
+- Review follow-up: a shortcut whose target is outside the Shared Drive (a My Drive folder with no returned parent) is judged by the connector's out-of-drive confirmation instead of making every listing partial; only a same-drive target with hidden ancestry stays unknown.

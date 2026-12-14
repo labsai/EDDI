@@ -492,7 +492,14 @@ final class DriveScope {
             }
         }
         if (!chain.isEmpty()) {
-            JsonNode parents = chain.get(0).path("parents");
+            JsonNode top = chain.get(0);
+            if (!drive.getSharedDriveId().equals(top.path("driveId").asText())) {
+                // The walk left this Shared Drive (a My Drive folder, or another drive's):
+                // it cannot lie inside an exclusion of this one. The connector's own
+                // out-of-drive confirmation judges such a target.
+                return false;
+            }
+            JsonNode parents = top.path("parents");
             if (!parents.isArray() || parents.isEmpty()
                     || !drive.getSharedDriveId().equals(parents.get(0).asText(null))) {
                 // The walk stopped below the drive's root: a parent the service account

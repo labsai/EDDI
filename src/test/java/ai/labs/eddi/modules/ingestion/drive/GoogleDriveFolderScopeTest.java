@@ -182,6 +182,19 @@ class GoogleDriveFolderScopeTest {
         }
 
         @Test
+        @DisplayName("a shortcut to a My Drive folder with no returned parent is outside the drive: it does not make the listing partial")
+        void shortcutTargetOutsideTheDrive() throws SourceException {
+            fake.folder("fMine", "Personal", null).outsideSharedDrives("fMine");
+            fake.shortcut("s1", "to personal", "fOffers", "fMine", FakeDrive.FOLDER);
+            config.setFolders(List.of(path("Sales/Offers")));
+            config.setExcludeFolders(List.of(path("Sales/Archive")));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+        }
+
+        @Test
         @DisplayName("an exact match wins over one that only matches ignoring case")
         void exactWins() throws SourceException {
             fake.folder("fSalesLower", "sales", DRIVE).file("s", "s.txt", "text/plain", "fSalesLower", "lower");
