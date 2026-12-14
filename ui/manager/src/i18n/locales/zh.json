@@ -2146,7 +2146,7 @@
     "rotateKeepsGrantAll": "所有代理保持访问权限，与现在相同。",
     "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}",
     "grantConflict": "自您打开以来，有人更改了可以使用此密钥的对象，因此没有保存任何内容。它现在授予：{{agents}}。",
-    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
+    "grantConflictHostsSaved": "自你打开以来，有人更改了可以使用此密钥的对象。主机列表已保存，但授权未保存。现在已授权给：{{agents}}。",
     "grantConflictAllAgents": "所有代理",
     "grantConflictReload": "从当前授权重新开始",
     "grantHostsConflict": "自您打开此密钥以来，有人更改了它可发送到的位置，因此未保存任何内容。它现在可以发送到：{{hosts}}。",
