@@ -280,6 +280,8 @@ With `message.channels` subscribed, Slack sends EDDI **every** message of the ch
 
 The bot **takes part in a thread** when it was mentioned in it, or has answered in it (including an observer's answer). EDDI knows this from the thread's target lock (24 hours, shared across nodes in a cluster) and from the replying user's own conversation mapping for the thread, which is stored in the database. A restart of a single node clears the locks, so afterwards a thread revives for the people who had already talked to the bot in it (their mapping is found and the lock is restored); someone who had not must mention the bot once. An observer's turn counts only once the bot has actually spoken: the observer records the thread's conversation before its turn runs, so until Slack accepts its answer (or somebody mentions the bot in the thread) that record is marked as a silent observer's and makes nobody's reply count. An observer turn that times out, fails or is refused by Slack therefore leaves the thread to its people.
 
+An unmentioned reply in a thread whose target is a **group** continues the discussion that was started in that thread (with the reply as the next round's question) instead of starting a new one. The thread's discussion is remembered for 24 hours, like the thread lock, and shared across nodes in a cluster (in the `CHANNEL` bucket, with the locks). A discussion that cannot take a follow-up at that moment — still running, waiting for an approval, closed, deleted or held by its team budget — gets a short notice in the thread and nothing else; mention the bot to start a new discussion. A mention in the thread always starts a new one, and a thread whose discussion is no longer remembered starts a new one as before.
+
 A reply under a **group discussion's agent message** (expanded mode) is a follow-up to that agent. The node that ran the discussion holds its context for **two hours**, in memory. On that node, within that time, anyone's reply there is answered as a follow-up. Elsewhere — another node of a cluster, after the two hours, after a restart — only a person who has already followed up in that thread is answered: their follow-up conversation is stored in the database and is continued with the same agent. Anyone else's unmentioned reply there is ignored, like any reply in a thread the bot takes no part in.
 
 What an unmentioned thread reply costs EDDI, per reply:
@@ -546,7 +548,25 @@ The `team_id` comes **only** from the integration's declared
 which integration signed the event, not which workspace it came from, so its
 holder could otherwise put any `team_id` in the payload and reach another
 workspace's users. An event whose `team_id` (or `event.team`) disagrees with the
-declared `teamId` is rejected with HTTP 403. An integration that declares no
+declared `teamId` is rejected with HTTP 403.
+
+The declaration itself is checked too: whoever saves the integration types the
+`teamId` and chooses the signing secret, so without a check an editor could declare
+another integration's workspace and act as its users. EDDI asks Slack
+(`auth.test` with the integration's bot token) which workspace the token belongs
+to, and honours the declared `teamId` only when the two agree. Otherwise the event
+is rejected with HTTP 403 (and a WARN naming the declared workspace). The answer is
+cached per token for an hour, a refusal for five minutes. If Slack cannot be reached
+the event is answered 503, and Slack delivers it again. `teamId` must look like a
+Slack workspace id (`T` and upper-case letters or digits).
+
+The bot token is a vault reference the editor writes, and a reference is just a
+name, so the check alone would accept another integration's token reference. A
+save is therefore refused (400) when it declares a `teamId` or uses a `botToken`
+vault reference that another Slack integration already declares or uses, unless
+the saver may edit that other integration. A team running several channel
+integrations of one Slack app edits all of them and is not affected; an
+administrator never is. An integration that declares no
 `teamId` gets team-less ids (`slack:<user_id>`) for its users, in owned channels
 and DMs alike. Team-less ids never equal a `slack:<team_id>:<user_id>`, but every
 team-less integration on the instance shares that one namespace — **declare
@@ -672,7 +692,7 @@ Run several replicas in cluster mode (`eddi.messaging.type=nats`, see [Clusterin
 | `platformConfig.channelId` | ✅ | Slack channel ID (e.g., `C0123ABCDEF`). One integration per channel across the deployment: a second one is refused with 400, and a save whose check cannot read the stored integrations is refused with 503 — retry it |
 | `platformConfig.botToken` | ✅ | Bot User OAuth Token. Use vault reference. |
 | `platformConfig.signingSecret` | ✅ | Slack Signing Secret. Use vault reference. |
-| `platformConfig.teamId` | ❌ (recommended) | Slack workspace id (`T…`). The only source of the workspace in user ids; events claiming another workspace are rejected. Without it, users get team-less ids — see [Slack User Identity](#slack-user-identity). |
+| `platformConfig.teamId` | ❌ (recommended) | Slack workspace id (`T…`). The only source of the workspace in user ids; events claiming another workspace are rejected. Honoured only when the bot token belongs to it (checked with `auth.test`). Without it, users get team-less ids — see [Slack User Identity](#slack-user-identity). |
 | `defaultTargetName` | ✅ | Name of the target used when no trigger keyword matches |
 | `targets[].name` | ✅ | Target name (must match `defaultTargetName` for the default) |
 | `targets[].type` | ✅ | `AGENT` or `GROUP` |

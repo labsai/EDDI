@@ -474,11 +474,25 @@ public final class AttachmentContextExtractor {
     }
 
     /**
-     * The storage references of the files of earlier turns an input guardrail
-     * refused ({@link ConversationLogGenerator#isInputWithheld}) — what the
-     * {@code readAttachment} tool must not serve, although the attachment store
-     * still holds them for the conversation. A file that was also attached on a
-     * turn that was not refused stays readable.
+     * The storage references the forwarder and the tools of this turn must not
+     * send, serve or share, although the attachment store still holds them for the
+     * conversation: the files of earlier turns an input guardrail withheld
+     * ({@link ConversationLogGenerator#isInputWithheld}), and the files of the
+     * current step when its input was withheld within the turn
+     * ({@link ConversationLogGenerator#isInputWithheldWithinTurn}) — a later LLM
+     * task of the same step can still run tools after an earlier one refused the
+     * input. A current step whose input was only rewritten withholds nothing: the
+     * model was given its files this turn.
+     * <p>
+     * The turns are read oldest first, and the first turn a file appears on
+     * decides: a file the model was given on an accepted turn stays readable when
+     * it is attached again on a refused one, and a file withheld on its first turn
+     * stays withheld however it is named again later — as the whole file, as a part
+     * or as a page range. The current step never releases a file; it can only add
+     * its own.
+     * <p>
+     * One rule for forwarding a part, for reading ({@code readAttachment}) and for
+     * sharing with a delegate, so they can never disagree about a file.
      * <p>
      * Decided on roots: a recorded view of a file
      * ({@link AttachmentSelector#META_ROOT}) counts for its root, so a child of a
@@ -486,56 +500,81 @@ public final class AttachmentContextExtractor {
      * reference where it differs.
      */
     public static Set<String> withheldStorageRefs(IConversationMemory memory) {
-        return withheldStorageRefs(memory, false);
-    }
-
-    /**
-     * {@link #withheldStorageRefs(IConversationMemory)}, plus the files of the
-     * current step when an input guardrail refused it — for a tool that can run
-     * later in the same turn than the refusal, such as sharing a file with a
-     * delegate. A file accepted on an earlier turn stays shareable.
-     */
-    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
-        return withheldStorageRefs(memory, true);
-    }
-
-    private static Set<String> withheldStorageRefs(IConversationMemory memory, boolean includeCurrentStep) {
         if (memory == null) {
             return Set.of();
         }
-        List<IConversationMemory.IConversationStep> steps = new ArrayList<>();
-        IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
-        if (previousSteps != null) {
-            for (int i = 0; i < previousSteps.size(); i++) {
-                steps.add(previousSteps.get(i));
-            }
-        }
-        if (includeCurrentStep && memory.getCurrentStep() != null) {
-            steps.add(memory.getCurrentStep());
-        }
         Set<String> withheld = new HashSet<>();
         Set<String> accepted = new HashSet<>();
-        for (IConversationMemory.IConversationStep step : steps) {
-            IData<List<?>> data = step.getData(MemoryKeys.ATTACHMENTS);
-            if (data == null || data.getResult() == null) {
-                continue;
-            }
-            Set<String> target = ConversationLogGenerator.isInputWithheld(step) ? withheld : accepted;
-            for (Object value : data.getResult()) {
-                Attachment attachment = asAttachment(value);
-                if (attachment != null && attachment.getStorageRef() != null) {
-                    target.add(attachment.getStorageRef());
-                    // A recorded view only ever withholds its root, never releases it: the
-                    // root itself must be attached on an accepted turn for that.
-                    String root = rootRefOf(attachment);
-                    if (root != null && target == withheld) {
-                        target.add(root);
-                    }
+        IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
+        if (previousSteps != null) {
+            // Index 0 is the most recent step: from the last index down is oldest first.
+            for (int i = previousSteps.size() - 1; i >= 0; i--) {
+                IConversationMemory.IConversationStep step = previousSteps.get(i);
+                if (ConversationLogGenerator.isInputWithheld(step)) {
+                    withhold(step, withheld, accepted);
+                } else {
+                    accept(step, withheld, accepted);
                 }
             }
         }
-        withheld.removeAll(accepted);
+        IConversationMemory.IConversationStep current = memory.getCurrentStep();
+        if (ConversationLogGenerator.isInputWithheldWithinTurn(current)) {
+            withhold(current, withheld, accepted);
+        }
         return withheld;
+    }
+
+    /**
+     * {@link #withheldStorageRefs(IConversationMemory)}, which covers the current
+     * step itself.
+     *
+     * @deprecated use {@link #withheldStorageRefs(IConversationMemory)}
+     */
+    @Deprecated
+    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
+        return withheldStorageRefs(memory);
+    }
+
+    /** The files of a refused step, unless an earlier turn accepted them. */
+    private static void withhold(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted) {
+        for (Attachment attachment : storedAttachmentsOf(step)) {
+            if (!accepted.contains(attachment.getStorageRef())) {
+                withheld.add(attachment.getStorageRef());
+            }
+            String root = rootRefOf(attachment);
+            if (root != null && !accepted.contains(root)) {
+                withheld.add(root);
+            }
+        }
+    }
+
+    /**
+     * The files of an accepted step, unless an earlier turn withheld them or their
+     * root. A recorded view accepts itself only, never its root: the root itself
+     * must have been attached on an accepted turn for that.
+     */
+    private static void accept(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted) {
+        for (Attachment attachment : storedAttachmentsOf(step)) {
+            String root = rootRefOf(attachment);
+            if (!withheld.contains(attachment.getStorageRef()) && (root == null || !withheld.contains(root))) {
+                accepted.add(attachment.getStorageRef());
+            }
+        }
+    }
+
+    private static List<Attachment> storedAttachmentsOf(IConversationMemory.IConversationStep step) {
+        IData<List<?>> data = step.getData(MemoryKeys.ATTACHMENTS);
+        if (data == null || data.getResult() == null) {
+            return List.of();
+        }
+        List<Attachment> stored = new ArrayList<>();
+        for (Object value : data.getResult()) {
+            Attachment attachment = asAttachment(value);
+            if (attachment != null && attachment.getStorageRef() != null) {
+                stored.add(attachment);
+            }
+        }
+        return stored;
     }
 
     /**

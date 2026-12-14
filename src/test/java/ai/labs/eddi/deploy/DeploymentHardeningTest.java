@@ -644,6 +644,22 @@ class DeploymentHardeningTest {
         }
 
         @Test
+        @DisplayName("no installer or provisioner selects a container with Docker's publish filter, which can match the container port")
+        void hostPortIsReadFromTheBindings() throws IOException {
+            // Keycloak is published 8180 -> 8080. Docker documents its publish filter as
+            // matching the container-side port, so filtering by the host port reported
+            // this project's own Keycloak as a port conflict. Comments may name the
+            // filter; code may not.
+            for (String file : new String[]{"install.sh", "install.ps1", "gcp/provision-vm.sh"}) {
+                assertFalse(read(file).lines().map(String::trim).filter(line -> !line.startsWith("#"))
+                        .anyMatch(line -> line.contains("publish=")), file + " filters containers by a published port");
+            }
+            assertTrue(between(read("install.sh"), "port_owned_by_project() {", "\n}\n").contains("docker port \"$id\""));
+            assertTrue(between(read("install.ps1"), "function Test-PortOwnedByProject", "\n}\n")
+                    .contains("Test-HostPortBinding -PortLines @(cmd /c \"docker port $id 2>nul\") -Port $Port"));
+        }
+
+        @Test
         @DisplayName("install.ps1 creates .env, .eddi-config and first-login.txt owner-only before writing them")
         void windowsSensitiveFilesAreCreatedRestricted() throws IOException {
             String ps = read("install.ps1");
@@ -683,6 +699,17 @@ class DeploymentHardeningTest {
     @Nested
     @DisplayName("GCP provisioner")
     class Gcp {
+
+        @Test
+        @DisplayName("the GCP provisioner refuses --https with --open-access, which would leave a VM nothing can reach")
+        void httpsNeedsKeycloak() throws IOException {
+            String gcp = read("gcp/provision-vm.sh");
+            assertTrue(gcp.contains("if [[ \"$SETUP_HTTPS\" == \"true\" && \"$WITH_AUTH\" != \"true\" ]]; then"));
+            assertBefore(gcp, "--https cannot be combined with --open-access", "case \"$COMMAND\" in",
+                    "the combination must be refused before any command runs");
+            assertBefore(gcp, "--https)                SETUP_HTTPS=\"true\"", "--https cannot be combined with --open-access",
+                    "the check must run after every flag has been applied, so the order of the flags does not matter");
+        }
 
         @Test
         @DisplayName("with --https no direct EDDI port is opened and EDDI stays on the loopback")

@@ -432,7 +432,6 @@
     "onCapEvict": "淘汰最旧",
     "onCapReject": "拒绝",
     "recallMostRecent": "最新优先",
-    "recallMostRelevant": "最相关优先",
     "channels": "频道连接器",
     "channelsDesc": "将此代理连接到 Slack 频道。每个频道连接器都可以独立配置自己的凭据，支持多工作区设置。",
     "noChannels": "未配置频道",
@@ -583,7 +582,13 @@
       "tagPlaceholder": "例如：答案错误",
       "disclosure": "聊天会告知用户，其评价和评论会发送给运营此助手的团队。所有能编辑该智能体的人都能看到评论；只有管理员能看到是谁评价的。",
       "invalid": "保存前请修正“评价”中标出的字段。"
-    }
+    },
+    "recallMostAccessed": "最常访问优先",
+    "visibilityGroup": "群组",
+    "storedValueUnknown": "{{value}}（未知的值）",
+    "recallOrderUnknownHint": "{{productName}} 不认识已保存的召回顺序，因此会召回最新的条目。请从两种顺序中选择一种。",
+    "hitlTimeoutFixBeforeSave": "保存前，请以 ISO-8601 时长格式输入审批超时（例如 PT15M），或选择不带超时的策略。",
+    "toolApprovalsFixBeforeSave": "保存前请修正标红的工具审批字段（例如超时，需为 ISO-8601 时长，如 PT15M）。"
   },
   "wizard": {
     "title": "Agent 向导"
@@ -781,7 +786,8 @@
     "createdDeleteFailed_one": "无法删除本次编辑中创建的 {{count}} 个配置",
     "createdDeleteFailed_other": "无法删除本次编辑中创建的 {{count}} 个配置",
     "discardDeleteCreated_one": "同时删除本次编辑中创建的 {{count}} 个配置",
-    "discardDeleteCreated_other": "同时删除本次编辑中创建的 {{count}} 个配置"
+    "discardDeleteCreated_other": "同时删除本次编辑中创建的 {{count}} 个配置",
+    "searchExisting": "按名称或 ID 搜索现有配置"
   },
   "conversations": {
     "confirmDeleteSoft": "默认情况下这是软删除——对话会从列表中隐藏，但其数据仍保留在服务器上。",
@@ -949,7 +955,10 @@
     "emptyDescription": "创建您的第一个 {{type}} 以在 Workflow 中使用。",
     "descriptionPlaceholder": "描述此 {{type}} 配置…",
     "viewingOldVersion": "您正在查看版本 {{current}}。最新版本为 {{latest}}。",
-    "switchToLatest": "切换到最新版本"
+    "switchToLatest": "切换到最新版本",
+    "mcpServerUrlHint": "MCP 服务器的地址，以 http:// 或 https:// 开头。没有它就无法创建 MCP 配置。",
+    "oldVersionReadOnly": "旧版本无法更改：请切换到最新版本后再编辑。",
+    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。"
   },
   "editor": {
     "compare": "比较",
@@ -1698,7 +1707,7 @@
     "temperatureBlocksSave": "温度必须是不小于 0 的数字——请先修正再保存。",
     "grPatternBlocksSave": "regex-filter 护栏中有无效的模式（第 {{line}} 行）——请先修正再保存。",
     "grPatternInvalid": "第 {{line}} 行不是有效的正则表达式：{{detail}}",
-    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存或部署时不会检查模式：它无法编译的行会在运行时被忽略。"
+    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存时不会检查模式，但会拒绝部署包含无法编译的行的代理。"
   },
   "outputEditor": {
     "labelPlaceholder": "链接标签...",
@@ -2135,7 +2144,14 @@
     "keyExists": "名为“{{key}}”的密钥已存在。再次添加会替换其值 — 请使用“轮换”来更改值并保留可使用者。",
     "keyExistsRotate": "改为轮换此密钥",
     "rotateKeepsGrantAll": "所有代理保持访问权限，与现在相同。",
-    "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}"
+    "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}",
+    "grantConflict": "自您打开以来，有人更改了可以使用此密钥的对象，因此没有保存任何内容。它现在授予：{{agents}}。",
+    "grantConflictHostsSaved": "自你打开以来，有人更改了可以使用此密钥的对象。主机列表已保存，但授权未保存。现在已授权给：{{agents}}。",
+    "grantConflictAllAgents": "所有代理",
+    "grantConflictReload": "从当前授权重新开始",
+    "grantHostsConflict": "自您打开此密钥以来，有人更改了它可发送到的位置，因此未保存任何内容。它现在可以发送到：{{hosts}}。",
+    "grantHostsConflictAny": "任何主机",
+    "grantHostsConflictReload": "从当前主机重新开始"
   },
   "audit": {
     "title": "审计日志",
@@ -2375,7 +2391,8 @@
     "oneTimeHelpZone": "仅在此时刻触发一次，然后完成。按 {{zone}} 时间解读（即下方的时区）。",
     "openKnowledgeBase": "打开知识库",
     "serverOwnedHint": "由 {{productName}} 自身运行（告警重试、汇总和保留清理）。无法修改、停用或删除。",
-    "typeFollowUp": "智能体回访"
+    "typeFollowUp": "智能体回访",
+    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。"
   },
   "promptPreview": {
     "preview": "预览",
@@ -2550,6 +2567,22 @@
       "typeUpload": "文件",
       "typeWebHint": "抓取网站",
       "typeUploadHint": "读取你在此上传的文件",
+      "typeGoogleDrive": "Google 云端硬盘",
+      "typeGoogleDriveHint": "使用服务账号读取 Google 共享云端硬盘",
+      "driveConnection": "连接",
+      "driveConnectionHint": "保存服务账号密钥的 SERVICE 绑定连接 (OAUTH2_JWT_BEARER)",
+      "driveId": "共享云端硬盘 ID",
+      "driveIdHint": "取自云端硬盘的 URL:drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "单次运行最多读取的文件数",
+      "driveIncludeSubfolders": "包含子文件夹",
+      "driveFolderIds": "文件夹",
+      "driveFolderIdsHint": "要读取的此云端硬盘的文件夹 ID,以逗号分隔。留空则读取整个云端硬盘",
+      "driveFormats": "格式",
+      "driveFormatsHint": "以逗号分隔。留空则读取全部:{{formats}}",
+      "driveExcludeHint": "要跳过的文件名模式,以逗号分隔,不区分大小写 — 例如 *DRAFT*",
+      "driveAudienceWarning": "使用此知识库的代理的每个对话都能检索此来源编入索引的内容,无论各文件的共享设置如何。请将其限定在面向该受众的文件夹。",
+      "switchTypeDriveTitle": "将其改为 Google 云端硬盘来源?",
+      "switchTypeDriveConfirm": "切换到 Google 云端硬盘",
       "cronHintUpload": "留空 — 运行来源时会读取已上传的文件",
       "maxFiles": "最大文件数",
       "maxFilesHint": "此来源可保存的文件数量",
@@ -3796,6 +3829,7 @@
       "incidentTitle": "一次平台事件影响了多个智能体",
       "incidentBody": "这些故障来自模型提供方或平台，而不是智能体的配置，因此不计入智能体的故障。",
       "empty": "没有匹配的智能体。",
+      "agentsTruncated": "代理数量超出一个概览可覆盖的范围：超出上限的代理不会列出，也不计入事件。",
       "sortAttention": "最需要处理的优先",
       "sortName": "名称",
       "sortTraffic": "流量",
@@ -3815,7 +3849,7 @@
       "abandonmentRate": "放弃率",
       "deflectionRate": "分流率",
       "outcomeCoverage": "结果覆盖率",
-      "ratingScore": "评分",
+      "ratingScore": "评分（置信区间下限）",
       "ratingResponseRate": "评分回复率",
       "replyThumbsUp": "被评为有帮助的回复",
       "guardrailTripRate": "护栏触发",
@@ -5108,7 +5142,8 @@
       "done": "所有权已转移",
       "warning": "这将取代当前所有者（{{owner}}），其将失去对该资源的控制权。",
       "cascade_other": "已更改 {{count}} 项资源的所有者",
-      "cascade_one": "已更改 {{count}} 项资源的所有者"
+      "cascade_one": "已更改 {{count}} 项资源的所有者",
+      "reach": "此处列出的所有内容也会更换所有者，无论现在归谁所有。其当前所有者将失去对它的控制。"
     },
     "notifications": {
       "granted": "已向 {{name}} 授予访问权限",
@@ -6648,5 +6683,61 @@
     "maxPerDomain": "每个发件域每天最多",
     "reviewers": "审核人",
     "reviewersHint": "除本集成的编辑者外：role:eddi-approver、role:eddi-editor 或 role:eddi-admin，或拥有其中一个角色的用户 ID。留空：eddi-approver。运行并允许始终需要编辑权限。"
+  },
+  "ownerReport": {
+    "title": "智能体健康报告",
+    "loading": "正在加载报告…",
+    "noToken": {
+      "title": "此链接不完整",
+      "text": "请打开您收到的完整链接：它以 # 号后的一长串代码结尾。"
+    },
+    "notFound": {
+      "title": "此报告不可用",
+      "text": "链接已过期或已被撤销。请向发送者索取新链接。"
+    },
+    "busy": {
+      "title": "报告繁忙",
+      "text": "当前请求过多。请一分钟后重试。"
+    },
+    "error": {
+      "title": "无法加载报告",
+      "text": "服务器出现问题。请稍后重试。"
+    },
+    "retry": "重试",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "数据截至 {{date}}",
+    "reasons": "此状态的原因",
+    "checks": "检查",
+    "expires": "此链接有效期至 {{date}}。",
+    "column": {
+      "measure": "指标",
+      "value": "数值",
+      "band": "评级"
+    },
+    "status": {
+      "healthy": "健康",
+      "watch": "观察",
+      "needsAttention": "需要关注",
+      "notEnoughData": "数据不足"
+    },
+    "band": {
+      "green": "良好",
+      "amber": "观察",
+      "red": "较差",
+      "grey": "数据不足"
+    },
+    "section": {
+      "reliability": "可靠性",
+      "effectiveness": "有效性",
+      "quality": "质量",
+      "efficiency": "效率",
+      "adoption": "使用情况",
+      "business": "业务"
+    },
+    "check": {
+      "pass": "通过",
+      "fail": "失败",
+      "unknown": "尚未运行"
+    }
   }
 }

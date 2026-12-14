@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.HashMap;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -709,6 +710,31 @@ class SchedulePollerServiceTest {
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
         verify(scheduleStore, never()).markCompleted(any(), any(), any());
+    }
+
+    @Test
+    void poll_healthRollupFailed_isReArmedAtItsCadence_neverDeadLettered() throws Exception {
+        // A failed rollup pass (health store briefly down) must not climb the retry
+        // ladder to DEAD_LETTERED, or no daily rows are rolled up again until someone
+        // retries the system schedule by hand.
+        var schedule = makeCronSchedule("health-1", null, null);
+        schedule.setCronExpression(null);
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+        schedule.setHeartbeatIntervalSeconds(300L);
+        schedule.setMetadata(HealthSchedules.rollupMetadata());
+        schedule.setFailCount(4); // would dead-letter an ordinary schedule
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("health-1", FireStatus.FAILED.name()));
+
+        Instant before = Instant.now();
+        poller.pollAndAwait();
+
+        var retryAt = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).markSkipped(eq("health-1"), any(), retryAt.capture());
+        assertTrue(!retryAt.getValue().isBefore(before.plusSeconds(300)), "re-armed at the next heartbeat");
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
     }
 
     @Test

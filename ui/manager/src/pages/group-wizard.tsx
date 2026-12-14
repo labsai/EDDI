@@ -383,7 +383,9 @@ function stepBlockers(
         ),
       );
     }
-    if (state.moderator && missingApiKey(state.moderator)) {
+    // Same else-if as the members above: a role that may not create the moderator
+    // is told so once, not also asked for a key it can never use.
+    if (mayCreateAgents && state.moderator && missingApiKey(state.moderator)) {
       out.push(
         t(
           "groupWizard.blockerModeratorKey",
@@ -1649,8 +1651,9 @@ function MembersStep({
 
       {/* One provider/key for every advisor still to be created, instead of
           typing the same key into each card. */}
-      {(state.members.some(needsAgentCreation) ||
-        (state.moderator && needsAgentCreation(state.moderator))) && (
+      {mayCreateAgents &&
+        (state.members.some(needsAgentCreation) ||
+          (state.moderator && needsAgentCreation(state.moderator))) && (
         <BulkLlmDefaults onApply={applyToAllNew} />
       )}
 

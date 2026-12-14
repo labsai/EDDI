@@ -293,12 +293,17 @@ stay behind the catch-all. What protects it:
   is compared character by character.
 - **No enumeration**: a malformed (never looked up), unknown, expired or revoked
   token gets the same `404`. Links expire after 1–90 days and can be revoked.
-- **Rate limits** per node, ordered so that junk never costs a real link: a
-  malformed token is a 404 before any limit; a token not recently found is
-  charged, before its database lookup, to 10 lookups a minute per client
-  address and 60 in all (refunded when it turns out to be live); only a found
-  link is charged to its 30 reads a minute and the 300 a minute for all found
-  reports. `429` with `Retry-After` beyond. The client address is the remote
+- **Rate limits** per node, ordered so that junk never costs a link already
+  being read: a malformed token is a 404 before any limit, and so is one the
+  node looked up and did not find in the last 10 minutes (a negative cache, so
+  the same junk sent again costs neither a lookup nor a limit); a token not recently
+  found is charged, before its database lookup, to 10 lookups a minute per
+  client address and 60 in all (refunded when it turns out to be live); only a
+  found link is charged to its 30 reads a minute and the 300 a minute for all
+  found reports. `429` with `Retry-After` beyond. The lookup limit for all
+  clients is shared per node: while it is used up, the **first** read on that
+  node of a link not read there in the last 10 minutes can be refused with
+  `429` as well; a link already being read is not affected. The client address is the remote
   address as Quarkus resolves it — a forwarded one only from a proxy in
   `quarkus.http.proxy.trusted-proxies`, never a raw `X-Forwarded-For`.
 - **The creator's authority is re-checked on every read**: where workspaces
@@ -318,15 +323,27 @@ stay behind the catch-all. What protects it:
   conversation ids, user ids, series, hints or marker ids; `quality` only when
   the creator could read the agent's ratings.
 - **Headers**: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the
-  token is in the page URL; it replaces the deployment-wide value instead of
+  token is in the request URL; it replaces the deployment-wide value instead of
   adding a second header), `X-Robots-Tag: noindex`; no cookie, no CORS of its
   own.
-- **The token is in the URL path** — of the report, `/health/reports/<token>`,
-  and of the Manager page the link's URL names,
-  `/manage/health-report/<token>`. EDDI scrubs it from its trace spans on both
-  paths (`HealthReportSpanScrubber`); a reverse proxy's access log is the
-  proxy's to mask — exclude both `/manage/health-report/` and
-  `/health/reports/`, or redact the token segment.
+- **The link itself keeps the token in its fragment.** A link is
+  `/manage/health-report#<token>`; a browser never sends a fragment, so the
+  request for that page and its referrer carry no token. That Manager page is
+  routed outside the Manager's sign-in, so it never redirects to the identity
+  provider with its address, and EDDI serves it with `Referrer-Policy:
+  no-referrer` and `X-Robots-Tag: noindex`. It reads the report without
+  credentials.
+- **The report read has the token in its URL path** (`/health/reports/<token>`).
+  EDDI scrubs it from its trace spans (`HealthReportSpanScrubber`); a reverse
+  proxy's access log is the proxy's to mask — exclude `/health/reports/` or
+  redact the segment.
+- **Links handed out before the fragment form still carry the token in the
+  path** of the Manager page, `/manage/health-report/<token>` (EDDI serves the
+  same page there, and the report API accepts the token as long as the link is
+  live). Keep excluding or redacting `/manage/health-report/` in the proxy's
+  access log until every such link has expired or been revoked (at most 90
+  days after the last one was created); revoking a link retires its token
+  sooner.
 - Creation and revocation need `EDIT` on the agent and are logged and recorded
   in the audit ledger without the token. The Platform Operator cannot create
   or revoke links (its tool results are kept in conversation memory and the
@@ -594,6 +611,21 @@ A grant is on the file's root and lets the receiving conversation read the whole
 
 ---
 
+### Client turn context
+
+A chat client sends `context` with a conversation start and with every turn (`POST /agents/{agentId}/start`, `POST /agents/{conversationId}`, its streaming twin, managed conversations — role `eddi-user`, or anyone when authentication is off). Context is a map of named, typed values that templates and behavior rules read, so it is untrusted input with a long reach. What a client may send, enforced by `ClientContextGuard` and `RestAgentEngine` at those entry points:
+
+- **No engine-reserved keys.** The keys EDDI sets when it drives a conversation itself (`groupId`, `delegationDepth`, `selfContinuation`, …), and any key that starts with one, are dropped. See [Reserved Context Keys](passing-context-information.md#reserved-context-keys).
+- **No agent reply.** An `output*` entry of type `object` is how an httpcall's `postResponse` hands the output step the agent's reply. From a client it would put the client's text into the conversation log as the agent's message, so it is dropped too. The output step decides what counts as a reply with the same predicate the guard drops, so the two cannot drift apart.
+- **No `inputFiles`.** The legacy multimodal key turned client URLs into model content parts with no URL check, and Ollama's client fetched them from inside the EDDI JVM — loopback ports, `file:` URLs, each with a distinguishable error. It is refused with `400 INVALID_CONTEXT`; files go through the `attachment_<n>` pipeline, which checks every URL ([SSRF Protection](#ssrf-protection--urlvalidationutils)) before downloading it or handing it to a provider that fetches by URL. Turns stored with `inputFiles` earlier are shown in the log (http and https only, malformed entries skipped) and never sent to a model.
+- **Bounded size.** 100 entries, 200,000 characters per value and 500,000 in all by default (`eddi.conversation.client-context.max-entries` / `max-entry-chars` / `max-total-chars`), answered `413 input_too_large` before the turn runs, the managed endpoint included. The entry count is there because every entry is stored as a datum of its own: 120,000 empty entries (432,012 characters) made one turn too large for a MongoDB document, and the turn was lost while the client got `200`. These limits bound one turn; a conversation that grows over many turns is a matter for the conversation's own size limit. Without them a context value as large as the HTTP body limit was stored with the turn — in the step and in the turn's output, the copy clients read. (A third copy, the step datum's one-element `possibleResults`, is no longer written.)
+- **No NUL in keys.** A context key, or a key inside an object value at any depth, that contains U+0000 is refused with `400 INVALID_CONTEXT`: on MongoDB such a key is a BSON field name, which cannot hold the character, so the turn would run and then fail to save. A NUL in a *value* is accepted (PostgreSQL stores U+FFFD in its place, see [Architecture](architecture.md#differences-the-postgresql-boundary-hides)).
+- **No engine names.** Context entries are also placed at the **top level** of the template data (`{language}` as well as `{context.language}`), but never under a name the engine fills: `vars`, `snippets`, `properties`, `memory`, `conversationLog` and `context` itself. A client entry named `vars` therefore cannot stand in for the deployment's global variables — an httpcall URL built from `{vars.apiHost}` stays the operator's — nor `properties` for a conversation's properties on a turn before the first one is set. The entry stays readable as `{context.vars}`. For `userInfo` and `conversationInfo` a client object is kept (as a copy) without its `userId` / `conversationId` / `agentId` / `agentVersion`, and the engine writes its own over it; those four are never the client's, even on a turn where the engine has no value for one, and a client value that is not an object is ignored, so it cannot blank them. (Until 2026-12 a context entry won over `vars` and `snippets`; see `MemoryItemConverter`.)
+
+Context EDDI itself puts into a conversation — a group member's transcript, a schedule's fire, an inbound mail or webhook event — reaches `IConversationService` directly and is not subject to these client rules.
+
+---
+
 ### Cluster control plane (NATS)
 
 In cluster mode the nodes steer each other over NATS: node RPCs (cancel, drain, GDPR stop,
@@ -836,7 +868,7 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > hosts to the list, because with protection on an in-cluster Service name is
 > refused: an httpCall's API, an Ollama at `http://ollama.<ns>.svc:11434`, the
 > chart's PostgreSQL used as a pgvector store. **Upgrading a chart install that has
-> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 2.15.0), so
+> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 3.0.0), so
 > those calls start failing after the upgrade unless their hosts are listed first.
 > An in-cluster MCP server or A2A peer can be listed like any other host on an image
 > that carries the MCP and A2A allow-list support described above. Images up to and
@@ -991,7 +1023,7 @@ The checks above resolve the host; the HTTP client then resolves it **again** to
 | httpcalls (Vert.x client, `HttpClientModule`) | Before a byte of the request is written, the address the connection **actually reached** is checked — first request, pooled connection and every redirect hop alike. A metadata or link-local peer is refused always; with `eddi.security.ssrf-protection.enabled=true`, a loopback, private or internal peer is refused unless the request's host is on `eddi.security.ssrf-protection.allowed-hosts`. With protection off, a redirect hop may connect to a private or loopback peer only when the hop before it connected to that same class (or the host is allow-listed) — the "no step into a more private class" rule, applied to the connected peer as well as the name. | Nothing for the address check |
 | `OutboundHttp` on the Vert.x engine (`eddi.http.outbound.<profile>.engine=vertx`; the `apicalls` profile's default, which nothing sends through yet) | As on the JDK engine below, **plus** the address the connection actually reached is checked before a byte of the request is written, on every hop and every pooled connection: a `STRICT` hop refuses a loopback, private, link-local or metadata peer, a `METADATA_ONLY` hop a metadata or link-local one (`ConnectedPeers`). The request fails and its connection is closed, which evicts it from the pool, so no later request is sent over it; a pooled connection is checked again by each request it is handed to. | Nothing for the address check — except through a forward proxy, whose connection's peer is the proxy; there only the post-exchange recheck applies |
 | `OutboundHttp` (LLM tools, crawler, attachments, A2A, OpenAPI specs) | The hop's check runs a second time once the response headers are in. The connection's own lookup is the one the cache now holds, so a target that has turned private, or into the metadata service, is refused and its response discarded before it reaches the caller or a redirect. | The request itself was sent (a blind request, no response). An exchange slower than the cache lifetime, or `networkaddress.cache.ttl=0`, defeats the second look; EDDI logs a warning at startup when the cache is disabled. A pooled connection opened under a laxer policy for the same host is not re-checked |
-| LLM providers and embedding models (langchain4j JDK client, `BoundedJdkHttpClient`) | Models are cached for as long as they are used, so the endpoint is validated when the model is built **and** again before every request the cached client sends (OpenAI, OpenAI-compatible presets, Ollama, Anthropic, Gemini, Mistral; OpenAI, Ollama, Gemini and Mistral embeddings; the Chroma vector store). | The same cache-expiry window as any pre-connect check. Providers built on their own SDK transport (Azure, Bedrock, Vertex, Oracle, Hugging Face; the other embedding providers) and the other vector stores are checked at build time only. A MongoDB Atlas store's checks cover the hosts its connection string names and its `proxyHost`; replica-set members the driver discovers from those seeds are not re-checked, so list only seeds you trust |
+| LLM providers and embedding models (langchain4j JDK client, `BoundedJdkHttpClient`) | Models are cached for as long as they are used, so the endpoint is validated when the model is built **and** again before every request the cached client sends (OpenAI, OpenAI-compatible presets, Ollama, Anthropic, Gemini, Mistral; OpenAI, Ollama, Gemini and Mistral embeddings; the Chroma vector store). | The same cache-expiry window as any pre-connect check. Providers built on their own SDK transport (Azure, Bedrock, Vertex, Oracle, Hugging Face; the other embedding providers) and the other vector stores are checked at build time only. A MongoDB Atlas store's checks cover the hosts its connection string names and its `proxyHost`; replica-set members the driver discovers from those seeds are not re-checked, so list only seeds you trust. Its credential must be a user name and password (`SCRAM-SHA-1`, `SCRAM-SHA-256`, `PLAIN`): `MONGODB-OIDC`, `MONGODB-AWS`, `GSSAPI` and `MONGODB-X509` would authenticate with the EDDI host's own cloud, Kerberos or certificate identity to whatever server the string names, so they and any `authMechanismProperties` are refused. An existing knowledge base that uses one stops working until it uses a password, or until an administrator lists the mechanism in `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` |
 | Any path through the forward proxy (`eddi.http.outbound.proxy.*`) | None of the above can help: the proxy resolves the target name itself and connects wherever its own answer points, so EDDI's checks — and the post-exchange recheck, which looks up the target host itself — rest on a lookup the proxy need not share (split-horizon DNS, or a rebinding name answering the two resolvers differently). EDDI logs a `WARN` at startup when a proxy is configured while `eddi.security.ssrf-protection.enabled=true`. | Everything: **the proxy must enforce the egress deny list itself** — loopback, private, CGNAT (`100.64.0.0/10`), link-local, unique-local and the cloud metadata addresses listed above. Proxy routing is unchanged |
 | MCP servers (langchain4j transport on `BoundedJdkHttpClient`, `McpToolProviderManager`) | The server URL is validated on every discovery, a cache hit included, and again by the transport's HTTP client before each request — handshake, `tools/list`, every tool call — is sent. The same client caps each response at `eddi.llm.max-response-bytes`, and a paginated listing at `eddi.mcp.list.max-pages` pages, `eddi.mcp.list.max-items` entries and `eddi.mcp.list.deadline-ms` (see [MCP Client](mcp-client.md#what-is-governed)). | The same cache-expiry window as any pre-connect check; the transport exposes no connected address to check after the fact |
 
@@ -1263,15 +1295,16 @@ A PDF's images are the part of the file whose declared size has least to do with
 The image reader (`PdfImageCollector`, `ImageDecodeGuard` and `ImageNormalizer` in `modules/ingestion/extract`) closes that gap. **Nothing calls it yet in this version.** Embedded images reach models in a later release, behind the agent's `documents.images` settings.
 
 Every size is checked as PDFBox reads it, because a check on one number and an allocation from another is no check:
-- An inline image's abbreviated keys are read first (`/W` before `/Width`, `/F` before `/Filter`), and an XObject's full keys only. Decode parameters are found as PDFBox's filters find them, for both: `/DP` before `/DecodeParms`, a dictionary for one filter name, an array for an array of filters, and none otherwise.
-- A colour space given by name is followed through the resources the way PDFBox follows it, up to 8 names deep, through `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` where those replace a device space. A name that resolves to nothing, or a chain deeper than 8 (a loop, say), is refused.
+- An inline image's abbreviated keys are read first (`/W` before `/Width`, `/F` before `/Filter`). An XObject's size, stencil flag and filters are read from the full keys only, but its colour space and bit depth from the full key and then the abbreviation (`/ColorSpace` then `/CS`), as `PDImageXObject` reads them. Decode parameters are found as PDFBox's filters find them, for both: `/DP` before `/DecodeParms`, a dictionary for one filter name, an array for an array of filters, and none otherwise.
+- Only `DeviceGray`, `DeviceRGB` and `DeviceCMYK` are built-in names (for an inline image also `/G`, `/RGB` and `/CMYK`). Every other name, `/Lab` and `/Indexed` included, is followed through the resources the way PDFBox follows it, through `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` where those replace a device space; a dictionary with a `/ColorSpace` entry is that entry. Under the top level every colour space PDFBox builds is followed too: a Separation's or DeviceN's alternate, a DeviceN's process and spot spaces, an ICC profile's alternate and an Indexed space's base. A name that resolves to nothing, a tree deeper than 8 levels (a colour space that names itself, say) or of more than 256 colour spaces is refused.
 - A JPEG is checked against its own frame header as well as its dictionary.
 
 | Risk | Bound | On exceeding it |
 |---|---|---|
 | Huge declared image | Before PDFBox builds a raster or a decode buffer, `eddi.documents.images.max-pixels` (40 MP) caps each of these: the image's width × height, every mask it carries (`/SMask`, a stream `/Mask`), the image PDFBox builds when it applies a mask (at the larger width and the larger height of the two), and a CCITT image's buffer (sized from its decode parameters' `/Columns`). The decoded samples plus those buffers and rasters must also fit what the document's decode budget has left. The arithmetic is exact `long` arithmetic | That image is refused; the rest of the document is read |
-| Colour spaces | The component count is read from the colour space. More than 32 (a DeviceN with more colourants, an ICC profile claiming more) is refused, not costed as 32. Four is assumed where the colour space does not say | That image is refused |
-| A JPEG's frame header disagreeing with its dictionary | The JPEG decoder sizes its raster from the frame header. The header must be found within the first 4 MiB, after one line feed at most, and must match the declared width and height and pass the same checks. The header is read without running the JPEG decoder, also behind another filter. An inline JPEG is checked at full size, because PDFBox decodes it without subsampling | That image is refused |
+| Colour spaces | The component count is read from the colour space, a stencil's included when it names one. More than 32 anywhere in its tree (a DeviceN with more colourants, an ICC profile claiming more, a Separation over such a DeviceN) is refused, not costed as 32. The widest space the pixels are converted through is costed as a raster of its own at the image's size. Four is assumed where the colour space does not say. An image converted through a DeviceN space — which PDFBox does through a cache of one entry per distinct pixel value — may hold at most 262,144 distinct values: the smaller of its sampled pixels and what its sample bits can tell apart | That image is refused |
+| A JPEG's frame header disagreeing with its dictionary | The JPEG decoder sizes its raster from the frame header. The header must be found within the first 4 MiB, after one line feed at most, with only known segments before it (a stuffed `FF 00` or an unknown marker refuses the image), and must match the declared width and height and pass the same checks. The header is read without running the JPEG decoder, also behind another filter. A JPEG soft or stencil mask must have DCT as its only filter and is checked the same way, at full size, and JBIG2 or JPEG 2000 in a mask refuses the image. An inline JPEG is checked at full size, because PDFBox decodes it without subsampling | That image is refused |
+| CCITT decode buffers | Every CCITT stage of every stream — an image, its masks, a second CCITT filter in a chain — is checked as PDFBox decodes it: its buffer, sized from `/Columns` and the rows, must fit what the decode budget has left before the filter allocates it | The document is refused, as for any PDF over its budget |
 | Flate bomb inside an image | The decode budget counts the image's decoded bytes like any other stream's | The document is refused, as for any PDF over its budget |
 | Page and form content | A page's content is charged to the decode budget before it is parsed, including the unfiltered and single-Flate streams PDFBox reads past its counted filters. An unfiltered form is charged again on every draw | The document is refused, as for any PDF over its budget |
 | Form XObjects drawing each other | Followed 8 deep at most. A form that is already being drawn is not drawn again. Every operator counts against one cap per read (5,000,000), forms included however often they are drawn. The deadline is checked every 1,024 operators and on every form drawn. A form PDFBox cannot read is skipped | Past the depth or on a cycle the form is skipped. Past the cap the read stops and says it was cut. Past the deadline the document is refused |

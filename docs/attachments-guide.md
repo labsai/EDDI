@@ -94,7 +94,7 @@ Client sends context with attachment_* keys
 
 ### Path A: URL Reference (Recommended)
 
-Best for images already hosted somewhere. The URL is passed to the provider when it fetches URLs itself; otherwise EDDI downloads the bytes and inlines them (see [LLM Multimodal Support](#llm-multimodal-support)).
+Best for images already hosted somewhere. The URL is passed to the provider when it fetches URLs itself; otherwise EDDI downloads the bytes and inlines them (see [LLM Multimodal Support](#llm-multimodal-support)). Either way the URL is checked first, like every URL EDDI fetches for a user ([SSRF protection](security.md#ssrf-protection--urlvalidationutils)): only `http` and `https`, and a host that does not resolve to a private, loopback, link-local or cloud-metadata address. A URL that fails is not attached, and the turn's `attachments:errors` say why. (The check runs once, on the URL as sent: when a provider fetches the URL itself, its redirects and its own name resolution are outside EDDI's control — another reason to leave `image-url` off for a self-hosted provider.)
 
 ```json
 {
@@ -183,7 +183,7 @@ The `storageRef` is a random UUID — unguessable, and only readable from the ow
 
 #### Content check
 
-The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused.
+The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused. A part sent with no type, or with the generic `application/octet-stream` (what many HTTP clients send for a file whose type they do not know), claims nothing the content could contradict: it is accepted and stored under the type its signature gives, so a PNG uploaded that way is stored as `image/png`. Only a specific type that contradicts the content is refused.
 
 #### Quotas
 
@@ -213,7 +213,7 @@ The store can also hold **derived files**: views EDDI makes of an uploaded file,
 - **Access is decided on the uploaded file.** Whoever may read the file may read every view of it; a grant is always on the uploaded file. A conversation that may not read the file is told a view of it does not exist.
 - **It dies with the file.** Deleting an uploaded file, its conversation or its user (GDPR erasure) deletes every view of it.
 - **Listings and file counts see uploaded files only.** A derived file never appears in the conversation's attachment list and never counts toward `max-per-conversation` or `max-per-user`.
-- **Only media count toward the byte quotas.** Extracted images, tables, audio and embedded files count toward the owner's byte quotas (`max-total-bytes-per-conversation`, `max-total-bytes-per-user`). Text views (structure, page text, summaries, descriptions) and slices do not: reading a file, possibly as a grantee, must never use up its owner's upload quota. They are bounded per uploaded file instead:
+- **Only media count toward the byte quotas.** Extracted images, tables, audio and embedded files count toward the owner's byte quotas (`max-total-bytes-per-conversation`, `max-total-bytes-per-user`). Text views (structure, page text, summaries, descriptions) and slices do not: reading a file's text, possibly as a grantee, must never use up its owner's upload quota. Media extracted by a grantee is charged to the owner like any other, within the per-file media caps below. They are bounded per uploaded file instead:
 
 | Per uploaded file | Default | What happens at the limit |
 |---|---|---|
@@ -250,6 +250,12 @@ Attachment context keys must match the pattern `attachment_*`:
 | `fileName` | No | Original filename (for metadata/logging) |
 
 `storageRef` has the highest precedence; if both `url` and `data` are present, `url` takes precedence.
+
+### `inputFiles` is not accepted
+
+Older clients sent files as a context entry `inputFiles` — a list of `{"type": "image", "url": "…"}`. That key is refused with `400 INVALID_CONTEXT` on every conversation endpoint: its URLs reached the model with no check at all, and some model clients (Ollama's, for one) fetch a content URL from inside the EDDI server. Send each file as an `attachment_<n>` entry instead, with a `url`, inline `data` or an uploaded `storageRef`. Conversations stored with `inputFiles` still load; their files show in the conversation log as links (http and https only) and are no longer sent to a model.
+
+The rest of a turn's context is limited in size (100 entries, 200,000 characters per value, 500,000 in all — see [Passing Context Information](passing-context-information.md#size-limits)); the inline `data` of an attachment entry does not count towards it.
 
 ### Sending part of a file
 
@@ -457,7 +463,7 @@ Two group-specific bounds: the per-turn cap (`eddi.attachments.max-per-turn`) ap
 
 Every path that hands a stored file from one conversation to another follows one rule, implemented once in `AttachmentShareService` (`engine/attachments`). Delegation — `converse_with_agent` with its `attachments` argument, see [Handing files to a delegated agent](#handing-files-to-a-delegated-agent) — calls the full service; the nested-group pass-through above uses only its read check (rule 3) and is neither metered nor audited as a share.
 
-1. **A model names files; it never holds a reference.** What a conversation's model may name is its **listing**: the files it owns or was granted (`listAccessible`), minus the files of a turn an input guardrail refused (withheld). Each entry is shown by its file name — `(unnamed)` for a file stored without one, never the `storageRef` — and can also be named by its 1-based number. The listing is sorted by name (then by reference), so the same files always list the same way, but a file added or granted later can shift the numbers: a number is only meaningful against the listing shown in the same turn. A name that matches several files is refused with their numbers; a name that is not in the listing is `not found`, whether the file exists elsewhere or not at all.
+1. **A model names files; it never holds a reference.** What a conversation's model may name is its **listing**: the files it owns or was granted (`listAccessible`), minus the withheld files: those of an earlier turn whose input was blocked or redacted, and those of the current turn when an earlier LLM task of it blocked the input or did not screen it (its spend was refused) — a turn whose input was only redacted keeps its files for the rest of that turn. The first turn a file arrived with decides: a file withheld there stays withheld when a later turn names it again, whole or as a part, and a file the model was given on an accepted turn stays available. `readAttachment` and the forwarding of a part of a PDF follow the same rule. Each entry is shown by its file name — `(unnamed)` for a file stored without one, never the `storageRef` — and can also be named by its 1-based number. The listing is sorted by name (then by reference), so the same files always list the same way, but a file added or granted later can shift the numbers: a number is only meaningful against the listing shown in the same turn. A name that matches several files is refused with their numbers; a name that is not in the listing is `not found`, whether the file exists elsewhere or not at all.
 2. **Server code picks both ends.** The source is the conversation the tool is bound to; the target is a conversation server code created for the share. Neither comes from a model or from client context.
 3. **The listing is checked, not trusted.** It must have been built for the source conversation; a withheld file is never shared, even from a listing assembled by hand; and the source must still be able to read the file when it shares it (owner or grantee). Each of these refusals reads `not found` and names no file. A grantee may share a file onward, within the hop limit.
 4. **Limits**, set by the caller from the agent's configuration: files per share, shares per turn (one count for the whole turn, whatever the number of tool assemblies), allowed MIME types and the hop limit. A refused file uses up no slot.
@@ -481,6 +487,29 @@ Files go only to the conversation the call starts, or to one this conversation s
 
 - **No inline storage**: Attachment payloads are never stored inline in conversation memory documents. Only metadata references are persisted.
 - **Transient base64**: The `base64Data` field is `transient` — it exists only during the pipeline turn. For persistence, use the upload endpoint with `IAttachmentStore`.
-- **DB-agnostic**: The `IAttachmentStore` SPI supports MongoDB (GridFS) and PostgreSQL (bytea) implementations.
+- **DB-agnostic**: The `IAttachmentStore` SPI supports MongoDB (GridFS) and PostgreSQL (bytea) implementations; files larger than `eddi.attachments.max-size-bytes` keep their bytes in a blob backend ([Storage backends](#storage-backends)).
 - **GDPR cleanup**: `IAttachmentStore.deleteByConversation()` removes all attachments when a conversation is deleted, with every derived file of them.
 - **Lineage**: a derived file is a row (PostgreSQL) or GridFS file (MongoDB) of the same store with `root_ref` / `metadata.rootRef` naming the uploaded file, and its owner fields copied from it when it is written. The store announces every deleted uploaded file as a CDI event, `AttachmentRootDeleted`, so caches and jobs keyed by that file can clean up; it fires once per file, from the delete that removed it, even when two deletes race; `AttachmentOwnerChanged` is declared for the libraries of later releases and not fired yet. The new columns are additive (`ADD COLUMN IF NOT EXISTS` / new metadata fields, no backfill): `owner_key` empty reads as the conversation id, `page_count` empty as unknown.
+
+## Storage backends
+
+Each attachment store is a **metadata layer** (owner, grants, quotas, lineage, and where the bytes are) over the bytes themselves. Up to `eddi.attachments.max-size-bytes` (20 MB) the bytes stay where they have always been: the `attachments` GridFS bucket on MongoDB, the `data` column on PostgreSQL. Larger files go to a **blob backend**, which stores them chunk by chunk and never holds a whole file in memory:
+
+| Backend | Database | Where the bytes go |
+|---|---|---|
+| `gridfs` (MongoDB default) | MongoDB | Its own GridFS bucket, `attachment_blobs` |
+| `pg-chunks` (PostgreSQL default) | PostgreSQL | Rows of `eddi.attachments.blob.pg-chunks.chunk-bytes` (4 MiB) in `attachment_chunks` |
+
+`eddi.attachments.blob.backend` picks one (`auto`, the default, takes the database's own). A backend that cannot run on the configured database fails startup with the reason; `s3` and `pg-largeobject` are planned and refused as not available in this version. Every file records the backend its bytes went to, so changing the setting affects new files only. Keys in a backend are random and carry no user, team or file name.
+
+**Nothing stores large files yet.** The streaming store is in place, and large uploads are switched on by a later release; until then every file is at most `eddi.attachments.max-size-bytes` and is stored inline exactly as before.
+
+What the stores guarantee once large files arrive:
+
+- **Reading.** `IAttachmentStore.load` returns a file's bytes as one array only up to `eddi.attachments.max-size-bytes`; above it, it refuses with `AttachmentTooLargeForMemoryException` — judged on the file's size, so an inline file above a limit lowered later is refused too. Larger files are read as a stream (`open`, `openRange` for a byte range) or copied to a file of the store's naming in a work directory (`materialize`). A file whose bytes the backend cannot deliver is a store error, never "not found". Asking for a PDF's structure (`DocumentStructureService`) builds it from the whole file in memory, so a PDF above the guard whose structure was never stored is refused as unreadable ("too large to read its structure"), not as "not found"; a structure already cached or stored is still served.
+- **Writing.** A streamed upload holds its quota with a [quota reservation](#path-c-file-upload) taken before the first byte, so the write holds no lock while it streams. The declared type is judged on the first 8 KiB, the SHA-256 is computed while the bytes stream, and a stream longer or shorter than declared is refused. Any failure leaves no file and no bytes behind, with one exception: when the store cannot tell whether the file's record was written (a write whose reply was lost, or a delete that failed), the bytes are left to the tombstone sweep, which deletes them only if no file names them, so a file that was recorded stays whole and readable.
+- **Large uploads and quotas.** A large upload (`QuotaMode.LARGE_PER_USER`) is exempt from the per-conversation **byte** quota and counted against its user's byte quota (`eddi.attachments.max-total-bytes-per-user`) instead; it still counts toward the conversation's file count, and it needs a known user.
+- **Deleting.** A file's row and a record of its bytes go together; the bytes are then deleted from the backend. If the backend cannot delete them at once, the record — a **tombstone** — stays, and a later delete or upload retries it (a few at a time, so nothing has to be scheduled). An upload whose writer stopped half-way leaves a tombstone too, which becomes due a minute after the upload's reservation (`eddi.attachments.blob.upload-ttl-seconds`, 1 h) has run out. `IAttachmentStore.pendingTombstones` counts what is still waiting, so an erasure can report it as pending. The sweep has no scheduler: it runs only as part of a later streamed upload or a delete of a large file, so bytes whose record is already gone (the last large file was deleted and the backend refused, or the writer died) wait for one of those. Retrying that delete finds nothing left to delete and does not trigger the sweep. Retrying the conversation's erasure sweeps that conversation's tombstones even when no attachment records remain, and fails with an incomplete erasure until none are left. So `pendingTombstones` can stay above zero until the next large upload or delete. A failed backend write is cleaned up the same way: if the backend also refuses to discard what it had written, the bytes stay as a tombstone before any attachment record exists. The `eddi_attachment_blob_tombstones_total` meter is a cumulative count of failed immediate blob discards, not of files deleted; it never goes down when a sweep succeeds. `pendingTombstones` is the current backlog.
+
+A node of an earlier release reads a file stored in a blob backend as empty. That cannot happen before large uploads are switched on, which needs every node on this release or later.
+

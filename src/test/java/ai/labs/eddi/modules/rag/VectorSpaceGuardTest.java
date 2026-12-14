@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -57,6 +58,15 @@ class VectorSpaceGuardTest {
             records.put(call.getArgument(0), call.getArgument(1));
             return null;
         }).when(stateStore).recordStoreFingerprint(anyString(), anyString());
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString()))
+                .thenAnswer(call -> {
+                    String held = records.get(call.<String>getArgument(0));
+                    if (held != null && !held.isEmpty()) {
+                        return false;
+                    }
+                    records.put(call.getArgument(0), call.getArgument(1));
+                    return true;
+                });
         variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(call -> call.getArgument(0));
         guard = new VectorSpaceGuard(stateStore, variables);
@@ -437,6 +447,23 @@ class VectorSpaceGuardTest {
     }
 
     @Test
+    @DisplayName("a write whose adoption lost the race refuses when the winning record cannot be read")
+    void unreadableWinnerRefusesTheWrite() {
+        RagConfiguration config = qdrant("emb-8");
+        // Absent on the first reads; the conditional write loses; the reread fails.
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenReturn(false);
+        var reads = new AtomicInteger();
+        when(stateStore.storeFingerprint(startsWith(VectorSpaceGuard.MODEL_PREFIX))).thenAnswer(call -> {
+            if (reads.incrementAndGet() > 2) {
+                throw new IllegalStateException("db down");
+            }
+            return Optional.empty();
+        });
+
+        assertThrows(OperatorFailureException.class, () -> guard.requireCompatibleForWrite(ID, config));
+    }
+
+    @Test
     @DisplayName("an adoption does not overwrite a rebuild mark that was written after the absence was seen")
     void adoptionLeavesAMarkWrittenMeanwhile() {
         RagConfiguration config = qdrant("emb-8");
@@ -665,5 +692,94 @@ class VectorSpaceGuardTest {
 
         guard.requireCompatibleForWrite("kb2", config);
         assertEquals(2, modelRecords(), "a writer records it");
+    }
+
+    @Test
+    @DisplayName("a model changed before the first use: the previous space is recorded, so the first use is refused, not adopted")
+    void previousSpaceIsAdoptedOnAModelChange() {
+        guard.adoptPreviousIfAbsent(ID, qdrant("model-a"));
+
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleForWrite(ID, qdrant("model-b")));
+        assertDoesNotThrow(() -> guard.requireCompatibleForWrite(ID, qdrant("model-a")));
+    }
+
+    @Test
+    @DisplayName("a record that appears between the read and the write of the previous space is not replaced")
+    void previousSpaceWriteIsConditional() {
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenAnswer(call -> {
+            // Another writer got there first: the record exists by the time of the write.
+            records.put(call.getArgument(0), "rival-record");
+            return false;
+        });
+
+        assertDoesNotThrow(() -> guard.adoptPreviousIfAbsent(ID, qdrant("model-a")));
+
+        verify(stateStore, never()).recordStoreFingerprint(startsWith(VectorSpaceGuard.MODEL_PREFIX), anyString());
+        assertTrue(records.containsValue("rival-record"));
+    }
+
+    @Test
+    @DisplayName("a rebuild mark that exists when the previous space is adopted refuses the change instead of passing it")
+    void previousSpaceAdoptionRefusesARebuildMark() {
+        RagConfiguration config = qdrant("model-a");
+        String modelKey = VectorSpaceGuard.MODEL_PREFIX + VectorSpaceGuard.digest(
+                KnowledgeBaseStorage.vectorSpaceLocation(ID, config) + "\n" + KnowledgeBaseStorage.chunkKbId(ID, config));
+        records.put(modelKey, "rebuilding|v1|openai|model-a|||");
+
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.adoptPreviousIfAbsent(ID, config));
+        assertEquals("rebuilding|v1|openai|model-a|||", records.get(modelKey), "the mark is still there");
+    }
+
+    @Test
+    @DisplayName("a rebuild mark that appears between the read and the conditional write refuses the change")
+    void previousSpaceWriteRefusesAMarkWrittenMeanwhile() {
+        RagConfiguration config = qdrant("model-a");
+        String modelKey = VectorSpaceGuard.MODEL_PREFIX + VectorSpaceGuard.digest(
+                KnowledgeBaseStorage.vectorSpaceLocation(ID, config) + "\n" + KnowledgeBaseStorage.chunkKbId(ID, config));
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenAnswer(call -> {
+            // A re-embed claimed the knowledge base between the read and the write.
+            records.put(modelKey, "rebuilding|v1|openai|model-a|||");
+            return false;
+        });
+
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.adoptPreviousIfAbsent(ID, config));
+    }
+
+    @Test
+    @DisplayName("a previous space that cannot be recorded fails the call, so the update that needs it is not stored")
+    void previousSpaceFailureIsNotDiscarded() {
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenThrow(new IllegalStateException("db down"));
+
+        assertThrows(OperatorFailureException.class, () -> guard.adoptPreviousIfAbsent(ID, qdrant("model-a")));
+        assertEquals(0, modelRecords());
+    }
+
+    @Test
+    @DisplayName("an existing record is not replaced by the previous configuration's space")
+    void existingRecordStands() {
+        guard.requireCompatibleForWrite(ID, qdrant("model-a"));
+
+        guard.adoptPreviousIfAbsent(ID, qdrant("model-z"));
+
+        assertDoesNotThrow(() -> guard.requireCompatibleForWrite(ID, qdrant("model-a")));
+    }
+
+    @Test
+    @DisplayName("a pgvector dimension given as a global variable is resolved before it is parsed, as the store factory does")
+    void declaredDimensionResolvesVariables() {
+        when(variables.resolveValue("${vars:embedding-dim}")).thenReturn("3072");
+
+        assertEquals(3072, guard.declaredPgVectorDimension(pgvector("m", Map.of("dimension", "${vars:embedding-dim}"))));
+        assertEquals(VectorSpaceGuard.PGVECTOR_DEFAULT_DIMENSION, guard.declaredPgVectorDimension(pgvector("m", Map.of())));
+        assertEquals(-1, guard.declaredPgVectorDimension(pgvector("m", Map.of("dimension", "wide"))));
+    }
+
+    @Test
+    @DisplayName("a dimension variable that cannot be resolved now is the retryable 'unresolved' failure, not 'not a number'")
+    void unresolvableDimensionVariableIsRetryable() {
+        when(variables.resolveValue(anyString())).thenThrow(new IllegalStateException("variable store down"));
+
+        assertThrows(OperatorFailureException.class,
+                () -> guard.declaredPgVectorDimension(pgvector("m", Map.of("dimension", "${vars:embedding-dim}"))));
     }
 }

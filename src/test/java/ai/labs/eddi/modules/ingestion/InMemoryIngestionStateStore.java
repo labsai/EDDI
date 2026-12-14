@@ -101,9 +101,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         return Optional.ofNullable(documents.get(key(sourceId, documentId)));
     }
 
+    /**
+     * Makes the next {@code recordIngested} calls fail, as a lost database write
+     * does.
+     */
+    public volatile boolean failRecordIngested;
+
     @Override
     public synchronized void recordIngested(String sourceId, String documentId, String contentHash,
-                                            String etag, String lastModified, String runId) {
+                                            String etag, String lastModified, String runId,
+                                            String citationHash) {
+        if (failRecordIngested) {
+            throw new IllegalStateException("state write failed");
+        }
 
         Instant now = Instant.now();
         String documentKey = key(sourceId, documentId);
@@ -123,7 +133,18 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 : existing.firstIngestedAt();
 
         documents.put(documentKey, new DocumentState(sourceId, documentId, contentHash,
-                etag, lastModified, firstIngestedAt, now, runId, 0, false));
+                etag, lastModified, firstIngestedAt, now, runId, 0, false, citationHash));
+    }
+
+    @Override
+    public synchronized void recordCitation(String sourceId, String documentId, String runId, String citationHash) {
+        DocumentState existing = documents.get(key(sourceId, documentId));
+        if (existing == null || !owns(key(sourceId, documentId), runId)) {
+            return;
+        }
+        documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, existing.contentHash(),
+                existing.etag(), existing.lastModified(), existing.firstIngestedAt(), existing.lastIngestedAt(),
+                existing.lastRunId(), existing.missedRuns(), existing.tombstoned(), citationHash));
     }
 
     @Override
@@ -134,7 +155,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, existing.contentHash(),
                 existing.etag(), existing.lastModified(), existing.firstIngestedAt(), existing.lastIngestedAt(),
-                runId, 0, false));
+                runId, 0, false, existing.citationHash()));
     }
 
     @Override
@@ -144,8 +165,11 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (existing == null || !owns(key(sourceId, documentId), runId)) {
             return;
         }
+        // Validators only while the hash is there, as both backends do.
+        boolean keepValidators = existing.contentHash() == null;
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, existing.contentHash(),
-                etag, lastModified, existing.firstIngestedAt(), existing.lastIngestedAt(), runId, 0, false));
+                keepValidators ? existing.etag() : etag, keepValidators ? existing.lastModified() : lastModified,
+                existing.firstIngestedAt(), existing.lastIngestedAt(), runId, 0, false, existing.citationHash()));
     }
 
     @Override
@@ -157,7 +181,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         // Not recordSeen: the miss counter and the tombstone flag stay as they are.
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, existing.contentHash(),
                 existing.etag(), existing.lastModified(), existing.firstIngestedAt(), existing.lastIngestedAt(),
-                runId, existing.missedRuns(), existing.tombstoned()));
+                runId, existing.missedRuns(), existing.tombstoned(), existing.citationHash()));
     }
 
     @Override
@@ -182,7 +206,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
             DocumentState updated = new DocumentState(state.sourceId(), state.documentId(), state.contentHash(),
                     state.etag(), state.lastModified(), state.firstIngestedAt(), state.lastIngestedAt(),
-                    state.lastRunId(), missed, false);
+                    state.lastRunId(), missed, false, state.citationHash());
             entry.setValue(updated);
             if (missed >= threshold) {
                 missing.add(updated);
@@ -200,7 +224,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
             documents.put(key(sourceId, documentId), new DocumentState(state.sourceId(), state.documentId(),
                     state.contentHash(), state.etag(), state.lastModified(), state.firstIngestedAt(),
-                    state.lastIngestedAt(), state.lastRunId(), state.missedRuns(), true));
+                    state.lastIngestedAt(), state.lastRunId(), state.missedRuns(), true, state.citationHash()));
         }
     }
 
@@ -213,7 +237,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, contentHash, etag,
                 lastModified, existing.firstIngestedAt(), existing.lastIngestedAt(), existing.lastRunId(),
-                existing.missedRuns(), existing.tombstoned()));
+                existing.missedRuns(), existing.tombstoned(), existing.citationHash()));
     }
 
     @Override
@@ -223,7 +247,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             if (state.sourceId().equals(sourceId)) {
                 entry.setValue(new DocumentState(state.sourceId(), state.documentId(), null, null, null,
                         state.firstIngestedAt(), state.lastIngestedAt(), state.lastRunId(), state.missedRuns(),
-                        state.tombstoned()));
+                        state.tombstoned(), state.citationHash()));
             }
         }
     }
@@ -239,6 +263,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void recordStoreFingerprint(String sourceId, String fingerprint) {
         storeFingerprints.put(sourceId, fingerprint);
+    }
+
+    @Override
+    public synchronized boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
+        String held = storeFingerprints.get(sourceId);
+        if (held != null && !held.isEmpty()) {
+            return false;
+        }
+        storeFingerprints.put(sourceId, fingerprint);
+        return true;
     }
 
     /**

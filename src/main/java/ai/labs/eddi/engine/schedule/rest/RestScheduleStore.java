@@ -33,7 +33,11 @@ import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
@@ -113,6 +117,17 @@ public class RestScheduleStore implements IRestScheduleStore {
 
     @Inject
     ResourceAccessGuard resourceAccessGuard;
+
+    /**
+     * USE on the connection an ingestion schedule's source names, for a manual
+     * fire. Null outside the container, where the check is skipped, as in the other
+     * places that make it.
+     */
+    @Inject
+    SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    IRagStore ragStore;
 
     @ConfigProperty(name = "eddi.schedule.default-timezone", defaultValue = "UTC")
     String defaultTimeZone;
@@ -598,6 +613,7 @@ public class RestScheduleStore implements IRestScheduleStore {
                             .entity("This ingestion schedule names no knowledge base and cannot be fired.").build();
                 }
                 resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.EDIT, "RAG configuration");
+                requireMayUseScheduledSourceConnection(schedule.getMetadata(), ragConfigId);
             }
             if (EmailPollSchedules.isEmailPollSchedule(schedule != null ? schedule.getMetadata() : null)) {
                 // Polling now reads the mailbox and starts turns: the authority of
@@ -829,6 +845,36 @@ public class RestScheduleStore implements IRestScheduleStore {
             throw new IllegalArgumentException("limit must be greater than 0");
         }
         return Math.min(limit, max);
+    }
+
+    /**
+     * A manual fire of an ingestion schedule runs its source now, on the caller's
+     * request: the same USE on the source's connection a direct run needs
+     * ({@code RestRagIngestion.runSource}), checked against the version the fire
+     * will run. An unattended fire keeps running on the authority of the save that
+     * scheduled it. A knowledge base that cannot be read is refused rather than
+     * waved through.
+     */
+    private void requireMayUseScheduledSourceConnection(Map<String, Object> metadata, String ragConfigId) {
+        if (sourceConnectionAccess == null) {
+            return;
+        }
+        Integer version = RagIngestionSchedules.ragConfigVersion(metadata);
+        RagConfiguration knowledgeBase;
+        try {
+            // The version processScheduledFire reads.
+            knowledgeBase = ragStore.read(ragConfigId, version == null ? 1 : version);
+        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+            throw new ForbiddenException("The knowledge base this schedule runs could not be read to check the "
+                    + "connection its source uses; it was not fired.");
+        }
+        IngestionSource source = knowledgeBase == null
+                ? null
+                : knowledgeBase.findSource(RagIngestionSchedules.sourceId(metadata));
+        if (source != null) {
+            // A source that is gone fails the fire without reading anything.
+            sourceConnectionAccess.requireMayUse(source);
+        }
     }
 
     @Override
@@ -1240,17 +1286,40 @@ public class RestScheduleStore implements IRestScheduleStore {
      * and a same-named row without the marker would pass for the real one by name.
      */
     private Response rejectAlertBody(ScheduleConfiguration schedule, String operation) {
-        if (schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())
-                || HitlAutonomySchedules.claims(schedule) || HealthSchedules.claims(schedule))) {
-            LOGGER.warnf("Refused %s of a schedule whose body declares %s — alert schedules are minted internally only", operation,
-                    AlertSchedules.METADATA_TYPE_KEY);
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity("Schedules named " + AlertSchedules.SCHEDULE_NAME + " or marked as alert maintenance (metadata "
-                            + AlertSchedules.METADATA_TYPE_KEY + ") cannot be created or updated via this API. The server manages the "
-                            + AlertSchedules.SCHEDULE_NAME + " schedule itself.")
-                    .build();
+        if (schedule == null) {
+            return null;
         }
-        return null;
+        String name;
+        String key;
+        if (HealthSchedules.claims(schedule)) {
+            name = HealthSchedules.SCHEDULE_NAME;
+            key = HealthSchedules.METADATA_TYPE_KEY;
+        } else if (HitlAutonomySchedules.claims(schedule)) {
+            name = HitlAutonomySchedules.SCHEDULE_NAME;
+            key = HitlAutonomySchedules.METADATA_TYPE_KEY;
+        } else if (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())) {
+            name = AlertSchedules.SCHEDULE_NAME;
+            key = AlertSchedules.METADATA_TYPE_KEY;
+        } else {
+            return null;
+        }
+        LOGGER.warnf("Refused %s of a schedule claiming the reserved name %s or metadata %s — the server mints that schedule itself",
+                operation, name, key);
+        return Response.status(Response.Status.BAD_REQUEST)
+                .entity("Schedules named " + name + " or carrying the metadata key " + key + " cannot be created or updated via this API. "
+                        + "The server manages the " + name + " schedule itself (" + purposeOf(name) + ").")
+                .build();
+    }
+
+    /** What a system schedule does, for the refusals that name it. */
+    private static String purposeOf(String systemScheduleName) {
+        if (HealthSchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it rolls up the Agent Health daily rows";
+        }
+        if (HitlAutonomySchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it runs the HITL earned-autonomy maintenance";
+        }
+        return "it runs alert retries, digests and retention";
     }
 
     /**
@@ -1294,8 +1363,19 @@ public class RestScheduleStore implements IRestScheduleStore {
         return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(ErrorResponses.body(SYSTEM_SCHEDULE,
                         "The " + stored.getName() + " schedule is managed by the server and cannot be changed or deleted (" + operation
-                                + "). It runs alert retries, digests and retention."))
+                                + "): " + purposeOf(systemNameOf(stored)) + "."))
                 .build();
+    }
+
+    /** Which system schedule a stored row is, by its marker. */
+    private static String systemNameOf(ScheduleConfiguration stored) {
+        if (HealthSchedules.isSystem(stored)) {
+            return HealthSchedules.SCHEDULE_NAME;
+        }
+        if (HitlAutonomySchedules.isSystem(stored)) {
+            return HitlAutonomySchedules.SCHEDULE_NAME;
+        }
+        return AlertSchedules.SCHEDULE_NAME;
     }
 
     /** Error code of a refused change to a system-managed schedule. */

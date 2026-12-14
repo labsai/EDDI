@@ -439,6 +439,11 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
                 boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
+                // Read before this deploy records anything: a production version the
+                // deployment store already lists as deployed was live for users, and this
+                // node merely had not loaded it, so it is no change on the agent's chart.
+                boolean markerWorthy = deployedNow && environment == Deployment.Environment.production
+                        && !recordedDeployed(environment, agentId, version);
                 if (deployedNow) {
                     var reported = new AtomicReference<Status>();
                     agentFactory.deployAgent(environment, agentId, version, status -> {
@@ -464,9 +469,11 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
 
                 if (outcome == READY) {
                     deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, READY));
-                    if (deployedNow && healthMarkers != null && healthMarkers.isResolvable()) {
-                        // A change marker for Agent Health charts; a redeploy of an agent that
-                        // was already READY changed nothing and records nothing.
+                    if (markerWorthy && healthMarkers != null && healthMarkers.isResolvable()) {
+                        // A change marker for Agent Health charts, for production only: an
+                        // agent-test run deploys to test on every node after every restart.
+                        // A redeploy of an agent that was already READY, or already recorded
+                        // deployed, changed nothing and records nothing.
                         healthMarkers.get().deployed(agentId, version, environment.toString());
                     }
                     // Lifecycle hook: re-enable the schedules the undeploy switched off.

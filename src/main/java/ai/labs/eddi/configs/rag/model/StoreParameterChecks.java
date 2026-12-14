@@ -111,7 +111,8 @@ public final class StoreParameterChecks {
      * it has the columns EDDI's pgvector layout creates.
      */
     static final Set<String> EDDI_TABLES = Set.of(
-            "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_chunks", "attachment_grants",
+            "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_blob_tombstones", "attachment_chunks",
+            "attachment_grants",
             "attachment_grants_backfill", "attachment_reservations", "attachments", "audit_ledger", "audit_samples", "autonomy_state", "branding",
             "branding_assets",
             "connection_grants", "connection_name_claims",

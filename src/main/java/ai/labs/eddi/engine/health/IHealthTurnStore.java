@@ -51,7 +51,8 @@ import java.util.function.Consumer;
  * ({@code HealthTurnRecorder} judges it) is written with a
  * {@code lateWrittenAt} stamp: the time of the write, stored beside the row
  * (MongoDB {@code writtenAt}, PostgreSQL {@code written_at_ms}) and matched by
- * {@link #forEachAgentDayUpdatedSince}. The rollup's self-heal finds rows by
+ * {@link #forEachAgentDayUpdatedSince} and the outcome feed
+ * ({@link #conversationsUpdatedBetween}). The rollup's self-heal finds rows by
  * {@code updatedAt}, the capture time, and its watermark may already be past a
  * late row's; the stamp lets it find the row by the time it was written
  * instead, in the same write as the row itself — so a late row needs no dirty
@@ -125,13 +126,19 @@ public interface IHealthTurnStore {
 
     /**
      * The conversations with rows written in [{@code since}, {@code until}), each
-     * with the newest {@code updatedAt} of those rows, ordered by it and then by
+     * with the newest activity of those rows, ordered by it and then by
      * conversation id (oldest first), at most {@code limit} — the outcome
      * evaluation's incremental feed. With {@code afterConversationId}, only the
      * entries after the pair ({@code since}, {@code afterConversationId}) in that
      * order: a caller that gets {@code limit} entries continues with the last
      * entry's {@code lastUpdatedAt} and conversation id, a gapless page even when
      * more than a page of conversations share one {@code lastUpdatedAt}.
+     * <p>
+     * A row's activity is the later of its {@code updatedAt} (the capture) and its
+     * {@code lateWrittenAt} stamp: a row that reaches the store long after its
+     * capture — later than the feed's overlap — is reported by when it was written,
+     * which the feed's cursor has not passed yet, so its conversation is still
+     * judged. An on-time row's activity is its {@code updatedAt}.
      *
      * @param afterConversationId
      *            the last conversation of the previous page, or {@code null} for

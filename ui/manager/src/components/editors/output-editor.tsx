@@ -9,6 +9,7 @@ import {
   X,
   MessageSquareText,
 } from "lucide-react";
+import { withItemType } from "@/lib/output-item-type";
 
 // ─── Types matching OutputConfigurationSet backend model ─────────────────────
 
@@ -165,7 +166,10 @@ function OutputItemEditor({
   const { t } = useTranslation();
   return (
     <div className="flex items-start gap-1.5" data-testid="output-item-row">
-      <select value={item.type} onChange={(e) => onChange({ ...item, type: e.target.value })}
+      {/* A new type keeps only the fields it declares: a leftover one (the "text" every
+          new alternative starts with) is refused by the strict config parser on save. */}
+      <select value={item.type} onChange={(e) => onChange(withItemType(item, e.target.value))}
+        data-testid="output-item-type"
         disabled={readOnly}
         aria-label={t("outputEditor.itemType", "Output type")}
         className="h-7 rounded border border-input bg-background px-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60">

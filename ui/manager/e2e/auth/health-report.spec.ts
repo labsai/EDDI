@@ -39,7 +39,11 @@ test.describe("Agent Health owner report — anonymous reachability", () => {
       data: { expiresInDays: 1, sections: ["reliability", "adoption"] },
     });
     expect(link.status()).toBe(201);
-    token = ((await link.json()) as { path: string }).path.split("/").pop()!;
+    const created = (await link.json()) as { url: string; path: string };
+    // The token is the URL fragment of the Manager page: never sent to a server.
+    expect(created.path.startsWith("/manage/health-report#")).toBe(true);
+    expect(created.url.endsWith(created.path)).toBe(true);
+    token = created.path.split("#").pop()!;
     expect(token).toHaveLength(43);
   });
 
@@ -72,6 +76,39 @@ test.describe("Agent Health owner report — anonymous reachability", () => {
     expect(res.headers()["cache-control"]).toContain("no-store");
     expect(headers.some((h) => h.name.toLowerCase() === "set-cookie"), "no session cookie").toBe(false);
     expect(res.headers()["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  test("the owner report page shell is public and sends one no-referrer", async ({ request }) => {
+    for (const path of ["/manage/health-report", "/manage/health-report/anything"]) {
+      const res = await request.get(`${API_BASE}${path}`);
+      expect(res.status(), path).toBe(200);
+      expect(res.headers()["content-type"], path).toContain("text/html");
+      const referrer = res.headersArray().filter((h) => h.name.toLowerCase() === "referrer-policy");
+      expect(referrer.map((h) => h.value), `${path}: exactly one Referrer-Policy, and the strict one`).toEqual(["no-referrer"]);
+    }
+    // Any other Manager page keeps the deployment-wide value.
+    const other = await request.get(`${API_BASE}/manage/agents`);
+    expect(other.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  });
+
+  test("an anonymous browser sees the report on the page, never the sign-in", async ({ page }) => {
+    const leftOrigin: string[] = [];
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      // data: and blob: URLs have the origin "null" and leave nothing.
+      if (url.protocol !== "http:" && url.protocol !== "https:") return;
+      if (url.origin !== new URL(API_BASE).origin) leftOrigin.push(req.url());
+    });
+    const reportReads = page.waitForResponse((res) => res.url().includes("/health/reports/"));
+    await page.goto(`${API_BASE}/manage/health-report#${token}`);
+
+    const read = await reportReads;
+    expect(read.status()).toBe(200);
+    expect(read.request().headers()["authorization"], "the page sends no bearer").toBeUndefined();
+    await expect(page.getByTestId("owner-report-agent")).toBeVisible();
+    await expect(page.getByTestId("owner-report-section-reliability")).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/manage/health-report");
+    expect(leftOrigin, "nothing went to the identity provider or anywhere else").toEqual([]);
   });
 
   test("an unknown or malformed token is a plain 404", async ({ request }) => {

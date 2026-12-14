@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useCreateResource } from "@/hooks/use-resources";
+import { initialResourceBody, needsServerUrl, serverUrlProblem } from "@/lib/resource-create";
 
 /** Backend pattern for snippet names: lowercase letters, digits, underscores only */
 const SNIPPET_NAME_PATTERN = /^[a-z0-9_]+$/;
@@ -29,6 +30,9 @@ export function CreateResourceDialog({
   const navigate = useNavigate();
   const createMutation = useCreateResource(typeSlug);
   const isSnippet = typeSlug === "snippets";
+  // A store that validates on create cannot take an empty document: the MCP
+  // store refuses one without a server address, so it is asked for here.
+  const asksServerUrl = needsServerUrl(typeSlug);
 
   const defaultName = useMemo(() => {
     if (isSnippet) {
@@ -45,6 +49,8 @@ export function CreateResourceDialog({
 
   const [name, setName] = useState(defaultName);
   const [description, setDescription] = useState("");
+  const [serverUrl, setServerUrl] = useState("");
+  const serverUrlError = asksServerUrl ? serverUrlProblem(serverUrl) : null;
 
   // Client-side validation for snippet names
   const snippetNameError = useMemo(() => {
@@ -62,6 +68,7 @@ export function CreateResourceDialog({
     if (open) {
       setName(defaultName);
       setDescription("");
+      setServerUrl("");
     }
   }, [open, defaultName]);
 
@@ -78,15 +85,15 @@ export function CreateResourceDialog({
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
-      if (snippetNameError) return;
+      if (snippetNameError || serverUrlError) return;
       try {
-        // For snippets, embed the name directly in the POST body so the
-        // backend receives a valid PromptSnippet (name is required by
-        // the [a-z0-9_]+ validation on the store).
-        const body =
-          isSnippet || typeSlug === "testsuite"
-            ? { name: name.trim(), description: description.trim() || undefined }
-            : {};
+        // Snippets and test suites carry their name in the document, and an
+        // MCP configuration its server address: each store validates on create.
+        const body = initialResourceBody(typeSlug, {
+          name,
+          description,
+          mcpServerUrl: serverUrl,
+        });
 
         const result = await createMutation.mutateAsync({
           body,
@@ -113,7 +120,7 @@ export function CreateResourceDialog({
         toast.error(getErrorMessage(err));
       }
     },
-    [createMutation, name, description, typeName, typeSlug, navigate, onClose, t, isSnippet, snippetNameError]
+    [createMutation, name, description, serverUrl, typeName, typeSlug, navigate, onClose, t, snippetNameError, serverUrlError]
   );
 
   if (!open) return null;
@@ -193,6 +200,42 @@ export function CreateResourceDialog({
               )}
             </div>
 
+            {asksServerUrl && (
+              <div>
+                <label
+                  htmlFor="resource-server-url"
+                  className="mb-1.5 block text-sm font-medium text-foreground"
+                >
+                  {t("mcpcallsEditor.serverUrl", "MCP Server URL")}
+                </label>
+                <input
+                  id="resource-server-url"
+                  type="url"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="http://localhost:7070/mcp"
+                  aria-invalid={serverUrlError === "scheme"}
+                  aria-describedby="resource-server-url-hint"
+                  className={`w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring ${
+                    serverUrlError === "scheme" ? "border-destructive focus:ring-destructive" : "border-input"
+                  }`}
+                  data-testid="resource-server-url-input"
+                />
+                <p
+                  id="resource-server-url-hint"
+                  className={`mt-1 text-xs ${
+                    serverUrlError === "scheme" ? "text-destructive" : "text-muted-foreground"
+                  }`}
+                  data-testid="resource-server-url-hint"
+                >
+                  {t(
+                    "resources.mcpServerUrlHint",
+                    "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it."
+                  )}
+                </p>
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="resource-description"
@@ -233,7 +276,7 @@ export function CreateResourceDialog({
               </button>
               <button
                 type="submit"
-                disabled={createMutation.isPending || !!snippetNameError}
+                disabled={createMutation.isPending || !!snippetNameError || !!serverUrlError}
                 className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                 data-testid="create-resource-submit"
               >

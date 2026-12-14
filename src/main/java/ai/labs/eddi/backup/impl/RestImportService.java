@@ -42,6 +42,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
@@ -59,6 +60,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
+import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
@@ -301,6 +303,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useKnowledgeBaseStorageGuard(KnowledgeBaseStorageGuard guard) {
         this.knowledgeBaseStorageGuard = guard;
+    }
+
+    /**
+     * Whether the importer may use the connections an imported knowledge base's
+     * sources name. Null when built outside the container, where the check is
+     * skipped. Updates go through RestRagStore, which applies it; the direct
+     * creates apply it here.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
     }
 
     /**
@@ -1075,11 +1090,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * anything — including a merge that an agent-originated call
      * ({@code X-EDDI-Agent-Call}) would use to change an existing agent's oversight
      * ({@link #requireNoAgentOriginatedOversightChange}). An invalid HITL config,
-     * continuation or {@code healthConfig} used to be caught only when the agent
-     * was created, after its workflows, extensions and the global snippets and
+     * Dream setting, continuation, presentation block, {@code healthConfig} or (on
+     * a merge) {@code ratingConfig} used to be caught only when the agent was
+     * created, after its workflows, extensions and the global snippets and
      * connections had landed, and surfaced as a 500 rather than a 400. The health
-     * checks refuse only what no save ever accepted, never an earlier export: the
-     * field shipped together with its validator.
+     * checks refuse only what no released build's save accepted: the field shipped
+     * together with its validator. The exception is an export from a pre-release
+     * build whose {@code externalRefs} name an identifier-like property (such as
+     * {@code email}, {@code userId} or {@code customer_no}) without
+     * {@code hashRefs}: the identifier-name list was widened before any release
+     * carried the field, and such an archive is refused with a 400 naming the
+     * reference.
      */
     private void validateAgentFiles(Path archiveRoot, boolean isMerge, Set<String> selectedSet) throws IOException {
         for (var agentFilePath : singleAgentFileIn(archiveRoot)) {
@@ -1097,6 +1118,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 AgentStore.validateSettings(agentConfig);
             }
             if (isMerge && isSelected(selectedSet, agentOriginId)) {
+                // The merge path ends in RestAgentStore.updateAgent, which refuses an
+                // invalid ratingConfig as well.
+                RatingConfigValidator.validate(agentConfig);
                 requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
             }
         }
@@ -1551,7 +1575,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * changes there.
      */
     boolean isMergeTarget(DocumentDescriptor descriptor) {
-        if (descriptor == null) {
+        // A deleted resource keeps a descriptor flagged deleted, and its store refuses
+        // to read it: matched as a target, the merge failed with 500 ("could not be
+        // read before updating it") after touching other resources, and the preview
+        // promised an update that cannot happen. It is no target; the archive's copy
+        // is created anew, as the originId lookup already does.
+        if (descriptor == null || descriptor.isDeleted()) {
             return false;
         }
         WorkspaceSettings settings = resourceAccessGuard != null ? resourceAccessGuard.settings() : null;
@@ -1714,12 +1743,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
             previous = readForRollback(storeClass, localId, localVersion);
-            if (callerTokenAuthorPolicy != null) {
-                // The compensation below writes `previous` back through the same store,
-                // which refuses ${caller:token} from a non-author: refuse now instead
-                // of leaving a rollback that cannot run.
-                callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
-            }
+            requireRestorable(previous, localId);
             if (llmProviderAuthorPolicy != null) {
                 // Same reasoning for restricted LLM settings: an editor may replace an
                 // administrator's Bedrock config (removing it is allowed), but writing it
@@ -1727,11 +1751,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // version does not carry. Refuse before the first write, while nothing
                 // needs rolling back.
                 llmProviderAuthorPolicy.requireMayAuthor(previous, document, "existing (restorable) " + localId);
-            }
-            if (vaultReferencePlacementGuard != null) {
-                // Likewise a stored document that breaks the vault-reference placement
-                // rule: the store would refuse it on the way back.
-                vaultReferencePlacementGuard.requireNone(previous);
             }
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
@@ -1761,6 +1780,30 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     update.latestImportedVersion, original, originalDescriptor, restoreUpdate));
         }
         return URI.create(resourceUri + localId + IRestVersionInfo.versionQueryParam + newVersion);
+    }
+
+    /**
+     * Refuses a merge update whose compensation could not run: it writes
+     * {@code previous} back through the same REST store, which applies these checks
+     * on the way in. Refused now, before anything is written, rather than leaving a
+     * rollback that fails.
+     */
+    // Visible for testing
+    void requireRestorable(Object previous, String localId) {
+        if (callerTokenAuthorPolicy != null) {
+            // The store refuses ${caller:token} from a non-author.
+            callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+        }
+        if (vaultReferencePlacementGuard != null) {
+            // A stored document that breaks the vault-reference placement rule.
+            vaultReferencePlacementGuard.requireNone(previous);
+        }
+        if (sourceConnectionAccess != null && previous instanceof RagConfiguration previousRag) {
+            // A knowledge base whose sources name a connection the importer may not
+            // use: RestRagStore.updateRag would refuse writing it back, and the failed
+            // import would leave the merged version and its schedules in place.
+            sourceConnectionAccess.requireMayUseAll(previousRag);
+        }
     }
 
     private static WebApplicationException refusedUpdate(Class<?> storeClass, String localId, Response response) {
@@ -1856,19 +1899,46 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 documentDescriptorStore.recordChange(restoredUri, ChangeKind.ROLLBACK);
                 return;
             }
-            current.setResource(restoredUri);
-            current.setName(previousDescriptor.getName());
-            current.setDescription(previousDescriptor.getDescription());
-            current.setOriginId(previousDescriptor.getOriginId());
-            current.setSyncedVersion(previousDescriptor.getSyncedVersion());
+            applyRolledBackMetadata(current, restoredUri, previousDescriptor);
             // The restore wrote a new version through the REST bean directly, past
-            // DocumentDescriptorFilter, so this write is its only record.
-            documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
-                    ChangeKind.ROLLBACK);
+            // DocumentDescriptorFilter, so these writes are its only record. The
+            // descriptor moves to the restored version, one version per update, as an
+            // update over HTTP moves it: rewritten in place, it stayed behind its
+            // resource, and the next edit over HTTP was stored and then answered with an
+            // error, because the filter reads the descriptor at the resource's previous
+            // version. A merge that left it further behind needs more than one step.
+            int restoredVersion = importedVersion + 1;
+            if (currentDescriptorId.getVersion() >= restoredVersion) {
+                documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
+                        ChangeKind.ROLLBACK);
+            }
+            int firstStep = currentDescriptorId.getVersion();
+            for (int version = firstStep; version < restoredVersion; version++) {
+                if (version > firstStep) {
+                    // Each catch-up step starts from the descriptor as it stands now:
+                    // the one read before the loop would put back a sharing grant the
+                    // owner revoked between two steps.
+                    current = documentDescriptorStore.readDescriptor(currentDescriptorId.getId(), version);
+                    applyRolledBackMetadata(current, restoredUri, previousDescriptor);
+                }
+                // One change-log row for the restore: the steps before the last only
+                // catch the descriptor up and record nothing (NONE).
+                ChangeKind kind = version == restoredVersion - 1 ? ChangeKind.ROLLBACK : ChangeKind.NONE;
+                documentDescriptorStore.updateDescriptor(currentDescriptorId.getId(), version, current, kind);
+            }
         } catch (Exception e) {
             LOGGER.warnf("Restored %s '%s' but could not restore its descriptor: %s", storeClass.getSimpleName(),
                     LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
         }
+    }
+
+    /** What the merge rewrote on a descriptor - and nothing of its sharing. */
+    private static void applyRolledBackMetadata(DocumentDescriptor target, URI restoredUri, DocumentDescriptor previous) {
+        target.setResource(restoredUri);
+        target.setName(previous.getName());
+        target.setDescription(previous.getDescription());
+        target.setOriginId(previous.getOriginId());
+        target.setSyncedVersion(previous.getSyncedVersion());
     }
 
     private void setOriginIdOnDescriptor(URI resourceUri, String originId) {
@@ -2362,6 +2432,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // it either cannot be armed at all or is armed and never matches, while
         // every screen shows the source as scheduled.
         RagIngestionSchedules.requireValidCrons(config);
+        if (sourceConnectionAccess != null) {
+            // What RestRagStore checks on a save: a source naming a connection the
+            // importer may not use would copy that account's files on its schedule. A
+            // 403 fails, and rolls back, the import.
+            sourceConnectionAccess.requireMayUseAll(config);
+        }
     }
 
     /**
@@ -3139,9 +3215,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
             for (DocumentDescriptor descriptor : descriptors) {
                 try {
-                    IResourceId resourceId = RestUtilities.extractResourceId(descriptor.getResource());
-                    if (resourceId == null)
+                    IResourceId described = RestUtilities.extractResourceId(descriptor.getResource());
+                    if (described == null || described.getId() == null)
                         continue;
+                    // The snippet's current version, not the one its descriptor names: a
+                    // descriptor an earlier merge left behind named an old version, and
+                    // every update against it was refused as already modified.
+                    IResourceId resourceId = currentResourceIdOrDescribed(IPromptSnippetStore.class, described);
 
                     PromptSnippet existing = restSnippetStore.readSnippet(resourceId.getId(), resourceId.getVersion());
                     if (existing != null && existing.getName() != null) {
@@ -3155,6 +3235,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             LOGGER.warnf("Could not build snippet name map: %s", e.getMessage());
         }
         return nameMap;
+    }
+
+    /**
+     * The store's current id and version of the resource {@code described} names,
+     * or {@code described} itself when the store cannot say.
+     */
+    private IResourceId currentResourceIdOrDescribed(Class<?> storeClass, IResourceId described) {
+        try {
+            IResourceId current = resolveStore(storeClass).getCurrentResourceId(described.getId());
+            return current != null && current.getVersion() != null ? current : described;
+        } catch (Exception e) {
+            return described;
+        }
     }
 
     private Path findSnippetsDir(Path targetDirPath) {

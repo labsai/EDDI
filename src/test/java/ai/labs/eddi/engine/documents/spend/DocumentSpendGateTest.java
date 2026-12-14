@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.spend;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate.Admission;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate.Refusal;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
+import ai.labs.eddi.engine.memory.TenantCostHolds;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -223,11 +225,45 @@ class DocumentSpendGateTest {
         }
 
         @Test
-        @DisplayName("an owner without user or team is checked against the tenant only")
+        @DisplayName("an owner without user or team is refused while a daily ceiling is set, and checked against the tenant only when none is")
         void ownerWithoutSubjects() {
-            ceilings(0.0, 0.0);
+            ceilings(null, 100.0);
+            Admission subjectless = gate.admit(new SpendOwner("conv-1", null, " ", null), 1.0);
+            assertFalse(subjectless.admitted());
+            assertEquals(Refusal.NO_ACCOUNTABLE_SUBJECT, subjectless.refusal());
+            assertEquals(Refusal.NO_ACCOUNTABLE_SUBJECT, gate.admit(null, 1.0).refusal());
+
+            ceilings(null, null);
             assertTrue(gate.admit(new SpendOwner("conv-1", null, " ", null), 1.0).admitted());
             assertTrue(gate.admit(null, 1.0).admitted());
+        }
+
+        @Test
+        @DisplayName("an owner with only a user or only a team is bounded by that subject's ceiling")
+        void ownerWithOneSubject() {
+            SpendOwner teamOnly = new SpendOwner("k", null, TEAM, null);
+            SpendOwner userOnly = new SpendOwner("k", USER, null, null);
+
+            ceilings(null, 5.0);
+            assertTrue(gate.admit(teamOnly, 1.0).admitted());
+            Admission overTheTeams = gate.admit(teamOnly, 6.0);
+            assertFalse(overTheTeams.admitted());
+            assertEquals(Refusal.TEAM_DAILY_CEILING, overTheTeams.refusal());
+            gate.record(teamOnly, 5.0);
+            assertEquals(Refusal.TEAM_DAILY_CEILING, gate.admit(teamOnly, 0.0).refusal(), "the team's counter was charged");
+
+            ceilings(5.0, null);
+            assertTrue(gate.admit(userOnly, 1.0).admitted());
+            Admission overTheUsers = gate.admit(userOnly, 6.0);
+            assertFalse(overTheUsers.admitted());
+            assertEquals(Refusal.USER_DAILY_CEILING, overTheUsers.refusal());
+            gate.record(userOnly, 5.0);
+            assertEquals(Refusal.USER_DAILY_CEILING, gate.admit(userOnly, 0.0).refusal(), "the user's counter was charged");
+
+            // A ceiling for the subject an owner does not have does not apply to it.
+            assertTrue(gate.admit(teamOnly, 1.0).admitted());
+            ceilings(null, 5.0);
+            assertTrue(gate.admit(userOnly, 1.0).admitted());
         }
 
         @Test
@@ -241,6 +277,84 @@ class DocumentSpendGateTest {
             now.set(Instant.parse("2026-11-23T00:00:00Z"));
             assertTrue(gate.admit(OWNER, 0.0).admitted(), "a new UTC day starts at 0");
             assertEquals(5.0, store.spent(SubjectKind.USER, USER, TODAY), 1e-12);
+        }
+    }
+
+    @Nested
+    @DisplayName("the tenant's hard ceiling, with cost reservations on")
+    class HardCeiling {
+
+        private final TenantCostHolds holds = new TenantCostHolds();
+
+        @BeforeEach
+        void reservationsOn() {
+            when(tenants.costReservationEnabled()).thenReturn(true);
+        }
+
+        private void holdGranted() {
+            when(tenants.holdForCall(eq("default"), eq(holds), anyDouble())).thenAnswer(invocation -> {
+                holds.add(7L, invocation.getArgument(2, Double.class));
+                return QuotaCheckResult.OK;
+            });
+        }
+
+        @Test
+        @DisplayName("admission holds the estimate instead of reading the budget, and the caller keeps the hold")
+        void holdsTheEstimate() {
+            holdGranted();
+
+            assertTrue(gate.admit(OWNER, 2.0, holds).admitted());
+
+            assertEquals(2.0, holds.heldUsd(), 1e-12);
+            verify(tenants, never()).checkCostBudget(anyString(), anyDouble());
+        }
+
+        @Test
+        @DisplayName("a hold refused by the hard ceiling refuses the work")
+        void holdRefused() {
+            when(tenants.holdForCall(eq("default"), eq(holds), anyDouble())).thenReturn(QuotaCheckResult.denied("over"));
+
+            assertEquals(Refusal.TENANT_BUDGET, gate.admit(OWNER, 2.0, holds).refusal());
+            assertEquals(0.0, holds.heldUsd(), 1e-12);
+        }
+
+        @Test
+        @DisplayName("a daily ceiling that refuses after the hold gives the hold back")
+        void dailyRefusalGivesTheHoldBack() {
+            holdGranted();
+            ceilings(1.0, null);
+
+            assertEquals(Refusal.USER_DAILY_CEILING, gate.admit(OWNER, 2.0, holds).refusal());
+
+            verify(tenants).shrinkHolds("default", holds, 0.0);
+        }
+
+        @Test
+        @DisplayName("nothing to hold (no enabled budget, a zero estimate): the read-only budget check still runs")
+        void nothingHeldFallsBackToTheReadOnlyCheck() {
+            when(tenants.holdForCall(eq("default"), eq(holds), anyDouble())).thenReturn(QuotaCheckResult.OK);
+            when(tenants.checkCostBudget(anyString(), anyDouble())).thenReturn(QuotaCheckResult.denied("over"));
+
+            assertEquals(Refusal.TENANT_BUDGET, gate.admit(OWNER, 0.0, holds).refusal());
+        }
+
+        @Test
+        @DisplayName("without holds, or with reservations off, admission is the read-only check")
+        void preFlightOnly() {
+            gate.admit(OWNER, 2.0);
+            when(tenants.costReservationEnabled()).thenReturn(false);
+            gate.admit(OWNER, 2.0, holds);
+
+            verify(tenants, never()).holdForCall(anyString(), any(), anyDouble());
+            verify(tenants, times(2)).checkCostBudget("default", 2.0);
+        }
+
+        @Test
+        @DisplayName("the holds are given back through the owner's tenant once the work is charged")
+        void release() {
+            gate.releaseHolds(new SpendOwner("k", USER, null, "tenant-b"), holds);
+
+            verify(tenants).releaseHolds("tenant-b", holds);
         }
     }
 

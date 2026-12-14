@@ -95,8 +95,10 @@ say so rather than assuming the agent read it. One call's inline files must stay
 about 15 MB together; for larger ones ask the user for a URL. An entry the server cannot
 use as given — not a JSON object, an unknown field, no source or more than one, `url` or
 `data` without `mimeType`, a field too long, or an inline file over the size limit — is
-refused with `BAD_REQUEST` and the message is not sent. The server does not check that
-`data` is valid base64, so send it as the file's exact encoding. `read_docs("mcp-server")`
+refused with `BAD_REQUEST` and the message is not sent. So is `data` that is not standard
+base64 (no line breaks, no `data:` prefix, not the URL-safe alphabet), a group file whose
+content does not match its `mimeType`, and a `storageRef` on `chat_with_agent` without a
+`conversationId` (a new conversation can read no stored file). `read_docs("mcp-server")`
 has the details.
 
 When you hand an agent a task, write a self-contained message: it does not see this

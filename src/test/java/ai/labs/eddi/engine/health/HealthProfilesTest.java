@@ -130,6 +130,18 @@ class HealthProfilesTest {
     }
 
     @Test
+    @DisplayName("every delete and invalidation moves the generation the portfolio cache keys on")
+    void generationMovesOnChange() {
+        long start = profiles.generation();
+        when(store.delete("a")).thenReturn(Optional.empty());
+        profiles.delete("a");
+        assertEquals(start + 1, profiles.generation(), "a delete, even of nothing stored");
+        profiles.invalidate("a");
+        profiles.invalidateAll();
+        assertEquals(start + 3, profiles.generation());
+    }
+
+    @Test
     @DisplayName("view: defaults with stored=false when nothing is stored; reads are cached, a store failure falls back to the preset")
     void viewAndCache() {
         HealthProfile view = profiles.view("a", "task");

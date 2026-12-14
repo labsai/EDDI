@@ -23,6 +23,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -38,7 +39,9 @@ import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
+import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.lt;
+import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Filters.or;
 
 /**
@@ -55,6 +58,11 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
     static final String FIELD_TOKEN = "token";
     static final String FIELD_MARKED = "markedAt";
     static final String FIELD_ATTEMPTS = "attempts";
+    /**
+     * When the entry was first marked: set on insert only, never by a re-mark or a
+     * deferral, so it says how long the day has waited.
+     */
+    static final String FIELD_SINCE = "dirtySince";
     /** The rollup's own state (the self-heal watermark), apart from the queue. */
     static final String STATE_COLLECTION = "healthrollupstate";
     static final String WATERMARK_ID = "self-heal";
@@ -68,6 +76,7 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
         this(database.getCollection(COLLECTION), database.getCollection(STATE_COLLECTION));
         dirty.createIndex(Indexes.ascending(FIELD_MARKED), new IndexOptions().name("idx_health_dirty_marked").background(true));
         dirty.createIndex(Indexes.ascending(FIELD_AGENT, FIELD_DAY), new IndexOptions().name("idx_health_dirty_agent_day").background(true));
+        dirty.createIndex(Indexes.ascending(FIELD_SINCE), new IndexOptions().name("idx_health_dirty_since").background(true));
     }
 
     /** For tests: collections without index creation. */
@@ -95,7 +104,9 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
     }
 
     private void markOne(String agentId, LocalDate day) {
-        var update = Updates.combine(Updates.set(FIELD_TOKEN, UUID.randomUUID().toString()), Updates.set(FIELD_MARKED, new Date()),
+        Date now = new Date();
+        var update = Updates.combine(Updates.set(FIELD_TOKEN, UUID.randomUUID().toString()), Updates.set(FIELD_MARKED, now),
+                Updates.setOnInsert(FIELD_SINCE, now),
                 Updates.set(FIELD_ATTEMPTS, 0),
                 Updates.setOnInsert(FIELD_AGENT, agentId), Updates.setOnInsert(FIELD_DAY, day.toString()));
         try {
@@ -136,6 +147,18 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
     }
 
     @Override
+    public void rolledUpFrom(HealthDirtyDay entry, Instant rolledFrom) {
+        try {
+            // $max: sets the field when it is absent (an entry from before dirtySince
+            // existed) and never moves it back.
+            dirty.updateOne(and(eq("_id", id(entry.agentId(), entry.day())), ne(FIELD_TOKEN, entry.token())),
+                    Updates.max(FIELD_SINCE, Date.from(rolledFrom)));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not update a dirty health day", e);
+        }
+    }
+
+    @Override
     public int defer(HealthDirtyDay entry, Instant now) {
         try {
             Document updated = dirty.findOneAndUpdate(and(eq("_id", id(entry.agentId(), entry.day())), eq(FIELD_TOKEN, entry.token())),
@@ -150,9 +173,31 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
     @Override
     public Optional<LocalDate> earliestPending(String agentId, Instant markedBefore) {
         try {
-            Document first = dirty.find(and(eq(FIELD_AGENT, agentId), lt(FIELD_MARKED, Date.from(markedBefore)))).sort(Sorts.ascending(FIELD_DAY))
-                    .first();
+            Date before = Date.from(markedBefore);
+            Document first = dirty.find(and(eq(FIELD_AGENT, agentId), waitingSince(before))).sort(Sorts.ascending(FIELD_DAY)).first();
             return first == null ? Optional.empty() : Optional.of(LocalDate.parse(first.getString(FIELD_DAY)));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read dirty health days", e);
+        }
+    }
+
+    /**
+     * Dirty since before {@code before}; an entry written before
+     * {@value #FIELD_SINCE} existed is judged on its {@code markedAt}.
+     */
+    static Bson waitingSince(Date before) {
+        return or(lt(FIELD_SINCE, before), and(exists(FIELD_SINCE, false), lt(FIELD_MARKED, before)));
+    }
+
+    @Override
+    public Optional<Instant> oldestDirtySince() {
+        try {
+            Document bySince = dirty.find(exists(FIELD_SINCE, true)).sort(Sorts.ascending(FIELD_SINCE)).first();
+            Document legacy = dirty.find(exists(FIELD_SINCE, false)).sort(Sorts.ascending(FIELD_MARKED)).first();
+            Date since = bySince == null ? null : bySince.getDate(FIELD_SINCE);
+            Date marked = legacy == null ? null : legacy.getDate(FIELD_MARKED);
+            Date oldest = since == null ? marked : marked == null || since.before(marked) ? since : marked;
+            return oldest == null ? Optional.empty() : Optional.of(oldest.toInstant());
         } catch (MongoException e) {
             throw new HealthStoreException("Could not read dirty health days", e);
         }
@@ -164,7 +209,7 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
             // Days are stored as ISO strings (YYYY-MM-DD), which order as the dates do.
             Document first = dirty
                     .find(and(eq(FIELD_AGENT, agentId), gte(FIELD_DAY, from.toString()),
-                            or(lt(FIELD_MARKED, Date.from(markedBefore)), gt(FIELD_ATTEMPTS, 0))))
+                            or(waitingSince(Date.from(markedBefore)), gt(FIELD_ATTEMPTS, 0))))
                     .sort(Sorts.ascending(FIELD_DAY)).first();
             return first == null ? Optional.empty() : Optional.of(LocalDate.parse(first.getString(FIELD_DAY)));
         } catch (MongoException e) {

@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getResourceDescriptors,
   getResource,
@@ -39,6 +39,31 @@ export function useResourceDescriptors(
     queryKey: [...resourceKeys(slug), "descriptors", { limit, index, filter }],
     queryFn: () => getResourceDescriptors(rt!, limit, index, filter),
     enabled: !!rt && enabled,
+  });
+}
+
+/** Rows per page of a per-type resource list. */
+export const RESOURCE_LIST_PAGE_SIZE = 100;
+
+/**
+ * A per-type resource list, page by page. The page param is a page INDEX (the
+ * backend skips `index * limit` rows, newest first), as for the agents and
+ * workflows lists. One page of 100 used to be the whole list: anything older
+ * could not be reached except by searching for it.
+ */
+export function useInfiniteResourceDescriptors(slug: string, filter = "") {
+  const rt = resolveType(slug);
+  return useInfiniteQuery({
+    queryKey: [...resourceKeys(slug), "descriptors-infinite", { filter }],
+    queryFn: ({ pageParam = 0 }) => getResourceDescriptors(rt!, RESOURCE_LIST_PAGE_SIZE, pageParam, filter),
+    enabled: !!rt,
+    // Only for a search within the SAME type: switching types must not show the
+    // previous type's rows under the new type's links and actions.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === slug ? previous : undefined,
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length === RESOURCE_LIST_PAGE_SIZE ? allPages.length : undefined,
   });
 }
 

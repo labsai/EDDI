@@ -322,6 +322,12 @@ public class McpConversationTools {
         var files = McpAttachmentArguments.parse(attachments, true, maxAttachmentBytes);
         if (files.isRefused())
             return errorJson(files.error(), "BAD_REQUEST", null);
+        // A conversation about to be created owns no file and holds no grant: a
+        // storageRef could never be read there, and would be dropped silently.
+        if ((conversationId == null || conversationId.isBlank()) && McpAttachmentArguments.hasStorageRef(files))
+            return errorJson("A storageRef names a file of an existing conversation; a new conversation can read none. "
+                    + "Pass that conversation's conversationId, or send the file inline (data + mimeType) or by url.", "BAD_REQUEST",
+                    null);
         // O4: hoist convId out of the try so a freshly-created conversation id is
         // still in scope for the catch — otherwise a skip/pause after auto-creation
         // would report the (nullable) method arg and lose the real id.

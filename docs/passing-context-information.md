@@ -147,9 +147,73 @@ again — EDDI logs a warning at startup when it does:
 eddi.conversation.client-context.permitted-reserved-keys=groupId
 ```
 
-Only the keys in the table can be listed; anything else is ignored. Listing a key also
-permits the keys that start with it (`groupIdLabel` once `groupId` is listed). The default
-permits none.
+Only the keys in the table can be listed, plus `output` (next section); anything else is
+ignored. Listing a key also permits the keys that start with it (`groupIdLabel` once
+`groupId` is listed). The default permits none.
+
+### The Agent's Reply Is Not Context
+
+An `output*` context entry of type `object` (`output`, `outputExtra`, …) is what the output
+step stores as the **agent's** reply. Only the engine writes one: an httpcall's
+`postResponse` with `outputBuildInstructions`. A client could otherwise make the
+conversation log show its own text as the agent's message, so EDDI drops an `output*`
+entry of type `object` from client context at the same entry points as the reserved keys.
+The request still succeeds. An `output*` entry of type `string` or `array` is an ordinary
+template variable (`{context.outputFormat}`) and passes.
+
+A deployment that relied on sending replies as context can allow it again, for trusted
+callers only, with `eddi.conversation.client-context.permitted-reserved-keys=output`.
+
+Quick replies are different: a client may still send `quickReplies*` context. They are
+displayed, but never taken into account by the parser
+([Output Configuration](output-configuration.md)).
+
+### Files: `attachment_<n>`, Not `inputFiles`
+
+Files go with a turn as `attachment_<n>` entries — a URL, inline base64 or the
+`storageRef` of an upload — see the [Attachments Guide](attachments-guide.md). The legacy
+key `inputFiles` is refused with `400 INVALID_CONTEXT`: its URLs reached the model without
+any check, and some model clients fetch such a URL from inside the EDDI server. Turns
+stored with `inputFiles` before this still load and still show the files in the
+conversation log (`GET /agents/{conversationId}/log`, http and https URLs only), but they
+are no longer sent to a model.
+
+### Size Limits
+
+Context is stored with the turn and returned with the conversation, so a client's context
+is limited in size: **at most 100 entries**, **200,000 characters per value** and **500,000 in
+all** (keys included), counted over the strings, numbers and map keys of each value at any
+depth, plus 16 for every list element and map entry (about what storing one costs, so a
+value made of very many empty items is not free). Larger context is refused
+with `413 input_too_large`, like a too-long input, before the turn runs. The inline
+base64 `data` of an `attachment_*` entry does not count; the attachment limits cover it.
+Context EDDI sets itself (group members, schedules, integrations) is not limited.
+
+```properties
+eddi.conversation.client-context.max-entry-chars=200000
+eddi.conversation.client-context.max-total-chars=500000
+eddi.conversation.client-context.max-entries=100
+```
+
+`0` or a negative value turns a limit off.
+
+A managed conversation's trigger (`initialContext` of an agent trigger) passes through the
+same client rules when its conversation starts: an `output*` object in it is dropped, an
+`inputFiles` entry, more than 100 entries or an oversized value make the start of every new
+managed conversation for that intent fail with 400 or 413. Keep trigger context to ordinary
+template values.
+
+### Names the Engine Fills
+
+Templates read a context entry as `{context.<key>}` and, for short, as `{<key>}`. The short
+form is not available for names the engine fills itself: `vars`, `snippets`, `properties`,
+`memory`, `conversationLog` and `context`. A client entry named `vars` is readable only as
+`{context.vars}`; `{vars.x}` is always the deployment's [global variable](global-variables.md),
+so a value an agent designer takes from it cannot be replaced by a caller. For `userInfo` and
+`conversationInfo`, an object you send is kept and the engine adds the real `userId`,
+`conversationId`, `agentId` and `agentVersion` to it (`{userInfo.name}` from your context,
+`{userInfo.userId}` always the conversation's user). Those four fields are never taken from your
+object, even on a turn where the engine has no value for one: it then renders empty.
 
 ### How Context is Used
 

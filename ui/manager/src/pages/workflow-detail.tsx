@@ -143,8 +143,6 @@ export function WorkflowDetailPage() {
   // `enforcement`, not `enabled`: a failed /workspaces must not read as "off".
   const workspacesEnforced = useSpaces().enforcement;
   const access = accessForDetail(versionDescriptors, id, workspacesEnforced);
-  // A viewer gets the pipeline to look at, not to edit.
-  const readOnly = !access.canEdit;
 
   // Version picker data
   const versions = useMemo(() => {
@@ -158,7 +156,13 @@ export function WorkflowDetailPage() {
   }, [versionDescriptors]);
 
   // Default to latest version
-  const resolvedVersion = version ?? versions[0]?.version ?? 1;
+  const latestVersion = versions[0]?.version;
+  const resolvedVersion = version ?? latestVersion ?? 1;
+  // The store writes against the current version only, so a save, Save & Test,
+  // delete or rename of an older one is a 409 whatever was changed. An agent
+  // link opens the version the agent pins, which is often an older one: it is
+  // shown to read, with the way to the latest (and to repointing the agent).
+  const viewingOlderVersion = latestVersion !== undefined && resolvedVersion < latestVersion;
 
   const {
     data: workflow,
@@ -192,6 +196,10 @@ export function WorkflowDetailPage() {
   const isDirty =
     localExtensions !== null &&
     JSON.stringify(localExtensions) !== JSON.stringify(serverExtensions);
+  // A viewer gets the pipeline to look at, not to edit. A newer version that
+  // appears while edits are open (the list refetches) leaves them editable, so
+  // Save, Discard and the leave warning stay; Save then reports the conflict.
+  const readOnly = !access.canEdit || (viewingOlderVersion && !isDirty);
 
 
   // Save & Test support
@@ -241,6 +249,12 @@ export function WorkflowDetailPage() {
   useEffect(() => {
     setVersion(urlVersion);
   }, [urlVersion, id]);
+  // A link that names no version opens the latest, and stays on it: following a
+  // newer one the list refetched would carry open edits onto it, and Save would
+  // write them over a change made meanwhile.
+  useEffect(() => {
+    if (version === undefined && latestVersion !== undefined) setVersion(latestVersion);
+  }, [version, latestVersion]);
 
   // Clear save message after 3s
   useEffect(() => {
@@ -671,7 +685,7 @@ export function WorkflowDetailPage() {
                 name={currentDescriptor?.name}
                 description={currentDescriptor?.description}
                 fallback={t("packageEditor.title", "Workflow Editor")}
-                canEdit={access.canEdit}
+                canEdit={access.canEdit && !viewingOlderVersion}
                 onSave={({ name, description }) =>
                   renameMutation.mutateAsync({ id: id!, version: resolvedVersion, name, description })
                 }
@@ -768,8 +782,8 @@ export function WorkflowDetailPage() {
             </button>
           )}
 
-          {/* Delete — OWN only, as on the workflows list */}
-          {access.canOwn && (
+          {/* Delete — OWN only, as on the workflows list, and on the current version */}
+          {access.canOwn && !viewingOlderVersion && (
             <button
               onClick={() => setShowDeleteDialog(true)}
               className="rounded-lg bg-destructive/10 px-4 py-2 text-sm font-medium text-destructive hover:bg-destructive/20 transition-colors"
@@ -782,6 +796,38 @@ export function WorkflowDetailPage() {
           )}
         </div>
       </div>
+
+      {/* An older version: read-only, with the way to the latest */}
+      {viewingOlderVersion && latestVersion !== undefined && (
+        <div
+          className="flex flex-col gap-3 rounded-lg border border-warning/30 bg-warning/5 px-4 py-3 sm:flex-row sm:items-center"
+          data-testid="workflow-old-version-notice"
+        >
+          <p className="flex-1 text-sm text-foreground">
+            {t("resources.viewingOldVersion", "You are viewing version {{current}}. The latest is version {{latest}}.", {
+              current: resolvedVersion,
+              latest: latestVersion,
+            })}{" "}
+            {access.canEdit &&
+              (isDirty
+                ? t(
+                    "resources.newerVersionWhileEditing",
+                    "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+                  )
+                : t("resources.oldVersionReadOnly", "An older version cannot be changed: switch to the latest to edit."))}
+          </p>
+          <button
+            type="button"
+            onClick={() => handleVersionChange(latestVersion)}
+            // Switching drops the edits (and any configs created for them) without asking.
+            disabled={isDirty}
+            className="shrink-0 rounded-lg border border-input px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50"
+            data-testid="workflow-switch-to-latest"
+          >
+            {t("resources.switchToLatest", "Switch to latest")}
+          </button>
+        </div>
+      )}
 
       {/* The agent this page was opened from pins another version of this workflow */}
       {!readOnly && agentMismatch && pinnedVersions && (
