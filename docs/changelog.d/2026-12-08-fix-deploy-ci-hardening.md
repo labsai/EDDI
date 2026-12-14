@@ -223,13 +223,18 @@ another trigger.
   a Quarkus 4 image is the default, or choosing the escaping from the image tag, are the open
   alternatives.
 - To complete the environment change once this is on `main`, an administrator creates the three
-  environments, moves the secrets, deletes the repository-level copies and adds the tag ruleset,
-  in the order [Release Versioning → Environments](../release-versioning.md#environments) gives.
+  environments, moves the secrets, adds and activates the tag ruleset, then deletes the
+  repository-level copies, in the order [Release Versioning → Environments](../release-versioning.md#environments) gives.
 - Outside this change: the `eddi` CLI wrappers with an install directory whose path contains a
   space, a counterpart in `install.ps1` to `install.sh`'s Keycloak identity-scope repair (the docs
   point Windows users at the repair script), and how the `mcp-sidecar` image build obtains its npm
   dependencies. For approvals that predate later commits, an administrator enables *Dismiss stale
   pull request approvals* on `main`; it applies to the bot's approvals and a human's alike.
+- Review follow-up: the EDDI pod template also carries `checksum/postgres-secret` (the generated
+  PostgreSQL Secret), so a chart-only upgrade rolls EDDI onto a corrected credential; the
+  Red Hat certify job re-compares the attempt tag with the verified digest right before it hands
+  the tag to Preflight; and the environments cutover activates the tag ruleset before it deletes
+  the repository-level secrets.
 
 ```decision-log
 | 2026-12-08 | The Helm chart goes from 2.14.4 to 3.0.0, not 2.15.0 | An unchanged values file with OIDC or an Ingress can stop rendering (no `ingress.tls`) or lose agent calls to private addresses (SSRF protection on), and any values file with a pre-escaped PostgreSQL credential fails its logins. 2.15.0 never shipped; Chart.yaml and upgrading-from-6.5.md name the values that fix each break |

@@ -236,8 +236,17 @@ jobs:
           REDHAT_API_TOKEN: ${{ secrets.REDHAT_API_TOKEN }}
           REDHAT_CERT_PROJECT_ID: ${{ secrets.REDHAT_CERT_PROJECT_ID }}
           CERTIFIED: ${{ steps.image.outputs.certified }}
+          EXPECTED: ${{ steps.pull.outputs.digest }}
           SUBMIT: ${{ inputs.submit }}
         run: |
+          # Preflight resolves the attempt tag by name, so the tag is compared with
+          # the verified digest once more right before the hand-off, which leaves
+          # no gap between the push check above and the submission.
+          CURRENT="$(docker buildx imagetools inspect "${CERTIFIED}" --format '{{.Manifest.Digest}}')"
+          if [ "${CURRENT}" != "${EXPECTED}" ]; then
+            echo "::error::${CERTIFIED} now resolves to ${CURRENT}, expected the released digest ${EXPECTED}. Not handing it to preflight."
+            exit 1
+          fi
           # Pass credentials via preflight's native env vars (avoids process-listing exposure)
           if [ -n "$REDHAT_API_TOKEN" ] && [ -n "$REDHAT_CERT_PROJECT_ID" ]; then
             export PFLT_PYXIS_API_TOKEN="$REDHAT_API_TOKEN"

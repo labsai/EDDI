@@ -299,24 +299,27 @@ settings, in this order:
    Ruby's `File.fnmatch`, so `[0-9]*` is a character class followed by anything.
 2. Add each secret to its environment (the table above), with the same value it has today.
 3. Check that a run still works: the next push to `main` publishes its `-b<N>` image, and a
-   manual run of *Collate Changelog* on `main` opens its PR as the bot. Before step 4, also
+   manual run of *Collate Changelog* on `main` opens its PR as the bot. Before step 5, also
    cut a pre-release tag (an RC) and check it publishes: that run reads the secrets from
    the tag's ref, through the tag pattern.
-4. Delete the repository-level copies. This is the step that makes the environments' branch
-   policies apply to these secrets.
-5. Restrict who may create release tags: Settings → Rules → Rulesets → new tag ruleset,
+4. Restrict who may create release tags: Settings → Rules → Rulesets → new tag ruleset,
    target `[0-9]*`, *Restrict creations* (and updates and deletions), with the release
-   managers on the bypass list. This step is required: `release` and `repo-automation`
-   admit release tags by pattern, and the ruleset is what limits who may create one.
+   managers on the bypass list, and check that it is **active** (not *Evaluate*) before
+   step 5. This step is required: `release` and `repo-automation` admit release tags by
+   pattern, and the ruleset is what limits who may create one. Until it is active, anyone
+   who may already create a matching tag keeps reaching these environments' secrets, so
+   the old repository-level copies must not be deleted before it is.
+5. Delete the repository-level copies. This is the step that makes the environments' branch
+   policies apply to these secrets.
 6. Check the refusal: dispatch *Collate Changelog* from a branch other than `main`. The job
    must not get `CHANGELOG_BOT_TOKEN` (it fails before its steps, or opens nothing as the
    bot).
 
-Steps 1, 2 and 5 are safe at any time, also before the workflow change is on `main`: an
+Steps 1, 2 and 4 are safe at any time, also before the workflow change is on `main`: an
 environment nothing names yet changes nothing, and the repository copies keep every run
-working. Step 4 must wait until the change is on `main`, because a secret that exists only
+working. Step 5 must wait until the change is on `main`, because a secret that exists only
 in an environment is invisible to a job that does not name it: deleted earlier, the next
-release stops at the Docker Hub login. For the same reason, after step 4 a release tag on a
+release stops at the Docker Hub login. For the same reason, after step 5 a release tag on a
 commit that predates this change (a patch release cut from an older line) cannot publish
 until the change is backported to that line.
 

@@ -2984,8 +2984,10 @@ class DeploymentManifestsTest {
         @DisplayName("a config or secret change rolls the EDDI pod")
         void configurationChangesRollThePod() throws IOException {
             String deployment = stripGoComments(read(HELM_TEMPLATES.resolve("deployment.yaml")));
-            for (String source : List.of("configmap.yaml", "secret.yaml")) {
-                String annotation = "checksum/" + (source.startsWith("config") ? "config" : "secret");
+            Map<String, String> annotations = Map.of("configmap.yaml", "checksum/config", "secret.yaml",
+                    "checksum/secret", "postgres.yaml", "checksum/postgres-secret");
+            for (String source : List.of("configmap.yaml", "secret.yaml", "postgres.yaml")) {
+                String annotation = annotations.get(source);
                 String expected = annotation + ": {{ include (print $.Template.BasePath \"/" + source
                         + "\") . | sha256sum }}";
                 assertTrue(deployment.contains(expected),
@@ -3003,9 +3005,9 @@ class DeploymentManifestsTest {
             // that block is the natural-looking tidy-up: it renders identically for
             // anyone who sets podAnnotations and silently drops both checksums for
             // everyone who does not — which is the default.
-            int annotations = deployment.indexOf("annotations:");
+            int annotationsAt = deployment.indexOf("annotations:");
             int guard = deployment.indexOf("{{- with .Values.eddi.podAnnotations }}");
-            assertTrue(annotations >= 0 && (guard < 0 || annotations < guard),
+            assertTrue(annotationsAt >= 0 && (guard < 0 || annotationsAt < guard),
                     HELM_TEMPLATES.resolve("deployment.yaml") + " renders `annotations:` only inside "
                             + "`{{- with .Values.eddi.podAnnotations }}`, so the checksums above disappear on "
                             + "every install that does not set podAnnotations — the default — and the upgrade "
