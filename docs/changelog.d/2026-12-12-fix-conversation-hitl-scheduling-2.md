@@ -61,3 +61,5 @@ fix has a unit test that fails without it.
 - `SecretValueScrubber.scrubTyped` now scrubs the keys of maps held as data (a property map, an `Object` value) while still keeping the type's own field names, so a secret held only in a nested key of a checkpoint property is redacted. Regression test in `SecretValueScrubberTest`.
 
 - **Embedded JSON keys in typed scrubs.** A typed scrub (`scrubTyped`, used for persisted pending tool calls) now also scrubs the keys of JSON held inside a string value, such as a paused tool call's raw arguments; only the typed bean's own field names are kept.
+
+- **Sharing reconciliation re-reads before it writes.** `keepSharingChangedMeanwhile` reads the moved descriptor once more right before its whole-descriptor write and redoes the merge when its sharing changed meanwhile, so a revoke made in that gap is not restored. The store has no compare-and-set, so a change landing between that read and the write remains possible, as for every sharing writer.

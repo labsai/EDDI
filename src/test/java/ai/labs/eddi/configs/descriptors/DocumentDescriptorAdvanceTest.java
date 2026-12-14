@@ -200,6 +200,48 @@ class DocumentDescriptorAdvanceTest {
         assertTrue(fixed.getValue().getGrants().isEmpty(), "neither revoked grant may be back");
     }
 
+    /**
+     * Bob is revoked on the new version after the reconciliation read it and before
+     * it wrote: the write must be redone from what is stored, not restore him.
+     */
+    @Test
+    void aRevokeOnTheNewVersionAfterTheReconciliationReadIsNotOverwritten() throws Exception {
+        DocumentDescriptor read = new DocumentDescriptor();
+        read.setOwnerId("owner-1");
+        read.setVisibility("private");
+        read.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:alice", "VIEW", "owner-1", new Date()),
+                new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
+        read.setResource(URI.create(TYPE + ID + "?version=2"));
+        doReturn(read).when(store).readDescriptor(ID, 4);
+
+        DocumentDescriptor old = new DocumentDescriptor();
+        old.setOwnerId("owner-1");
+        old.setVisibility("private");
+        old.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
+        doReturn(old).when(store).readDescriptorWithHistory(ID, 4);
+
+        doReturn(storedWith("user:alice", "user:bob"), storedWith("user:alice"), storedWith("user:alice"), storedWith("user:alice"))
+                .when(store).readDescriptor(ID, 5);
+
+        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
+
+        ArgumentCaptor<DocumentDescriptor> fixed = ArgumentCaptor.forClass(DocumentDescriptor.class);
+        verify(store).setDescriptor(eq(ID), eq(5), fixed.capture(), eq(ChangeKind.SHARING));
+        assertTrue(fixed.getValue().getGrants().isEmpty(), "the revoke made after the first read must not come back");
+    }
+
+    private static DocumentDescriptor storedWith(String... subjects) {
+        DocumentDescriptor stored = new DocumentDescriptor();
+        stored.setOwnerId("owner-1");
+        stored.setVisibility("private");
+        List<ResourceGrant> grants = new ArrayList<>();
+        for (String subject : subjects) {
+            grants.add(new ResourceGrant(subject, "VIEW", "owner-1", new Date()));
+        }
+        stored.setGrants(grants);
+        return stored;
+    }
+
     @Test
     void sharingUnchangedDuringTheMoveWritesNothingMore() throws Exception {
         currentDescriptorNames(2);

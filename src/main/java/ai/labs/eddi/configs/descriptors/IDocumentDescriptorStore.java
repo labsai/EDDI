@@ -194,17 +194,49 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
         if (superseded == null || sharingSignature(superseded).equals(sharingSignature(sharingRead))) {
             return;
         }
-        DocumentDescriptor moved = readDescriptor(resourceId, supersededVersion + 1);
-        if (moved == null) {
+        for (int attempt = 1;; attempt++) {
+            DocumentDescriptor moved = readDescriptor(resourceId, supersededVersion + 1);
+            if (moved == null) {
+                return;
+            }
+            String before = sharingSignature(moved);
+            boolean carryOwnership = Objects.equals(moved.getOwnerId(), sharingRead.getOwnerId())
+                    && Objects.equals(moved.getSpaceId(), sharingRead.getSpaceId())
+                    && Objects.equals(moved.getVisibility(), sharingRead.getVisibility());
+            List<ResourceGrant> merged = mergeGrants(moved, superseded, sharingRead);
+            // The store offers no compare-and-set, so the version is read once more right
+            // before the write: a sharing change made on it since the first read (a revoke)
+            // would be written over by this whole-descriptor write. When it differs, the
+            // merge is redone from what is stored now. A change landing between this read
+            // and the write remains possible, as it is for every sharing writer
+            // (ResourceSharingService#writeBack).
+            DocumentDescriptor target = readDescriptor(resourceId, supersededVersion + 1);
+            if (target == null) {
+                return;
+            }
+            if (!sharingSignature(target).equals(before)) {
+                if (attempt >= ADVANCE_ATTEMPTS) {
+                    throw new IResourceStore.ResourceStoreException(
+                            "The sharing of '" + resourceId + "' kept changing while its descriptor was being moved on");
+                }
+                continue;
+            }
+            if (carryOwnership) {
+                target.setOwnerId(superseded.getOwnerId());
+                target.setSpaceId(superseded.getSpaceId());
+                target.setVisibility(superseded.getVisibility());
+            }
+            target.setGrants(merged);
+            if (sharingSignature(target).equals(before)) {
+                return;
+            }
+            DescriptorAccess.rebuildIndex(target);
+            setDescriptor(resourceId, supersededVersion + 1, target, ChangeKind.SHARING);
             return;
         }
-        String before = sharingSignature(moved);
-        if (Objects.equals(moved.getOwnerId(), sharingRead.getOwnerId()) && Objects.equals(moved.getSpaceId(), sharingRead.getSpaceId())
-                && Objects.equals(moved.getVisibility(), sharingRead.getVisibility())) {
-            moved.setOwnerId(superseded.getOwnerId());
-            moved.setSpaceId(superseded.getSpaceId());
-            moved.setVisibility(superseded.getVisibility());
-        }
+    }
+
+    private static List<ResourceGrant> mergeGrants(DocumentDescriptor moved, DocumentDescriptor superseded, DocumentDescriptor sharingRead) {
         Map<String, String> readLevels = grantLevels(sharingRead);
         Map<String, ResourceGrant> nowOnOld = new LinkedHashMap<>();
         if (superseded.getGrants() != null) {
@@ -230,12 +262,7 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
                 merged.add(grant); // granted on the superseded version since the read
             }
         });
-        moved.setGrants(merged);
-        if (sharingSignature(moved).equals(before)) {
-            return;
-        }
-        DescriptorAccess.rebuildIndex(moved);
-        setDescriptor(resourceId, supersededVersion + 1, moved, ChangeKind.SHARING);
+        return merged;
     }
 
     private static Map<String, String> grantLevels(DocumentDescriptor descriptor) {
