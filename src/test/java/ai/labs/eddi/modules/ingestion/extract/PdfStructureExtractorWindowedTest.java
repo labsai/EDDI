@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.extract;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
@@ -231,6 +232,10 @@ class PdfStructureExtractorWindowedTest {
     }
 
     private static String lastText(List<Block> blocks) {
-        return ((TextBlock) blocks.getLast()).text();
+        return switch (blocks.getLast()) {
+            case TextBlock text -> text.text();
+            case NoteBlock note -> note.text();
+            default -> throw new AssertionError("the last block carries no text");
+        };
     }
 }
