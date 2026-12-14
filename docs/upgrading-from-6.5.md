@@ -518,7 +518,9 @@ If you write `postgres-secrets.properties` or `application-secrets.properties` y
 (`postgres.existingSecret`, the Kustomize `eddi-secrets` Secret), a `$${` written for a literal `${` is read
 differently on images after 6.7.1: their SmallRye Config expands only a value holding `${` and then takes a
 backslash as its escape character, so in such a value write each `$` as `\\$` and each backslash as `\\\\`
-in the file, as `eddi.propertyValue` does; a value without `${` is read as written.
+in the file, as `eddi.propertyValue` does. A value without `${` is not expanded, but the file is still read as
+Java properties, so a backslash in it is still an escape character: write `ab\\cd` in the file to keep the
+password `ab\cd`.
 
 See [kubernetes.md](kubernetes.md) and [security.md](security.md#ssrf-protection--urlvalidationutils).
 

@@ -398,13 +398,19 @@ function Get-ComposeProjectName {
 # (`docker port`, any address): `docker ps --filter publish=` matches the
 # container-side port on Docker versions that follow its documentation, so this
 # project's Keycloak (8180 -> 8080) was reported as a conflict on a re-run.
-function Test-PortOwnedByProject([int]$Port) {
+function Test-PortOwnedByProject([int]$Port, [string]$Service = "") {
     try {
         $project = Get-ComposeProjectName
         # The name reaches cmd.exe below; Compose itself only accepts this alphabet.
         if ($project -notmatch '^[a-z0-9][a-z0-9_-]*$' -or $Port -le 0) { return $false }
         # cmd /c isolates docker's stderr from the PS error stream (see Test-Prerequisites)
-        $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project 2>nul"
+        # A port held by another service of the project (Keycloak on 8180) is still a conflict
+        $serviceFilter = ""
+        if ($Service) {
+            if ($Service -notmatch '^[a-z0-9][a-z0-9_-]*$') { return $false }
+            $serviceFilter = " --filter label=com.docker.compose.service=$Service"
+        }
+        $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project$serviceFilter 2>nul"
         foreach ($id in @($ids)) {
             if ("$id" -notmatch '^[0-9a-f]+$') { continue }
             if (Test-HostPortBinding -PortLines @(cmd /c "docker port $id 2>nul") -Port $Port) { return $true }
@@ -491,7 +497,7 @@ function Test-LoopbackBinding([string[]]$PortLines, [int]$Port) {
 # "ports are not available" bind error the installer could not explain.
 # Containers reach each other on the compose network using the service name and
 # the *internal* port, so moving a host port is invisible to the stack.
-function Resolve-PublishedPort([string]$Label, [int]$DefaultPort, [string]$Requested, [string]$EnvKey) {
+function Resolve-PublishedPort([string]$Label, [int]$DefaultPort, [string]$Requested, [string]$EnvKey, [string]$Service = "") {
     $explicit = [bool]$Requested
     $preferred = $DefaultPort
     if ($explicit) {
@@ -522,7 +528,7 @@ function Resolve-PublishedPort([string]$Label, [int]$DefaultPort, [string]$Reque
 
         # Our own container from a previous install already holds it -- compose
         # reuses that container rather than binding the port a second time
-        if (Test-PortOwnedByProject $preferred) {
+        if (Test-PortOwnedByProject $preferred $Service) {
             Add-ReservedPort $preferred
             Write-Ok "$Label port: $preferred (held by the existing EDDI container)"
             return $preferred
@@ -915,19 +921,19 @@ function Step-Ports {
         $script:MongoPort = ""
     }
     else {
-        $script:MongoPort = Resolve-PublishedPort -Label "MongoDB" -DefaultPort 27017 -Requested $MongoPortRequested -EnvKey "MONGO_PORT"
+        $script:MongoPort = Resolve-PublishedPort -Label "MongoDB" -DefaultPort 27017 -Requested $MongoPortRequested -EnvKey "MONGO_PORT" -Service "mongodb"
     }
 
     if ($WithAuth) {
-        $script:KeycloakPort = Resolve-PublishedPort -Label "Keycloak" -DefaultPort 8180 -Requested $KeycloakPortRequested -EnvKey "KEYCLOAK_PORT"
+        $script:KeycloakPort = Resolve-PublishedPort -Label "Keycloak" -DefaultPort 8180 -Requested $KeycloakPortRequested -EnvKey "KEYCLOAK_PORT" -Service "keycloak"
     }
 
     if ($WithMonitoring) {
-        $script:GrafanaPort = Resolve-PublishedPort -Label "Grafana" -DefaultPort 3000 -Requested $GrafanaPortRequested -EnvKey "GRAFANA_PORT"
-        $script:PrometheusPort = Resolve-PublishedPort -Label "Prometheus" -DefaultPort 9090 -Requested $PrometheusPortRequested -EnvKey "PROMETHEUS_PORT"
-        $script:JaegerPort = Resolve-PublishedPort -Label "Jaeger UI" -DefaultPort 16686 -Requested $JaegerPortRequested -EnvKey "JAEGER_PORT"
-        $script:OtlpGrpcPort = Resolve-PublishedPort -Label "Jaeger OTLP gRPC" -DefaultPort 4317 -Requested $OtlpGrpcPortRequested -EnvKey "OTLP_GRPC_PORT"
-        $script:OtlpHttpPort = Resolve-PublishedPort -Label "Jaeger OTLP HTTP" -DefaultPort 4318 -Requested $OtlpHttpPortRequested -EnvKey "OTLP_HTTP_PORT"
+        $script:GrafanaPort = Resolve-PublishedPort -Label "Grafana" -DefaultPort 3000 -Requested $GrafanaPortRequested -EnvKey "GRAFANA_PORT" -Service "grafana"
+        $script:PrometheusPort = Resolve-PublishedPort -Label "Prometheus" -DefaultPort 9090 -Requested $PrometheusPortRequested -EnvKey "PROMETHEUS_PORT" -Service "prometheus"
+        $script:JaegerPort = Resolve-PublishedPort -Label "Jaeger UI" -DefaultPort 16686 -Requested $JaegerPortRequested -EnvKey "JAEGER_PORT" -Service "jaeger"
+        $script:OtlpGrpcPort = Resolve-PublishedPort -Label "Jaeger OTLP gRPC" -DefaultPort 4317 -Requested $OtlpGrpcPortRequested -EnvKey "OTLP_GRPC_PORT" -Service "jaeger"
+        $script:OtlpHttpPort = Resolve-PublishedPort -Label "Jaeger OTLP HTTP" -DefaultPort 4318 -Requested $OtlpHttpPortRequested -EnvKey "OTLP_HTTP_PORT" -Service "jaeger"
     }
 }
 

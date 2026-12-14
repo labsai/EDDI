@@ -235,6 +235,10 @@ another trigger.
   Red Hat certify job re-compares the attempt tag with the verified digest right before it hands
   the tag to Preflight; and the environments cutover activates the tag ruleset before it deletes
   the repository-level secrets.
+- Review follow-up: both installers pass the Compose service a port is wanted for, so a port held by
+  another service of the project (Keycloak on 8180) is no longer accepted as reuse for `--mongo-port=8180`;
+  `install.sh` un-exports an inherited `EDDI_VAULT_MASTER_KEY` when the key comes from `.env`, so an empty
+  exported variable cannot override it in Compose; the NATS failover and manual-secrets-file docs were corrected.
 
 ```decision-log
 | 2026-12-08 | The Helm chart goes from 2.14.4 to 3.0.0, not 2.15.0 | An unchanged values file with OIDC or an Ingress can stop rendering (no `ingress.tls`) or lose agent calls to private addresses (SSRF protection on), and any values file with a pre-escaped PostgreSQL credential fails its logins. 2.15.0 never shipped; Chart.yaml and upgrading-from-6.5.md name the values that fix each break |
