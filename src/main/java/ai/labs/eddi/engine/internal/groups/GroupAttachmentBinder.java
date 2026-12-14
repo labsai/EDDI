@@ -259,7 +259,7 @@ public class GroupAttachmentBinder {
             }
             gc.setAttachments(rehydrated);
             LOGGER.infof("Re-hydrated %d shared attachment(s) for group conversation '%s' from the blob store",
-                    rehydrated.size(), gc.getId());
+                    rehydrated.size(), sanitize(gc.getId()));
         } catch (Exception e) {
             LOGGER.warnf("Failed to re-hydrate shared attachments for group conversation '%s': %s",
                     gc.getId(), e.getMessage());
@@ -279,7 +279,7 @@ public class GroupAttachmentBinder {
                 stored = attachmentStore.getMetadata(selector.storageRef(), gc.getId());
             } catch (Exception e) {
                 stored = null;
-                LOGGER.warnf("A shared attachment of group conversation '%s' was not re-hydrated: %s", gc.getId(),
+                LOGGER.warnf("A shared attachment of group conversation '%s' was not re-hydrated: %s", sanitize(gc.getId()),
                         e.getClass().getSimpleName());
             }
             if (stored == null) {
