@@ -311,7 +311,7 @@ public final class FakeDrive implements DriveTransport {
         }
         String parentId = foldersOnly ? folders.group(1) : parent.group(1);
         List<Item> children = new ArrayList<>();
-        String listed = parent.group(1);
+        String listed = parentId;
         // Scoped to the drive: a folder in someone's My Drive lists nothing. And a
         // folder the account cannot list children of lists nothing either.
         boolean listable = !outsideSharedDrives.contains(listed) && !unlistable.contains(listed)
@@ -326,7 +326,14 @@ public final class FakeDrive implements DriveTransport {
         if (foldersOnly && "name".equals(query.get("orderBy"))) {
             children.sort((a, b) -> a.name().compareTo(b.name()));
         }
-        int requestedPageSize = query.containsKey("pageSize") ? Integer.parseInt(query.get("pageSize")) : pageSize;
+        int requestedPageSize = pageSize;
+        if (query.containsKey("pageSize")) {
+            try {
+                requestedPageSize = Integer.parseInt(query.get("pageSize"));
+            } catch (NumberFormatException e) {
+                return error(400, "invalid", "Invalid pageSize");
+            }
+        }
         int effectivePageSize = Math.min(pageSize, requestedPageSize);
         int offset;
         try {

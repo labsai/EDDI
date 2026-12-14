@@ -54,6 +54,17 @@ class DriveRetrievalScopeTest {
     }
 
     @Test
+    @DisplayName("the Shared Drive named as the root admits every chain, exclusions still apply")
+    void driveIdAsRoot() {
+        drive.setFolders(List.of(DriveFolder.ofId(DRIVE)));
+        drive.setExcludeFolders(List.of(DriveFolder.ofId("b")));
+
+        assertTrue(scope(null).admits("/a/c/"));
+        assertTrue(scope(null).admits("/"));
+        assertFalse(scope(null).admits("/a/b/"));
+    }
+
+    @Test
     @DisplayName("a chunk outside every root is hidden; one without a chain is kept")
     void roots() {
         drive.setFolderIds(List.of("a"));

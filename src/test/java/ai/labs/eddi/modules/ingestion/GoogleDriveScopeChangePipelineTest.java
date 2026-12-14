@@ -201,8 +201,14 @@ class GoogleDriveScopeChangePipelineTest {
     @DisplayName("chunks written before chains were recorded are stamped in place, without embedding again")
     void legacyChunksAreStamped() {
         run(Mode.INGEST);
-        embeddingStore.segments().forEach(segment -> segment.metadata().remove("folderIds"));
-        // As written by the previous build: the citation fingerprint without a chain.
+        // As written by the previous build: no chain on the chunks, and the citation
+        // fingerprint without one.
+        embeddingStore.segments().forEach(segment -> {
+            segment.metadata().remove("folderIds");
+            segment.metadata().put(IngestionPipeline.METADATA_CITATION, ContentHashes.citation(
+                    segment.metadata().getString(IngestionPipeline.METADATA_TITLE),
+                    segment.metadata().getString(IngestionPipeline.METADATA_URL)));
+        });
         Map.of("s1", "offer.txt", "s2", "old.txt", "l1", "terms.txt").forEach((id, name) -> stateStore.recordCitation(
                 key(), id, stateStore.lookup(key(), id).orElseThrow().lastRunId(),
                 ContentHashes.citation(name, "https://docs.google.com/fake/" + id)));

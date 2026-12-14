@@ -168,8 +168,9 @@ public class RagContextProvider {
             // DocumentIndexEligibility.namesDocumentIndex). When that cannot be
             // decided, the knowledge base is reported as failed, not searched.
             boolean documentIndex;
+            RagConfiguration current;
             try {
-                RagConfiguration current = DocumentIndexEligibility.isDocumentIndex(ragConfig)
+                current = DocumentIndexEligibility.isDocumentIndex(ragConfig)
                         ? null
                         : currentVersionOf(step.stepConfig(), ragConfig);
                 documentIndex = DocumentIndexEligibility.namesDocumentIndex(ragConfig, current);
@@ -259,7 +260,7 @@ public class RagContextProvider {
                 // outside the current scope are dropped, so more are asked for.
                 FolderScopeRetrievalFilter.Scopes scopes = folderScopes == null
                         ? null
-                        : folderScopes.forKnowledgeBase(ragConfigId, ragConfig);
+                        : folderScopes.forKnowledgeBase(ragConfigId, current != null ? current : ragConfig);
                 int fetch = scopes == null ? maxResults : scopes.fetchSize(maxResults);
                 var retrieverBuilder = EmbeddingStoreContentRetriever.builder().embeddingStore(store).embeddingModel(embeddingModel)
                         .maxResults(fetch).minScore(minScore);

@@ -122,9 +122,28 @@ describe("DriveFolderScope", () => {
     await user.click(screen.getByTestId("s-drive-scope-browse"));
     await user.click(await screen.findByTestId("s-drive-picker-exclude-fSales"));
 
+    // The only include stays: clearing it would widen the scope to the whole drive.
     expect(state.excludeFolders).toEqual([{ id: "fSales", label: "Sales" }]);
-    expect(state.folders).toEqual([]);
-    expect(state.folderIds).toEqual([]);
+    expect(state.folders).toEqual([{ id: "fSales", label: "Sales" }]);
+    expect(state.folderIds).toEqual(["fSales"]);
+  });
+
+  it("excluding one of several included folders drops only that include", async () => {
+    const user = userEvent.setup();
+    listFolders.mockResolvedValue({ folders: [{ id: "fSales", name: "Sales" }], nextPageToken: null });
+    let state: GoogleDriveSource = {};
+    renderWithProviders(
+      <Harness
+        initial={{ folders: [{ id: "fSales", label: "Sales" }, { id: "fHr", label: "HR" }] }}
+        onState={(d) => (state = d)}
+      />,
+    );
+
+    await user.click(screen.getByTestId("s-drive-scope-browse"));
+    await user.click(await screen.findByTestId("s-drive-picker-exclude-fSales"));
+
+    expect(state.excludeFolders).toEqual([{ id: "fSales", label: "Sales" }]);
+    expect(state.folders).toEqual([{ id: "fHr", label: "HR" }]);
   });
 
   it("pages a large level with the token the server hands out", async () => {

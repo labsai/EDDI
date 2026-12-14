@@ -471,8 +471,18 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 throw new SourceException(new SourceError.NotFound(parent + " is not a folder of the drive, or it is "
                         + "in the trash"));
             }
+            if (!folder.path("capabilities").path("canListChildren").asBoolean(true)) {
+                // Drive lists such a folder as empty, which the picker would show as
+                // an empty folder rather than one the account cannot open.
+                throw new SourceException(new SourceError.Auth("The service account cannot list the children of "
+                        + "folder " + parent + ". Share the folder with the account."));
+            }
         }
         DriveApi.FolderPage page = api.listFolders(drive.getSharedDriveId(), parent, pageToken, PICKER_PAGE_SIZE);
+        if (page.incompleteSearch()) {
+            throw new SourceException(new SourceError.Transient("Google Drive returned an incomplete list of the "
+                    + "folders in " + parent + "; try again"));
+        }
         List<PickerFolder> folders = page.folders().stream().map(f -> new PickerFolder(f.id(), f.name())).toList();
         return new FolderPage(folders, page.nextPageToken());
     }

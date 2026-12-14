@@ -107,3 +107,21 @@ listing; the work queue, the change feed and the folder index are later phases.
 - **No Drive unit limiter.** The picker and the resolution requests go through `DriveApi`'s
   retry-and-backoff but are not counted against a quota; the limiter is phase Q.
 - `MAX_FOLDERS` stays 50; 500 needs the folder index (phase L).
+
+### Review follow-up (2026-12-13)
+
+- **Citation fingerprint on chunks.** `split` now writes the same folder-aware fingerprint the document
+  state records, so a rename or move updates the chunks in place instead of embedding the document again.
+- **Retrieval scope.** Naming the Shared Drive itself as an included folder admits every chunk; the
+  null guard on `roots` is explicit. Folder scopes are built from the current configuration version.
+- **Resolver.** The case-insensitive tier uses `equalsIgnoreCase` (final sigma), a repeated page token
+  ends path resolution, and a shortcut target whose ancestors cannot be read up to the Shared Drive is
+  `UNKNOWN` (not covered) instead of admitted.
+- **Picker.** A folder the service account cannot list and an incomplete Drive page are reported, not
+  shown as empty. Excluding the only included folder keeps the include (clearing it would widen the scope
+  to the whole drive). Logical spacing for right-to-left layouts.
+- **Tests.** `drive-scope:` is classified in `ReservedPrincipalsTest`; `FakeDrive` lists folder-only
+  queries; the Manager OpenAPI snapshot has the folder-picker endpoint.
+- **Answered, not changed:** a 404 on a shortcut target or on a recorded path is ambiguous in Drive; both
+  stay as designed (skip, with a warning) and the reasoning is on the review threads. Superseded runs
+  writing the resolved scope need a run-fenced store write, tracked as follow-up.

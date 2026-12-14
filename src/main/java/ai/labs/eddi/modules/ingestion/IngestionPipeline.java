@@ -2291,7 +2291,7 @@ public class IngestionPipeline {
                     .put(METADATA_SOURCE_KEY, sourceKey)
                     .put(METADATA_RUN_ID, runId)
                     .put(METADATA_INGESTED_AT, Instant.now().toString())
-                    .put(METADATA_CITATION, ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url))
+                    .put(METADATA_CITATION, ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url, currentFolderIds))
                     // What retrieval filters on in the per-id layout. Without it a
                     // crawled chunk would be invisible to its own knowledge base.
                     .put(KnowledgeBaseStorage.METADATA_KB_ID, chunkKbId);

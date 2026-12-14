@@ -158,6 +158,30 @@ class GoogleDriveFolderScopeTest {
         }
 
         @Test
+        @DisplayName("a final sigma matches its medial form, as the case-insensitive fallback")
+        void finalSigma() throws SourceException {
+            fake.folder("fSigma", "ΟΔΟΣ", DRIVE).file("g", "g.txt", "text/plain", "fSigma", "greek");
+            config.setFolders(List.of(path("οδος")));
+
+            assertEquals(List.of("g"), discover().acceptedIds());
+        }
+
+        @Test
+        @DisplayName("an exclusion is unknown, not absent, when a parent of a shortcut target cannot be read")
+        void shortcutTargetWithHiddenAncestor() throws SourceException {
+            // fHidden has no readable parent: the walk stops below the drive's root.
+            fake.folder("fHidden", "Hidden", null).folder("fInner", "Inner", "fHidden");
+            fake.shortcut("s1", "to inner", "fOffers", "fInner", FakeDrive.FOLDER);
+            config.setFolders(List.of(path("Sales/Offers")));
+            config.setExcludeFolders(List.of(path("Sales/Archive")));
+
+            Recorder run = discover();
+
+            assertEquals(0, fake.countRequests("%27fInner%27"));
+            assertTrue(run.result.coverage() != Coverage.FULL_LISTING, "an unknown place is not coverage");
+        }
+
+        @Test
         @DisplayName("an exact match wins over one that only matches ignoring case")
         void exactWins() throws SourceException {
             fake.folder("fSalesLower", "sales", DRIVE).file("s", "s.txt", "text/plain", "fSalesLower", "lower");

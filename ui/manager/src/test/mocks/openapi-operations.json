@@ -264,6 +264,7 @@
     "GET /ragstore/rags/{id}/ingestion/{ingestionId}/status",
     "GET /ragstore/rags/{id}/sources/{sourceId}/chunks",
     "GET /ragstore/rags/{id}/sources/{sourceId}/documents",
+    "GET /ragstore/rags/{id}/sources/{sourceId}/drive/folders",
     "GET /ragstore/rags/{id}/sources/{sourceId}/files",
     "GET /ragstore/rags/{id}/sources/{sourceId}/runs",
     "GET /ragstore/rags/{id}/sources/{sourceId}/schedule",

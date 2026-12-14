@@ -79,12 +79,17 @@ export function DriveFolderScope({
     } else {
       if (excluded.some((f) => sameFolder(f, folder))) return;
       // Excluding a folder that is also read replaces the include: both at once
-      // would make the server drop it, and if it was the only folder, refuse the run.
+      // would make the server drop it. If it was the only include, the include
+      // stays: with none left the source would read the whole drive, not just the
+      // original selection, so the server's refusal ("every folder lies inside an
+      // exclusion") is the honest answer until the admin picks another folder.
       const keptFolders = folders.filter((f) => !sameFolder(f, folder));
       const keptIds = folder.id ? legacyIds.filter((id) => id !== folder.id) : legacyIds;
       const patch: Partial<GoogleDriveSource> = { excludeFolders: [...excluded, folder] };
-      if (keptFolders.length !== folders.length) patch.folders = keptFolders;
-      if (keptIds.length !== legacyIds.length) patch.folderIds = keptIds;
+      if (keptFolders.length + keptIds.length > 0) {
+        if (keptFolders.length !== folders.length) patch.folders = keptFolders;
+        if (keptIds.length !== legacyIds.length) patch.folderIds = keptIds;
+      }
       onChange(patch);
     }
   };
@@ -192,7 +197,7 @@ export function DriveFolderScope({
             disabled={!normalizePath(draft)}
             data-testid={`${testId}-drive-scope-add-include`}
           >
-            <FolderPlus className="mr-1 h-3.5 w-3.5" />
+            <FolderPlus className="me-1 h-3.5 w-3.5" />
             {t("ragEditor.sources.driveScope.include", "Include")}
           </Button>
           <Button
@@ -203,7 +208,7 @@ export function DriveFolderScope({
             disabled={!normalizePath(draft)}
             data-testid={`${testId}-drive-scope-add-exclude`}
           >
-            <FolderMinus className="mr-1 h-3.5 w-3.5" />
+            <FolderMinus className="me-1 h-3.5 w-3.5" />
             {t("ragEditor.sources.driveScope.exclude", "Exclude")}
           </Button>
           <Button
@@ -214,7 +219,7 @@ export function DriveFolderScope({
             disabled={!canBrowse}
             data-testid={`${testId}-drive-scope-browse`}
           >
-            <FolderOpen className="mr-1 h-3.5 w-3.5" />
+            <FolderOpen className="me-1 h-3.5 w-3.5" />
             {t("ragEditor.sources.driveScope.browse", "Browse the drive")}
           </Button>
         </div>
@@ -335,7 +340,7 @@ function FolderLevel({
 
   if (query.isPending) {
     return (
-      <p className="flex items-center gap-1.5 py-1 text-[11px] text-muted-foreground" style={{ paddingLeft: depth * 16 }}>
+      <p className="flex items-center gap-1.5 py-1 text-[11px] text-muted-foreground" style={{ paddingInlineStart: depth * 16 }}>
         <Loader2 className="h-3 w-3 animate-spin" />
         {t("ragEditor.sources.driveScope.loading", "Loading folders…")}
       </p>
@@ -346,7 +351,7 @@ function FolderLevel({
       <p
         className="py-1 text-[11px] text-destructive"
         role="alert"
-        style={{ paddingLeft: depth * 16 }}
+        style={{ paddingInlineStart: depth * 16 }}
         data-testid={`${testId}-error`}
       >
         {t("ragEditor.sources.driveScope.loadFailed", "Could not list the folders: {{error}}", {
@@ -359,7 +364,7 @@ function FolderLevel({
   return (
     <ul className="space-y-0.5" data-testid={depth === 0 ? `${testId}-root` : undefined}>
       {folders.length === 0 && (
-        <li className="py-1 text-[11px] text-muted-foreground" style={{ paddingLeft: depth * 16 }}>
+        <li className="py-1 text-[11px] text-muted-foreground" style={{ paddingInlineStart: depth * 16 }}>
           {t("ragEditor.sources.driveScope.noSubfolders", "No subfolders")}
         </li>
       )}
@@ -378,7 +383,7 @@ function FolderLevel({
         />
       ))}
       {query.hasNextPage && (
-        <li style={{ paddingLeft: depth * 16 }}>
+        <li style={{ paddingInlineStart: depth * 16 }}>
           <Button
             type="button"
             variant="ghost"
@@ -422,7 +427,7 @@ function FolderRow({
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <li>
-      <div className="flex items-center gap-1.5 py-0.5" style={{ paddingLeft: depth * 16 }}>
+      <div className="flex items-center gap-1.5 py-0.5" style={{ paddingInlineStart: depth * 16 }}>
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
