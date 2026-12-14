@@ -302,7 +302,6 @@ public class DiscordRestTransport {
         while (true) {
             Instant now = clock.instant();
             Instant until;
-            boolean reserved = false;
             synchronized (buckets) {
                 until = blockedUntil(call, principal);
                 if (!until.isAfter(now)) {

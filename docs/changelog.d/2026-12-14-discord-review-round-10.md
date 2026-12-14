@@ -18,3 +18,4 @@
   at zero at startup, so the first refusal or delivery error is visible to `rate()`.
 - **UI.** The interactions and events URL hints say to add the `quarkus.http.root-path` prefix when
   EDDI runs under one without a stripping proxy (all locales).
+- **Dead local.** `awaitCapacity` no longer declares an unread `reserved` variable.
