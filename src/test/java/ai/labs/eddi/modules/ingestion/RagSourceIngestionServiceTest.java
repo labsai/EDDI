@@ -2472,6 +2472,8 @@ class RagSourceIngestionServiceTest {
             var upload = uploadSource("src-x");
             refusedOnce();
             var crawl = crawlSource("src-x");
+            // Scheduled, as the fire is: a newest version without a schedule stops it.
+            crawl.setCron("0 2 * * *");
             var current = knowledgeBase(crawl);
             service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
             currentIs(current);
