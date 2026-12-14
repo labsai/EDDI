@@ -423,6 +423,24 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a shortcut target that listed files and then answers 404 is not believed")
+        void shortcutTargetLostDuringTheListingIsPartial() throws SourceException {
+            // The target listed a page of files, then an empty last page, and files.get
+            // answers 404: access went during the listing, so the unread pages are
+            // unknown rather than absent.
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s0", "moving", DRIVE, "fmov", FakeDrive.FOLDER);
+            fake.script("%27fmov%27",
+                    new DriveTransport.DriveResponse(200, Map.of(),
+                            "{\"files\":[{\"id\":\"m1\",\"name\":\"m.txt\",\"mimeType\":\"text/plain\"}],\"nextPageToken\":\"t1\"}"
+                                    .getBytes(StandardCharsets.UTF_8),
+                            false),
+                    new DriveTransport.DriveResponse(200, Map.of(), "{\"files\":[]}".getBytes(StandardCharsets.UTF_8), false));
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
         @DisplayName("an empty folder listed in the drive whose files.get answers 404 is not believed")
         void directFolderNotFoundIsPartial() throws SourceException {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Vanished", DRIVE);
