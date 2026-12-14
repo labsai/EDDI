@@ -2174,7 +2174,7 @@
     "rotateKeepsGrantAll": "Todos los agentes mantienen el acceso, como ahora.",
     "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}",
     "grantConflict": "Alguien cambió quién puede usar esta clave desde que la abrió, así que no se guardó nada. Ahora está concedida a: {{agents}}.",
-    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
+    "grantConflictHostsSaved": "Desde que la abriste, alguien cambió quién puede usar esta clave. La lista de hosts se guardó, pero la concesión no. Ahora está concedida a: {{agents}}.",
     "grantConflictAllAgents": "todos los agentes",
     "grantConflictReload": "Empezar de nuevo desde el acceso actual",
     "grantHostsConflict": "Alguien cambió a dónde se puede enviar esta clave desde que la abrió, así que no se guardó nada. Ahora se puede enviar a: {{hosts}}.",
