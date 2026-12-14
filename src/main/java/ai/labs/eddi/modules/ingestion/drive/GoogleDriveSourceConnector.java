@@ -1314,8 +1314,16 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // A shortcut back to a folder already listed is how Drive makes a
                     // cycle; the visited set is what stops the listing going round it.
                     if (visited.add(target)) {
-                        queue.add(new Folder(target, folder.child(name), false, true, true,
-                                realChain(scope, target)));
+                        String chain;
+                        try {
+                            chain = realChain(scope, target);
+                        } catch (SourceException e) {
+                            // An exclusion needs the target's ancestry and it cannot be read:
+                            // the listing stays incomplete rather than admitting the target.
+                            incompleteReason = "could not read the ancestry of the target of shortcut " + file.id();
+                            return true;
+                        }
+                        queue.add(new Folder(target, folder.child(name), false, true, true, chain));
                     } else {
                         repeatedFolders++;
                     }
