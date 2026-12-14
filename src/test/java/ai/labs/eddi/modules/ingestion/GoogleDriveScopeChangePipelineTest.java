@@ -315,6 +315,21 @@ class GoogleDriveScopeChangePipelineTest {
     }
 
     @Test
+    @DisplayName("a store that cannot delete at all does not count as having removed the dropped documents")
+    void unsupportedRemovalKeepsTheChangePending() {
+        run(Mode.INGEST);
+        String appliedBefore = stateStore.scopeSignature(key()).orElseThrow();
+        config.setFolders(List.of(DriveFolder.ofPath("Sales")));
+        embeddingStore.withoutRemovalSupport();
+
+        run(Mode.INGEST);
+
+        assertEquals(appliedBefore, stateStore.scopeSignature(key()).orElseThrow(),
+                "the new scope is not recorded while the dropped document's vectors are still there");
+        assertTrue(live("l1"));
+    }
+
+    @Test
     @DisplayName("a source whose state predates scope signatures is not fast-tracked on its first run")
     void noRecordedSignatureIsNoChange() {
         run(Mode.INGEST);

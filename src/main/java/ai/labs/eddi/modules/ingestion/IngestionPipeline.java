@@ -598,6 +598,7 @@ public class IngestionPipeline {
         EmbeddingStore<TextSegment> store = collector.store();
         List<String> removedIds = new ArrayList<>();
         boolean sweptOrphans = false;
+        boolean allRemoved = true;
         for (DocumentState document : gone) {
             if (SWEEP_MARKER.equals(document.documentId())) {
                 sweptOrphans = sweepOrphans(source, sourceKey, runId, collector);
@@ -612,14 +613,15 @@ public class IngestionPipeline {
                 // honest about what the source contains — and report it.
                 collector.replaceUnsupported = true;
                 removedIds.add(document.documentId());
+                allRemoved = false;
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not remove vectors for a deleted document of source '%s'; it stays live "
                         + "and the next run tries again", LogSanitizer.sanitize(source.getName()));
+                allRemoved = false;
             }
         }
         stateStore.markTombstoned(sourceKey, sweptOrphans ? withMarker(removedIds) : removedIds);
-        long documentsGone = gone.stream().filter(document -> !SWEEP_MARKER.equals(document.documentId())).count();
-        if (removedIds.size() >= documentsGone) {
+        if (allRemoved) {
             // Only once every document the new scope dropped has really gone: a
             // vector that could not be removed is still retrievable, and the next run
             // must still see the scope as changed and try again at once.

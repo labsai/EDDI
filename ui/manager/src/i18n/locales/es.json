@@ -2596,7 +2596,7 @@
         "include": "Incluir",
         "exclude": "Excluir",
         "browse": "Explorar la unidad",
-        "hint": "Una ruta se lee desde la raíz de la unidad, un nombre de carpeta por nivel. Cada carpeta se lee con sus subcarpetas; se omite todo el subárbol de una carpeta excluida, incluso dentro de una carpeta que leer. Cambiar después el nombre de una carpeta en Drive no cambia lo que se lee.",
+        "hint": "Una ruta se lee desde la raíz de la unidad, un nombre de carpeta por nivel. Se omite todo el subárbol de una carpeta excluida, incluso dentro de una carpeta que leer. Cambiar después el nombre de una carpeta en Drive no cambia lo que se lee.",
         "saveToBrowse": "Guarde la fuente para explorar su unidad: la lista de carpetas se lee con la conexión guardada.",
         "pickerTitle": "Elegir carpetas",
         "loading": "Cargando carpetas…",

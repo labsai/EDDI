@@ -2568,7 +2568,7 @@
         "include": "Einschließen",
         "exclude": "Auslassen",
         "browse": "Ablage durchsuchen",
-        "hint": "Ein Pfad wird vom Stamm der Ablage gelesen, ein Ordnername pro Ebene. Jeder Ordner wird mit seinen Unterordnern gelesen; der ganze Teilbaum eines ausgelassenen Ordners wird übersprungen, auch innerhalb eines zu lesenden Ordners. Ein späteres Umbenennen in Drive ändert nicht, was gelesen wird.",
+        "hint": "Ein Pfad wird vom Stamm der Ablage gelesen, ein Ordnername pro Ebene. Der ganze Teilbaum eines ausgelassenen Ordners wird übersprungen, auch innerhalb eines zu lesenden Ordners. Ein späteres Umbenennen in Drive ändert nicht, was gelesen wird.",
         "saveToBrowse": "Speichern Sie die Quelle, um ihre Ablage zu durchsuchen: Die Ordnerliste wird mit der gespeicherten Verbindung gelesen.",
         "pickerTitle": "Ordner wählen",
         "loading": "Ordner werden geladen…",

@@ -228,7 +228,7 @@ export function DriveFolderScope({
         {canBrowse || readOnly
           ? t(
               "ragEditor.sources.driveScope.hint",
-              "A path is read from the drive's root, one folder name per level. Each folder is read with its subfolders; a left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",
+              "A path is read from the drive's root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",
             )
           : t(
               "ragEditor.sources.driveScope.saveToBrowse",

@@ -2596,7 +2596,7 @@
         "include": "Incluir",
         "exclude": "Excluir",
         "browse": "Navegar no drive",
-        "hint": "Um caminho é lido a partir da raiz do drive, um nome de pasta por nível. Cada pasta é lida com as suas subpastas; toda a subárvore de uma pasta excluída é ignorada, mesmo dentro de uma pasta a ler. Mudar depois o nome de uma pasta no Drive não altera o que é lido.",
+        "hint": "Um caminho é lido a partir da raiz do drive, um nome de pasta por nível. Toda a subárvore de uma pasta excluída é ignorada, mesmo dentro de uma pasta a ler. Mudar depois o nome de uma pasta no Drive não altera o que é lido.",
         "saveToBrowse": "Guarde a origem para navegar no seu drive: a lista de pastas é lida com a ligação guardada.",
         "pickerTitle": "Escolher pastas",
         "loading": "A carregar pastas…",

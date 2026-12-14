@@ -204,8 +204,19 @@ final class DriveApi {
             query.put("pageToken", pageToken);
         }
         JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES));
+        JsonNode listed = page.path("files");
+        if (!listed.isMissingNode() && !listed.isArray()) {
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose files "
+                    + "are not a list"));
+        }
         List<Folder> folders = new ArrayList<>();
-        for (JsonNode file : page.path("files")) {
+        for (JsonNode file : listed) {
+            if (!file.isObject()) {
+                // Dropped, an entry would leave a page that looks complete: a path with
+                // one match on it could resolve while the folder it stood for is lost.
+                throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing entry "
+                        + "that is not an object"));
+            }
             String id = file.path("id").asText(null);
             if (id == null || !GoogleDriveSource.DRIVE_ID.matcher(id).matches()
                     || !DriveFormat.FOLDER_MIME.equals(file.path("mimeType").asText(null))) {
@@ -214,9 +225,22 @@ final class DriveApi {
             String name = file.path("name").asText(null);
             folders.add(new Folder(id, name == null ? id : name));
         }
-        String next = page.path("nextPageToken").asText(null);
-        return new FolderPage(folders, next == null || next.isBlank() ? null : next,
-                page.path("incompleteSearch").asBoolean(false));
+        JsonNode incomplete = page.path("incompleteSearch");
+        if (!incomplete.isMissingNode() && !incomplete.isBoolean()) {
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose "
+                    + "incompleteSearch is not a boolean"));
+        }
+        JsonNode next = page.path("nextPageToken");
+        if (next.isMissingNode() || next.isNull()) {
+            return new FolderPage(folders, null, incomplete.asBoolean(false));
+        }
+        if (!next.isTextual() || next.asText().isBlank()) {
+            // Read as text, an object is "" and would end the listing early: a path
+            // would resolve on a truncated page.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose next "
+                    + "page token is not a token"));
+        }
+        return new FolderPage(folders, next.asText(), incomplete.asBoolean(false));
     }
 
     /**

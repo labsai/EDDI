@@ -2651,7 +2651,7 @@
         "include": "Include",
         "exclude": "Exclude",
         "browse": "Browse the drive",
-        "hint": "A path is read from the drive's root, one folder name per level. Each folder is read with its subfolders; a left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",
+        "hint": "A path is read from the drive's root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",
         "saveToBrowse": "Save the source to browse its drive: the folder list is read with the saved connection.",
         "pickerTitle": "Choose folders",
         "loading": "Loading folders…",

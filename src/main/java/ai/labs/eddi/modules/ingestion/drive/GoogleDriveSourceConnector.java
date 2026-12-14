@@ -244,7 +244,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         Set<String> outOfScope = new HashSet<>();
         for (DriveScope.Root root : scope.roots()) {
             if (visited.add(root.id())) {
-                queue.add(new Folder(root.id(), "", true, true, false, scope.chainOf(root.id())));
+                queue.add(new Folder(root.id(), "", true, true, false, realChain(scope, root.id())));
             }
         }
 
@@ -1177,6 +1177,26 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return g == glob.length();
     }
 
+    /**
+     * The chain a folder's documents record: its real ancestors, so an exclusion
+     * saved later applies to them whichever way the walk reached them (a shortcut
+     * target is judged by where it really is, not by the folder holding the
+     * shortcut). Where the ancestry cannot be read, no chain is recorded —
+     * retrieval then keeps such chunks, as for any chunk written before chains
+     * existed — but only when no exclusion needs the chain; with exclusions
+     * configured the unknown ancestry stays an error, as in the scope resolution.
+     */
+    private static String realChain(DriveScope scope, String folderId) throws SourceException {
+        try {
+            return scope.chainOf(folderId);
+        } catch (SourceException e) {
+            if (!scope.excluded().isEmpty()) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
     /** A folder waiting to be listed, and the path to it from its root. */
     private record Folder(String id, String path, boolean root, boolean listable, boolean verify, String chain) {
 
@@ -1294,7 +1314,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // A shortcut back to a folder already listed is how Drive makes a
                     // cycle; the visited set is what stops the listing going round it.
                     if (visited.add(target)) {
-                        queue.add(new Folder(target, folder.child(name), false, true, true, folder.childChain(target)));
+                        queue.add(new Folder(target, folder.child(name), false, true, true,
+                                realChain(scope, target)));
                     } else {
                         repeatedFolders++;
                     }
