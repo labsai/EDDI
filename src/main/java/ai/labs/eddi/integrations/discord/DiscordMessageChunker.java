@@ -79,6 +79,14 @@ public final class DiscordMessageChunker {
             atLineStart = rest.startsWith("\n");
             if (atLineStart) {
                 rest = rest.substring(1);
+            } else {
+                // What is left of the cut source line is only whitespace: it is not worth a
+                // message of its own, so it is dropped with the line break after it.
+                int tailEnd = rest.indexOf('\n');
+                if (tailEnd >= 0 && rest.substring(0, tailEnd).isBlank()) {
+                    rest = rest.substring(tailEnd + 1);
+                    atLineStart = true;
+                }
             }
         }
         return chunks;
