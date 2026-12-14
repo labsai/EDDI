@@ -392,12 +392,16 @@ public class DiscordGroupThreads {
     }
 
     /**
-     * Whether the thread's link names {@code groupConversationId}; {@code null}
-     * when it cannot be read.
+     * Whether the thread's link names {@code groupConversationId} (directly, or in
+     * a continuation's claim); {@code null} when it cannot be read.
      */
     private Boolean linkedTo(String threadKey, String groupConversationId) {
         try {
-            return groupConversationId.equals(threadDiscussions.get(threadKey));
+            String current = threadDiscussions.get(threadKey);
+            // A follow-up that already claimed the thread names this discussion in its
+            // claim: the link was written, only its reply was lost.
+            return groupConversationId.equals(current)
+                    || current != null && current.startsWith(CLAIM_PREFIX) && groupConversationId.equals(claimedDiscussion(current));
         } catch (ClusterUnavailableException e) {
             return null;
         }
@@ -539,7 +543,7 @@ public class DiscordGroupThreads {
             if (fencedOut.get() && fenceUnreadable.get()) {
                 LOGGER.warnf("[DISCORD] The thread's claim could not be read before discussion %s was continued; not continuing it",
                         sanitize(groupConversationId));
-                metrics.groupRun("failed");
+                metrics.groupRun("cluster_unavailable");
                 thread.post(CLUSTER_UNAVAILABLE);
             } else if (fencedOut.get()) {
                 LOGGER.warnf("[DISCORD] The claim on the thread was taken over before discussion %s was continued; not continuing it",

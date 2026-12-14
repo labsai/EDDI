@@ -129,6 +129,7 @@ public class DiscordInteractionHandler {
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
     public static final String BUSY_TEXT = "I'm answering too many questions right now. Please try again in a minute.";
+    static final String NO_OUTPUT_NOTICE = "_The agent finished without a reply._";
     static final String AWAITING_NOTICE = "⏸️ This conversation is waiting for a reviewer's approval before it can continue.";
 
     private static final SimpleConversationMemorySnapshot SKIPPED_STILL_AWAITING = new SimpleConversationMemorySnapshot();
@@ -392,10 +393,28 @@ public class DiscordInteractionHandler {
         return true;
     }
 
-    void handle(Accepted accepted) {
-        ChannelIntegrationConfiguration integration = accepted.integration();
-        Interaction interaction = accepted.interaction();
+    void handle(Accepted admitted) {
+        Interaction interaction = admitted.interaction();
         InteractionRef ref = new InteractionRef(interaction.applicationId(), interaction.id(), interaction.token());
+        // The router's binding as it is now: an operator may have changed the
+        // connection (and retired the old one) since triage, and every bot call of this
+        // command must use the current one. A binding that no longer admits the
+        // command is refused before a thread is opened.
+        ChannelIntegrationConfiguration current = interaction.routingChannelId() == null
+                ? null
+                : router.getIntegration(DiscordChannelType.ID, interaction.routingChannelId())
+                        .filter(cfg -> sameBinding(admitted.integration(), cfg)).orElse(null);
+        if (current == null) {
+            trySend(new Reply(admitted, ref, null, false, ""), NOT_SERVED_TEXT);
+            return;
+        }
+        if (!DiscordChannelType.allowedGuilds(current.getPlatformConfig()).contains(interaction.guildId())) {
+            metrics.interaction(DiscordMetrics.GUILD_REFUSED);
+            trySend(new Reply(admitted, ref, null, false, ""), GUILD_REFUSED_TEXT);
+            return;
+        }
+        Accepted accepted = current == admitted.integration() ? admitted : new Accepted(current, interaction, admitted.receivedAt());
+        ChannelIntegrationConfiguration integration = accepted.integration();
         Reply reply;
         if (interaction.inThread()) {
             metrics.threadCreated("existing");
@@ -604,7 +623,9 @@ public class DiscordInteractionHandler {
             return;
         }
         // The binding that supplies the target decides admission too: a refresh since
-        // triage may have removed this server from its allowedGuildIds.
+        // triage may have removed this server from its allowedGuildIds. Its connection
+        // is the one every bot call of this turn (answer, approval card) uses.
+        reply.useIntegration(resolved.integration());
         if (!DiscordChannelType.allowedGuilds(resolved.integration().getPlatformConfig()).contains(interaction.guildId())) {
             metrics.interaction(DiscordMetrics.GUILD_REFUSED);
             trySend(reply, GUILD_REFUSED_TEXT);
@@ -817,7 +838,12 @@ public class DiscordInteractionHandler {
         }
         String response = SlackHitlSupport.extractSlackResponseText(snapshot);
         boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
-        StringBuilder text = new StringBuilder(response == null ? "" : response);
+        StringBuilder text = new StringBuilder(response == null || response.isBlank() ? "" : response);
+        if (text.isEmpty() && !paused) {
+            // A blank answer would chunk to nothing and leave the deferred "thinking"
+            // message.
+            text.append(NO_OUTPUT_NOTICE);
+        }
         if (paused) {
             text.append(text.isEmpty() ? "" : "\n\n").append(AWAITING_NOTICE);
         }
@@ -1033,7 +1059,7 @@ public class DiscordInteractionHandler {
      * lock by {@link #send}, because a group discussion posts from another thread.
      */
     static final class Reply {
-        private final Accepted accepted;
+        private volatile Accepted accepted;
         private final InteractionRef ref;
         private final String threadId;
         private final boolean inThread;
@@ -1053,6 +1079,16 @@ public class DiscordInteractionHandler {
 
         Accepted accepted() {
             return accepted;
+        }
+
+        /**
+         * Delivers with {@code integration} (the binding as the router holds it now).
+         */
+        void useIntegration(ChannelIntegrationConfiguration integration) {
+            Accepted now = accepted;
+            if (integration != null && integration != now.integration()) {
+                accepted = new Accepted(integration, now.interaction(), now.receivedAt());
+            }
         }
 
         InteractionRef ref() {

@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.integrations.discord;
 
+import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionRecord;
+import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.DiscussionOutcome;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.CancelledEvent;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.DecisionReachedEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupCompleteEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupErrorEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupStartEvent;
@@ -53,6 +56,10 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
     private final CountDownLatch stopped = new CountDownLatch(1);
     private volatile String groupConversationId;
     private volatile String stopReason;
+    /**
+     * This run's deciding record, kept for a round that ends without a synthesis.
+     */
+    private volatile DecisionRecord decision;
 
     public DiscordGroupThreadListener(Poster thread, DiscordGroupPauseNotices pauses) {
         this.thread = thread;
@@ -129,6 +136,13 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
     }
 
     @Override
+    public void onDecisionReached(DecisionReachedEvent event) {
+        if (event != null && event.decision() != null && event.decision().type() != DecisionType.NONE) {
+            decision = event.decision();
+        }
+    }
+
+    @Override
     public void onGroupComplete(GroupCompleteEvent event) {
         DiscussionOutcome outcome = event == null ? null : event.outcome();
         // A failed continuation can still carry the earlier round's synthesis: that is
@@ -153,6 +167,12 @@ public class DiscordGroupThreadListener implements GroupDiscussionEventListener 
             }
             stop("no_answer");
         } else {
+            // A negotiation that ends in agreement has no synthesis phase: the decision is
+            // the round's answer.
+            DecisionRecord decided = decision;
+            if (outcome == DiscussionOutcome.ANSWERED && decided != null && decided.outcome() != null && !decided.outcome().isBlank()) {
+                post("**Decision**\n" + decided.outcome());
+            }
             stop("completed");
         }
     }

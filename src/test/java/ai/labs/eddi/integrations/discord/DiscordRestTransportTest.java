@@ -227,6 +227,27 @@ class DiscordRestTransportTest {
         }
 
         @Test
+        @DisplayName("the last remaining request of a bucket is reserved: a call that arrives while it is out is not admitted")
+        void theLastRequestIsReservedBeforeItsAnswer() throws Exception {
+            int[] sent = {0};
+            when(http.<String>send(any(), any())).thenAnswer(invocation -> {
+                int n = sent[0]++;
+                if (n == 0) {
+                    return response(200, "{}", Map.of("X-RateLimit-Remaining", "1", "X-RateLimit-Reset-After", "60"));
+                }
+                if (n == 1) {
+                    // the one remaining request is out: a second caller must not take it too
+                    assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-r"), BOT));
+                    return response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "60"));
+                }
+                return response(200, "{}", Map.of());
+            });
+            transport.send(call("i", "bucket-r"), BOT);
+            transport.send(call("i", "bucket-r"), BOT);
+            assertEquals(2, sent[0], "the refused caller never reached Discord");
+        }
+
+        @Test
         @DisplayName("an older overlapping answer with remaining capacity does not reopen an exhausted bucket")
         void overlappingAnswerKeepsTheExhaustion() throws Exception {
             int[] sent = {0};

@@ -100,6 +100,23 @@ public class DiscordMetrics {
                 meterRegistry.counter("eddi_discord_interactions_total", "outcome", outcome);
             }
             meterRegistry.counter("eddi_discord_hitl_total", "outcome", "correction_failed");
+            // The bounded refusal reasons, API route/outcome pairs and group outcomes: the
+            // first refusal, delivery error or failed run after Prometheus started
+            // scraping must be a 0 -> 1 step too.
+            for (String reason : new String[]{"missing_header", "malformed", "stale_timestamp", "bad_signature", "unknown_application",
+                    "key_conflict", "application_mismatch", "too_large"}) {
+                meterRegistry.counter("eddi_discord_requests_refused_total", "reason", reason);
+            }
+            for (String route : ROUTES) {
+                for (String outcome : new String[]{"ok", "client_error", "unauthorized", "rate_limited", "server_error", "network",
+                        "circuit_open"}) {
+                    meterRegistry.counter("eddi_discord_api_requests_total", "route", route, "outcome", outcome);
+                }
+            }
+            for (String outcome : new String[]{"started", "continued", "busy", "not_owner", "failed", "start_failed", "timeout", "superseded",
+                    "cluster_unavailable"}) {
+                meterRegistry.counter("eddi_discord_group_runs_total", "outcome", outcome);
+            }
         }
     }
 

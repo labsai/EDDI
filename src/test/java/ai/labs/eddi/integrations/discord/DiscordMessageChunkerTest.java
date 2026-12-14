@@ -134,4 +134,13 @@ class DiscordMessageChunkerTest {
         assertEquals("java", DiscordMessageChunker.openFenceAtEnd("```java\ncode\n```\t", -1, false));
         assertNull(DiscordMessageChunker.openFenceAtEnd("```java\ncode\n```", -1, true), "a cut exactly at the fence's newline still closes it");
     }
+
+    @Test
+    @DisplayName("a closing fence whose trailing whitespace spans a cut still closes the block")
+    void closingFenceWithWhitespaceAcrossACut() {
+        String text = "```java\ncode\n```" + "\t".repeat(2100) + "\nDone.";
+        List<String> chunks = DiscordMessageChunker.chunk(text);
+        String last = chunks.get(chunks.size() - 1);
+        assertEquals("Done.", last, "text after the closed fence must not be reopened inside a code block");
+    }
 }

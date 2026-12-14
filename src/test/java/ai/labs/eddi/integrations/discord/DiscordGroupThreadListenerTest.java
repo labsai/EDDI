@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.integrations.discord;
 
+import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionRecord;
+import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.DiscussionOutcome;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.CancelledEvent;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.DecisionReachedEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupCompleteEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupErrorEvent;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupStartEvent;
@@ -128,6 +131,17 @@ class DiscordGroupThreadListenerTest {
         failing.onSpeakerComplete(speaker("Ada", "x", null, null));
         failing.onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, "y"));
         assertEquals("completed", failing.awaitStop(Duration.ZERO));
+    }
+
+    @Test
+    @DisplayName("an answered round without a synthesis (unanimous negotiation) posts the decision")
+    void theDecisionIsTheAnswerWhenThereIsNoSynthesis() throws Exception {
+        listener.onDecisionReached(
+                new DecisionReachedEvent(
+                        new DecisionRecord(DecisionType.AGREEMENT, "Ship on Friday.", null, null, null, "negotiation", "Negotiate", null)));
+        listener.onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, null, DiscussionOutcome.ANSWERED, null));
+        assertEquals(List.of("**Decision**\nShip on Friday."), posted);
+        assertEquals("completed", listener.awaitStop(Duration.ZERO));
     }
 
     @Test

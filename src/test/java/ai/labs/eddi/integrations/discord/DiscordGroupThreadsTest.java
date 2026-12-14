@@ -189,6 +189,23 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    @DisplayName("a continuation whose claim cannot be read back is counted as cluster_unavailable, not failed")
+    void anUnreadableClaimIsAClusterOutage() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        doAnswer(inv -> {
+            String value = mapping.get(inv.getArgument(0));
+            if (value != null && value.startsWith(DiscordGroupThreads.CLAIM_PREFIX)) {
+                throw new ClusterUnavailableException("NATS is down (test)");
+            }
+            return value;
+        }).when(cache).get(any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(1, runs("cluster_unavailable"));
+        assertEquals(0, runs("failed"));
+        assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);
+    }
+
+    @Test
     @DisplayName("a continuation refused before it ran (no listener callback) is reported once, not as busy")
     void continuationFailureIsNotBusy() throws Exception {
         linked("g", USER, GroupConversationState.COMPLETED);
@@ -558,6 +575,22 @@ class DiscordGroupThreadsTest {
         verify(groups, never()).cancelDiscussion(anyString(), any());
         assertEquals("gc-new", mapping.get(THREAD), "the thread still names the discussion");
         assertEquals(1, runs("started"));
+    }
+
+    @Test
+    @DisplayName("a lost reply whose read-back finds a follow-up's claim on the discussion does not cancel it")
+    void aFollowUpClaimOnTheDiscussionProvesTheLink() throws Exception {
+        doAnswer(inv -> {
+            mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+            if ("gc-new".equals(inv.getArgument(2))) {
+                // the follow-up claimed the thread before the lost reply was noticed
+                mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "1:uuid:gc-new");
+                throw new ClusterUnavailableException("the reply was lost (test)");
+            }
+            return true;
+        }).when(cache).replace(any(), any(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups, never()).cancelDiscussion(anyString(), any());
     }
 
     @Test

@@ -351,6 +351,32 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
+        @DisplayName("a blank agent reply is answered with a notice, so the thread is not left on thinking")
+        void blankReplyIsSettled() throws Exception {
+            answerWith("   ");
+            handler.handle(accepted(command("hello")));
+            verify(api).createMessage(integration, ORIGINAL, DiscordInteractionHandler.NO_OUTPUT_NOTICE);
+        }
+
+        @Test
+        @DisplayName("the answer goes out with the connection the router holds now, not the one the command was admitted with")
+        void usesTheRefreshedBinding() throws Exception {
+            var admitted = accepted(command("hello"));
+            var refreshed = new ChannelIntegrationConfiguration();
+            refreshed.setName(integration.getName());
+            refreshed.setChannelType("discord");
+            Map<String, String> pc = new HashMap<>(integration.getPlatformConfig());
+            pc.put("connection", "discord-bot-new");
+            refreshed.setPlatformConfig(pc);
+            refreshed.setTargets(integration.getTargets());
+            when(router.getIntegration("discord", CHANNEL)).thenReturn(Optional.of(refreshed));
+            when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString()))
+                    .thenAnswer(inv -> new ResolvedTarget(agentTarget, inv.getArgument(2), refreshed, null, null));
+            handler.handle(admitted);
+            verify(api).createMessage(refreshed, ORIGINAL, "agent says hi");
+        }
+
+        @Test
         @DisplayName("an answered turn posts no approval card")
         void answeredTurnPostsNoCard() throws Exception {
             handler.handle(accepted(command("hello")));

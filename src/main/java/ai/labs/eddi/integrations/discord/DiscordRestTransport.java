@@ -96,8 +96,15 @@ public class DiscordRestTransport {
     public record Call(String route, String breakerKey, String bucketKey, String method, String path, Object jsonBody) {
     }
 
-    private record Bucket(int remaining, Instant resetAt, Instant blockedUntil) {
+    /**
+     * {@code remaining} is what Discord last reported less the calls admitted since
+     * (each holds one place, counted in {@code inFlight}, until its answer comes).
+     */
+    private record Bucket(int remaining, Instant resetAt, Instant blockedUntil, int inFlight) {
     }
+
+    /** How often a call waits again while the probe of a reset bucket is out. */
+    private static final Duration PROBE_POLL = Duration.ofMillis(50);
 
     /** Most bots whose global pause is kept; expired ones go first. */
     static final int MAX_PRINCIPALS = 1_000;
@@ -177,9 +184,17 @@ public class DiscordRestTransport {
         for (int attempt = 0;; attempt++) {
             ResolvedCredential header = credential == null ? null : credential.apply(uri);
             String principal = principal(header);
-            awaitCapacity(call, principal);
-            OutboundResponse<String> response = exchange(call, uri, header);
-            updateBucket(call.bucketKey(), response);
+            boolean reserved = awaitCapacity(call, principal);
+            OutboundResponse<String> response;
+            try {
+                response = exchange(call, uri, header);
+            } catch (RuntimeException e) {
+                if (reserved) {
+                    release(call.bucketKey());
+                }
+                throw e;
+            }
+            updateBucket(call.bucketKey(), response, reserved);
             int status = response.status();
             if (botToken) {
                 breaker.record(call.breakerKey(), status);
@@ -275,16 +290,39 @@ public class DiscordRestTransport {
 
     /**
      * Waits until neither the global pause nor the call's bucket holds it back,
-     * {@link #MAX_WAIT} at most in all. Both deadlines are read again after every
-     * wait: another call can meet a global 429 while this one sleeps.
+     * {@link #MAX_WAIT} at most in all, and takes one place in the bucket in the
+     * same step: two calls cannot both be admitted on the last remaining request.
+     * Both deadlines are read again after every wait: another call can meet a
+     * global 429 while this one sleeps.
+     *
+     * @return whether a place in the bucket is held (released by the answer)
      */
-    private void awaitCapacity(Call call, String principal) {
+    private boolean awaitCapacity(Call call, String principal) {
         Instant limit = clock.instant().plus(MAX_WAIT);
         while (true) {
             Instant now = clock.instant();
-            Instant until = blockedUntil(call, principal);
-            if (!until.isAfter(now)) {
-                return;
+            Instant until;
+            boolean reserved = false;
+            synchronized (buckets) {
+                until = blockedUntil(call, principal);
+                if (!until.isAfter(now)) {
+                    Bucket bucket = call.bucketKey() == null ? null : buckets.get(call.bucketKey());
+                    if (bucket == null) {
+                        return false;
+                    }
+                    if (bucket.remaining() > 0) {
+                        buckets.put(call.bucketKey(),
+                                new Bucket(bucket.remaining() - 1, bucket.resetAt(), bucket.blockedUntil(), bucket.inFlight() + 1));
+                        return true;
+                    }
+                    if (bucket.inFlight() == 0) {
+                        // The window has reset and nobody knows the new capacity: one call goes
+                        // out to learn it, the rest wait for its answer.
+                        buckets.put(call.bucketKey(), new Bucket(0, bucket.resetAt(), bucket.blockedUntil(), 1));
+                        return true;
+                    }
+                    until = now.plus(PROBE_POLL);
+                }
             }
             if (until.isAfter(limit)) {
                 metrics.apiRequest(call.route(), "rate_limited");
@@ -295,12 +333,10 @@ public class DiscordRestTransport {
         }
     }
 
+    /** Called with {@code buckets} held. */
     private Instant blockedUntil(Call call, String principal) {
         Instant until = principal == null ? Instant.EPOCH : globalPauseUntil.getOrDefault(principal, Instant.EPOCH);
-        Bucket bucket;
-        synchronized (buckets) {
-            bucket = call.bucketKey() == null ? null : buckets.get(call.bucketKey());
-        }
+        Bucket bucket = call.bucketKey() == null ? null : buckets.get(call.bucketKey());
         if (bucket != null && bucket.remaining() <= 0 && bucket.resetAt().isAfter(until)) {
             until = bucket.resetAt();
         }
@@ -308,6 +344,19 @@ public class DiscordRestTransport {
             until = bucket.blockedUntil();
         }
         return until;
+    }
+
+    /** Gives back the place of a call that got no answer. */
+    private void release(String bucketKey) {
+        if (bucketKey == null) {
+            return;
+        }
+        synchronized (buckets) {
+            Bucket current = buckets.get(bucketKey);
+            if (current != null && current.inFlight() > 0) {
+                buckets.put(bucketKey, new Bucket(current.remaining(), current.resetAt(), current.blockedUntil(), current.inFlight() - 1));
+            }
+        }
     }
 
     private void pauseGlobally(String principal, Instant until) {
@@ -325,9 +374,9 @@ public class DiscordRestTransport {
         synchronized (buckets) {
             Bucket current = buckets.get(bucketKey);
             if (current == null) {
-                buckets.put(bucketKey, new Bucket(1, Instant.EPOCH, until));
+                buckets.put(bucketKey, new Bucket(1, Instant.EPOCH, until, 0));
             } else if (until.isAfter(current.blockedUntil())) {
-                buckets.put(bucketKey, new Bucket(current.remaining(), current.resetAt(), until));
+                buckets.put(bucketKey, new Bucket(current.remaining(), current.resetAt(), until, current.inFlight()));
             }
         }
     }
@@ -357,18 +406,23 @@ public class DiscordRestTransport {
         }
     }
 
-    private void updateBucket(String bucketKey, OutboundResponse<String> response) {
+    private void updateBucket(String bucketKey, OutboundResponse<String> response, boolean reserved) {
         if (bucketKey == null) {
             return;
         }
         Integer remaining = intHeader(response, "X-RateLimit-Remaining");
         Double resetAfter = doubleHeader(response, "X-RateLimit-Reset-After");
         if (remaining == null || resetAfter == null) {
+            if (reserved) {
+                release(bucketKey);
+            }
             return;
         }
         Instant resetAt = clock.instant().plusMillis((long) Math.ceil(resetAfter * 1000));
         synchronized (buckets) {
             Bucket current = buckets.get(bucketKey);
+            // this call's place is given back; the others still out hold theirs
+            int others = current == null ? 0 : Math.max(0, current.inFlight() - (reserved ? 1 : 0));
             // a Retry-After deadline already held is never shortened by a later answer
             Instant held = current == null ? Instant.EPOCH : current.blockedUntil();
             Instant now = clock.instant();
@@ -376,14 +430,12 @@ public class DiscordRestTransport {
                 // An older answer that overlapped the one which exhausted the bucket: the
                 // window has not reset, so the exhaustion stands until its own deadline. An
                 // answer that reports zero as well keeps the later of the two deadlines.
-                if (remaining > 0) {
-                    return;
-                }
-                if (!resetAt.isAfter(current.resetAt())) {
+                if (remaining > 0 || !resetAt.isAfter(current.resetAt())) {
+                    buckets.put(bucketKey, new Bucket(current.remaining(), current.resetAt(), held, others));
                     return;
                 }
             }
-            buckets.put(bucketKey, new Bucket(remaining, resetAt, held));
+            buckets.put(bucketKey, new Bucket(Math.max(0, remaining - others), resetAt, held, others));
         }
     }
 

@@ -62,7 +62,11 @@ public final class DiscordMessageChunker {
             int cut = cutPoint(rest, budget - CLOSE_RESERVE);
             String body = rest.substring(0, cut);
             String piece = prefix + body;
-            boolean lastLineComplete = cut >= rest.length() || rest.charAt(cut) == '\n';
+            // The cut line is "complete" for fence purposes when nothing but whitespace
+            // follows the cut on that source line, however many chunks the whitespace
+            // spans.
+            int lineEnd = rest.indexOf('\n', cut);
+            boolean lastLineComplete = lineEnd < 0 ? rest.substring(cut).isBlank() : rest.substring(cut, lineEnd).isBlank();
             String openInfo = openFenceAtEnd(piece, atLineStart ? -1 : prefix.isEmpty() ? 0 : 1, lastLineComplete);
             if (openInfo != null) {
                 piece = stripTrailingNewline(piece) + "\n" + FENCE;
