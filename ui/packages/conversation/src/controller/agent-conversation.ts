@@ -2436,10 +2436,13 @@ export class AgentConversation {
     } else if (baseline !== null) {
       // The cancel was accepted and no read shows the turn alive or stored.
       this.confirmTurnDiscarded(turn);
+    } else {
+      // Without the step before the turn no read proves anything about the turn:
+      // take back the mark Stop put on it, so it stays unverified (no discard
+      // confirmation, so no discard-only retry or undo, which could send a turn
+      // the server stored a second time).
+      this.setTurnDiscarded(turn, false);
     }
-    // Without the step before the turn no read proves anything about the turn: it
-    // stays unverified (no discard confirmation, so no discard-only retry or undo,
-    // which could send a turn the server stored a second time).
   }
 
   /* ─── A turn the server discarded ───────────── */
