@@ -348,6 +348,54 @@ class AgentOrchestratorResumeToolLoopTest {
     }
 
     @Test
+    @DisplayName("a timeout's automatic approval executes scoped but grants nothing: it is not a person's approval")
+    void automatedApprovalGrantsNothing() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), anyString(), eq("calculate"), anyString())).thenReturn(true);
+        var restricted = new AtomicReference<Boolean>();
+        var grantedForConversation = new AtomicReference<Boolean>();
+        var grantedAnywhere = new AtomicReference<Boolean>();
+        when(calculatorTool.calculate("6*7")).thenAnswer(inv -> {
+            restricted.set(ApprovedCallScope.isActive());
+            grantedForConversation.set(ApprovedCallScope.isActiveFor("conv-1"));
+            grantedAnywhere.set(ApprovedCallScope.isApprovedByPerson());
+            return "42";
+        });
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("42"));
+        var timeout = approveAll();
+        timeout.setDecidedBy("system:timeout");
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, timeout, true);
+
+        assertEquals(Boolean.TRUE, restricted.get(), "still held to the self-ungating rule");
+        assertEquals(Boolean.FALSE, grantedForConversation.get(), "nobody saw the call: no configuration write is unlocked");
+        assertEquals(Boolean.FALSE, grantedAnywhere.get());
+    }
+
+    @Test
+    @DisplayName("a person's approval grants for the conversation it was made in")
+    void personApprovalGrants() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), anyString(), eq("calculate"), anyString())).thenReturn(true);
+        var grantedForConversation = new AtomicReference<Boolean>();
+        when(calculatorTool.calculate("6*7")).thenAnswer(inv -> {
+            grantedForConversation.set(ApprovedCallScope.isActiveFor("conv-1"));
+            return "42";
+        });
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("42"));
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        assertEquals(Boolean.TRUE, grantedForConversation.get());
+    }
+
+    @Test
     @DisplayName("H5: when the owner approved, the approved call and the continuation both run as the owner")
     void ownerApproverRunsWholeTurn() throws Exception {
         var task = twoToolTask();

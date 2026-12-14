@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
@@ -462,9 +463,20 @@ public class Conversation implements IConversation {
             // A member that requires peer verification is shown no agent text that no
             // signature covers: a group- or global-visible memory whose value another
             // agent wrote is such text. The store leaves those out before the limit.
-            List<UserMemoryEntry> visible = memory.isPeerVerificationRequired()
-                    ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
-                    : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+            // A conversation no mail started is shown no entry a mail-started one wrote
+            // (UserMemoryEntry#origin); the store leaves those out before the limit
+            // too. A tainted conversation reads everything: it can be tainted no more.
+            boolean tainted = TurnOrigin.ofConversation(memory.getOrigin(), userId) != null;
+            List<UserMemoryEntry> visible;
+            if (tainted) {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
+            } else {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+            }
             List<UserMemoryEntry> entries = mostSpecificPerKey(visible);
 
             Map<String, Object> contested = new LinkedHashMap<>();
@@ -1133,6 +1145,9 @@ public class Conversation implements IConversation {
         String userId = conversationMemory.getUserId();
         String agentId = conversationMemory.getAgentId();
         String conversationId = conversationMemory.getConversationId();
+        // Every value this conversation writes carries its taint, so a conversation no
+        // mail started is not shown it (UserMemoryEntry#origin).
+        String origin = TurnOrigin.ofConversation(conversationMemory.getOrigin(), userId);
 
         AgentConfiguration.UserMemoryConfig config = conversationMemory.getUserMemoryConfig();
 
@@ -1204,7 +1219,7 @@ public class Conversation implements IConversation {
                 // value another agent last wrote, which it was not shown: the property may
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
-                UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
+                UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds).withOrigin(origin);
                 if (makeUp) {
                     // Only if the slot still holds what was read (null: it was empty): a value
                     // another conversation wrote between the read and this write is newer
