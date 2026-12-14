@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.memory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import com.mongodb.ReadPreference;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
@@ -46,6 +47,7 @@ class ConversationMemoryStoreTest {
     @BeforeEach
     void setUp() {
         MongoDatabase database = mock(MongoDatabase.class);
+        when(database.withReadPreference(ReadPreference.primary())).thenReturn(database);
         documentCollection = mock(MongoCollection.class);
         objectCollection = mock(MongoCollection.class);
 
@@ -53,6 +55,21 @@ class ConversationMemoryStoreTest {
         when(database.getCollection("conversationmemories", ConversationMemorySnapshot.class)).thenReturn(objectCollection);
 
         store = new ConversationMemoryStore(database);
+    }
+
+    @Test
+    @DisplayName("reads the conversations from the primary, not from whichever member is nearest")
+    void readsFromThePrimary() {
+        MongoDatabase nearest = mock(MongoDatabase.class);
+        MongoDatabase primary = mock(MongoDatabase.class);
+        when(nearest.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.getCollection("conversationmemories", Document.class)).thenReturn(documentCollection);
+        when(primary.getCollection("conversationmemories", ConversationMemorySnapshot.class)).thenReturn(objectCollection);
+
+        new ConversationMemoryStore(nearest);
+
+        verify(nearest, never()).getCollection(anyString(), any());
+        verify(primary).getCollection("conversationmemories", ConversationMemorySnapshot.class);
     }
 
     // ==================== storeConversationMemorySnapshot ====================

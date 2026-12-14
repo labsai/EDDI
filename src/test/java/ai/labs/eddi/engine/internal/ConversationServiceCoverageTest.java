@@ -288,6 +288,23 @@ class ConversationServiceCoverageTest {
             verify(agentFactory).deployAgent(ENV, AGENT_ID, 1, null);
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
         }
+
+        @Test
+        @DisplayName("a deleted agent is not deployed again for a conversation pinned to one of its older versions")
+        void deletedAgentIsNotDeployedOnDemand() throws Exception {
+            when(conversationMemoryStore.loadConversationMemorySnapshot(CONVERSATION_ID)).thenReturn(createSnapshot());
+            when(agentFactory.getAgent(ENV, AGENT_ID, 1)).thenReturn(null);
+            // What a delete leaves: no current version, while version 1 is still
+            // readable from history and would deploy.
+            when(agentStore.getCurrentResourceId(AGENT_ID)).thenThrow(new ResourceNotFoundException("deleted"));
+
+            assertThrows(AgentNotReadyException.class,
+                    () -> conversationService.sayStreaming(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(),
+                            new InputData("hello", Map.of()), mock(StreamingResponseHandler.class)));
+
+            verify(agentFactory, never()).deployAgent(any(), any(), any(), any());
+            verify(conversationCoordinator, never()).submitInOrder(any(), any());
+        }
     }
 
     // =========================================================
@@ -413,6 +430,19 @@ class ConversationServiceCoverageTest {
                     () -> conversationService.say(ENV, AGENT_ID, CONVERSATION_ID,
                             false, false, List.of(),
                             new InputData("hello", Map.of()), false, handler));
+        }
+
+        @Test
+        @DisplayName("a rerun of an interrupted conversation is refused before anything runs: the interrupted turn stored nothing")
+        void rerunAfterInterruptionIsRefused() throws Exception {
+            var snapshot = createSnapshot();
+            snapshot.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
+            when(conversationMemoryStore.loadConversationMemorySnapshot(CONVERSATION_ID)).thenReturn(snapshot);
+
+            assertThrows(NothingToRerunException.class, () -> conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false,
+                    List.of(), new InputData("", Map.of()), true, mock(ConversationResponseHandler.class)));
+
+            verify(conversationCoordinator, never()).submitInOrder(any(), any());
         }
     }
 }

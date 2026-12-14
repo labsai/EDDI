@@ -2376,6 +2376,23 @@ class ScheduleFireExecutorTest {
     }
 
     @Test
+    void fire_teamCadence_isCheckedAgainstItsGroup_andDisabledOnceTheCreatorLostIt() throws Exception {
+        var guard = mock(ResourceAccessGuard.class);
+        setField(executor, "resourceAccessGuard", guard);
+        var schedule = makeTeamCadenceSchedule("sched-cadence-revoked");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatorTeams(List.of("team:support"));
+        when(guard.checkPrincipalUse("group-1", "alice", List.of("team:support"), false)).thenReturn(ResourceAccessGuard.UseCheck.DENIED);
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status());
+        assertTrue(result.errorMessage().contains("can no longer use group group-1"), result.errorMessage());
+        verify(scheduleStore).setScheduleEnabled("sched-cadence-revoked", false, null, ScheduleConfiguration.DISABLED_ACCESS_REVOKED);
+        verify(teamCadenceService, never()).processScheduledFire(any(), any());
+    }
+
+    @Test
     void adminCreatedSchedule_booksItsChainAsAnAdministrators_onlyWhereTheCreatorCheckApplies() {
         var guard = mock(ResourceAccessGuard.class);
         setField(executor, "resourceAccessGuard", guard);
