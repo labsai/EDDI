@@ -323,9 +323,11 @@ class GoogleDriveScopeChangePipelineTest {
         embeddingStore.withoutRemovalSupport();
 
         run(Mode.INGEST);
+        run(Mode.INGEST);
 
         assertEquals(appliedBefore, stateStore.scopeSignature(key()).orElseThrow(),
-                "the new scope is not recorded while the dropped document's vectors are still there");
+                "the new scope is not recorded while the dropped document's vectors are still there, "
+                        + "also on the run after the refusal");
         assertTrue(live("l1"));
     }
 

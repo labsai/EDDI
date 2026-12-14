@@ -127,6 +127,98 @@ public final class KnowledgeBaseStorage {
         return false;
     }
 
+    /**
+     * The server parameters of {@link #SERVER_PARAMETERS} as the factory resolves
+     * them - present, or else its default, and a port as the number it is - in a
+     * fixed order, so that an omitted parameter and its spelled-out default give
+     * the same text. Empty for a store type without any ({@code in-memory}).
+     * <p>
+     * A password inside a URL is left out: rotating a credential does not move the
+     * vectors, and reading it as a move would embed every document again.
+     */
+    private static String serverKey(RagConfiguration config) {
+        Map<String, String> defaults = config.getStoreType() == null ? null : SERVER_PARAMETERS.get(config.getStoreType());
+        if (defaults == null) {
+            return "";
+        }
+        Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
+        StringBuilder key = new StringBuilder();
+        for (String name : defaults.keySet().stream().sorted().toList()) {
+            // As vectorSpaceLocation reads it: blank is the default, a port is a number.
+            String value = given.get(name);
+            value = normalizedServerValue(name, value == null || value.isBlank() ? defaults.get(name) : value);
+            key.append('|').append(name).append('=').append(withoutUserInfo(value));
+        }
+        return key.toString();
+    }
+
+    /**
+     * {@code scheme://user:password@host/...} without {@code user:password@}.
+     * Anything else, a {@code ${vault:...}} reference included, as it is.
+     */
+    static String withoutUserInfo(String value) {
+        if (value == null) {
+            return null;
+        }
+        int scheme = value.indexOf("://");
+        if (scheme < 0) {
+            return value;
+        }
+        int authorityStart = scheme + 3;
+        int authorityEnd = value.length();
+        for (int i = authorityStart; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authorityEnd = i;
+                break;
+            }
+        }
+        int at = value.lastIndexOf('@', authorityEnd - 1);
+        String stripped = at < authorityStart ? value : value.substring(0, authorityStart) + value.substring(at + 1);
+        return withoutProxyCredentials(stripped);
+    }
+
+    /**
+     * {@code url} without the {@code proxyUsername} and {@code proxyPassword}
+     * options of a MongoDB connection string: they are credentials, like the user
+     * info, and rotating one does not move the vectors. {@code proxyHost},
+     * {@code proxyPort} and every other option stay. Option names are
+     * case-insensitive.
+     */
+    private static String withoutProxyCredentials(String url) {
+        int query = url.indexOf('?');
+        if (query < 0) {
+            return url;
+        }
+        int fragment = url.indexOf('#', query);
+        String options = fragment < 0 ? url.substring(query + 1) : url.substring(query + 1, fragment);
+        // The driver accepts '&' and, deprecated, ';' as option separators; each kept
+        // option keeps the separator it was written with.
+        StringBuilder joined = new StringBuilder();
+        int start = 0;
+        char separator = 0;
+        for (int i = 0; i <= options.length(); i++) {
+            if (i < options.length() && options.charAt(i) != '&' && options.charAt(i) != ';') {
+                continue;
+            }
+            String option = options.substring(start, i);
+            int equals = option.indexOf('=');
+            String name = equals < 0 ? option : option.substring(0, equals);
+            if (!name.equalsIgnoreCase("proxyUsername") && !name.equalsIgnoreCase("proxyPassword")) {
+                if (joined.length() > 0) {
+                    joined.append(separator == 0 ? '&' : separator);
+                }
+                joined.append(option);
+            }
+            if (i < options.length()) {
+                separator = options.charAt(i);
+            }
+            start = i + 1;
+        }
+        String rest = fragment < 0 ? "" : url.substring(fragment);
+        return url.substring(0, query) + (joined.length() == 0 ? "" : "?" + joined) + rest;
+    }
+
     /** Whether the configuration uses the per-id layout. */
     public static boolean usesIdNamespace(RagConfiguration config) {
         return config != null && NAMESPACE_ID.equals(config.getStoreNamespace());
@@ -251,6 +343,15 @@ public final class KnowledgeBaseStorage {
      * Identifies where the vectors of this knowledge base live, for telling whether
      * an update moved them (and the source state has to be forgotten so the next
      * run repopulates the new location).
+     * <p>
+     * The server, database or tenant is part of the location. Without it, pointing
+     * a knowledge base in the per-id layout at another server left the key equal -
+     * the table name is derived from the id - so its ingestion state stayed, every
+     * later run found every document "unchanged", and the store retrieval now reads
+     * was never filled.
+     * <p>
+     * For comparing only, never for a log line or an answer: it holds the server
+     * parameters as they are configured.
      */
     public static String locationKey(String ragConfigId, RagConfiguration config) {
         if (config == null) {
@@ -260,7 +361,7 @@ public final class KnowledgeBaseStorage {
                 ? physicalNameOrNull(ragConfigId, config)
                 : null;
         return config.getStoreType() + "|" + (usesIdNamespace(config) ? NAMESPACE_ID : NAMESPACE_NAME + ":" + config.getName())
-                + "|" + physical;
+                + "|" + physical + serverKey(config);
     }
 
     /**
@@ -286,7 +387,7 @@ public final class KnowledgeBaseStorage {
         new TreeMap<>(SERVER_PARAMETERS.getOrDefault(config.getStoreType(), Map.of())).forEach((key, fallback) -> {
             String value = given.get(key);
             location.append('|').append(key).append('=')
-                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim()));
+                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value));
         });
         return location.append('|').append(spaceLocationName(config.getStoreType(), physical)).toString();
     }
@@ -312,14 +413,21 @@ public final class KnowledgeBaseStorage {
      * left alone, and the factory refuses it when the store is built.
      */
     private static String normalizedServerValue(String key, String value) {
+        if ("database".equals(key)) {
+            // Kept as written: PostgreSQL allows a space in a quoted identifier and
+            // the factory passes the name unchanged, so "kb" and "kb " can be two
+            // databases.
+            return value;
+        }
+        String trimmed = value.trim();
         if ("port".equals(key)) {
             try {
-                return Integer.toString(Integer.parseInt(value));
+                return Integer.toString(Integer.parseInt(trimmed));
             } catch (NumberFormatException e) {
-                return value;
+                return trimmed;
             }
         }
-        return value;
+        return trimmed;
     }
 
     private static String physicalNameOrNull(String ragConfigId, RagConfiguration config) {

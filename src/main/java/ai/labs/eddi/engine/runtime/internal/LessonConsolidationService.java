@@ -228,8 +228,11 @@ public class LessonConsolidationService {
             }
         }
 
-        // Oldest first: the duplicates worth merging are the ones that accumulated.
-        List<UserMemoryEntry> all = new ArrayList<>(lessons.lessonsOf(groupId, LessonService.MAX_OWN));
+        // Oldest first: the duplicates worth merging are the ones that accumulated. A
+        // lesson a mail-started discussion produced is left out of the run entirely
+        // (UserMemoryEntry#origin): in the prompt it could steer the text of a merge
+        // between two untainted lessons, which would then be stored untainted.
+        List<UserMemoryEntry> all = new ArrayList<>(untainted(lessons.lessonsOf(groupId, LessonService.MAX_OWN)));
         all.sort(Comparator.comparing(UserMemoryEntry::createdAt, Comparator.nullsFirst(Comparator.naturalOrder())));
         if (all.size() < config.minLessons()) {
             return skipped(groupId, runId, dryRun, "The team holds " + all.size() + " lesson(s); consolidation starts at " + config.minLessons());
@@ -452,6 +455,11 @@ public class LessonConsolidationService {
         return null;
     }
 
+    /** The lessons no mail-started discussion produced. */
+    private static List<UserMemoryEntry> untainted(List<UserMemoryEntry> lessons) {
+        return lessons.stream().filter(e -> !e.isTainted()).toList();
+    }
+
     // === apply ===
 
     private List<ProposedAction> apply(String groupId, String runId, List<UserMemoryEntry> considered, List<ProposedAction> actions, Instant now) {
@@ -459,7 +467,8 @@ public class LessonConsolidationService {
         considered.forEach(e -> snapshot.put(e.key(), e));
         // The lessons as they are NOW: the model call took seconds.
         Map<String, UserMemoryEntry> current = new LinkedHashMap<>();
-        lessons.lessonsOf(groupId, LessonService.MAX_OWN).forEach(e -> current.put(e.key(), e));
+        // A lesson tainted since the snapshot counts as changed: it is not merged.
+        untainted(lessons.lessonsOf(groupId, LessonService.MAX_OWN)).forEach(e -> current.put(e.key(), e));
 
         List<ProposedAction> result = new ArrayList<>();
         for (ProposedAction action : actions) {
@@ -544,10 +553,13 @@ public class LessonConsolidationService {
         }
         // Conditional on the kept lesson being exactly as read, like the deletes below:
         // an unconditional upsert here overwrote a lesson rewritten in the meantime.
+        // The merged text is derived from every lesson it replaces: tainted when any of
+        // them is (UserMemoryEntry#origin), so a merge cannot launder one.
+        String origin = UserMemoryEntry.originOf(action.keys().stream().map(snapshot::get).toList());
         if (!userMemoryStore.replaceIfUnchanged(keep.id(),
                 new UserMemoryEntry(null, keep.userId(), keepKey, action.text().strip(), keep.category(), Visibility.group,
                         LessonService.RETRO_SOURCE, keep.groupIds(), keep.sourceConversationId(), false, keep.accessCount(), keep.createdAt(),
-                        now),
+                        now).withOrigin(origin),
                 keep.updatedAt())) {
             return null;
         }

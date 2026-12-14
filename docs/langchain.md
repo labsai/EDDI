@@ -114,7 +114,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | `apiKey`                   | string  | API key for providers that authenticate with one: `openai`, `anthropic`, `gemini`, `mistral`, `azure-openai` and the OpenAI-compatible types. Prefer a `${vault:...}` reference over a plaintext key. Other providers authenticate differently and take no `apiKey`: `ollama` needs none, `bedrock` uses the AWS credential chain, `gemini-vertex` uses Google application default credentials, `oracle-genai` an OCI config profile (`configProfile`), `huggingface` an `accessToken` and `jlama` an optional `authToken` | Provider-specific |
 | `modelName`                | string  | Model identifier (e.g., "gpt-4o", "Claude")           | Provider-specific |
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
-| `prompt`                   | string  | Override user input (if not set, uses actual input)   | ""                |
+| `prompt`                   | string  | Override user input (if not set, uses actual input). It takes the place of this turn's input in the request when that input is the last message. When the turn already has output before this task runs (an earlier LLM task or an output step), or has no input at all, the prompt is added as the next user message and nothing is removed | ""                |
 | **Context Control**        |         |                                                       |                   |
 | `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none). Read after templating, surrounding whitespace ignored; an empty value means unset and the fallback applies without a warning, while a non-integer (a whitespace-only value included) or a number below `-1` is ignored with a WARN and the fallback applies — except that with `conversationHistoryLimit` set to `null` an invalid value falls back to `10`, never to unlimited | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
@@ -122,7 +122,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | **Output Control**         |         |                                                       |                   |
 | `convertToObject`          | boolean | Parse response as JSON. Enables three-layer enforcement: system prompt reinforcement, native API JSON mode (see the [provider matrix](#native-json-mode--provider-matrix)), and pre-parse validation | false             |
 | `responseSchema`           | string  | JSON schema for structured output. When set with `convertToObject=true`, the exact schema is injected into the system prompt so the LLM knows the expected format. If it is a JSON Schema it is also validated against the parsed reply and sent natively to OpenAI, Azure OpenAI, Mistral and Gemini — see [Structured Output](#shape-validation-responseschema-and-nonblankfields) | ""                |
-| `addToOutput`              | boolean | Add response to conversation output. A turn that ran in agent mode (tools) adds it unless this is explicitly `"false"` | false             |
+| `addToOutput`              | boolean | Add response to conversation output. A turn that ran in agent mode (tools) adds it unless this is explicitly `"false"`, and so does the fallback a task with tools serves when its model phase fails (`onError: fallback`) | false             |
 | **Logging**                |         |                                                       |                   |
 | `logRequests`              | boolean | Log API requests (sync and streaming)                 | false             |
 | `logResponses`             | boolean | Log API responses (sync and streaming)                | false             |
@@ -1348,7 +1348,7 @@ over both.
 #### Web Scraper Tool
 
 `extractWithSelector` evaluates a model-written CSS selector against a page of up to
-`eddi.tools.web-scraper.max-response-bytes`. Three defences keep that from pinning the server:
+`eddi.tools.web-scraper.max-response-bytes`. Four defences keep that from pinning the server:
 
 - **Regex selectors are refused** before the page is fetched: `:matches`, `:matchesOwn`,
   `:matchText`, `:matchesWholeText`, `:matchesWholeOwnText` and the `[attr~=regex]` operator. jsoup
@@ -1361,6 +1361,16 @@ over both.
   quadratic in a page's width and cannot be interrupted. Select through the parent instead
   (`ul > li`, `li:eq(2)`). The same characters inside a quoted string, an attribute selector, a text
   argument (`:contains(C++)`) or an index formula (`:nth-child(2n+1)`) are not combinators and pass. A selector with an unterminated quote, bracket or argument is refused.
+- **`:has()` is limited.** jsoup evaluates `:has()` by walking the candidate's whole subtree and
+  testing the argument on every descendant, and keeps nothing between candidates. An argument that
+  walks a subtree itself multiplies that, each nested level by another power of the nesting depth
+  (four nested levels on 200 nested elements ran 49 seconds). So inside `:has()` only tag, class, id
+  and attribute selectors are accepted: a nested `:has()` (also inside `:not()` or `:is()`),
+  `:contains()`, `:containsWholeText()` and the positional pseudos are refused before the page is
+  fetched. Write `tr:contains(Total)` instead of `tr:has(td:contains(Total))`. `:has()` is accepted only in the last part of a selector (`tr:has(td.price)`, not
+  `tr:has(td.price) td`): left of a combinator it is evaluated again for every element below it. One plain `:has()`
+  costs one walk per element and is refused only on a page that is both very large and very deeply
+  nested (more than 50 million element/descendant pairs per `:has()` in the selector).
 - **Parsing is contained.** Parsing the page and evaluating the selector run on a small pool of
   platform threads with a hard deadline, instead of on the virtual thread the tool call arrived
   on (where CPU-bound work holds a carrier thread, and there are only as many carriers as cores).
@@ -1887,7 +1897,7 @@ httpcall of each httpcalls step with its retries) exceeds the deadline minus the
 
 The third windowing strategy compresses older turns into a running summary that is injected into
 the system message, and keeps only the most recent turns verbatim. Unlike token-aware windowing,
-nothing is dropped outright: the model still sees what happened, in condensed form, and can drill
+nothing is dropped outright while the summary keeps up: the model still sees what happened, in condensed form, and can drill
 back into the full text through the `conversationRecall` built-in tool.
 
 ```json
@@ -1909,17 +1919,24 @@ back into the full text through the `conversationRecall` built-in tool.
 | `llmModel`                     | string  | Model for the summarization call. Inherits the parent task's model when unset                    | (inherit) |
 | `maxSummaryTokens`             | int     | Token ceiling on the generated summary                                                           | 800     |
 | `excludePropertiesFromSummary` | boolean | Tell the summarizer to skip facts already captured as persistent properties                      | true    |
-| `recentWindowSteps`            | int     | Conversation steps kept verbatim alongside the summary. Everything older is covered by it        | 5       |
+| `recentWindowSteps`            | int     | Conversation steps kept verbatim alongside the summary. Everything older is covered by it. In step-count windowing a `conversationHistoryLimit` (or `logSizeLimit`) at or below this value is raised to `recentWindowSteps + 1` while a summary is active, so the step window never cuts into the verbatim window | 5       |
 | `maxRecallTurns`               | int     | Maximum verbatim turns returned per `conversationRecall` invocation                              | 20      |
 | `maxTurnsPerUpdate`            | int     | Most turns folded into the summary by one update. A backlog (summary enabled late, or a summarizer outage) is caught up over several turns instead of one request that outgrows the summarizer's context | 20      |
 | `summarizationPrompt`          | string  | Replaces the built-in summarizer instructions entirely. The built-in prompt asks for goals, decisions and their reasons, corrections and commitments, and tells the model to copy every opaque identifier (IDs, UUIDs, hashes, URLs, hostnames, IPs, ports, file names) exactly as written. A custom prompt gets none of that, so restate the identifier rule if your agent deals in order numbers, ticket ids or links | (built-in) |
 | `citeSources`                  | boolean | Ask for a citation on every point and check the answer before it is stored — see [Traceable summaries](#traceable-summaries-citesources). While false, nothing is checked and the prompt is unchanged | false   |
 | `onValidationFailure`          | string  | What happens to a summary that fails the `citeSources` check: `keep`, `retry_once` or `fallback_to_previous`. Ignored while `citeSources` is false | keep    |
-| `maxCharsPerUpdate`            | int     | Character ceiling on everything sent in one update — the previous summary, its headings and the new turns. The summary's share is reserved first; the batch of new turns is shortened turn by turn to fit the rest, and a single larger turn is cut. The summary is never cut: if it leaves the new turns less than a quarter of the budget, the update is skipped with a WARN (turns past the summary keep reaching the model verbatim) until you raise this. Lowering `maxSummaryTokens` does not help that conversation — the stored summary is not rewritten while updates are skipped — it only keeps later summaries small | 60000   |
+| `maxCharsPerUpdate`            | int     | Character ceiling on everything sent in one update — the previous summary, its headings and the new turns. The summary's share is reserved first; the batch of new turns is shortened turn by turn to fit the rest, and a single larger turn is cut. The summary is never cut: if it leaves the new turns less than a quarter of the budget, the update is skipped with a WARN (turns past the summary keep reaching the model verbatim, up to the step limit) until you raise this. Lowering `maxSummaryTokens` does not help that conversation — the stored summary is not rewritten while updates are skipped — it only keeps later summaries small | 60000   |
 
 Turns are numbered by conversation step, in the summary and in `conversationRecall` alike: turn 0 is
 the opening (`CONVERSATION_START`) step and turn 1 the user's first message. A requested range such as
 `turns 3-5` is inclusive.
+
+**When the summary falls behind.** A summarizer that fails, falls back or is skipped leaves its
+boundary where it was, and the turns past it pile up. In step-count windowing the step limit still
+applies to them: the oldest ones are left out, and the history then starts with a marker saying how
+many turns between the summary and the window are omitted. Those turns are in neither the summary nor
+the window, and `conversationRecall` does not reach them (it covers summarized turns only) until the
+summary catches up. Token-aware windowing (`maxContextTokens`) is not affected.
 
 > **Watch the whitelist.** A non-empty `builtInToolsWhitelist` enables only the tools it names, and
 > `conversationRecall` is one of them. Enabling the rolling summary on a task whose whitelist does
@@ -1984,7 +2001,7 @@ its continuation lines, or any other line on its own):
 | --- | --- | --- |
 | `keep` *(default)* | The summary is stored anyway, with a WARN listing the problems | `kept` |
 | `retry_once` | One more summarizer call, with the problems appended to the instructions. It sends the same, already screened content, is asked of the spend check (conversation ceiling and tenant budget) first like the first call, and its tokens are added to the first call's, so the step records and prices both. If it fails the check too, throws, comes back empty or is refused by the spend check, it falls back | `retried` on success, else `fallback` |
-| `fallback_to_previous` | The new summary is discarded. The previous summary and its boundary stay, so the turns past it keep reaching the model verbatim, and the next turn tries again | `fallback` |
+| `fallback_to_previous` | The new summary is discarded. The previous summary and its boundary stay, so the turns past it keep reaching the model verbatim, up to the step limit (see [When the summary falls behind](#rolling-conversation-summary)), and the next turn tries again | `fallback` |
 
 An empty answer fails the check too ("the summary is empty"), so the policy applies to it as well: `retry_once` makes its
 corrective call, and `keep`, having nothing to keep, falls back (`fallback`). With `citeSources` off an empty answer is
@@ -1992,7 +2009,7 @@ neither checked nor counted, and the next turn tries again.
 
 A passing summary counts as `passed`. Note what `fallback` costs: like a failed summarizer call, it
 retries on the next turn — a model that never cites correctly pays for a summarizer call on every
-turn while the verbatim window grows (up to `maxTurnsPerUpdate` turns per attempt). That is why the
+turn while the turns past the summary pile up (only the step limit's worth reach the model; the rest are announced as omitted). That is why the
 default is `keep`, and why a steady `fallback` rate is worth an alert.
 
 The summary stays a derived view: the check reads conversation memory and never changes it, and a
@@ -2688,7 +2705,7 @@ tool cost. It is checked
   primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`): the
   tenant's monthly budget is checked before these calls too.
 - **before a rolling-summary call and a tool result's `summarize` truncation**: both are paid model
-  calls. A refused summary is skipped (the turns keep reaching the model verbatim and the next turn
+  calls. A refused summary is skipped (the turns past it keep reaching the model verbatim, up to the step limit, and the next turn
   tries again); a refused tool-result summary falls back to plain truncation. Both are priced at the
   task's own `inputPricePer1M` / `outputPricePer1M` (no separate price is configured for the
   summarizer) and recorded: the summary on the step's `audit:cost`, the tool-result summary as a

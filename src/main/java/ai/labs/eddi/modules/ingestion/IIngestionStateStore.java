@@ -350,6 +350,17 @@ public interface IIngestionStateStore {
      */
     void recordScopeSignature(String sourceId, String signature);
 
+    /**
+     * Records the fingerprint this source holds, like
+     * {@link #recordStoreFingerprint}, only when nothing is recorded for the key:
+     * one conditional write, so a record another writer stored between a read and
+     * this call is never replaced.
+     *
+     * @return {@code true} if the fingerprint was recorded, {@code false} if a
+     *         record already exists (left as it is)
+     */
+    boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint);
+
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);
 

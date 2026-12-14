@@ -75,9 +75,9 @@ public class McpErrorResultInterceptor {
         }
         // A configuration tool passes on a tainted request only when its sender
         // stated that a person approved this call (X-Eddi-Approved-Call), or when it is
-        // itself the engine's approved execution of a gated call.
+        // itself the engine's execution of a gated call that a person approved.
         Optional<String> escalation = EscalationGuard.refuseTool(toolName(tool, context.getMethod().getName()),
-                ApprovedCallScope.isActive() || TurnOrigin.inboundApproved());
+                ApprovedCallScope.isApprovedByPerson() || TurnOrigin.inboundApproved());
         if (escalation.isPresent()) {
             throw new ToolCallException(errorJson(escalation.get(), "EMAIL_ORIGIN", null));
         }

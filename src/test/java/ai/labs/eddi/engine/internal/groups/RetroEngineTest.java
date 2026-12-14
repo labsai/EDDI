@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.datastore.IResourceStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -91,7 +92,7 @@ class RetroEngineTest {
         private UserMemoryEntry withId(UserMemoryEntry e, String id, Instant createdAt) {
             return new UserMemoryEntry(id, e.userId(), e.key(), e.value(), e.category(), e.visibility(), e.sourceAgentId(),
                     e.groupIds(), e.sourceConversationId(), e.conflicted(), e.accessCount(), createdAt,
-                    Instant.ofEpochMilli(clock.incrementAndGet()));
+                    Instant.ofEpochMilli(clock.incrementAndGet())).withOrigin(e.origin());
         }
 
         @Override
@@ -102,8 +103,16 @@ class RetroEngineTest {
         @Override
         public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                        int maxEntries) {
+            return getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false);
+        }
+
+        /** The stores' origin rule: the untainted view leaves tainted entries out. */
+        @Override
+        public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder,
+                                                       int maxEntries, boolean includeTainted) {
             List<UserMemoryEntry> visible = new ArrayList<>(byId.values().stream()
                     .filter(e -> userId.equals(e.userId()))
+                    .filter(e -> includeTainted || !e.isTainted())
                     .sorted(Comparator.comparing(UserMemoryEntry::updatedAt).reversed())
                     .toList());
             return maxEntries > 0 && visible.size() > maxEntries ? visible.subList(0, maxEntries) : visible;
@@ -264,6 +273,38 @@ class RetroEngineTest {
                 "FIFO evicts the oldest-CREATED lesson even after a reharvest refreshed it: " + values);
         assertTrue(values.stream().anyMatch(v -> v.contains("beta middle")), values.toString());
         assertTrue(values.stream().anyMatch(v -> v.contains("gamma newest")), values.toString());
+    }
+
+    @Test
+    @DisplayName("a lesson a mail-started discussion produces carries its taint; one an untainted discussion produces does not")
+    void harvest_stampsTheDiscussionsOrigin() {
+        gc.setOrigin(TurnOrigin.EMAIL);
+        RetroEngine.harvest(gc, new RetroConfig(), List.of(retroEntry("{\"lessons\":[{\"lesson\":\"wire the budget\"}]}")), store,
+                "Retro", null);
+
+        assertEquals(1, store.byId.size());
+        assertTrue(store.byId.values().iterator().next().isTainted());
+        assertTrue(store.getVisibleEntries(TEAM_OWNER, RetroEngine.RETRO_SOURCE, List.of(GROUP_ID), "most_recent", -1).isEmpty(),
+                "an untainted member conversation is not shown it");
+
+        var clean = new GroupConversation();
+        clean.setId("gc-clean");
+        clean.setGroupId(GROUP_ID);
+        RetroEngine.harvest(clean, new RetroConfig(), List.of(retroEntry("{\"lessons\":[{\"lesson\":\"post on tuesdays\"}]}")), store,
+                "Retro", null);
+        assertEquals(1, store.getVisibleEntries(TEAM_OWNER, RetroEngine.RETRO_SOURCE, List.of(GROUP_ID), "most_recent", -1).size());
+    }
+
+    @Test
+    @DisplayName("tainted lessons count against the stored cap, so they are evicted like any other")
+    void harvest_evictionCountsTaintedLessons() {
+        gc.setOrigin(TurnOrigin.EMAIL);
+        var config = new RetroConfig(3, 2);
+        RetroEngine.harvest(gc, config, List.of(retroEntry("{\"lessons\":[{\"lesson\":\"one\"}]}")), store, "Retro", null);
+        RetroEngine.harvest(gc, config, List.of(retroEntry("{\"lessons\":[{\"lesson\":\"two\"}]}")), store, "Retro", null);
+        RetroEngine.harvest(gc, config, List.of(retroEntry("{\"lessons\":[{\"lesson\":\"three\"}]}")), store, "Retro", null);
+
+        assertEquals(2, store.byId.size(), store.byId.values().toString());
     }
 
     @Test

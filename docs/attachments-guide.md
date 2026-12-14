@@ -94,7 +94,7 @@ Client sends context with attachment_* keys
 
 ### Path A: URL Reference (Recommended)
 
-Best for images already hosted somewhere. The URL is passed to the provider when it fetches URLs itself; otherwise EDDI downloads the bytes and inlines them (see [LLM Multimodal Support](#llm-multimodal-support)).
+Best for images already hosted somewhere. The URL is passed to the provider when it fetches URLs itself; otherwise EDDI downloads the bytes and inlines them (see [LLM Multimodal Support](#llm-multimodal-support)). Either way the URL is checked first, like every URL EDDI fetches for a user ([SSRF protection](security.md#ssrf-protection--urlvalidationutils)): only `http` and `https`, and a host that does not resolve to a private, loopback, link-local or cloud-metadata address. A URL that fails is not attached, and the turn's `attachments:errors` say why. (The check runs once, on the URL as sent: when a provider fetches the URL itself, its redirects and its own name resolution are outside EDDI's control — another reason to leave `image-url` off for a self-hosted provider.)
 
 ```json
 {
@@ -183,7 +183,7 @@ The `storageRef` is a random UUID — unguessable, and only readable from the ow
 
 #### Content check
 
-The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused.
+The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused. A part sent with no type, or with the generic `application/octet-stream` (what many HTTP clients send for a file whose type they do not know), claims nothing the content could contradict: it is accepted and stored under the type its signature gives, so a PNG uploaded that way is stored as `image/png`. Only a specific type that contradicts the content is refused.
 
 #### Quotas
 
@@ -250,6 +250,12 @@ Attachment context keys must match the pattern `attachment_*`:
 | `fileName` | No | Original filename (for metadata/logging) |
 
 `storageRef` has the highest precedence; if both `url` and `data` are present, `url` takes precedence.
+
+### `inputFiles` is not accepted
+
+Older clients sent files as a context entry `inputFiles` — a list of `{"type": "image", "url": "…"}`. That key is refused with `400 INVALID_CONTEXT` on every conversation endpoint: its URLs reached the model with no check at all, and some model clients (Ollama's, for one) fetch a content URL from inside the EDDI server. Send each file as an `attachment_<n>` entry instead, with a `url`, inline `data` or an uploaded `storageRef`. Conversations stored with `inputFiles` still load; their files show in the conversation log as links (http and https only) and are no longer sent to a model.
+
+The rest of a turn's context is limited in size (100 entries, 200,000 characters per value, 500,000 in all — see [Passing Context Information](passing-context-information.md#size-limits)); the inline `data` of an attachment entry does not count towards it.
 
 ### Sending part of a file
 

@@ -181,6 +181,26 @@ class ApprovalRebuildAfterErasureTest {
     }
 
     @Test
+    @DisplayName("a decider recorded in a channel's form (mcp:, slack:) comes back from a rebuild as erasure left it, not by name")
+    void channelDeciderFormsStayErasedAfterRebuild() {
+        ledger.add(entry("d1", "alice", "mcp:bob", DECIDED));
+        ledger.add(entry("d2", "alice", "slack:U0002", DECIDED));
+        backfill.rebuild(null, null);
+
+        erase("bob", ERASED);
+        erase("slack:T0001:U0002", ERASED);
+        var erased = Map.copyOf(decisions.rows);
+        assertTrue(!anyRowNames("mcp:bob") && !anyRowNames("slack:U0002"), "the erasure pseudonymised the stored rows");
+
+        decisions.clear();
+        backfill.rebuild(null, null);
+
+        assertEquals(erased, decisions.rows, "a rebuilt row names the decider as the erased one does");
+        assertTrue(!anyRowNames("mcp:bob") && !anyRowNames("slack:U0002"), "no rebuilt row names a channel form of an erased person");
+        assertTrue(decisions.pending.isEmpty(), "every row was settled");
+    }
+
+    @Test
     @DisplayName("an erased owner who decided their own pause: the rebuilt row has no userId and the pseudonym as decider")
     void erasedOwnerAndDecider() {
         // erasure-mode=pseudonymize keeps output.decidedBy; the entry's userId is
@@ -222,7 +242,9 @@ class ApprovalRebuildAfterErasureTest {
         assertEquals(0, second.unitsStored());
         assertEquals(first, decisions.rows);
         assertEquals(ERASED, erasedSubjects.erasedAt("bob").orElseThrow(), "an earlier time never narrows the window");
-        assertEquals(1, erasedStore.rows.size());
+        // One row per form of the person (bob, mcp:bob), however often they are erased.
+        assertEquals(2, erasedStore.rows.size());
+        assertEquals(ERASED, erasedSubjects.erasedAt("mcp:bob").orElseThrow());
     }
 
     @Test
@@ -773,6 +795,24 @@ class ApprovalRebuildAfterErasureTest {
                 String decider = Objects.equals(r.decidedBy(), userId) ? pseudonym : r.decidedBy();
                 if (!Objects.equals(user, r.userId()) || !Objects.equals(decider, r.decidedBy())) {
                     e.setValue(r.withPersonalFields(user, decider));
+                    versions.merge(e.getKey(), 1L, Long::sum);
+                    changed++;
+                }
+            }
+            return changed;
+        }
+
+        @Override
+        public List<ApprovalDecision> readByDecider(String decidedBy, int limit) {
+            return settled().stream().filter(r -> decidedBy.equals(r.decidedBy())).limit(Math.max(0, limit)).toList();
+        }
+
+        @Override
+        public long eraseDecider(String decidedBy, String pseudonym) {
+            long changed = 0;
+            for (var e : rows.entrySet()) {
+                if (Objects.equals(e.getValue().decidedBy(), decidedBy)) {
+                    e.setValue(e.getValue().withPersonalFields(e.getValue().userId(), pseudonym));
                     versions.merge(e.getKey(), 1L, Long::sum);
                     changed++;
                 }

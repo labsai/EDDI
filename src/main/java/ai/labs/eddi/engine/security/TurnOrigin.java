@@ -321,6 +321,18 @@ public final class TurnOrigin {
     }
 
     /**
+     * The taint of a conversation, for what it writes to persistent memory and what
+     * it may read back: the origin stored on it ({@code storedOrigin}), the taint
+     * of the work on this thread ({@link #current()}; a conversation start runs
+     * before its origin is stored), or {@link #EMAIL} for an email user id. Call it
+     * on the turn's own thread.
+     */
+    public static String ofConversation(String storedOrigin, String userId) {
+        String origin = combine(normalise(storedOrigin), current());
+        return origin != null ? origin : EmailUserIdentity.isEmailIdentity(userId) ? EMAIL : null;
+    }
+
+    /**
      * The taint {@code principal} carries: its origin, or {@link #EMAIL} for an
      * email user id (a conversation stored before the taint was recorded).
      */

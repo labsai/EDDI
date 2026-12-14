@@ -374,6 +374,30 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
+        return translating("record a source's store fingerprint if none is recorded", () -> {
+            try {
+                // Matches the row only while it holds no fingerprint (a null filter value also
+                // matches a missing field); a row that holds one does not match, the upsert
+                // tries to insert, and the unique sourceId index rejects it.
+                var result = sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.eq(FIELD_STORE_FINGERPRINT, null), Filters.eq(FIELD_STORE_FINGERPRINT, ""))),
+                        Updates.combine(
+                                Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                                Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                        new UpdateOptions().upsert(true));
+                return result.getMatchedCount() > 0 || result.getUpsertedId() != null;
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    return false;
+                }
+                throw e;
+            }
+        });
+    }
+
+    @Override
     public List<DocumentState> listDocuments(String sourceId, int limit) {
         return translating("list a source's documents", () -> {
             List<DocumentState> states = new ArrayList<>();

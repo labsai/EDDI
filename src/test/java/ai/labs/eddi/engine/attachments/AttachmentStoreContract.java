@@ -148,6 +148,31 @@ public interface AttachmentStoreContract {
         assertThrows(AttachmentNotFoundException.class, () -> store().grantAccess("8d4f6f1e-0000-4000-8000-000000000000", GRANTEE));
     }
 
+    // ------------------------------------------------------- undeclared type
+
+    /** The eight signature bytes of a PNG, then filler. */
+    byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 'I', 'H', 'D', 'R'};
+
+    @Test
+    default void contentWithoutADeclaredTypeIsStoredUnderTheTypeItsSignatureGives() throws Exception {
+        // What the upload endpoint passes for a part with no Content-Type or with
+        // application/octet-stream.
+        Attachment stored = store().store(PNG, null, "photo.png", OWNER, "default", null);
+
+        assertEquals("image/png", stored.mimeType());
+        assertEquals("image/png", store().getMetadata(stored.storageRef(), OWNER).mimeType());
+    }
+
+    @Test
+    default void theGenericTypeIsNotAMislabelButASpecificWrongOneIs() throws Exception {
+        // Callers that hand on whatever the sender wrote (inbound mail, a group
+        // member's file): octet-stream claims nothing the PNG signature contradicts.
+        Attachment stored = store().store(PNG, "application/octet-stream", "photo.png", OWNER, "default", null);
+        assertEquals("application/octet-stream", stored.mimeType());
+
+        assertThrows(AttachmentStoreException.class, () -> store().store(PNG, "application/pdf", "photo.pdf", OWNER, "default", null));
+    }
+
     // ----------------------------------------------------- owner/grantee/stranger
 
     @Test

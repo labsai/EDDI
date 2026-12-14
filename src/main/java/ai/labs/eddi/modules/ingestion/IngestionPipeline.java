@@ -612,7 +612,13 @@ public class IngestionPipeline {
                 // The store cannot delete at all. Tombstone anyway — the state is
                 // honest about what the source contains — and report it.
                 collector.replaceUnsupported = true;
-                removedIds.add(document.documentId());
+                if (!scopeChanged) {
+                    removedIds.add(document.documentId());
+                }
+                // Under a changed scope the row stays live: a tombstoned row is not
+                // reported missing again, so the next complete run would find nothing
+                // to remove and record the new scope as applied with the vectors still
+                // stored. Live, every run sees the change as pending until they are gone.
                 allRemoved = false;
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not remove vectors for a deleted document of source '%s'; it stays live "
@@ -1181,6 +1187,11 @@ public class IngestionPipeline {
         }
 
         @Override
+        public boolean storedByEarlierRun(String documentId) {
+            return collector.storedByEarlierRun(documentId);
+        }
+
+        @Override
         public void accept(WorkItem item) {
             collector.process(item, connector, context);
         }
@@ -1413,6 +1424,11 @@ public class IngestionPipeline {
                     // failed update for as long as it stayed there.
                     .filter(state -> !state.tombstoned() && !CITATION_PENDING.equals(state.citationHash()))
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
+        }
+
+        /** See {@link DiscoveryContext#storedByEarlierRun}. */
+        boolean storedByEarlierRun(String documentId) {
+            return stateStore.lookup(sourceKey, documentId).filter(state -> !state.tombstoned()).isPresent();
         }
 
         boolean isCancelled() {
@@ -1684,9 +1700,10 @@ public class IngestionPipeline {
             values.put(METADATA_TITLE, chunkTitle);
             values.put(METADATA_URL, url);
             values.put(METADATA_CITATION, current);
-            if (currentFolderIds != null) {
-                values.put(SourceMetadataKeys.FOLDER_IDS, currentFolderIds);
-            }
+            // A null chain clears the stored one, as a move into a folder whose ancestors
+            // cannot be read must not leave the old folder's chain on the chunks:
+            // retrieval keeps chunks without a chain until a complete listing decides.
+            values.put(SourceMetadataKeys.FOLDER_IDS, currentFolderIds);
             // The row's citation is marked pending before the chunks change, and given
             // the new fingerprint only once they carry it. Chunks rewritten and a state
             // write that then fails would otherwise leave the row vouching for the old

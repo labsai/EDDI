@@ -665,6 +665,49 @@ class PromptSnippetServiceTest {
         }
 
         @Test
+        void aSnippetOfTheAgentsTeamStaysInjectedWhenItIsMadeInternal() throws Exception {
+            // A team-space agent has no personal identity, and `internal` was granted to
+            // signed-in callers only: widening the snippet from space to internal removed
+            // it from every prompt of its own team, with no error.
+            givenTeamAgent();
+            givenSnippets("s1", "tone=Be precise.", owned("bob", "team:eng", "internal", 1));
+
+            assertEquals("Be precise.", enforcing().getForAgent(AGENT_ID).get("tone"));
+        }
+
+        @Test
+        void aSnippetOfTheAgentsTeamWithNoVisibilityIsInjected() throws Exception {
+            givenTeamAgent();
+            givenSnippets("s1", "tone=Be precise.", owned("bob", "team:eng", null, 1));
+
+            assertEquals("Be precise.", enforcing().getForAgent(AGENT_ID).get("tone"));
+        }
+
+        @Test
+        void aTeammatesPrivateSnippetInTheTeamSpaceIsNotInjected() throws Exception {
+            givenTeamAgent();
+            givenSnippets("s1", "notes=Bob's private notes.", owned("bob", "team:eng", "private", 1));
+
+            assertFalse(enforcing().getForAgent(AGENT_ID).containsKey("notes"));
+        }
+
+        @Test
+        void anInternalSnippetOfAnotherTeamIsNotInjected() throws Exception {
+            givenTeamAgent();
+            givenSnippets("s1", "tone=From marketing.", owned("carol", "team:mkt", "internal", 1));
+
+            assertFalse(enforcing().getForAgent(AGENT_ID).containsKey("tone"));
+        }
+
+        @Test
+        void thePersonalAgentsOwnPrivateSnippetIsInjected() throws Exception {
+            givenPersonalAgent();
+            givenSnippets("s1", "tone=Alice's own.", owned("alice", Subjects.personalSpace("alice"), "private", 1));
+
+            assertEquals("Alice's own.", enforcing().getForAgent(AGENT_ID).get("tone"));
+        }
+
+        @Test
         void theAgentsOwnSpaceWinsOverLegacy() throws Exception {
             givenTeamAgent();
             givenSnippets(
