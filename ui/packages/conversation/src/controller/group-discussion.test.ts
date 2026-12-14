@@ -211,6 +211,20 @@ describe("GroupDiscussion", () => {
     await run;
   });
 
+  it("counts a continuation that failed after the server took it as accepted", async () => {
+    const stream = feed();
+    const discussion = new GroupDiscussion({
+      groupId: "g1",
+      transport: transport({ continueRound: () => stream.events }),
+    });
+    const run = discussion.continueRound("gc-1", "follow-up", { id: "gc-1", transcript: [] } as never);
+    const accepted = discussion.whenAccepted();
+    stream.send("group_error", { error: "The continuation could not be completed.", admitted: true });
+    await expect(accepted).resolves.toBe(true);
+    stream.end();
+    await run;
+  });
+
   it("appends a continued round to the stored transcript instead of replacing it", async () => {
     const stream = feed();
     const continueRound = vi.fn().mockReturnValue(stream.events);

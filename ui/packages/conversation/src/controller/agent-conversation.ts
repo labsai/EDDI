@@ -2486,10 +2486,16 @@ export class AgentConversation {
 
   /** The transcript without the discarded turn's bubbles and its notice. */
   private withoutDiscarded(record: DiscardedTurn, keepUserMessage: boolean): ConversationMessage[] {
-    return this.state.messages.filter((m) => {
+    // Only this turn's span, from its user message to the next user message:
+    // an earlier stopped turn is also flagged `discarded` and keeps its bubbles.
+    const messages = this.state.messages;
+    const start = messages.findIndex((m) => m.id === record.userMessageId);
+    const next = messages.findIndex((m, i) => i > start && m.role === "user");
+    const end = next === -1 ? messages.length : next;
+    return messages.filter((m, i) => {
       if (m.id === record.noticeId) return false;
       if (m.id === record.userMessageId) return keepUserMessage;
-      return !m.discarded;
+      return !(i > start && i < end && m.discarded);
     });
   }
 

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -143,6 +144,28 @@ describe("SecretKeyPicker", () => {
     await user.paste("  ${vault:openai-key}  ");
 
     expect(mockOnChange).toHaveBeenLastCalledWith("${vault:openai-key}");
+  });
+
+  it("keeps a space typed inside a vault key name", async () => {
+    const user = userEvent.setup();
+    function Controlled() {
+      const [v, setV] = useState("");
+      return (
+        <SecretKeyPicker
+          value={v}
+          onChange={(next) => {
+            mockOnChange(next);
+            setV(next);
+          }}
+        />
+      );
+    }
+    renderWithProviders(<Controlled />);
+
+    await user.click(screen.getByTestId("secret-key-picker-input"));
+    await user.type(screen.getByTestId("secret-key-picker-input"), "${{vault:my key");
+
+    expect(mockOnChange).toHaveBeenLastCalledWith("${vault:my key");
   });
 
   it("shows warning icon if the vault reference key does not exist in secrets", async () => {

@@ -5,6 +5,8 @@ import {
   type DiscussionStyle,
   getGroupDescriptors,
   getEnrichedGroupDescriptors,
+  getEnrichedGroupDescriptorsPage,
+  type EnrichedGroupPage,
   getGroup,
   getGroupCurrentVersion,
   createGroup,
@@ -75,6 +77,22 @@ export function useEnrichedGroupDescriptors(limit = 20, index = 0, filter = "", 
 const ALL_GROUPS_PAGE_SIZE = 50;
 
 /**
+ * The next page index, decided from the RAW descriptor pages. Several versions
+ * of one group are several raw descriptors, so a page whose groups were all
+ * seen before can still be followed by a page of new ones; only an empty page,
+ * or one with no resource an earlier page lacked (a server that ignored the
+ * index), ends it.
+ */
+export function allGroupsNextPage(
+  lastPage: EnrichedGroupPage,
+  allPages: EnrichedGroupPage[]
+): number | undefined {
+  if (lastPage.rawResources.length === 0) return undefined;
+  const earlier = new Set(allPages.slice(0, -1).flatMap((p) => p.rawResources));
+  return lastPage.rawResources.some((r) => !earlier.has(r)) ? allPages.length : undefined;
+}
+
+/**
  * Every group, page after page, for a screen that shows all of them (the
  * author dashboard). One page of 20 used to be the dashboard: task forces past
  * it were missing, pins on them did not show, and bulk delete could not reach
@@ -84,15 +102,9 @@ const ALL_GROUPS_PAGE_SIZE = 50;
 export function useAllEnrichedGroupDescriptors() {
   const query = useInfiniteQuery({
     queryKey: [...GROUPS_KEY, "enriched", "all-pages"],
-    queryFn: ({ pageParam = 0 }) => getEnrichedGroupDescriptors(ALL_GROUPS_PAGE_SIZE, pageParam),
+    queryFn: ({ pageParam = 0 }) => getEnrichedGroupDescriptorsPage(ALL_GROUPS_PAGE_SIZE, pageParam),
     initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) => {
-      if (lastPage.length === 0) return undefined;
-      // A page that brings nothing new ends it too: a server that ignored the
-      // index would otherwise be asked for page after page of the same groups.
-      const earlier = new Set(allPages.slice(0, -1).flat().map((g) => g.id));
-      return lastPage.some((g) => !earlier.has(g.id)) ? allPages.length : undefined;
-    },
+    getNextPageParam: (lastPage, allPages) => allGroupsNextPage(lastPage, allPages),
   });
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
   // The page count is a dependency on purpose, as in useAllAgentDescriptors:
@@ -105,7 +117,7 @@ export function useAllEnrichedGroupDescriptors() {
     if (!query.data) return undefined;
     // A group modified while the pages were read can appear on two of them.
     const seen = new Set<string>();
-    return query.data.pages.flat().filter((g) => (seen.has(g.id) ? false : (seen.add(g.id), true)));
+    return query.data.pages.flatMap((p) => p.groups).filter((g) => (seen.has(g.id) ? false : (seen.add(g.id), true)));
   }, [query.data]);
   return { ...query, data, isComplete: query.isSuccess && !hasNextPage };
 }

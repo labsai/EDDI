@@ -145,6 +145,19 @@ describe("AgentEditorSheet against the backend's answers", () => {
     expect(field).toHaveValue("");
   });
 
+  // Closed and reopened with every read cached: the per-agent reset must not
+  // blank the prompt the sync just filled, or a description-only save writes "".
+  it("still shows the prompt when the same agent is closed and reopened from the cache", async () => {
+    backend("eddi://ai.labs.llm");
+    const { rerender } = renderWithProviders(<AgentEditorSheet agentId={AGENT} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByDisplayValue("You are a careful analyst.")).toBeInTheDocument());
+
+    rerender(<AgentEditorSheet agentId={null} onClose={vi.fn()} />);
+    rerender(<AgentEditorSheet agentId={AGENT} onClose={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByDisplayValue("You are a careful analyst.")).toBeInTheDocument());
+  });
+
   it.each([["eddi://ai.labs.llm"], ["eddi://ai.labs.langchain"], ["ai.labs.llm"]])(
     "opens the agent at its version and shows the system prompt of a %s step",
     async (stepType) => {

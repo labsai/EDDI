@@ -867,8 +867,10 @@ export class GroupDiscussion<A = unknown> {
         // group) as a `group_error` on a 200 stream. That frame is the server
         // turning the request down, not taking it, so it does not count as
         // connected: whenAccepted() then says false and the composer keeps what
-        // the user typed.
-        if (!sawEvent && event.type !== "group_error") {
+        // the user typed. The exception is a `group_error` marked `admitted`: the
+        // server had already taken the request (a continuation round set going)
+        // and failed afterwards, so the question must not be offered again.
+        if (!sawEvent && (event.type !== "group_error" || errorAdmitted(event))) {
           setState((s) => (s.connected ? s : { ...s, connected: true }));
         }
         sawEvent = true;
@@ -977,6 +979,15 @@ function openRound(
     transcript: append ? [...s.transcript, questionEntry] : [questionEntry],
     roundStartIndex: append ? s.transcript.length : 0,
   };
+}
+
+/** A `group_error` the server sent after it had already taken the request. */
+function errorAdmitted(event: GroupSSEEvent): boolean {
+  try {
+    return JSON.parse(event.data)?.admitted === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

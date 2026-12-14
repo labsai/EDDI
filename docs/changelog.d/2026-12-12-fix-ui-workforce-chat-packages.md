@@ -120,6 +120,14 @@ because they test `@eddi/app-kit` code the Manager renders.
   and clicking beside the dialog therefore keeps it open too; it errs towards
   keeping input.
 
+### Review follow-ups
+
+- Secret picker: only a paste is trimmed; a space typed inside a vault key name stays.
+- Author dashboard paging decides from the raw descriptor page (all versions), not from group ids already seen, so later groups still load.
+- Dropping, withdrawing or resending a stopped turn removes only that turn's bubbles, not an earlier stopped turn's.
+- A continuation whose worker fails after the server took it sends `group_error` with `admitted: true`; the client counts it as accepted and no longer offers the question for resending.
+- Agent editor: the per-agent reset runs before the prompt sync, so a reopened cached agent keeps its stored prompt.
+
 ### Known limitations
 
 - `BearerEventSource` refills its retry budget for any connection that proves

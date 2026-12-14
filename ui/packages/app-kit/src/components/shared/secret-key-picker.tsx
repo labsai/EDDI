@@ -955,14 +955,19 @@ export function SecretKeyPicker({
       // a trailing newline is normalised like every other scheme instead of
       // being stored with the whitespace and refused by the backend's anchored
       // pattern.
+      //
+      // Only a PASTE is trimmed. A keystroke changes the value by one character,
+      // and trimming that would remove a space typed inside a key name (`${vault:my key}`
+      // would become `${vault:mykey}`, a different secret).
       if (isVaultRef(newValue) || isSecretReference(newValue)) {
-        onChange(newValue.trim());
+        const typing = Math.abs(newValue.length - value.length) <= 1;
+        onChange(typing ? newValue : newValue.trim());
         closePopup();
         return;
       }
       onChange(newValue);
     },
-    [onChange, closePopup],
+    [onChange, closePopup, value],
   );
 
   /**

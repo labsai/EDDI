@@ -138,14 +138,6 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   const noPromptStep = !!descriptor && !promptLoading && promptData === null;
   const updatePromptMutation = useUpdateAgentPrompt();
 
-  // Sync prompt from fetched data
-  useEffect(() => {
-    if (promptData && !promptSynced) {
-      setSystemPrompt(promptData.systemMessage);
-      setPromptSynced(true);
-    }
-  }, [promptData, promptSynced]);
-
   // Reset per-agent state when the agent changes.
   //
   // `if (!agentId) return null` below renders nothing but does not unmount —
@@ -168,6 +160,19 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
     setNewSkill("");
     setNewConfidence("medium");
   }, [agentId]);
+
+  // Sync prompt from fetched data. AFTER the per-agent reset above, on purpose:
+  // effects run in order and the later state update wins, so with the prompt
+  // already cached (an agent closed and reopened) the reset used to blank the
+  // field the sync had just filled, and a description-only save then wrote an
+  // empty prompt.
+  // Sync prompt from fetched data
+  useEffect(() => {
+    if (promptData && !promptSynced) {
+      setSystemPrompt(promptData.systemMessage);
+      setPromptSynced(true);
+    }
+  }, [promptData, promptSynced]);
 
   // ── Dirty tracking ──────────────────────────────────────────
 

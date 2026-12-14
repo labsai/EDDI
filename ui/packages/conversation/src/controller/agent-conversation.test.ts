@@ -987,6 +987,20 @@ describe("pause, cancel, stop", () => {
         expect(texts(c)).toEqual([]);
       });
 
+      it("dropping the latest stopped turn leaves an earlier stopped turn on screen", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        let n = 0;
+        transport.read.mockReset().mockImplementation(async () => (n++ === 0 ? previousStep() : previousStep("EXECUTION_INTERRUPTED")));
+        const second = c.send("second");
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        await c.stop();
+        await second;
+        expect(c.dropDiscardedTurn()).toBe(true);
+        expect(texts(c)).not.toContain("second");
+        expect(texts(c)).toContain("long");
+      });
+
       it("a turn that finished on the server after all is a step: nothing stays marked, and retry reruns it", async () => {
         const transport = stoppable();
         const c = await stopMidTurn(transport, () => ownStep("Half a reply, finished on pod B"));
