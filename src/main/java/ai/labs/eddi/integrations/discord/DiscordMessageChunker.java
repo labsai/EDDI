@@ -79,9 +79,11 @@ public final class DiscordMessageChunker {
             atLineStart = rest.startsWith("\n");
             if (atLineStart) {
                 rest = rest.substring(1);
-            } else {
+            } else if (reopen == null) {
                 // What is left of the cut source line is only whitespace: it is not worth a
-                // message of its own, so it is dropped with the line break after it.
+                // message of its own, so it is dropped with the line break after it. Inside
+                // an open code fence it is the code's own whitespace (a multiline string,
+                // say) and is kept for the reopened fence.
                 int tailEnd = rest.indexOf('\n');
                 if (tailEnd >= 0 && rest.substring(0, tailEnd).isBlank()) {
                     rest = rest.substring(tailEnd + 1);

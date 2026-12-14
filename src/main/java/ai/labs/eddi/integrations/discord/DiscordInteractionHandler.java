@@ -638,6 +638,13 @@ public class DiscordInteractionHandler {
             return;
         }
         if (inThread && resolved != locked) {
+            if (resolved.target().getType() != ChannelTarget.TargetType.GROUP && groups != null && groups.linkedDiscussionActive(threadKey)) {
+                // A group target an admin removed (or an agent made the default) must not
+                // take the thread while its discussion is still going or its state is
+                // unknown: no command could reach that discussion afterwards.
+                trySend(reply, DiscordGroupThreads.STILL_RUNNING);
+                return;
+            }
             resolved = lock(routingChannel, threadKey, locked, resolved);
         }
         ChannelTarget target = resolved.target();
@@ -838,7 +845,10 @@ public class DiscordInteractionHandler {
         }
         String response = SlackHitlSupport.extractSlackResponseText(snapshot);
         boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
-        StringBuilder text = new StringBuilder(response == null || response.isBlank() ? "" : response);
+        // A paused turn that produced no text is waiting, not "completed without
+        // output": the placeholders are dropped and the approval notice stands alone.
+        boolean placeholder = paused && response != null && SlackHitlSupport.producedNoText(response.strip());
+        StringBuilder text = new StringBuilder(response == null || response.isBlank() || placeholder ? "" : response);
         if (text.isEmpty() && !paused) {
             // A blank answer would chunk to nothing and leave the deferred "thinking"
             // message.

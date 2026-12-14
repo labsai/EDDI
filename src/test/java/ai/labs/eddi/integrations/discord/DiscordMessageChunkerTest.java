@@ -143,4 +143,15 @@ class DiscordMessageChunkerTest {
         String last = chunks.get(chunks.size() - 1);
         assertEquals("Done.", last, "text after the closed fence must not be reopened inside a code block");
     }
+
+    @Test
+    @DisplayName("whitespace that ends a long line inside a code fence is kept, not dropped at the cut")
+    void whitespaceInsideAFenceSurvivesACut() {
+        int tabs = 5000;
+        String text = "```\n" + "a".repeat(1900) + "\t".repeat(tabs) + "\nmore\n```";
+        List<String> chunks = DiscordMessageChunker.chunk(text);
+        long kept = chunks.stream().mapToLong(c -> c.chars().filter(ch -> ch == '\t').count()).sum();
+        assertEquals(tabs, kept, "every tab of the code line reaches Discord");
+        chunks.forEach(c -> assertNull(DiscordMessageChunker.openFenceAtEnd(c), "unbalanced fence in a chunk"));
+    }
 }

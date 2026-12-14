@@ -34,4 +34,17 @@ class DiscordMetricsTest {
         metrics.refused("cluster_unavailable");
         assertEquals(1.0, registry.get("eddi_discord_requests_refused_total").tag("reason", "cluster_unavailable").counter().count());
     }
+
+    @Test
+    void thePerFailureSeriesExistAtZeroBeforeTheirFirstOccurrence() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        new DiscordMetrics(registry);
+        assertEquals(0.0, registry.get("eddi_discord_hitl_total").tag("outcome", "decision_failed").counter().count());
+        assertEquals(0.0,
+                registry.get("eddi_discord_app_events_total").tag("event", "other").tag("outcome", "key_disagreement").counter().count());
+        for (String source : new String[]{"existing", "deferred_response", "own_message", "failed"}) {
+            assertEquals(0.0, registry.get("eddi_discord_thread_created_total").tag("source", source).counter().count(), source);
+        }
+        assertEquals(0.0, registry.get("eddi_discord_group_runs_total").tag("outcome", "budget_refused").counter().count());
+    }
 }

@@ -626,6 +626,20 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
+        @DisplayName("a paused turn with no text says it is waiting, not that it completed without output")
+        void pausedWithoutTextHasNoCompletionPlaceholder() throws Exception {
+            doAnswer(inv -> {
+                var snapshot = new SimpleConversationMemorySnapshot();
+                snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            handler.handle(accepted(command("send the invoice")));
+            verify(api).createMessage(integration, ORIGINAL, DiscordInteractionHandler.AWAITING_NOTICE);
+            verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), eq("conv-1"), eq("agent-1"), any());
+        }
+
+        @Test
         @DisplayName("a turn refused because the conversation is paused retries the approval card")
         void awaitingApprovalRetriesTheCard() throws Exception {
             doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService)
@@ -751,6 +765,17 @@ class DiscordInteractionHandlerTest {
             verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.HELP_TEXT.formatted("eddi")));
             assertEquals(false, DiscordInteractionHandler.sameBinding(integration, rekeyed));
             assertTrue(DiscordInteractionHandler.sameBinding(integration, integration));
+        }
+
+        @Test
+        @DisplayName("a thread whose group discussion is still going is not taken by an agent once the group is no longer bound")
+        void anActiveDiscussionKeepsTheThreadFromAnAgent() throws Exception {
+            when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD)).thenReturn(null);
+            when(groups.linkedDiscussionActive(APP + "|" + THREAD)).thenReturn(true);
+            handler.handle(triage(inThread("hello")).accepted());
+            verify(router, never()).claimThreadTarget(anyString(), anyString(), anyString(), any());
+            verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            verify(api).editOriginal(eq(integration), any(), eq(DiscordGroupThreads.STILL_RUNNING));
         }
 
         @Test

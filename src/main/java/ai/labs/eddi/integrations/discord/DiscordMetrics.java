@@ -100,6 +100,14 @@ public class DiscordMetrics {
                 meterRegistry.counter("eddi_discord_interactions_total", "outcome", outcome);
             }
             meterRegistry.counter("eddi_discord_hitl_total", "outcome", "correction_failed");
+            meterRegistry.counter("eddi_discord_hitl_total", "outcome", "decision_failed");
+            // A skipped deauthorization (the application's integrations disagree on the
+            // signing key) and each thread source, including a refused thread open that
+            // makes no request: the first of each must be a 0 -> 1 step.
+            meterRegistry.counter("eddi_discord_app_events_total", "event", "other", "outcome", "key_disagreement");
+            for (String source : new String[]{"existing", "deferred_response", "own_message", "failed"}) {
+                meterRegistry.counter("eddi_discord_thread_created_total", "source", source);
+            }
             // The bounded refusal reasons, API route/outcome pairs and group outcomes: the
             // first refusal, delivery error or failed run after Prometheus started
             // scraping must be a 0 -> 1 step too.
@@ -114,7 +122,7 @@ public class DiscordMetrics {
                 }
             }
             for (String outcome : new String[]{"started", "continued", "busy", "not_owner", "failed", "start_failed", "timeout", "superseded",
-                    "cluster_unavailable"}) {
+                    "cluster_unavailable", "budget_refused"}) {
                 meterRegistry.counter("eddi_discord_group_runs_total", "outcome", outcome);
             }
         }

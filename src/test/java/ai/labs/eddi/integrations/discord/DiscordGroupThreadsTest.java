@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventLis
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.groups.budget.TeamBudgetRefusedException;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupErrorEvent;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupCompleteEvent;
@@ -32,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -591,6 +593,58 @@ class DiscordGroupThreadsTest {
         }).when(cache).replace(any(), any(), any());
         threads.run(THREAD, "g", USER, "q", posted::add);
         verify(groups, never()).cancelDiscussion(anyString(), any());
+        assertTrue(posted.stream().anyMatch(m -> m.contains("answer")), "the first round's synthesis is kept: " + posted);
+        assertFalse(posted.contains(DiscordGroupThreads.CLUSTER_UNAVAILABLE), "and no outage notice replaces it: " + posted);
+    }
+
+    @Test
+    @DisplayName("a refusal for the month's budget is said as such, not as a discussion still running")
+    void aBudgetRefusalIsNotBusy() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        doThrow(new TeamBudgetRefusedException("budget 12.34 spent", "exhausted", null)).when(groups).continueDiscussion(eq("gc-1"),
+                anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(List.of(DiscordGroupThreads.BUDGET_REFUSED), posted);
+        assertEquals(1, runs("budget_refused"));
+    }
+
+    @Test
+    @DisplayName("a continuation that fails after the caller stopped waiting still tells the thread")
+    void aLateFailureIsReported() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        var release = new CountDownLatch(1);
+        doAnswer(inv -> {
+            release.await();
+            throw new IGroupConversationService.GroupExecutionException("failed before the listener was called");
+        }).when(groups).continueDiscussion(eq("gc-1"), anyString(), any());
+        var quick = new DiscordGroupThreads(groups, cache, null, new DiscordMetrics(meters), 0);
+        try {
+            quick.run(THREAD, "g", USER, "q", posted::add);
+            assertEquals(List.of(DiscordGroupThreads.TOOK_TOO_LONG.formatted(0)), posted);
+            release.countDown();
+            for (int i = 0; i < 100 && posted.size() < 2; i++) {
+                Thread.sleep(20);
+            }
+            assertEquals(List.of(DiscordGroupThreads.TOOK_TOO_LONG.formatted(0), DiscordGroupThreadListener.FAILED_NOTICE), posted);
+            assertEquals(1, runs("failed"));
+        } finally {
+            release.countDown();
+            quick.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("linkedDiscussionActive: running and unreadable discussions are active, stopped and absent ones are not")
+    void linkedDiscussionActive() throws Exception {
+        assertFalse(threads.linkedDiscussionActive(THREAD), "no link");
+        linked("g", USER, GroupConversationState.AWAITING_APPROVAL);
+        assertTrue(threads.linkedDiscussionActive(THREAD));
+        linked("g", USER, GroupConversationState.COMPLETED);
+        assertFalse(threads.linkedDiscussionActive(THREAD));
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(groups).readGroupConversationFromPrimary("gc-1");
+        assertTrue(threads.linkedDiscussionActive(THREAD), "unknown state counts as active");
+        mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "1:uuid");
+        assertTrue(threads.linkedDiscussionActive(THREAD), "a start under way");
     }
 
     @Test

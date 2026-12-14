@@ -1357,13 +1357,15 @@ eddi_discord_api_requests_total             # Outbound Discord calls; tags: rout
 eddi_discord_circuit_opened_total           # Per-integration breakers opened after five 401/403 answers to bot-token calls without a successful (2xx) answer in between
 eddi_discord_app_events_total               # Webhook events; tags: event (application_authorized|application_deauthorized|other), outcome (allowed|guild_not_allowed|user_install|erased|erasure_disabled|erasure_unproven|erasure_failed|key_disagreement|ignored)
 eddi_discord_key_disagreement_total         # Requests for an application whose integrations carry different public keys
-eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout|superseded|cluster_unavailable)
+eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout|superseded|cluster_unavailable|budget_refused)
 eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed|correction_failed)
 ```
 
 `handled` means a command passed triage; when every turn slot is taken the dispatch then also counts
 `busy` and no turn runs, so the two are not exclusive. A request without a signature header counts
-`missing_header`, not `bad_signature`. `bad_signature` at a low, steady rate is usually Discord probing the
+`missing_header`, not `bad_signature`, once it reaches signature verification (a blank signature or
+timestamp counts the same); an unsigned request for an unknown application counts
+`unknown_application` first. `bad_signature` at a low, steady rate is usually Discord probing the
 interactions endpoint with invalid signatures (it removes the URL if one is
 accepted), but the counter records the verification outcome whoever sent the
 request, so unrelated requests can produce the same series. `thread_created_total{source}` answers the D1 spike on a live
@@ -1374,7 +1376,8 @@ the bot lost access to its channel, or that five 403 answers in a row came from 
 (for example `upsert_command` for a server where the command could not be registered) while the
 token and the channel are fine: check `eddi_discord_api_requests_total{outcome="unauthorized"}`
 by `route` before rotating the token or changing channel permissions (a 404 neither adds to nor
-clears the count; only a 2xx does); its calls stop for ten minutes so that the
+clears the count; only a 2xx does); new bot-token calls are refused for ten minutes (replies that use
+the interaction token, `edit_original` and `followup`, are not stopped) so that the
 per-IP invalid-request budget every integration shares is not spent.
 `app_events_total{outcome="guild_not_allowed"}` is the bot added to a server
 outside its integrations' `allowedGuildIds` — alert on it. A non-zero

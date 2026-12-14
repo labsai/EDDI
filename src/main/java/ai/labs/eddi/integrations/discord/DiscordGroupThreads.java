@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.groups.budget.TeamBudgetRefusedException;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.discord.DiscordGroupPauseNotices.Poster;
@@ -36,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -122,6 +124,7 @@ public class DiscordGroupThreads {
 
     static final String START_FAILED = "⚠️ I couldn't start the group discussion. Please try again.";
     static final String STILL_RUNNING = "⏳ The discussion is still running or waiting for a person; ask again once it has finished.";
+    static final String BUDGET_REFUSED = "⚠️ This team has no budget left for another round this month, so the discussion cannot be continued.";
     static final String NOT_YOURS = "This discussion was started by someone else, so only they can continue it. Run the command in "
             + "the channel to start your own.";
     static final String CLUSTER_UNAVAILABLE = "⚠️ EDDI cannot reach its shared state right now, so it cannot tell whether this "
@@ -348,6 +351,34 @@ public class DiscordGroupThreads {
         }
     }
 
+    /**
+     * Whether the discussion linked to the thread is still going, or its state is
+     * unknown (a link that cannot be read is not a stopped discussion). A thread
+     * without a link, or whose discussion has stopped, is not active. A cache
+     * outage propagates as {@link ClusterUnavailableException}.
+     */
+    boolean linkedDiscussionActive(String threadKey) {
+        String value = threadDiscussions.get(threadKey);
+        if (value == null) {
+            return false;
+        }
+        boolean claim = value.startsWith(CLAIM_PREFIX);
+        String discussion = claim ? claimedDiscussion(value) : value;
+        if (discussion == null) {
+            // A start under way: no discussion yet, but one is about to run.
+            return claim;
+        }
+        try {
+            GroupConversation gc = groups.readGroupConversationFromPrimary(discussion);
+            return gc != null && RUNNING.contains(gc.getState());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("[DISCORD] Could not read group conversation %s: %s", sanitize(discussion), e.getMessage());
+            return true;
+        }
+    }
+
     private String newClaim(String groupConversationId) {
         return CLAIM_PREFIX + clock.millis() + ":" + UUID.randomUUID() + (groupConversationId == null ? "" : ":" + groupConversationId);
     }
@@ -514,6 +545,11 @@ public class DiscordGroupThreads {
         }
         AtomicBoolean fencedOut = new AtomicBoolean();
         AtomicBoolean fenceUnreadable = new AtomicBoolean();
+        // A round can fail after the waiting caller gave up; the worker then reports
+        // it, once, whichever side sees both facts first.
+        AtomicBoolean timedOut = new AtomicBoolean();
+        AtomicBoolean reported = new AtomicBoolean();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
         Future<GroupConversation> round = executor.submit(OrgPropagation.wrap(() -> {
             try {
                 // Fence: a claim that went stale while this round waited for its turn may
@@ -534,6 +570,12 @@ public class DiscordGroupThreads {
                 }
                 gate.open();
                 return groups.continueDiscussion(groupConversationId, question, listener);
+            } catch (Exception e) {
+                failure.set(e);
+                if (timedOut.get() && reported.compareAndSet(false, true)) {
+                    reportContinueFailure(e, groupConversationId, listener, thread);
+                }
+                throw e;
             } finally {
                 link(threadKey, claim, groupConversationId);
             }
@@ -556,24 +598,36 @@ public class DiscordGroupThreads {
         } catch (TimeoutException e) {
             metrics.groupRun("timeout");
             thread.post(TOOK_TOO_LONG.formatted(completionTimeoutSeconds));
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof IGroupConversationService.GroupExecutionException) {
-                // A run that started and failed was reported by the listener; one refused
-                // before it ran (no phases, say) was not — the listener posts the failure
-                // once either way.
-                listener.onGroupError(null);
-                metrics.groupRun("failed");
-            } else if (cause instanceof IGroupConversationService.GroupDiscussionException) {
-                // Lost a race with another operation on the same discussion.
-                metrics.groupRun("busy");
-                thread.post(STILL_RUNNING);
-            } else {
-                LOGGER.warnf("[DISCORD] Could not continue group conversation %s: %s", sanitize(groupConversationId),
-                        cause == null ? e.getMessage() : cause.getMessage());
-                metrics.groupRun("start_failed");
-                thread.post(START_FAILED);
+            timedOut.set(true);
+            Throwable late = failure.get();
+            if (late != null && reported.compareAndSet(false, true)) {
+                reportContinueFailure(late, groupConversationId, listener, thread);
             }
+        } catch (ExecutionException e) {
+            reportContinueFailure(e.getCause() == null ? e : e.getCause(), groupConversationId, listener, thread);
+        }
+    }
+
+    /** Tells the thread why a continued round failed. */
+    private void reportContinueFailure(Throwable cause, String groupConversationId, DiscordGroupThreadListener listener, Poster thread) {
+        if (cause instanceof IGroupConversationService.GroupExecutionException) {
+            // A run that started and failed was reported by the listener; one refused
+            // before it ran (no phases, say) was not — the listener posts the failure
+            // once either way.
+            listener.onGroupError(null);
+            metrics.groupRun("failed");
+        } else if (cause instanceof TeamBudgetRefusedException) {
+            // Waiting cannot clear a monthly budget refusal; no amounts are shown.
+            metrics.groupRun("budget_refused");
+            thread.post(BUDGET_REFUSED);
+        } else if (cause instanceof IGroupConversationService.GroupDiscussionException) {
+            // Lost a race with another operation on the same discussion.
+            metrics.groupRun("busy");
+            thread.post(STILL_RUNNING);
+        } else {
+            LOGGER.warnf("[DISCORD] Could not continue group conversation %s: %s", sanitize(groupConversationId), cause.getMessage());
+            metrics.groupRun("start_failed");
+            thread.post(START_FAILED);
         }
     }
 
