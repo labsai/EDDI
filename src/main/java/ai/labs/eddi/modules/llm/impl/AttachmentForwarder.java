@@ -261,9 +261,9 @@ public class AttachmentForwarder {
         List<String> errors = new ArrayList<>();
         long[] aggregate = {0L};
         int added = 0;
-        // Read only when a part is present, so a turn without one does exactly what
-        // it did before parts existed.
-        Set<String> withheld = attachments.stream().map(AttachmentSelector::fromAttachment).anyMatch(DocumentForwardPlanner::isPart)
+        // Read only when a stored file is present, whole or in part: only those can
+        // name a file an input guardrail withheld on an earlier turn.
+        Set<String> withheld = attachments.stream().anyMatch(a -> a.getStorageRef() != null && !a.getStorageRef().isBlank())
                 ? AttachmentContextExtractor.withheldStorageRefs(memory)
                 : Set.of();
 
@@ -469,6 +469,13 @@ public class AttachmentForwarder {
                     documents);
         }
 
+        if (isWithheld(att, withheld)) {
+            // The whole file, attached again after an input guardrail refused the turn
+            // it arrived with, is not released by being attached again.
+            errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
+            return List.of();
+        }
+
         // Everything else needs the bytes in hand. A skip (cap/load/fetch failure)
         // still leaves a note the LLM can relay, in addition to the error record.
         byte[] bytes;
@@ -523,7 +530,7 @@ public class AttachmentForwarder {
                                       List<String> extracts, List<String> errors, Set<String> withheld,
                                       EffectiveDocumentsConfig documents) {
         String ref = att.getStorageRef();
-        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+        if (isWithheld(att, withheld)) {
             // An input guardrail refused this file on an earlier turn of this
             // conversation; naming part of it again does not release it.
             errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
@@ -722,6 +729,18 @@ public class AttachmentForwarder {
     private static String sliceFileName(String name, SelectorResolver.PageRange range) {
         String base = name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? name.substring(0, name.length() - 4) : name;
         return base + " (p" + range.text() + ").pdf";
+    }
+
+    /**
+     * Whether an input guardrail withheld this stored file, or the root it is a
+     * view of, on an earlier turn of the conversation.
+     */
+    private static boolean isWithheld(Attachment att, Set<String> withheld) {
+        String ref = att.getStorageRef();
+        if (ref == null || withheld.isEmpty()) {
+            return false;
+        }
+        return withheld.contains(ref) || withheld.contains(rootRefOf(att));
     }
 
     private static String rootRefOf(Attachment att) {
