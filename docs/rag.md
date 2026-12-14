@@ -1021,7 +1021,11 @@ vectors, `runId` and everything else untouched. Every source type gets this wher
 known: an upload source and a Drive stored file from the listing (so the file is not downloaded), a Google
 Doc and a crawled page whose `<title>` changed from the fetched content. On a vector store that cannot
 update metadata in place (see [Store support](#store-support-for-replacement)) the renamed document is
-embedded again instead, once. Rows written before the fingerprint existed adopt the current one on the
+embedded again instead, once — for an upload or a Drive source, whose title and link are the source's own
+record of the file. A crawled page is not: its `<title>` and final URL can vary between fetches of the
+same content (a dated title, a redirect), and re-embedding on each variation would embed an unchanged page
+on every run, so on such a store a crawled page keeps the citation it was embedded with until its content
+changes. Rows written before the fingerprint existed adopt the current one on the
 next run rather than counting as renamed, so an upgrade rewrites nothing. That adoption trusts the source's current citation: a document renamed at its source
 before its first run after the upgrade keeps its old title in retrieval until its content or citation changes again, or the
 knowledge base is re-embedded. The rewrite is a

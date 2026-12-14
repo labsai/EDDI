@@ -1250,6 +1250,8 @@ public class IngestionPipeline {
         private String storeRefused;
         /** A preview's answer to {@link #previewUpdatesMetadataInPlace}, once asked. */
         private Boolean previewMetadataUpdates;
+        /** The connector's answer to {@link #reembedsForCitation}, once asked. */
+        private Boolean reembedsForCitation;
         private ExtractionLimits extractionLimits;
         private Instant nextOwnershipCheck = Instant.MIN;
         private final IngestionRun.Trigger trigger;
@@ -1477,7 +1479,12 @@ public class IngestionPipeline {
          * fingerprinted in the document's state; when what the source reports now
          * differs, the chunks' metadata is rewritten in place, vectors untouched, on a
          * store that can ({@link SegmentMetadataUpdates}). On one that cannot, the
-         * document is embedded again — the same cost as a content change, once.
+         * document is embedded again — the same cost as a content change, once — but
+         * only for a connector whose citation is the source's own record of the
+         * document ({@link SourceConnector#reportsCitationAtDiscovery}). A crawled
+         * page's title and final URL can vary between fetches of the same content, and
+         * re-embedding on each variation would embed it on every run, so such a page
+         * keeps the citation it was embedded with until its content changes.
          *
          * <p>
          * A row with no fingerprint, which is every row written before it was recorded,
@@ -1525,9 +1532,16 @@ public class IngestionPipeline {
                     // in place and embeds the document again, whatever the store.
                     return CitationCheck.REEMBED;
                 }
-                return previewUpdatesMetadataInPlace() ? CitationCheck.CURRENT : CitationCheck.REEMBED;
+                return previewUpdatesMetadataInPlace() || !reembedsForCitation()
+                        ? CitationCheck.CURRENT
+                        : CitationCheck.REEMBED;
             }
             if (!(store() instanceof SegmentMetadataUpdates updates)) {
+                if (!reembedsForCitation() && !CITATION_PENDING.equals(known.citationHash())) {
+                    // A fetched citation keeps the one the chunks were embedded with. A
+                    // pending row vouches for nothing and is embedded again below.
+                    return CitationCheck.CURRENT;
+                }
                 // The document is embedded again, and its row keeps the old fingerprint
                 // until that is recorded. A state write failing after the chunks were
                 // replaced would leave the row vouching for the old title: renamed back,
@@ -1580,6 +1594,12 @@ public class IngestionPipeline {
                 updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
                         documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
+                if (!reembedsForCitation() && !CITATION_PENDING.equals(known.citationHash())
+                        && restoreCitation(documentId, known.citationHash())) {
+                    // Nothing changed: the chunks keep the citation they were embedded
+                    // with, and the row is back to vouching for it.
+                    return CitationCheck.CURRENT;
+                }
                 // The row stays pending: the re-embedding records the new fingerprint, and
                 // a failed write there leaves nothing that matches the old title.
                 return CitationCheck.REEMBED;
@@ -1614,6 +1634,41 @@ public class IngestionPipeline {
             LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
                     updated, LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
             return CitationCheck.UPDATED;
+        }
+
+        /**
+         * Whether a changed citation of an unchanged document is worth embedding it
+         * again for, on a store that cannot rewrite metadata in place. See
+         * {@link SourceConnector#reportsCitationAtDiscovery}. Asked once per run.
+         */
+        private boolean reembedsForCitation() {
+            if (reembedsForCitation == null) {
+                try {
+                    reembedsForCitation = connectors.forType(source.getType()).reportsCitationAtDiscovery();
+                } catch (IllegalArgumentException e) {
+                    // No connector to ask: the citation is re-embedded, as it always was.
+                    reembedsForCitation = true;
+                }
+            }
+            return reembedsForCitation;
+        }
+
+        /**
+         * Puts back the fingerprint a row carried before it was marked pending for an
+         * update the store then refused.
+         *
+         * @return whether the row vouches for its chunks' citation again
+         */
+        private boolean restoreCitation(String documentId, String citationHash) {
+            try {
+                stateStore.recordCitation(sourceKey, documentId, runId, citationHash);
+                return true;
+            } catch (RuntimeException e) {
+                // The row stays pending, and the document is embedded again.
+                LOGGER.warnf(e, "Could not restore the citation of document '%s' of source '%s'; it is embedded "
+                        + "again", LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+                return false;
+            }
         }
 
         /**

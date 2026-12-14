@@ -178,6 +178,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return IngestionSource.TYPE_GOOGLE_DRIVE;
     }
 
+    /** A file's name and link come from the listing. */
+    @Override
+    public boolean reportsCitationAtDiscovery() {
+        return true;
+    }
+
     @Override
     public List<Partition> listPartitions(SourceContext context) {
         return List.of(new Partition(drive(context).getSharedDriveId(), null));
