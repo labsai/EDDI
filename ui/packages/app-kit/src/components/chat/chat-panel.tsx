@@ -733,6 +733,10 @@ export function ChatPanel({
   const markersAt = useMemo(() => markerPositions(messages, transcriptMarkers ?? []), [messages, transcriptMarkers]);
   const turnNoticeId = useId();
 
+  // The step an Edit belongs to; the turn notice reads the same one, so it
+  // names the tools of the turn being edited, not of the last stored step.
+  const editedTurnStep = lastUser?.discarded ? (lastStepIndex(messages) ?? 0) + 1 : (lastStepIndex(messages) ?? -1);
+
   const handleEditLast = useCallback(() => {
     if (!canEditLast || !lastUser) return;
     const text = lastUser.content;
@@ -740,7 +744,7 @@ export function ChatPanel({
     // is back in the composer, the notice beside Edit is gone with it.
     // A stopped turn is no step, but its tools were filed under the step it
     // would have been: the one after the last stored step.
-    const editedStep = lastUser.discarded ? (lastStepIndex(messages) ?? 0) + 1 : (lastStepIndex(messages) ?? -1);
+    const editedStep = editedTurnStep;
     const ranTools = toolNames(toolTurns.get(editedStep));
     // The conversation the Edit belongs to: one opened while the undo was in
     // flight must not get this conversation's message in its composer.
@@ -763,7 +767,7 @@ export function ChatPanel({
       },
       onError: (err) => toast.error(getErrorMessage(err)),
     });
-  }, [canEditLast, lastUser, undoConversation, conversationId, toolTurns, messages, i18n.language, t]);
+  }, [canEditLast, lastUser, undoConversation, conversationId, toolTurns, editedTurnStep, i18n.language, t]);
 
   /** By default: which tools the turn ran, when it ran any (T1.6). */
   const turnNotice = (context: TurnNoticeContext): ReactNode => {
@@ -1167,7 +1171,7 @@ export function ChatPanel({
                 const editHere = i === lastTurn.user && canEditLast;
                 const regenerateHere = i === lastTurn.reply && canRegenerate;
                 const action: TurnNoticeContext["action"] | null = editHere ? "edit" : regenerateHere ? "regenerate" : null;
-                const notice = action ? turnNotice({ action, stepIndex: lastStepIndex(messages) }) : null;
+                const notice = action ? turnNotice({ action, stepIndex: action === "edit" ? editedTurnStep : lastStepIndex(messages) }) : null;
                 const toolStep = toolCardsAt.get(i);
                 const toolActivity = toolStep === undefined ? undefined : toolTurns.get(toolStep);
                 const notesStep = turnNotesAt.get(i);
