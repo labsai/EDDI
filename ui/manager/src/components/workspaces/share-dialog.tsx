@@ -530,14 +530,19 @@ function MoveToTeam({
   onMove: (spaceId: string) => void;
 }) {
   const { t } = useTranslation();
-  const [target, setTarget] = useState(teams[0]?.id ?? "");
+  const [picked, setPicked] = useState(teams[0]?.id ?? "");
+  // After a move the team just moved into leaves the list while this stays
+  // mounted. A select whose value matches no option SHOWS the first option but
+  // would keep sending the old id: the resource was "moved" into the space it
+  // was already in, under a success toast. What is sent is what is shown.
+  const target = teams.some((team) => team.id === picked) ? picked : (teams[0]?.id ?? "");
   return (
     <section className="space-y-2" data-testid="move-to-team">
       <h3 className="text-sm font-medium">{t("workspaces.move.title", "Move to a team")}</h3>
       <div className="flex flex-col gap-2 sm:flex-row">
         <select
           value={target}
-          onChange={(e) => setTarget(e.target.value)}
+          onChange={(e) => setPicked(e.target.value)}
           aria-label={t("workspaces.move.team", "Team")}
           className="h-10 flex-1 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="move-team-select"
@@ -597,6 +602,11 @@ function CopyChatLink({ link }: { link: string }) {
  * Reassign a resource's owner. Administrators only — for a resource whose owner
  * has left, which nobody who remains could otherwise recover. Confirmed before it
  * fires, bound to the subject it was shown for.
+ *
+ * The transfer cascades: every workflow and configuration the resource
+ * references changes owner with it, whoever owned it before. So the first click
+ * asks the server what the transfer would reach (a dry run) and the
+ * confirmation lists it; a transfer whose reach could not be read is not armed.
  */
 function TransferOwnership({
   resourceId,
@@ -614,10 +624,14 @@ function TransferOwnership({
   const { t } = useTranslation();
   const [input, setInput] = useState("");
   const [confirmed, setConfirmed] = useState<string | null>(null);
+  /** What the dry run said the transfer to the confirmed subject would change. */
+  const [reach, setReach] = useState<ShareTarget[]>([]);
 
   const parsed = parseSubjectInput(input);
   const subject = "error" in parsed ? null : parsed.subject;
   const awaitingConfirmation = subject !== null && confirmed === subject;
+  // Everything else that changes owner with this resource.
+  const alsoChanged = awaitingConfirmation ? reach.filter((target) => target.id !== resourceId) : [];
 
   const handleTransfer = useCallback(async () => {
     const result = parseSubjectInput(input);
@@ -625,18 +639,29 @@ function TransferOwnership({
       toast.error(t("workspaces.transfer.subjectRequired", "Enter the person to make owner."));
       return;
     }
+    // The server resolves a name or verified email to the account, and derives
+    // the new owner's personal space itself.
+    const newOwner = input.trim().replace(/^user:/, "");
     if (confirmed !== result.subject) {
-      setConfirmed(result.subject);
+      onBusy(true);
+      try {
+        const preview = await transferOwnership(resourceId, newOwner, undefined, { dryRun: true });
+        setReach(preview.updated ?? []);
+        setConfirmed(result.subject);
+      } catch (e) {
+        toast.error(getErrorMessage(e));
+      } finally {
+        onBusy(false);
+      }
       return;
     }
     onBusy(true);
     try {
-      // The server resolves a name or verified email to the account, and derives
-      // the new owner's personal space itself.
-      const transferred = await transferOwnership(resourceId, input.trim().replace(/^user:/, ""));
+      const transferred = await transferOwnership(resourceId, newOwner);
       await onTransferred(transferred, "transfer");
       setInput("");
       setConfirmed(null);
+      setReach([]);
       toast.success(t("workspaces.transfer.done", "Ownership transferred"));
     } catch (e) {
       toast.error(getErrorMessage(e));
@@ -660,6 +685,7 @@ function TransferOwnership({
           onChange={(e) => {
             setInput(e.target.value);
             setConfirmed(null);
+            setReach([]);
           }}
           placeholder={t("workspaces.transfer.placeholder", "user:alice")}
           disabled={busy}
@@ -684,6 +710,28 @@ function TransferOwnership({
             defaultValue: "This replaces the current owner ({{owner}}). They lose control of this resource.",
           })}
         </p>
+      )}
+      {alsoChanged.length > 0 && (
+        <div className="space-y-1 text-xs text-destructive" role="alert" data-testid="transfer-reach">
+          <p>
+            {t(
+              "workspaces.transfer.reach",
+              "Everything listed here changes owner too, whoever owns it now. Its current owner loses control of it."
+            )}
+          </p>
+          <ul className="list-inside list-disc">
+            {alsoChanged.slice(0, MAX_LISTED).map((target) => (
+              <li key={target.id} className="truncate">
+                <TargetLabel target={target} />
+              </li>
+            ))}
+            {alsoChanged.length > MAX_LISTED && (
+              <li className="list-none italic">
+                {t("workspaces.share.andMore", "and {{count}} more", { count: alsoChanged.length - MAX_LISTED })}
+              </li>
+            )}
+          </ul>
+        </div>
       )}
     </section>
   );

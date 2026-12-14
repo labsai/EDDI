@@ -134,4 +134,51 @@ describe("HealthOverviewPage", () => {
     expect(await screen.findByTestId("health-overview-empty")).toBeInTheDocument();
     expect(screen.queryByTestId("health-overview-empty-status")).toBeNull();
   });
+
+  it("names an agent saved without a name instead of rendering an empty link", async () => {
+    server.use(
+      http.get("*/health/agents", () => {
+        const items = portfolioFixture().items.map((i, n) => (n === 0 ? { ...i, agentName: null } : n === 1 ? { ...i, agentName: "" } : i));
+        return HttpResponse.json({ items, platformIncidents: [], nextCursor: null, agentsTruncated: false });
+      }),
+    );
+    renderWithProviders(<HealthOverviewPage />);
+    const rows = await screen.findAllByTestId("health-overview-row");
+    expect(within(rows[0]!).getByRole("link")).toHaveTextContent("Unnamed Agent");
+    expect(within(rows[1]!).getByRole("link")).toHaveTextContent("Unnamed Agent");
+  });
+
+  it("says when the backend looked at only part of the agents", async () => {
+    server.use(
+      http.get("*/health/agents", () => HttpResponse.json({ items: portfolioFixture().items, platformIncidents: [], nextCursor: null, agentsTruncated: true })),
+    );
+    renderWithProviders(<HealthOverviewPage />);
+    await screen.findAllByTestId("health-overview-row");
+    expect(screen.getByTestId("health-overview-truncated")).toBeInTheDocument();
+  });
+
+  it("does not say so when every agent was looked at", async () => {
+    renderWithProviders(<HealthOverviewPage />);
+    await screen.findAllByTestId("health-overview-row");
+    expect(screen.queryByTestId("health-overview-truncated")).toBeNull();
+  });
+
+  it("lists an agent repeated by the next page once", async () => {
+    server.use(
+      http.get("*/health/agents", ({ request }) => {
+        const items = portfolioFixture().items;
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        // The order moved between the pages: the second page starts with the first page's last agent.
+        return cursor
+          ? HttpResponse.json({ items: [items[items.length - 1]!, { ...items[0]!, agentId: "health-extra" }], platformIncidents: [], nextCursor: null, agentsTruncated: false })
+          : HttpResponse.json({ items, platformIncidents: [], nextCursor: String(items.length), agentsTruncated: false });
+      }),
+    );
+    renderWithProviders(<HealthOverviewPage />);
+    const first = await screen.findAllByTestId("health-overview-row");
+    await userEvent.click(screen.getByTestId("health-overview-more"));
+    await waitFor(() => expect(screen.getAllByTestId("health-overview-row")).toHaveLength(first.length + 1));
+    const ids = screen.getAllByTestId("health-overview-row").map((r) => r.getAttribute("data-agent-id"));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
 });

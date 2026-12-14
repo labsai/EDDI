@@ -212,6 +212,58 @@ describe("version compare", () => {
     expect(screen.getByTestId("health-compare-table")).toBeInTheDocument();
   });
 
+  it("says so for a side shaped as the backend sends it: count measures 0 with n = 0, rates null", async () => {
+    server.use(
+      http.get("*/agents/:agentId/health/compare", () => {
+        const measure = (id: string, unit: string, value: number | null) => ({ id, label: id, kind: "COUNT", unit, value, n: 0, band: "GREY", significant: false });
+        const noTurns = {
+          adoption: { restricted: false, measures: [measure("sessions", "count", 0), measure("engagedSessions", "count", 0), measure("distinctUsers", "count", 0)] },
+          reliability: { restricted: false, measures: [{ ...measure("apdex", "score", null), kind: "SCORED" }] },
+        };
+        const traffic = {
+          adoption: { restricted: false, measures: [{ ...measure("sessions", "count", 120), n: 120 }] },
+          reliability: { restricted: false, measures: [{ ...measure("apdex", "score", 0.9), kind: "SCORED", n: 300 }] },
+        };
+        return HttpResponse.json({
+          agentId: "a1",
+          from: { version: 7, window: { from: "2026-10-01", to: "2026-10-14" }, sections: traffic },
+          to: { version: 8, window: { from: "2026-10-15", to: "2026-11-10" }, sections: noTurns },
+          deltas: [{ measureId: "sessions", from: 120, to: 0, delta: -120, significant: false, better: null }],
+        });
+      }),
+    );
+    renderWithProviders(<CompareDialog open onClose={() => {}} agentId="a1" latestVersion={8} />);
+    const notices = await screen.findAllByTestId("health-compare-no-turns");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toHaveTextContent("8");
+  });
+
+  it("counts a 0 without a sample count as a value: only 0 with n = 0 means a version had no turns", async () => {
+    server.use(
+      http.get("*/agents/:agentId/health/compare", () => {
+        // Every open measure is a real 0 that reports no sample count.
+        const zeros = {
+          reliability: {
+            restricted: false,
+            measures: [
+              { id: "errorRate", label: "Errors", kind: "SCORED", unit: "ratio", value: 0, band: "GREEN", significant: false },
+              { id: "escalations", label: "Escalations", kind: "COUNT", unit: "count", value: 0, band: "GREY", significant: false },
+            ],
+          },
+        };
+        return HttpResponse.json({
+          agentId: "a1",
+          from: { version: 7, window: { from: "2026-10-01", to: "2026-10-14" }, sections: zeros },
+          to: { version: 8, window: { from: "2026-10-15", to: "2026-11-10" }, sections: zeros },
+          deltas: [{ measureId: "errorRate", from: 0, to: 0, delta: 0, significant: false, better: null }],
+        });
+      }),
+    );
+    renderWithProviders(<CompareDialog open onClose={() => {}} agentId="a1" latestVersion={8} />);
+    await screen.findByTestId("health-compare-table");
+    expect(screen.queryByTestId("health-compare-no-turns")).toBeNull();
+  });
+
   it("does not claim a side has no turns when its only sections are restricted, or when another section has values", async () => {
     server.use(
       http.get("*/agents/:agentId/health/compare", () => {

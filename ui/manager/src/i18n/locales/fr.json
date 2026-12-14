@@ -433,7 +433,6 @@
     "onCapEvict": "Supprimer le plus ancien",
     "onCapReject": "Rejeter",
     "recallMostRecent": "Plus récent",
-    "recallMostRelevant": "Plus pertinent",
     "channels": "Connecteurs de canal",
     "channelsDesc": "Connectez cet agent à des canaux Slack. Chaque connecteur est configuré indépendamment avec ses propres identifiants, prenant en charge les configurations multi-workspace.",
     "noChannels": "Aucun canal configuré",
@@ -584,7 +583,13 @@
       "tagPlaceholder": "p. ex. Mauvaise réponse",
       "disclosure": "Le chat indique que la note et le commentaire sont transmis à l'équipe qui gère cet assistant. Les commentaires sont visibles par toute personne pouvant modifier l'agent ; seuls les administrateurs voient qui a évalué.",
       "invalid": "Corrigez les champs signalés dans Évaluations avant d'enregistrer."
-    }
+    },
+    "recallMostAccessed": "Plus consulté",
+    "visibilityGroup": "Groupe",
+    "storedValueUnknown": "{{value}} (valeur inconnue)",
+    "recallOrderUnknownHint": "L'ordre de rappel enregistré n'est pas connu de {{productName}}, qui rappelle donc les entrées les plus récentes. Choisissez l'un des deux ordres.",
+    "hitlTimeoutFixBeforeSave": "Saisissez le délai d'approbation sous forme de durée ISO-8601 (par exemple PT15M), ou choisissez une politique sans délai, avant d'enregistrer.",
+    "toolApprovalsFixBeforeSave": "Corrigez le champ d'approbation des outils marqué en rouge (par exemple le délai, sous forme de durée ISO-8601 comme PT15M) avant d'enregistrer."
   },
   "wizard": {
     "title": "Assistant Agent"
@@ -785,7 +790,8 @@
     "createdDeleteFailed_other": "{{count}} configurations créées pendant cette modification n'ont pas pu être supprimées",
     "discardDeleteCreated_one": "Supprimer aussi la configuration créée pendant cette modification ({{count}})",
     "discardDeleteCreated_many": "Supprimer aussi les {{count}} configurations créées pendant cette modification",
-    "discardDeleteCreated_other": "Supprimer aussi les {{count}} configurations créées pendant cette modification"
+    "discardDeleteCreated_other": "Supprimer aussi les {{count}} configurations créées pendant cette modification",
+    "searchExisting": "Rechercher des configurations existantes par nom ou identifiant"
   },
   "conversations": {
     "confirmDeleteSoft": "Par défaut, il s'agit d'une suppression logique — la conversation est masquée des listes mais ses données restent sur le serveur.",
@@ -961,7 +967,10 @@
     "count_many": "{{count}} ressources",
     "descriptionPlaceholder": "Décrivez cette configuration {{type}}…",
     "viewingOldVersion": "Vous consultez la version {{current}}. La plus récente est la version {{latest}}.",
-    "switchToLatest": "Passer à la plus récente"
+    "switchToLatest": "Passer à la plus récente",
+    "mcpServerUrlHint": "L'adresse du serveur MCP, commençant par http:// ou https://. Sans elle, une configuration MCP ne peut pas être créée.",
+    "oldVersionReadOnly": "Une version plus ancienne ne peut pas être modifiée : passez à la plus récente pour modifier.",
+    "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente."
   },
   "editor": {
     "compare": "Comparer",
@@ -1716,7 +1725,7 @@
     "temperatureBlocksSave": "La température doit être un nombre supérieur ou égal à 0 — corrigez-la avant d’enregistrer.",
     "grPatternBlocksSave": "Un garde-fou regex-filter contient un motif invalide (ligne {{line}}) — corrigez-le avant d’enregistrer.",
     "grPatternInvalid": "La ligne {{line}} n’est pas une expression régulière valide : {{detail}}",
-    "grPatternUnchecked": "La ligne {{lines}} utilise une syntaxe que cette page ne peut pas vérifier. Le serveur ne vérifie pas les motifs à l’enregistrement ni au déploiement : une ligne qu’il ne peut pas compiler est ignorée à l’exécution."
+    "grPatternUnchecked": "La ligne {{lines}} utilise une syntaxe que cette page ne peut pas vérifier. Le serveur ne vérifie pas les motifs à l’enregistrement, mais il refuse de déployer un agent dont une ligne ne se compile pas."
   },
   "outputEditor": {
     "labelPlaceholder": "Libellé du lien...",
@@ -2163,7 +2172,14 @@
     "keyExists": "Un secret nommé « {{key}} » existe déjà. L'ajouter de nouveau remplacerait sa valeur — utilisez Renouveler pour changer la valeur en conservant qui peut l'utiliser.",
     "keyExistsRotate": "Renouveler plutôt ce secret",
     "rotateKeepsGrantAll": "Tous les agents gardent l'accès, comme maintenant.",
-    "rotateKeepsGrant": "L'accès reste limité à : {{agents}}"
+    "rotateKeepsGrant": "L'accès reste limité à : {{agents}}",
+    "grantConflict": "Quelqu'un a modifié qui peut utiliser cette clé depuis que vous l'avez ouverte : rien n'a été enregistré. Elle est maintenant accordée à : {{agents}}.",
+    "grantConflictHostsSaved": "Depuis l'ouverture, quelqu'un a modifié qui peut utiliser cette clé. La liste des hôtes a été enregistrée, mais l'autorisation ne l'a pas été. Elle est désormais accordée à : {{agents}}.",
+    "grantConflictAllAgents": "tous les agents",
+    "grantConflictReload": "Repartir de l'accès actuel",
+    "grantHostsConflict": "Quelqu'un a modifié les destinations autorisées de cette clé depuis que vous l'avez ouverte, rien n'a donc été enregistré. Elle peut désormais être envoyée à : {{hosts}}.",
+    "grantHostsConflictAny": "n'importe quel hôte",
+    "grantHostsConflictReload": "Recommencer à partir des hôtes actuels"
   },
   "audit": {
     "title": "Journal d’audit",
@@ -2403,7 +2419,8 @@
     "oneTimeHelpZone": "Se déclenche une seule fois à cet instant, puis se termine. Interprété à l'heure de {{zone}} (le fuseau horaire ci-dessous).",
     "openKnowledgeBase": "Ouvrir la base de connaissances",
     "serverOwnedHint": "Exécutée par {{productName}} lui-même (nouvelles tentatives d'alerte, récapitulatifs et rétention). Elle ne peut être ni modifiée, ni désactivée, ni supprimée.",
-    "typeFollowUp": "Rappel de l'agent"
+    "typeFollowUp": "Rappel de l'agent",
+    "maxCostMustBePositive": "Saisissez un montant supérieur à 0 $, ou cochez Illimité. Un plafond de 0 $ est interprété comme aucun plafond."
   },
   "promptPreview": {
     "preview": "Aperçu",
@@ -3846,6 +3863,7 @@
       "incidentTitle": "Un incident de plateforme a touché plusieurs agents",
       "incidentBody": "Ces échecs viennent des fournisseurs de modèles ou de la plateforme, pas de la configuration des agents ; ils ne sont donc pas comptés contre eux.",
       "empty": "Aucun agent ne correspond.",
+      "agentsTruncated": "Il y a plus d'agents qu'une vue d'ensemble n'en couvre : ceux au-delà de la limite ne sont ni affichés ni comptés dans les incidents.",
       "sortAttention": "Urgent d'abord",
       "sortName": "Nom",
       "sortTraffic": "Trafic",
@@ -3866,7 +3884,7 @@
       "abandonmentRate": "Abandon",
       "deflectionRate": "Réorientation",
       "outcomeCoverage": "Couverture des résultats",
-      "ratingScore": "Évaluation",
+      "ratingScore": "Évaluation (borne inférieure de confiance)",
       "ratingResponseRate": "Taux de réponse aux évaluations",
       "replyThumbsUp": "Réponses jugées utiles",
       "guardrailTripRate": "Déclenchements de garde-fous",
@@ -5174,7 +5192,8 @@
       "warning": "Cela remplace le propriétaire actuel ({{owner}}). Il perd le contrôle de cette ressource.",
       "cascade_one": "Propriétaire modifié sur {{count}} ressource",
       "cascade_other": "Propriétaire modifié sur {{count}} ressources",
-      "cascade_many": "Propriétaire modifié sur {{count}} ressources"
+      "cascade_many": "Propriétaire modifié sur {{count}} ressources",
+      "reach": "Tout ce qui est listé ici change aussi de propriétaire, quel qu'il soit aujourd'hui. Son propriétaire actuel en perd le contrôle."
     },
     "notifications": {
       "granted": "Accès accordé à {{name}}",

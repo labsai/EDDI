@@ -151,6 +151,18 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
     setMembers(members.map((m, i) => (i === idx ? { ...m, ...updates } : m)));
   }
 
+  /**
+   * Switch a row between an agent and a nested group. The id chosen so far
+   * names the OTHER kind and goes with the switch: kept, it matches no option
+   * of the new picker (which then shows its placeholder) while the row still
+   * counts as assigned, and the group is saved with a GROUP member pointing at
+   * an agent id, or the reverse.
+   */
+  function selectMemberType(idx: number, memberType: NonNullable<GroupMember["memberType"]>) {
+    if ((members[idx]?.memberType ?? "AGENT") === memberType) return;
+    updateMember(idx, { memberType, agentId: "" });
+  }
+
   function handleCreate() {
     if (saveProblems.length > 0) return;
     const config: AgentGroupConfiguration = {
@@ -576,7 +588,9 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
                       {/* Agent/Group type toggle — FIRST (prominent) */}
                       <div className="flex items-center rounded-md border border-border bg-background overflow-hidden shrink-0">
                         <button
-                          onClick={() => updateMember(idx, { memberType: "AGENT" })}
+                          onClick={() => selectMemberType(idx, "AGENT")}
+                          aria-pressed={member.memberType === "AGENT"}
+                          data-testid={`member-type-agent-${idx}`}
                           className={cn(
                             "px-2 py-0.5 text-[10px] font-medium transition-colors",
                             member.memberType === "AGENT"
@@ -587,7 +601,9 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
                           Agent
                         </button>
                         <button
-                          onClick={() => updateMember(idx, { memberType: "GROUP" })}
+                          onClick={() => selectMemberType(idx, "GROUP")}
+                          aria-pressed={member.memberType === "GROUP"}
+                          data-testid={`member-type-group-${idx}`}
                           className={cn(
                             "px-2 py-0.5 text-[10px] font-medium transition-colors",
                             member.memberType === "GROUP"
@@ -634,6 +650,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
                         <select
                           value={member.agentId}
                           onChange={(e) => updateMember(idx, { agentId: e.target.value })}
+                          data-testid={`member-agent-select-${idx}`}
                           className={cn(
                             "w-full rounded-md border bg-background px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring",
                             !member.agentId ? "border-warn-400/50" : "border-input"

@@ -433,7 +433,6 @@
     "onCapEvict": "Eliminar el más antiguo",
     "onCapReject": "Rechazar",
     "recallMostRecent": "Más reciente",
-    "recallMostRelevant": "Más relevante",
     "channels": "Conectores de canal",
     "channelsDesc": "Conecta este agente a canales de Slack. Cada conector se configura de forma independiente con sus propias credenciales, soportando configuraciones multi-workspace.",
     "noChannels": "No hay canales configurados",
@@ -584,7 +583,13 @@
       "tagPlaceholder": "p. ej. Respuesta incorrecta",
       "disclosure": "El chat indica que la valoración y el comentario llegan al equipo que gestiona este asistente. Los comentarios los ve quien pueda editar el agente; solo los administradores ven quién valoró.",
       "invalid": "Corrige los campos marcados en Valoraciones antes de guardar."
-    }
+    },
+    "recallMostAccessed": "Más consultado",
+    "visibilityGroup": "Grupo",
+    "storedValueUnknown": "{{value}} (valor desconocido)",
+    "recallOrderUnknownHint": "{{productName}} no conoce el orden de recuperación guardado, así que recupera las entradas más recientes. Elija uno de los dos órdenes.",
+    "hitlTimeoutFixBeforeSave": "Introduzca el tiempo de espera de aprobación como duración ISO-8601 (por ejemplo PT15M), o elija una política sin tiempo de espera, antes de guardar.",
+    "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar."
   },
   "wizard": {
     "title": "Asistente de Agent"
@@ -785,7 +790,8 @@
     "createdDeleteFailed_other": "No se pudieron eliminar {{count}} configuraciones creadas durante esta edición",
     "discardDeleteCreated_one": "Eliminar también la configuración creada durante esta edición ({{count}})",
     "discardDeleteCreated_many": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
-    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición"
+    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
+    "searchExisting": "Buscar configuraciones existentes por nombre o id"
   },
   "conversations": {
     "confirmDeleteSoft": "De forma predeterminada, es un borrado lógico: la conversación se oculta de las listas, pero sus datos se conservan en el servidor.",
@@ -961,7 +967,10 @@
     "count_many": "{{count}} recursos",
     "descriptionPlaceholder": "Describe esta configuración de {{type}}…",
     "viewingOldVersion": "Estás viendo la versión {{current}}. La más reciente es la versión {{latest}}.",
-    "switchToLatest": "Cambiar a la más reciente"
+    "switchToLatest": "Cambiar a la más reciente",
+    "mcpServerUrlHint": "La dirección del servidor MCP, que empieza por http:// o https://. Sin ella no se puede crear una configuración MCP.",
+    "oldVersionReadOnly": "Una versión anterior no se puede cambiar: cambie a la más reciente para editar.",
+    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente."
   },
   "editor": {
     "compare": "Comparar",
@@ -1716,7 +1725,7 @@
     "temperatureBlocksSave": "La temperatura debe ser un número de 0 o más: corrígela antes de guardar.",
     "grPatternBlocksSave": "Un guardrail regex-filter tiene un patrón no válido (línea {{line}}): corrígelo antes de guardar.",
     "grPatternInvalid": "La línea {{line}} no es una expresión regular válida: {{detail}}",
-    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar ni al desplegar: una línea que no puede compilar se ignora en tiempo de ejecución."
+    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar, pero se niega a desplegar un agente con una línea que no puede compilar."
   },
   "outputEditor": {
     "labelPlaceholder": "Etiqueta del enlace...",
@@ -2163,7 +2172,14 @@
     "keyExists": "Ya existe un secreto llamado «{{key}}». Añadirlo de nuevo reemplazaría su valor: usa Rotar para cambiar el valor y mantener quién puede usarlo.",
     "keyExistsRotate": "Rotar este secreto en su lugar",
     "rotateKeepsGrantAll": "Todos los agentes mantienen el acceso, como ahora.",
-    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}"
+    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}",
+    "grantConflict": "Alguien cambió quién puede usar esta clave desde que la abrió, así que no se guardó nada. Ahora está concedida a: {{agents}}.",
+    "grantConflictHostsSaved": "Desde que la abriste, alguien cambió quién puede usar esta clave. La lista de hosts se guardó, pero la concesión no. Ahora está concedida a: {{agents}}.",
+    "grantConflictAllAgents": "todos los agentes",
+    "grantConflictReload": "Empezar de nuevo desde el acceso actual",
+    "grantHostsConflict": "Alguien cambió a dónde se puede enviar esta clave desde que la abrió, así que no se guardó nada. Ahora se puede enviar a: {{hosts}}.",
+    "grantHostsConflictAny": "cualquier host",
+    "grantHostsConflictReload": "Empezar de nuevo desde los hosts actuales"
   },
   "audit": {
     "title": "Registro de auditoría",
@@ -2403,7 +2419,8 @@
     "oneTimeHelpZone": "Se ejecuta una sola vez en este momento y luego finaliza. Se interpreta en la hora de {{zone}} (la zona horaria de abajo).",
     "openKnowledgeBase": "Abrir la base de conocimiento",
     "serverOwnedHint": "La ejecuta el propio {{productName}} (reintentos de alertas, resúmenes y retención). No se puede cambiar, desactivar ni eliminar.",
-    "typeFollowUp": "Seguimiento del agente"
+    "typeFollowUp": "Seguimiento del agente",
+    "maxCostMustBePositive": "Introduzca un importe superior a 0 $ o marque Ilimitado. Un límite de 0 $ se interpreta como ningún límite."
   },
   "promptPreview": {
     "preview": "Vista previa",
@@ -3846,6 +3863,7 @@
       "incidentTitle": "Un incidente de la plataforma afectó a varios agentes",
       "incidentBody": "Estos fallos proceden de los proveedores de modelos o de la plataforma, no de la configuración de los agentes, así que no se cuentan en su contra.",
       "empty": "Ningún agente coincide.",
+      "agentsTruncated": "Hay más agentes de los que abarca una vista general: los que superan el límite no se muestran ni se cuentan en los incidentes.",
       "sortAttention": "Lo urgente primero",
       "sortName": "Nombre",
       "sortTraffic": "Tráfico",
@@ -3866,7 +3884,7 @@
       "abandonmentRate": "Abandono",
       "deflectionRate": "Desvío",
       "outcomeCoverage": "Cobertura de resultados",
-      "ratingScore": "Valoración",
+      "ratingScore": "Valoración (límite inferior de confianza)",
       "ratingResponseRate": "Tasa de respuesta a valoraciones",
       "replyThumbsUp": "Respuestas valoradas como útiles",
       "guardrailTripRate": "Activaciones de guardarraíles",
@@ -5174,7 +5192,8 @@
       "warning": "Esto sustituye al propietario actual ({{owner}}). Perderá el control de este recurso.",
       "cascade_one": "Propietario cambiado en {{count}} recurso",
       "cascade_other": "Propietario cambiado en {{count}} recursos",
-      "cascade_many": "Propietario cambiado en {{count}} recursos"
+      "cascade_many": "Propietario cambiado en {{count}} recursos",
+      "reach": "Todo lo que aparece aquí también cambia de propietario, sea quien sea ahora. Su propietario actual pierde el control sobre ello."
     },
     "notifications": {
       "granted": "Acceso concedido a {{name}}",

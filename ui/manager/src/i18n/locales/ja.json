@@ -432,7 +432,6 @@
     "onCapEvict": "最古を削除",
     "onCapReject": "拒否",
     "recallMostRecent": "最新順",
-    "recallMostRelevant": "関連度順",
     "channels": "チャネルコネクタ",
     "channelsDesc": "このエージェントをSlackチャネルに接続します。各チャネルコネクタは独自の認証情報で個別に設定され、マルチワークスペース設定をサポートします。",
     "noChannels": "チャネルが設定されていません",
@@ -583,7 +582,13 @@
       "tagPlaceholder": "例：答えが間違っている",
       "disclosure": "チャットでは、評価とコメントがこのアシスタントを運営するチームに届くことを伝えます。コメントはエージェントを編集できる全員に表示され、誰が評価したかは管理者だけが見られます。",
       "invalid": "保存する前に「評価」の強調表示された項目を修正してください。"
-    }
+    },
+    "recallMostAccessed": "アクセス頻度順",
+    "visibilityGroup": "グループ",
+    "storedValueUnknown": "{{value}}（不明な値）",
+    "recallOrderUnknownHint": "保存されている呼び出し順は {{productName}} が認識しない値のため、最新のエントリが呼び出されます。2 つの順序のいずれかを選んでください。",
+    "hitlTimeoutFixBeforeSave": "保存する前に、承認タイムアウトを ISO-8601 の期間形式（例: PT15M）で入力するか、タイムアウトのないポリシーを選択してください。",
+    "toolApprovalsFixBeforeSave": "保存する前に、赤で示されたツール承認のフィールド（例：タイムアウトは PT15M のような ISO-8601 期間）を修正してください。"
   },
   "wizard": {
     "title": "Agent ウィザード"
@@ -781,7 +786,8 @@
     "createdDeleteFailed_one": "この編集中に作成された {{count}} 件の設定を削除できませんでした",
     "createdDeleteFailed_other": "この編集中に作成された {{count}} 件の設定を削除できませんでした",
     "discardDeleteCreated_one": "この編集中に作成された {{count}} 件の設定も削除する",
-    "discardDeleteCreated_other": "この編集中に作成された {{count}} 件の設定も削除する"
+    "discardDeleteCreated_other": "この編集中に作成された {{count}} 件の設定も削除する",
+    "searchExisting": "既存の設定を名前または ID で検索"
   },
   "conversations": {
     "confirmDeleteSoft": "デフォルトではソフト削除です。会話は一覧から非表示になりますが、保存データはサーバーに残ります。",
@@ -949,7 +955,10 @@
     "emptyDescription": "最初の {{type}} を作成してワークフローで使用しましょう。",
     "descriptionPlaceholder": "この {{type}} 設定を説明してください…",
     "viewingOldVersion": "バージョン {{current}} を表示しています。最新はバージョン {{latest}} です。",
-    "switchToLatest": "最新に切り替え"
+    "switchToLatest": "最新に切り替え",
+    "mcpServerUrlHint": "MCP サーバーのアドレス（http:// または https:// で始まるもの）。これがないと MCP 設定を作成できません。",
+    "oldVersionReadOnly": "古いバージョンは変更できません。編集するには最新バージョンに切り替えてください。",
+    "newerVersionWhileEditing": "その間に新しいバージョンが保存されたため、この編集を上書き保存することはできません。編集を破棄して最新版に切り替えてください。"
   },
   "editor": {
     "compare": "比較",
@@ -1698,7 +1707,7 @@
     "temperatureBlocksSave": "temperature は 0 以上の数値にしてください。保存する前に修正してください。",
     "grPatternBlocksSave": "regex-filter ガードレールに無効なパターンがあります（{{line}} 行目）。保存する前に修正してください。",
     "grPatternInvalid": "{{line}} 行目は有効な正規表現ではありません: {{detail}}",
-    "grPatternUnchecked": "{{lines}} 行目はこのページでは検証できない構文を使っています。サーバーは保存時にもデプロイ時にもパターンを検証しません。コンパイルできない行は実行時に無視されます。"
+    "grPatternUnchecked": "{{lines}} 行目はこのページでは検証できない構文を使っています。サーバーは保存時にはパターンを検証しませんが、コンパイルできない行があるエージェントのデプロイは拒否します。"
   },
   "outputEditor": {
     "labelPlaceholder": "リンクラベル...",
@@ -2135,7 +2144,14 @@
     "keyExists": "「{{key}}」という名前のシークレットは既に存在します。再度追加すると値が置き換えられます。値を変更して利用者の設定を維持するには「ローテーション」を使用してください。",
     "keyExistsRotate": "代わりにこのシークレットをローテーション",
     "rotateKeepsGrantAll": "すべてのエージェントが現在と同じくアクセスを維持します。",
-    "rotateKeepsGrant": "アクセスは引き続き次に限定されます: {{agents}}"
+    "rotateKeepsGrant": "アクセスは引き続き次に限定されます: {{agents}}",
+    "grantConflict": "開いた後に誰かがこのキーを使用できる対象を変更したため、何も保存されませんでした。現在の許可先: {{agents}}。",
+    "grantConflictHostsSaved": "開いた後に、このキーを使用できるユーザーが誰かによって変更されました。ホストリストは保存されましたが、付与は保存されませんでした。現在の付与先: {{agents}}。",
+    "grantConflictAllAgents": "すべてのエージェント",
+    "grantConflictReload": "現在の許可からやり直す",
+    "grantHostsConflict": "開いてから誰かがこのキーの送信先を変更したため、何も保存されませんでした。現在の送信先: {{hosts}}。",
+    "grantHostsConflictAny": "任意のホスト",
+    "grantHostsConflictReload": "現在のホストからやり直す"
   },
   "audit": {
     "title": "監査ログ",
@@ -2375,7 +2391,8 @@
     "oneTimeHelpZone": "この時刻に一度だけ実行され、その後完了します。{{zone}} の時刻として解釈されます（下のタイムゾーン）。",
     "openKnowledgeBase": "ナレッジベースを開く",
     "serverOwnedHint": "{{productName}} 自身が実行します（アラートの再試行、ダイジェスト、保持期間の管理）。変更、無効化、削除はできません。",
-    "typeFollowUp": "エージェントのフォローアップ"
+    "typeFollowUp": "エージェントのフォローアップ",
+    "maxCostMustBePositive": "0 ドルより大きい金額を入力するか、「無制限」を選択してください。0 ドルの上限は上限なしとして扱われます。"
   },
   "promptPreview": {
     "preview": "プレビュー",
@@ -3812,6 +3829,7 @@
       "incidentTitle": "プラットフォーム障害が複数のエージェントに影響しました",
       "incidentBody": "これらの失敗はモデルプロバイダーまたはプラットフォームに起因し、エージェントの設定が原因ではないため、エージェントの失敗には数えません。",
       "empty": "一致するエージェントはありません。",
+      "agentsTruncated": "1つの概要で扱える数を超えるエージェントがあります。上限を超えたエージェントは表示されず、インシデントにも数えられません。",
       "sortAttention": "要対応を先頭に",
       "sortName": "名前",
       "sortTraffic": "トラフィック",
@@ -3831,7 +3849,7 @@
       "abandonmentRate": "離脱",
       "deflectionRate": "振り分け",
       "outcomeCoverage": "結果のカバー率",
-      "ratingScore": "評価",
+      "ratingScore": "評価（信頼区間の下限）",
       "ratingResponseRate": "評価の回答率",
       "replyThumbsUp": "役に立ったと評価された返信",
       "guardrailTripRate": "ガードレールの発動",
@@ -5124,7 +5142,8 @@
       "done": "所有権を移譲しました",
       "warning": "現在の所有者（{{owner}}）が置き換えられ、このリソースの制御を失います。",
       "cascade_other": "{{count}} 件のリソースの所有者を変更しました",
-      "cascade_one": "{{count}} 件のリソースの所有者を変更しました"
+      "cascade_one": "{{count}} 件のリソースの所有者を変更しました",
+      "reach": "ここに表示されているものもすべて、現在の所有者が誰であっても所有者が変わります。現在の所有者はそれを管理できなくなります。"
     },
     "notifications": {
       "granted": "{{name}} にアクセス権を付与しました",

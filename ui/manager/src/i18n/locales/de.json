@@ -432,7 +432,6 @@
     "onCapEvict": "Älteste entfernen",
     "onCapReject": "Ablehnen",
     "recallMostRecent": "Neueste zuerst",
-    "recallMostRelevant": "Relevanteste zuerst",
     "channels": "Kanalverbindungen",
     "channelsDesc": "Verbinden Sie diesen Agenten mit Slack-Kanälen. Jede Kanalverbindung wird unabhängig mit eigenen Zugangsdaten konfiguriert und unterstützt Multi-Workspace-Setups.",
     "noChannels": "Keine Kanäle konfiguriert",
@@ -583,7 +582,13 @@
       "tagPlaceholder": "z. B. Falsche Antwort",
       "disclosure": "Der Chat sagt den Menschen, dass Bewertung und Kommentar an das Team gehen, das diesen Assistenten betreibt. Kommentare sieht jeder, der den Agenten bearbeiten darf; wer bewertet hat, sehen nur Administratoren.",
       "invalid": "Korrigieren Sie vor dem Speichern die markierten Felder unter Bewertungen."
-    }
+    },
+    "recallMostAccessed": "Meistgenutzte zuerst",
+    "visibilityGroup": "Gruppe",
+    "storedValueUnknown": "{{value}} (kein bekannter Wert)",
+    "recallOrderUnknownHint": "Die gespeicherte Abrufreihenfolge kennt {{productName}} nicht, daher werden die neuesten Einträge abgerufen. Wählen Sie eine der beiden Reihenfolgen.",
+    "hitlTimeoutFixBeforeSave": "Geben Sie das Genehmigungs-Timeout als ISO-8601-Dauer ein (zum Beispiel PT15M) oder wählen Sie eine Richtlinie ohne Timeout, bevor Sie speichern.",
+    "toolApprovalsFixBeforeSave": "Korrigieren Sie vor dem Speichern das rot markierte Feld der Werkzeugfreigaben (zum Beispiel das Zeitlimit als ISO-8601-Dauer wie PT15M)."
   },
   "wizard": {
     "title": "Agent-Assistent"
@@ -781,7 +786,8 @@
     "createdDeleteFailed_one": "{{count}} bei dieser Bearbeitung erstellte Konfiguration konnte nicht gelöscht werden",
     "createdDeleteFailed_other": "{{count}} bei dieser Bearbeitung erstellte Konfigurationen konnten nicht gelöscht werden",
     "discardDeleteCreated_one": "Auch die bei dieser Bearbeitung erstellte Konfiguration löschen ({{count}})",
-    "discardDeleteCreated_other": "Auch die {{count}} bei dieser Bearbeitung erstellten Konfigurationen löschen"
+    "discardDeleteCreated_other": "Auch die {{count}} bei dieser Bearbeitung erstellten Konfigurationen löschen",
+    "searchExisting": "Vorhandene Konfigurationen nach Name oder ID durchsuchen"
   },
   "conversations": {
     "confirmDeleteSoft": "Standardmäßig ist dies ein weiches Löschen – die Unterhaltung wird aus den Listen ausgeblendet, ihre gespeicherten Daten bleiben aber auf dem Server.",
@@ -949,7 +955,10 @@
     "emptyDescription": "Erstellen Sie Ihre erste {{type}}, um sie in Workflows zu verwenden.",
     "descriptionPlaceholder": "Beschreiben Sie diese {{type}}-Konfiguration …",
     "viewingOldVersion": "Sie sehen Version {{current}}. Die neueste ist Version {{latest}}.",
-    "switchToLatest": "Zur neuesten wechseln"
+    "switchToLatest": "Zur neuesten wechseln",
+    "mcpServerUrlHint": "Die Adresse des MCP-Servers, beginnend mit http:// oder https://. Ohne sie kann keine MCP-Konfiguration angelegt werden.",
+    "oldVersionReadOnly": "Eine ältere Version kann nicht geändert werden: Wechseln Sie zur neuesten, um zu bearbeiten.",
+    "newerVersionWhileEditing": "Inzwischen wurde eine neuere Version gespeichert, daher können diese Änderungen nicht darüber gespeichert werden: Verwerfen Sie sie, um zur neuesten zu wechseln."
   },
   "editor": {
     "compare": "Vergleichen",
@@ -1698,7 +1707,7 @@
     "temperatureBlocksSave": "Die Temperatur muss eine Zahl ab 0 sein – bitte vor dem Speichern korrigieren.",
     "grPatternBlocksSave": "Ein Regex-Filter-Guardrail hat ein ungültiges Muster (Zeile {{line}}) – vor dem Speichern korrigieren.",
     "grPatternInvalid": "Zeile {{line}} ist kein gültiger regulärer Ausdruck: {{detail}}",
-    "grPatternUnchecked": "Zeile {{lines}} verwendet Syntax, die diese Seite nicht prüfen kann. Der Server prüft Muster weder beim Speichern noch beim Deployment: Eine Zeile, die er nicht kompilieren kann, wird zur Laufzeit ignoriert."
+    "grPatternUnchecked": "Zeile {{lines}} verwendet Syntax, die diese Seite nicht prüfen kann. Der Server prüft Muster nicht beim Speichern, verweigert aber das Deployment eines Agenten mit einer Zeile, die er nicht kompilieren kann."
   },
   "outputEditor": {
     "labelPlaceholder": "Link-Beschriftung...",
@@ -2135,7 +2144,14 @@
     "keyExists": "Ein Secret namens „{{key}}“ existiert bereits. Erneutes Hinzufügen würde seinen Wert ersetzen — verwenden Sie Rotieren, um den Wert zu ändern und die Berechtigungen beizubehalten.",
     "keyExistsRotate": "Stattdessen dieses Secret rotieren",
     "rotateKeepsGrantAll": "Alle Agenten behalten wie bisher Zugriff.",
-    "rotateKeepsGrant": "Der Zugriff bleibt beschränkt auf: {{agents}}"
+    "rotateKeepsGrant": "Der Zugriff bleibt beschränkt auf: {{agents}}",
+    "grantConflict": "Jemand hat geändert, wer diesen Schlüssel verwenden darf, seit Sie ihn geöffnet haben. Deshalb wurde nichts gespeichert. Er ist jetzt freigegeben für: {{agents}}.",
+    "grantConflictHostsSaved": "Seit dem Öffnen hat jemand geändert, wer diesen Schlüssel verwenden darf. Die Hostliste wurde gespeichert, die Freigabe jedoch nicht. Freigegeben ist er jetzt für: {{agents}}.",
+    "grantConflictAllAgents": "alle Agenten",
+    "grantConflictReload": "Vom aktuellen Stand neu beginnen",
+    "grantHostsConflict": "Jemand hat geändert, wohin dieser Schlüssel gesendet werden darf, seit Sie ihn geöffnet haben, daher wurde nichts gespeichert. Er darf jetzt gesendet werden an: {{hosts}}.",
+    "grantHostsConflictAny": "jeden Host",
+    "grantHostsConflictReload": "Von den aktuellen Hosts neu beginnen"
   },
   "audit": {
     "title": "Prüfprotokoll",
@@ -2375,7 +2391,8 @@
     "oneTimeHelpZone": "Wird einmal zu diesem Zeitpunkt ausgelöst und ist dann abgeschlossen. Wird als Zeit in {{zone}} gelesen (die Zeitzone unten).",
     "openKnowledgeBase": "Wissensbasis öffnen",
     "serverOwnedHint": "Wird von {{productName}} selbst ausgeführt (Alarm-Wiederholungen, Sammelmeldungen und Aufbewahrung). Er kann nicht geändert, deaktiviert oder gelöscht werden.",
-    "typeFollowUp": "Wiedervorlage des Agenten"
+    "typeFollowUp": "Wiedervorlage des Agenten",
+    "maxCostMustBePositive": "Geben Sie einen Betrag über 0 $ ein oder wählen Sie Unbegrenzt. Eine Grenze von 0 $ gilt als gar keine Grenze."
   },
   "promptPreview": {
     "preview": "Vorschau",
@@ -3812,6 +3829,7 @@
       "incidentTitle": "Ein Plattform-Vorfall betraf mehrere Agents",
       "incidentBody": "Diese Fehler stammen von den Modellanbietern oder der Plattform, nicht von der Konfiguration der Agents, und werden den Agents daher nicht angelastet.",
       "empty": "Keine passenden Agents.",
+      "agentsTruncated": "Es gibt mehr Agenten, als eine Übersicht erfasst: Agenten über der Grenze werden nicht aufgeführt und bei Vorfällen nicht mitgezählt.",
       "sortAttention": "Dringendes zuerst",
       "sortName": "Name",
       "sortTraffic": "Aufkommen",
@@ -3831,7 +3849,7 @@
       "abandonmentRate": "Abbruch",
       "deflectionRate": "Umleitung",
       "outcomeCoverage": "Ergebnisabdeckung",
-      "ratingScore": "Bewertung",
+      "ratingScore": "Bewertung (untere Konfidenzgrenze)",
       "ratingResponseRate": "Bewertungsquote",
       "replyThumbsUp": "Als hilfreich bewertete Antworten",
       "guardrailTripRate": "Guardrail-Auslösungen",
@@ -5124,7 +5142,8 @@
       "done": "Eigentum übertragen",
       "warning": "Dies ersetzt den aktuellen Eigentümer ({{owner}}). Er verliert die Kontrolle über diese Ressource.",
       "cascade_one": "Eigentümer bei {{count}} Ressource geändert",
-      "cascade_other": "Eigentümer bei {{count}} Ressourcen geändert"
+      "cascade_other": "Eigentümer bei {{count}} Ressourcen geändert",
+      "reach": "Alles hier Aufgeführte wechselt ebenfalls den Besitzer, egal wem es jetzt gehört. Der bisherige Besitzer verliert die Kontrolle darüber."
     },
     "notifications": {
       "granted": "Zugriff für {{name}} gewährt",

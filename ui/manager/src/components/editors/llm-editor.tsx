@@ -102,7 +102,7 @@ import {
   BUILT_IN_TOOLS,
 } from "@eddi/app-kit/components/editors/llm/types";
 
-import { isTemperatureValue as isTemperature } from "@/components/editors/document-validators";
+import { isTemperatureValue as isTemperature, isTemplatedValue } from "@/components/editors/document-validators";
 import { useReportInvalid } from "@eddi/app-kit/components/editors/editor-validity";
 import { ProviderSelect } from "@eddi/app-kit/components/shared/provider-select";
 import { SELF_HOSTED_PROVIDER_ID, getDefaultBaseUrl, getProviderRegions } from "@eddi/app-kit/lib/llm-provider-catalog";
@@ -262,11 +262,14 @@ function TaskEditor({
   // The provider's own range for temperature (Anthropic stops at 1, OpenAI at 2);
   // without a catalogued range only "is it a non-negative number" is checked.
   const temperatureRange = findParam(PARAMETER_CATALOG, task.type, "temperature");
-  const temperatureProblem = !isTemperature(temperatureValue)
-    ? "notNumber"
-    : temperatureRange
-      ? numberProblem(temperatureValue, temperatureRange)
-      : null;
+  // A template or ${vars:…} reference is resolved by the server: nothing to check here.
+  const temperatureProblem = isTemplatedValue(temperatureValue)
+    ? null
+    : !isTemperature(temperatureValue)
+      ? "notNumber"
+      : temperatureRange
+        ? numberProblem(temperatureValue, temperatureRange)
+        : null;
   const providerInfo = getProviderConfig(task.type ?? "");
   // Only a value no provider accepts blocks Save: not a number, or negative. A value
   // beyond the provider's catalogued range stays the inline warning it was —
@@ -503,6 +506,9 @@ function TaskEditor({
                     <>
                       <SecretKeyPicker
                         {...control}
+                        // A key created from here is granted to this agent only,
+                        // as from every other picker in this editor.
+                        agentId={owningAgentId}
                         value={task.parameters?.[credentialKey] ?? ""}
                         onChange={(val) => updateParam(credentialKey, val)}
                         readOnly={readOnly}

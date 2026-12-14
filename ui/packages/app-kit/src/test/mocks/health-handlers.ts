@@ -117,7 +117,7 @@ export function healthPortfolioHandler(phase: "H3" | "H4") {
     const sort = url.searchParams.get("sort") ?? "attention";
     const matching =
       sort === "name"
-        ? [...filtered].sort((a, b) => a.agentName.localeCompare(b.agentName))
+        ? [...filtered].sort((a, b) => (a.agentName ?? "").localeCompare(b.agentName ?? ""))
         : sort === "traffic"
           ? [...filtered].sort((a, b) => (b.sessions ?? -1) - (a.sessions ?? -1))
           : filtered;
