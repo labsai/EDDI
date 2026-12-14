@@ -62,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -187,6 +188,14 @@ class LlmTaskFallbackTest {
 
     private void liveModelReplies(Step... script) throws Exception {
         when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(script).repeatLast());
+    }
+
+    /** The tool loop fails the way a provider error inside it does. */
+    private void toolLoopFails() throws Exception {
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any()))
+                .thenThrow(new IllegalStateException("provider answered 500"));
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+                .thenThrow(new IllegalStateException("provider answered 500"));
     }
 
     private void run(LlmConfiguration.Task task) throws Exception {
@@ -486,6 +495,80 @@ class LlmTaskFallbackTest {
             var item = (TextOutputItem) items.getValue().getFirst();
             assertEquals("Please try again.", item.getText());
             assertEquals(Boolean.TRUE, item.getFallback());
+        }
+
+        @Test
+        @DisplayName("a task with tools whose tool loop fails adds the fallback to the output without an explicit addToOutput")
+        void toolTaskFallbackReachesTheOutput() throws Exception {
+            // "A turn that ran in agent mode adds it unless addToOutput is explicitly
+            // false." The loop reports agent mode only once it returns, so its failure
+            // used to look like a plain task: the fallback was served, streamed, and
+            // missing from the stored conversation.
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            task.setEnableBuiltInTools(true);
+            toolLoopFails();
+
+            assertDoesNotThrow(() -> run(task));
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<Object>> items = ArgumentCaptor.forClass(List.class);
+            verify(currentStep).addConversationOutputList(eq("output"), items.capture());
+            var item = (TextOutputItem) items.getValue().getFirst();
+            assertEquals(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE, item.getText());
+            assertEquals(Boolean.TRUE, item.getFallback());
+        }
+
+        @Test
+        @DisplayName("a task whose tools come from the workflow adds the fallback to the output too")
+        void workflowToolTaskFallbackReachesTheOutput() throws Exception {
+            // No tools of its own: only the orchestrator's assembly sees the workflow's
+            // httpcall and mcpcall tools.
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            when(agentOrchestrator.offersTools(any(), any())).thenReturn(true);
+            toolLoopFails();
+
+            assertDoesNotThrow(() -> run(task));
+
+            verify(currentStep).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
+        @DisplayName("a task whose tools cannot even be assembled still serves and stores its fallback")
+        void toolAssemblyFailureDoesNotEscapeTheFallback() throws Exception {
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            when(agentOrchestrator.offersTools(any(), any())).thenThrow(new IllegalStateException("MCP server unreachable"));
+
+            assertDoesNotThrow(() -> run(task));
+
+            verify(currentStep).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
+        @DisplayName("a plain chat task without addToOutput keeps its fallback out of the output, as before")
+        void plainTaskFallbackStaysOutOfTheOutput() throws Exception {
+            liveModelReplies(Step.status(500));
+
+            assertDoesNotThrow(() -> run(withOnError(task(false), "fallback")));
+
+            verify(dataFactory).createData("llm:fallback:taskA", Boolean.TRUE);
+            verify(currentStep, never()).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
+        @DisplayName("a task with tools and addToOutput false keeps its fallback out of the output")
+        void explicitFalseStillWins() throws Exception {
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            task.setEnableBuiltInTools(true);
+            task.getParameters().put("addToOutput", "false");
+            toolLoopFails();
+
+            assertDoesNotThrow(() -> run(task));
+
+            verify(currentStep, never()).addConversationOutputList(eq("output"), any());
         }
 
         @Test

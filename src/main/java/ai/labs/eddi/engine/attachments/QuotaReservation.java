@@ -39,14 +39,22 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
      */
     public static final Duration MAX_TTL = Duration.ofHours(24);
 
+    /** The shortest a reservation may be held: the database stores milliseconds. */
+    public static final Duration MIN_TTL = Duration.ofMillis(1);
+
     /**
      * The most bytes one reservation may hold, 1 TiB: no single write is larger,
      * and the bound keeps every quota sum far from overflowing a {@code long}.
      */
     public static final long MAX_BYTES = 1L << 40;
 
-    /** The most files one reservation may hold. */
-    public static final int MAX_COUNT = 10_000;
+    /**
+     * The most files one reservation may hold: one. A reservation converts into one
+     * root and is given back whole by it ({@code IAttachmentStore.convert}), so a
+     * hold of more files would be used up by the first; until a reservation can be
+     * converted in parts, a write of several files takes one reservation each.
+     */
+    public static final int MAX_COUNT = 1;
 
     /**
      * Checks the arguments of a reservation request, the same way on every store.
@@ -70,12 +78,14 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
         }
         if (bytes > MAX_BYTES || count > MAX_COUNT) {
             throw new IllegalArgumentException(
-                    "A quota reservation holds at most " + MAX_BYTES + " bytes and " + MAX_COUNT + " files");
+                    "A quota reservation holds at most " + MAX_BYTES + " bytes and " + MAX_COUNT + " file");
         }
         if (bytes == 0 && count == 0) {
             throw new IllegalArgumentException("A quota reservation must hold bytes or files");
         }
-        if (ttl == null || ttl.compareTo(MAX_TTL) > 0 || ttl.toMillis() < 1) {
+        // Compared as durations, not converted first: toMillis() overflows (an
+        // ArithmeticException, not this refusal) for a lifetime far out of range
+        if (ttl == null || ttl.compareTo(MIN_TTL) < 0 || ttl.compareTo(MAX_TTL) > 0) {
             throw new IllegalArgumentException("A quota reservation needs a lifetime between 1 ms and " + MAX_TTL);
         }
     }

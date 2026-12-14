@@ -144,8 +144,10 @@ spec:
   the same selector the deployment carries (selectorLabels + component: server).
   MongoDB and PostgreSQL use exec probes, so a strict ingress rule does not touch
   their readiness; NATS and Keycloak use httpGet probes, so their monitoring/
-  management port is additionally left open to same-namespace callers (the kubelet
-  and Prometheus), matching how the EDDI policy above trusts the namespace.
+  management port is additionally left open to same-namespace callers (the
+  kubelet), matching how the EDDI policy above trusts the namespace. What
+  Prometheus scrapes on NATS is a different port, the exporter sidecar's 7777,
+  opened below when nats.metrics.enabled.
 */}}
 {{- if .Values.mongodb.enabled }}
 ---
@@ -243,6 +245,26 @@ spec:
       ports:
         - protocol: TCP
           port: 8222
+    {{- if (.Values.nats.metrics | default dict).enabled }}
+    # Metrics (7777): the prometheus-nats-exporter sidecar of nats.metrics.enabled,
+    # which the ServiceMonitor in nats.yaml scrapes. Prometheus reaches it from the
+    # release namespace or from networkPolicy.allowedIngressNamespaces
+    # (kube-prometheus-stack usually runs in "monitoring"), the same list that
+    # admits it to EDDI's own /q/metrics. Without this rule every scrape was
+    # dropped and the eddi-cluster-nats alerts had no series to evaluate.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+        {{- range .Values.networkPolicy.allowedIngressNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 7777
+    {{- end }}
 {{- end }}
 {{- if .Values.keycloak.enabled }}
 ---

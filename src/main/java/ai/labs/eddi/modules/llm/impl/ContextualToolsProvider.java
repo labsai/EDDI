@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ContestedMemoryMarker;
@@ -262,7 +263,9 @@ class ContextualToolsProvider implements ToolSourceProvider {
                 memory::isCancelled, TurnCounter.onStep(memory, KEY_MEMORY_WRITES),
                 // A fact the tool wrote is stored ACCEPTED: it is no longer contested
                 // in this conversation, though its conversation property is unchanged.
-                key -> ContestedMemoryMarker.lift(memory.getConversationProperties(), Set.of(key)), memory.isPeerVerificationRequired());
+                key -> ContestedMemoryMarker.lift(memory.getConversationProperties(), Set.of(key)), memory.isPeerVerificationRequired(),
+                // Captured here, on the turn's thread: the tool may run on another one.
+                TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()));
         tools.add(tool);
         // Conversation id, not user id: sanitize() strips control characters, it does
         // not make an identifier non-personal, and this line fires on every turn that
@@ -320,6 +323,22 @@ class ContextualToolsProvider implements ToolSourceProvider {
         var context = new GuardrailContext(null, task.getId(), memory.getConversationId(), memory.getAgentId(), null, List.of(), null,
                 memory.getTurnDeadline());
         return text -> guardrailService.screenHistoricInput(configs, text, context);
+    }
+
+    /**
+     * Whether this task is offered the conversation recall tool once a rolling
+     * summary exists: built-in tools are on, and either no whitelist is configured
+     * or it names {@code conversationRecall} — the gate {@link #contribute} and
+     * {@code AgentOrchestrator.collectAllBuiltInTools} apply. The system message
+     * advertises {@code recallConversationDetail} only when this holds; it used to
+     * name the tool to agents that could never call it.
+     */
+    static boolean offersRecallTool(LlmConfiguration.Task task) {
+        if (task == null || !Boolean.TRUE.equals(task.getEnableBuiltInTools())) {
+            return false;
+        }
+        List<String> whitelist = task.getBuiltInToolsWhitelist();
+        return whitelist == null || whitelist.isEmpty() || whitelist.contains("conversationRecall");
     }
 
     /**

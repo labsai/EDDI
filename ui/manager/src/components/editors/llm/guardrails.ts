@@ -1,4 +1,9 @@
-import type { GuardrailActionName, GuardrailConfig, GuardrailOnExhausted } from "@eddi/app-kit/components/editors/llm/types";
+import type {
+  GuardrailActionName,
+  GuardrailConfig,
+  GuardrailOnExhausted,
+  GuardrailStreaming,
+} from "@eddi/app-kit/components/editors/llm/types";
 
 /**
  * Where a guardrail runs: on the user's message, on the model's answer, or on
@@ -181,8 +186,23 @@ export function effectiveAction(g: GuardrailConfig): GuardrailActionName {
  * wait for the screened text. `warn` leaves the text alone and keeps streaming.
  */
 export function outputGuardrailsBuffer(list: GuardrailConfig[] | undefined): boolean {
-  return (list ?? []).some((g) => effectiveAction(g) !== "warn");
+  return (list ?? []).some((g) => effectiveAction(g) !== "warn" && !retractsWhenStreamed(g));
 }
+
+/** Whether `streaming` is `retract` as the engine reads it: trimmed, any case. */
+export function retractsWhenStreamed(g: GuardrailConfig): boolean {
+  return g.streaming?.trim().toLowerCase() === "retract";
+}
+
+/** Sets `streaming`, removing it for the default `buffer`. */
+export function withStreaming(g: GuardrailConfig, value: GuardrailStreaming): GuardrailConfig {
+  const { streaming: _drop, ...rest } = g;
+  void _drop;
+  return value === "retract" ? { ...rest, streaming: value } : rest;
+}
+
+/** Guardrail types that exist to keep text from the user: the deploy refuses `retract` on them, so the editor does not offer it. */
+export const SAFETY_GUARDRAIL_TYPES: readonly string[] = ["classifier", "pii-redaction", "prompt-injection"];
 
 export function newGuardrail(type: string): GuardrailConfig {
   return type === "disclosure" ? { type, action: DISCLOSURE_ACTION } : { type };

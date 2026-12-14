@@ -156,6 +156,10 @@ public interface DocumentSpendStoreContract {
         assertEquals(SubjectKind.USER, all.getFirst().kind());
         assertEquals(user, all.getFirst().subject());
         assertEquals(2, store().findBySubject(SubjectKind.USER, user, 2).size());
+        // "at most max": none for 0 or less, on every store (MongoDB's limit(0) means
+        // no limit)
+        assertTrue(store().findBySubject(SubjectKind.USER, user, 0).isEmpty());
+        assertTrue(store().findBySubject(SubjectKind.USER, user, -1).isEmpty());
     }
 
     @Test

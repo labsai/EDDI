@@ -1581,6 +1581,7 @@ export function RagEditor({
         accent="text-sky-500"
         defaultOpen={false}
         badge={data.sources?.length ? String(data.sources.length) : undefined}
+        testId="rag-sources-section-toggle"
       >
         <IngestionSourcesPanel
           sources={data.sources ?? []}

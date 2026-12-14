@@ -557,7 +557,8 @@ describe("useGroupDiscussionStream", () => {
       yield { type: "phase_start", data: JSON.stringify({ phaseIndex: 0, phaseName: "Opinion", phaseType: "OPINION" }) };
       yield { type: "speaker_start", data: JSON.stringify({ agentId: "a1", displayName: "Alpha", phaseIndex: 0, phaseName: "Opinion" }) };
       yield { type: "member_pause_skipped", data: JSON.stringify({ agentId: "a1", displayName: "Alpha", phaseIndex: 0, phaseName: "Opinion", reason: "Member paused — unsupported in a group" }) };
-      yield { type: "speaker_complete", data: JSON.stringify({ agentId: "a1", displayName: "Alpha", phaseIndex: 0, response: null }) };
+      // The backend closes the skipped turn with an explicit outcome.
+      yield { type: "speaker_complete", data: JSON.stringify({ agentId: "a1", displayName: "Alpha", phaseIndex: 0, response: null, outcome: "SKIPPED" }) };
       yield { type: "group_complete", data: JSON.stringify({ synthesizedAnswer: "Done" }) };
     }
     mockStreamGroupDiscussion.mockReturnValue(mockEvents());

@@ -4,10 +4,14 @@
  */
 package ai.labs.eddi.secrets.sanitize;
 
+import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
 import ai.labs.eddi.utils.EndpointParameters;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -103,6 +107,149 @@ public final class CredentialDestinations {
             }
         }
         return null;
+    }
+
+    /**
+     * The model call one {@code modelCascade} step of an LLM task makes, as the
+     * fields that decide where it goes: the task's {@code parameters} with the
+     * step's own merged over them, and the step's {@code type}, or the task's when
+     * the step names none — how {@code CascadingModelExecutor} builds the step's
+     * model. A step of another provider type inherits no credential, endpoint or
+     * other destination field from its task ({@link #inheritsFromTask}), so its
+     * model is its own parameters and type only.
+     */
+    public static Map<String, Object> cascadeStepModel(Map<?, ?> task, Map<?, ?> step) {
+        Map<String, Object> model = new HashMap<>();
+        if (inheritsFromTask(task, step)) {
+            putAll(model, task.get("parameters"));
+        }
+        putAll(model, step.get("parameters"));
+        Object type = step.get("type") != null ? step.get("type") : task.get("type");
+        model.put("type", type);
+        return model;
+    }
+
+    /**
+     * Whether a cascade step inherits its task's credentials and endpoints: it
+     * names no type, or the task's ({@link CascadeCredentialPolicy#sameProvider},
+     * the rule the executor merges by). A step of another provider inherits only
+     * vendor-neutral parameters, none of which is a credential or a destination.
+     * <p>
+     * A type that is still a template ({@code ${vars:…}}) is known only at run
+     * time, where it may resolve to the task's provider, so it counts as
+     * inheriting; so does a type that is not text.
+     */
+    public static boolean inheritsFromTask(Map<?, ?> task, Map<?, ?> step) {
+        if (!(step.get("type") instanceof String stepType)) {
+            return true;
+        }
+        if (!(task.get("type") instanceof String taskType) || isComputed(stepType) || isComputed(taskType)) {
+            return true;
+        }
+        return CascadeCredentialPolicy.sameProvider(taskType, stepType);
+    }
+
+    private static boolean isComputed(String type) {
+        return type.indexOf('{') >= 0;
+    }
+
+    /** The model call an LLM task makes itself: its parameters and its type. */
+    public static Map<String, Object> taskModel(Map<?, ?> task) {
+        Map<String, Object> model = new HashMap<>();
+        putAll(model, task.get("parameters"));
+        model.put("type", task.get("type"));
+        return model;
+    }
+
+    /** The {@code modelCascade.steps} of an LLM task, or none. */
+    public static List<Map<?, ?>> cascadeSteps(Map<?, ?> task) {
+        List<Map<?, ?>> steps = new ArrayList<>();
+        if (task.get("modelCascade") instanceof Map<?, ?> cascade && cascade.get("steps") instanceof List<?> list) {
+            for (Object step : list) {
+                if (step instanceof Map<?, ?> stepMap) {
+                    steps.add(stepMap);
+                }
+            }
+        }
+        return steps;
+    }
+
+    /**
+     * For a hidden credential kept in an LLM task's own {@code parameters}: the
+     * first destination field of a source cascade step that inherits it and sends
+     * it somewhere none of the target task's own model calls (the task itself or
+     * one of its steps) sends, as {@code modelCascade/steps/<i>/<field>} — or
+     * {@code null}.
+     * <p>
+     * A cascade step is built from the task's parameters with its own merged over
+     * them, so the task's credential goes wherever any step points. Comparing only
+     * the objects that enclose the credential missed that: a step added with its
+     * own {@code baseUrl} or {@code type} changes no field of the task or of its
+     * parameters, and the next turn sent the hidden key there. A step that names a
+     * credential of its own under the same key does not inherit the task's, and
+     * neither does a step of another provider type ({@link #inheritsFromTask}); the
+     * same holds for the target's steps, which authorise only the destinations the
+     * credential already reached.
+     *
+     * @param credentialKeys
+     *            the parameter names under which the task holds the hidden
+     *            credential
+     * @param replacedByTarget
+     *            as in {@link #changedDestinationField}
+     */
+    public static String changedCascadeDestination(Map<?, ?> sourceTask, Map<?, ?> targetTask, Set<String> credentialKeys,
+                                                   BiPredicate<String, String> replacedByTarget) {
+        List<Map<?, ?>> sourceSteps = cascadeSteps(sourceTask);
+        if (sourceSteps.isEmpty() || credentialKeys.isEmpty()) {
+            return null;
+        }
+        List<Map<String, Object>> authorised = new ArrayList<>();
+        authorised.add(taskModel(targetTask));
+        for (Map<?, ?> step : cascadeSteps(targetTask)) {
+            if (inheritsFromTask(targetTask, step) && inheritsAny(step, credentialKeys)) {
+                authorised.add(cascadeStepModel(targetTask, step));
+            }
+        }
+        for (int i = 0; i < sourceSteps.size(); i++) {
+            Map<?, ?> step = sourceSteps.get(i);
+            if (!inheritsFromTask(sourceTask, step) || !inheritsAny(step, credentialKeys)) {
+                continue;
+            }
+            Map<String, Object> model = cascadeStepModel(sourceTask, step);
+            String firstChanged = null;
+            boolean sameAsOne = false;
+            for (Map<String, Object> candidate : authorised) {
+                String changed = changedDestinationField(model, candidate, replacedByTarget);
+                if (changed == null) {
+                    sameAsOne = true;
+                    break;
+                }
+                if (firstChanged == null) {
+                    firstChanged = changed;
+                }
+            }
+            if (!sameAsOne) {
+                return "modelCascade/steps/" + i + "/" + firstChanged;
+            }
+        }
+        return null;
+    }
+
+    /** Whether a step leaves at least one of these task parameters to the task. */
+    private static boolean inheritsAny(Map<?, ?> step, Set<String> credentialKeys) {
+        Map<?, ?> own = step.get("parameters") instanceof Map<?, ?> parameters ? parameters : Map.of();
+        for (String key : credentialKeys) {
+            if (!(own.get(key) instanceof String value) || value.isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void putAll(Map<String, Object> into, Object parameters) {
+        if (parameters instanceof Map<?, ?> map) {
+            map.forEach((key, value) -> into.put(String.valueOf(key), value));
+        }
     }
 
     /**

@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.utils.LogCaptureSupport;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,6 +35,7 @@ import static ai.labs.eddi.utils.LogCaptureSupport.assertNoForgedRecordBoundary;
 import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.*;
 
 /**
@@ -262,6 +264,10 @@ class PostgresScheduleStoreUnitTest {
                 "fail_count is owned by markFailed/markCompleted, not by an edit: " + sql.getValue());
         assertTrue(sql.getValue().contains("next_fire="),
                 "next_fire stays: an edited cron or interval legitimately re-arms the schedule");
+        // ...but not a row on an unresolved run, whose due time names that run: decided
+        // in the same UPDATE, against the status the row has when it is written.
+        assertTrue(sql.getValue().contains("next_fire=CASE WHEN fire_status IN ('CLAIMED', 'FAILED', 'DEAD_LETTERED') THEN next_fire ELSE ? END"),
+                "a CLAIMED, FAILED or DEAD_LETTERED row must keep its next_fire: " + sql.getValue());
     }
 
     // ─── schedule payload columns ───────────────────────────────
@@ -312,13 +318,14 @@ class PostgresScheduleStoreUnitTest {
         sut.updateSchedule("sched-1", config);
 
         // fire_status, fail_count and then enabled left the SET list, so every
-        // parameter from next_fire on shifted down.
-        verify(preparedStatement).setString(13, "changed");
-        verify(preparedStatement).setString(15, "Europe/Vienna");
-        verify(preparedStatement).setString(16, "test");
-        verify(preparedStatement).setInt(17, 3);
-        verify(preparedStatement).setBoolean(18, true);
-        verify(preparedStatement).setString(19, "sched-1");
+        // parameter from next_fire on shifted down; metadata is then bound twice (the
+        // CASE that keeps a stored taint), which shifts everything after it up one.
+        verify(preparedStatement).setString(14, "changed");
+        verify(preparedStatement).setString(16, "Europe/Vienna");
+        verify(preparedStatement).setString(17, "test");
+        verify(preparedStatement).setInt(18, 3);
+        verify(preparedStatement).setBoolean(19, true);
+        verify(preparedStatement).setString(20, "sched-1");
     }
 
     /**
@@ -1715,7 +1722,7 @@ class PostgresScheduleStoreUnitTest {
     // ─── ensureSchema failure ───────────────────────────────────
 
     @Test
-    void ensureSchema_sqlException_logsButDoesNotThrow() throws Exception {
+    void ensureSchema_sqlException_surfacesToTheCaller() throws Exception {
         // given
         DataSource failDs = mock(DataSource.class);
         when(failDs.getConnection()).thenThrow(new SQLException("Schema error"));
@@ -1726,8 +1733,10 @@ class PostgresScheduleStoreUnitTest {
 
         var freshStore = new PostgresScheduleStore(failInstance, jsonSerialization, 100);
 
-        // when/then — ensureSchema catches the error, but subsequent DB calls fail
-        assertThrows(IResourceStore.ResourceStoreException.class,
+        // when/then — a failed schema creation is no longer swallowed: the caller sees
+        // it
+        // (and the next call retries it)
+        assertThrows(IllegalStateException.class,
                 () -> freshStore.readAllSchedules(10));
     }
 
@@ -1831,6 +1840,9 @@ class PostgresScheduleStoreUnitTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
         assertTrue(sql.getValue().contains("AND fire_id=?"), "the outcome write must be fenced: " + sql.getValue());
+        // A claim /enable or /retry released keeps its fire_id; only a held claim may
+        // be written, and the literal leaves the bind indexes as they were.
+        assertTrue(sql.getValue().contains("AND fire_id=? AND fire_status='CLAIMED'"), "only a held claim: " + sql.getValue());
         verify(preparedStatement).setString(5, "sched-1_fire-a");
     }
 
@@ -1871,6 +1883,101 @@ class PostgresScheduleStoreUnitTest {
         assertFalse(sql.getValue().contains("disabled_reason"), sql.getValue());
     }
 
+    /**
+     * A completion that re-arms from the stored timing is conditional on it, in the
+     * same fenced statement: an edit that changed the timing since the read makes
+     * it match nothing, and the caller reads the row again.
+     */
+    @Test
+    void completeIfTimingUnchanged_addsTheTimingConditionAfterTheFence_andReportsWhetherItWrote() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1, 0);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.HEARTBEAT, null, 120L, "UTC", null);
+        Instant next = Instant.ofEpochMilli(9_000);
+
+        assertTrue(sut.completeIfTimingUnchanged("sched-1", "sched-1_fire-a", next, null, timing));
+        assertFalse(sut.completeIfTimingUnchanged("sched-1", "sched-1_fire-a", next, null, timing));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        String statement = sql.getAllValues().get(0);
+        assertTrue(statement
+                .contains("AND fire_id=? AND fire_status='CLAIMED' AND (trigger_type IS NOT DISTINCT FROM ? OR (? = 'CRON' AND trigger_type IS NULL))"
+                        + " AND cron_expression IS NOT DISTINCT FROM ? AND heartbeat_interval_seconds IS NOT DISTINCT FROM ?"
+                        + " AND time_zone IS NOT DISTINCT FROM ? AND one_time_at IS NOT DISTINCT FROM ?"),
+                statement);
+        verify(preparedStatement, times(2)).setString(5, "sched-1_fire-a");
+        verify(preparedStatement, times(2)).setString(6, "HEARTBEAT");
+        verify(preparedStatement, times(2)).setString(7, "HEARTBEAT");
+        verify(preparedStatement, times(2)).setString(8, null);
+        verify(preparedStatement, times(2)).setLong(9, 120L);
+        verify(preparedStatement, times(2)).setString(10, "UTC");
+        verify(preparedStatement, times(2)).setString(11, null);
+    }
+
+    @Test
+    void dismissDeadLetterIfTimingUnchanged_isConditionalOnDeadLetteredAndOnTheTiming() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, "0 9 * * *", null, "UTC", null);
+
+        assertFalse(sut.dismissDeadLetterIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing),
+                "a miss is reported, not thrown: the caller reads the row again");
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("fire_status='DEAD_LETTERED' AND (trigger_type IS NOT DISTINCT FROM ?"), sql.getValue());
+        verify(preparedStatement).setString(3, "sched-1");
+        verify(preparedStatement).setString(4, "CRON");
+        verify(preparedStatement).setString(6, "0 9 * * *");
+        verify(preparedStatement).setNull(7, Types.BIGINT);
+    }
+
+    @Test
+    void enableIfTimingUnchanged_isConditionalOnTheTiming() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, null, null, "UTC", "2099-01-01T00:00:00Z");
+
+        assertTrue(sut.enableIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().startsWith("UPDATE eddi_schedules SET enabled=?, next_fire=?"), sql.getValue());
+        assertTrue(sql.getValue().contains("WHERE id=? AND (trigger_type IS NOT DISTINCT FROM ?"), sql.getValue());
+        verify(preparedStatement).setString(5, "sched-1");
+        verify(preparedStatement).setString(11, "2099-01-01T00:00:00Z");
+    }
+
+    @Test
+    void enableIfTimingUnchanged_withATurnOrigin_taintsInTheSameUpdate() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, null, null, "UTC", "2099-01-01T00:00:00Z");
+
+        assertTrue(sut.enableIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing, "email"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("jsonb_build_object('turnOrigin', ?::text) WHERE id=? AND (trigger_type IS NOT DISTINCT FROM ?"),
+                sql.getValue());
+        // enabled, next_fire, fire_status, updated_at, then the origin, then the id.
+        verify(preparedStatement).setString(5, "email");
+        verify(preparedStatement).setString(6, "sched-1");
+    }
+
+    @Test
+    void dismissDeadLetterIfTimingUnchanged_withATurnOrigin_taintsInTheSameUpdate() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, null, null, "UTC", "2099-01-01T00:00:00Z");
+
+        assertTrue(sut.dismissDeadLetterIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing, "email"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("jsonb_build_object('turnOrigin', ?::text) WHERE id=? AND fire_status='DEAD_LETTERED'"),
+                sql.getValue());
+        // next_fire, updated_at, then the origin, then the id.
+        verify(preparedStatement).setString(3, "email");
+        verify(preparedStatement).setString(4, "sched-1");
+    }
+
     @Test
     void recordOccurrenceConversation_isConditionalOnTheRun_andReportsWhetherItWrote() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1, 0);
@@ -1885,8 +1992,9 @@ class PostgresScheduleStoreUnitTest {
         String q = sql.getValue();
         assertTrue(q.startsWith("UPDATE eddi_schedules SET occurrence_run_id=?, occurrence_conversation_id=?, updated_at=?"), q);
         assertTrue(q.contains("occurrence_run_id IS DISTINCT FROM ?") && q.contains("occurrence_conversation_id IS NOT DISTINCT FROM ?"), q);
-        assertTrue(q.endsWith(" AND fire_id=?"), "fenced to the attempt's claim: " + q);
-        assertFalse(q.contains("fire_status") || q.contains("enabled"), "nothing but the record: " + q);
+        assertTrue(q.endsWith(" AND fire_id=? AND fire_status='CLAIMED'"), "fenced to the attempt's held claim: " + q);
+        String set = q.substring(0, q.indexOf("WHERE"));
+        assertFalse(set.contains("fire_status") || set.contains("enabled"), "nothing but the record: " + set);
         verify(preparedStatement).setString(6, "conv-old");
         verify(preparedStatement).setString(7, "sched-1_fire-a");
     }
@@ -2057,5 +2165,44 @@ class PostgresScheduleStoreUnitTest {
         when(resultSet.getLong("next_retry_at")).thenReturn(0L);
         when(resultSet.getLong("created_at")).thenReturn(nowMs);
         when(resultSet.getLong("updated_at")).thenReturn(nowMs);
+    }
+
+    // ─── a role without DDL rights (schema step refused) ────────
+
+    /**
+     * Probes of {@code PostgresSchema.tableHasColumns} answer {@code present};
+     * every other statement keeps the shared mocks.
+     */
+    private PreparedStatement catalogueAnswers(boolean present) throws SQLException {
+        ResultSet found = mock(ResultSet.class);
+        when(found.next()).thenReturn(present);
+        PreparedStatement probe = mock(PreparedStatement.class,
+                invocation -> "executeQuery".equals(invocation.getMethod().getName()) ? found : RETURNS_DEFAULTS.answer(invocation));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
+        return probe;
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithTheProvisionedTablesPresent_usesThem() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        PreparedStatement probe = catalogueAnswers(true);
+        when(resultSet.next()).thenReturn(false);
+
+        // the schema step is not fatal: the read runs and finds nothing
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> sut.readSchedule("missing"));
+
+        // both tables, and the columns added after the first release, were checked
+        verify(probe, atLeastOnce()).setString(1, "eddi_schedules");
+        verify(probe, atLeastOnce()).setString(1, "eddi_schedule_fire_logs");
+        verify(probe, atLeastOnce()).setString(2, "creator_admin");
+        verify(probe, atLeastOnce()).setString(2, "user_id");
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithATableMissing_stillFails() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        catalogueAnswers(false);
+
+        assertThrows(IllegalStateException.class, () -> sut.readSchedule("missing"));
     }
 }

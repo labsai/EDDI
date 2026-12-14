@@ -8,13 +8,15 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import ai.labs.eddi.engine.attachments.MimeValidator;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
@@ -81,7 +83,7 @@ public final class StreamedUpload {
                     "MIME type mismatch: declared='%s', detected='%s'".formatted(declaredMime, MimeValidator.detectMime(sniffed)));
         }
         String resolved = MimeValidator.normalize(declaredMime != null ? declaredMime : MimeValidator.detectMime(sniffed));
-        InputStream whole = new SequenceInputStream(new ByteArrayInputStream(sniffed), digesting);
+        InputStream whole = new SequenceInputStream(new ByteArrayInputStream(sniffed), new NonClosing(digesting));
         return new StreamedUpload(digest, whole, resolved, declaredLength);
     }
 
@@ -166,7 +168,11 @@ public final class StreamedUpload {
             file = Files.createTempFile(workDir, "eddi-blob-", ".bin");
         }
         try {
-            Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
+            // Written through the file created above, never replaced: Files.copy with
+            // REPLACE_EXISTING deletes it and creates another without its owner-only mode
+            try (OutputStream out = Files.newOutputStream(file, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                in.transferTo(out);
+            }
             return file;
         } catch (IOException | RuntimeException e) {
             try {
@@ -191,6 +197,22 @@ public final class StreamedUpload {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * The caller's stream as the upload reads it: a {@link SequenceInputStream}
+     * closes each component once it is exhausted, and the store does not own the
+     * caller's input.
+     */
+    private static final class NonClosing extends FilterInputStream {
+        NonClosing(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public void close() {
+            // the caller closes its own stream
         }
     }
 }

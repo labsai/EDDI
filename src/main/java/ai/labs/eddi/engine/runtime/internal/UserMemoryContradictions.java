@@ -254,10 +254,16 @@ final class UserMemoryContradictions {
      * every agent of the user; a {@code group} entry by agents in an overlapping
      * group, so it covers an older {@code group} entry whose groups it includes; a
      * {@code self} entry is read by its own agent alone, and that agent cannot hold
-     * a second entry for the same key, so it covers nothing.
+     * a second entry for the same key, so it covers nothing. A tainted entry
+     * reaches no untainted reader, so it covers no untainted one.
      */
     static boolean reachesEveryReaderOf(UserMemoryEntry newer, UserMemoryEntry older) {
         if (!Objects.equals(newer.userId(), older.userId()) || newer.visibility() == null) {
+            return false;
+        }
+        // A tainted entry is not shown to an untainted conversation, which can read the
+        // older untainted one: it never retires it (UserMemoryEntry#origin).
+        if (newer.isTainted() && !older.isTainted()) {
             return false;
         }
         if (newer.visibility() == Visibility.global) {

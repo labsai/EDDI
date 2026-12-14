@@ -59,6 +59,9 @@ class LlmStoreGuardrailTypeValidationTest {
     private static LlmConfiguration withInput(String type) {
         var task = new LlmConfiguration.Task();
         task.setId("t1");
+        // A provider type, so only the guardrail check can refuse
+        // (LlmConfigSaveValidator).
+        task.setType("openai");
         task.setInputGuardrails(List.of(guardrail("pii-redaction"), guardrail(type)));
         return new LlmConfiguration(List.of(task));
     }
@@ -66,6 +69,9 @@ class LlmStoreGuardrailTypeValidationTest {
     private static LlmConfiguration withOutput(String type) {
         var task = new LlmConfiguration.Task();
         task.setId("t1");
+        // A provider type, so only the guardrail check can refuse
+        // (LlmConfigSaveValidator).
+        task.setType("openai");
         task.setOutputGuardrails(List.of(guardrail(type)));
         return new LlmConfiguration(List.of(task));
     }
@@ -98,6 +104,7 @@ class LlmStoreGuardrailTypeValidationTest {
     @DisplayName("known types pass the check")
     void knownTypesPass() {
         var task = new LlmConfiguration.Task();
+        task.setType("openai");
         task.setInputGuardrails(List.of(guardrail("pii-redaction")));
         assertDoesNotThrow(() -> store.create(new LlmConfiguration(List.of(task))));
     }

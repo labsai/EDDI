@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -15,6 +16,7 @@ import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -105,6 +107,24 @@ class ReadAttachmentToolTest {
 
         String out = tool.readAttachment("notes.txt", 0);
         assertTrue(out.contains("hello world"));
+    }
+
+    @Test
+    void read_aboveALoweredMemoryGuard_readsTheStream() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "notes.txt", "text/plain", 11)));
+        when(store.load("r1", CONV)).thenThrow(new AttachmentTooLargeForMemoryException(11, 5));
+        when(store.open("r1", CONV)).thenReturn(new ByteArrayInputStream("hello world".getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("hello world"));
+    }
+
+    @Test
+    void read_aboveTheToolsOwnLimit_isRefusedWithoutOpeningIt() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "huge.txt", "text/plain", 99_000_000)));
+        when(store.load("r1", CONV)).thenThrow(new AttachmentTooLargeForMemoryException(99_000_000, 5));
+
+        assertTrue(tool.readAttachment("huge.txt", 0).startsWith("Could not read attachment"));
+        verify(store, never()).open(any(), any());
     }
 
     @Test

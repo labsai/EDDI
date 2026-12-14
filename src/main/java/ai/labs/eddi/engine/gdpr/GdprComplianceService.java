@@ -57,6 +57,7 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.UnaryOperator;
 
 /**
  * Orchestrates GDPR-compliant data operations across all stores.
@@ -1120,7 +1121,12 @@ public class GdprComplianceService {
             // exactly this token — any other value would stop it verifying. In the
             // default redact mode step 7a has already moved every row it could reach to
             // the keyed pseudonym.
-            long remaining = auditStore.pseudonymizeByUserId(userId, AuditHmac.pseudonymFor(userId));
+            // The rows hold the id in the store's form (PostgreSQL replaces NUL and
+            // unpaired surrogates), and so does what their HMAC covers: the pseudonym is
+            // derived from that form, or a matched row would stop verifying.
+            UnaryOperator<String> storableText = auditStore.storableText();
+            String storedUserId = storableText == null ? userId : storableText.apply(userId);
+            long remaining = auditStore.pseudonymizeByUserId(storedUserId, AuditHmac.pseudonymFor(storedUserId));
             auditPseudonymized += remaining;
             LOGGER.infof("[GDPR] Pseudonymized %d audit entries [%s]",
                     auditPseudonymized, pseudonym);
@@ -1151,7 +1157,17 @@ public class GdprComplianceService {
         Map<String, Long> additionalDeleted = new LinkedHashMap<>();
         Map<String, Object> participantBases = new LinkedHashMap<>();
         List<String> notices = new ArrayList<>();
+        boolean finalRecordWritten = false;
         for (IGdprParticipant participant : participants()) {
+            if (participant.order() >= IGdprParticipant.LAST && !finalRecordWritten) {
+                // 8b and 9, ahead of the participants that erase what a retry resolves the
+                // id by (the user directory): a failure is then a failed step that keeps
+                // them, so a retry still finds the account and never reads the id as an
+                // address the operator named.
+                recordErasedSubject(userId, Instant.now(), failedSteps, pseudonym);
+                verifyNoPendingRemovals(userId, failedSteps, pseudonym);
+                finalRecordWritten = true;
+            }
             if (participant.order() >= IGdprParticipant.LAST && !failedSteps.isEmpty()) {
                 recordFailure(failedSteps, participant.name(),
                         new IllegalStateException("kept until " + List.copyOf(failedSteps) + " succeed; retry the erasure"), pseudonym);
@@ -1170,17 +1186,24 @@ public class GdprComplianceService {
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
             }
         }
+        // 8b. And once more after the participants: they pseudonymise every stored row
+        // of the person whatever its time, so a decision stamped after 8a is rewritten
+        // here too. Recording the person only up to 8a left such a row out of the
+        // record, and a rebuild that re-inserts it would store the raw id the
+        // participant had just removed. (A decision stamped by a node whose clock runs
+        // ahead of this one by more than the cascade takes is still outside it.)
+        // Written once, ahead of the LAST participants when there are any (see the
+        // loop above), so that its failure also keeps them.
+        if (!finalRecordWritten) {
+            recordErasedSubject(userId, Instant.now(), failedSteps, pseudonym);
+        }
 
         // 9. The erasure guarantee's last check: no pending removal of the user is
         // left, whatever writer recorded it — also one of a writer that has no
         // participant, or is no longer deployed (each participant checks only its
         // own writer's).
-        if (erasureGuard != null) {
-            try {
-                erasureGuard.verifyNoPendingRemovals(userId);
-            } catch (Exception e) {
-                recordFailure(failedSteps, "asyncWritePending", e, pseudonym);
-            }
+        if (!finalRecordWritten) {
+            verifyNoPendingRemovals(userId, failedSteps, pseudonym);
         }
 
         var result = new GdprDeletionResult(userId, memoriesDeleted,
@@ -1230,7 +1253,8 @@ public class GdprComplianceService {
         }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());
-        submitComplianceAuditEntry("GDPR_ERASURE", pseudonym, auditDetails);
+        // The record ErasedSubjects falls back on for an erasure it holds no row of.
+        submitComplianceAuditEntry(AuditLedgerService.GDPR_ERASURE_EVENT, pseudonym, auditDetails);
 
         return result;
     }
@@ -1304,6 +1328,17 @@ public class GdprComplianceService {
     }
 
     /** Writes the erased-subject record; a failure marks the erasure incomplete. */
+    private void verifyNoPendingRemovals(String userId, List<String> failedSteps, String pseudonym) {
+        if (erasureGuard == null) {
+            return;
+        }
+        try {
+            erasureGuard.verifyNoPendingRemovals(userId);
+        } catch (Exception e) {
+            recordFailure(failedSteps, "asyncWritePending", e, pseudonym);
+        }
+    }
+
     private void recordErasedSubject(String userId, Instant at, List<String> failedSteps, String pseudonym) {
         if (erasedSubjects == null) {
             return;
@@ -1899,14 +1934,26 @@ public class GdprComplianceService {
             }
         }
         request.put(STOP_STEPS, localSteps);
+        // The id as the audit store holds it, when that differs: a peer's queued audit
+        // entries carry that form (see UserErasureParticipant#noteStoredUserIdHash).
+        UnaryOperator<String> storableText = auditStore != null ? auditStore.storableText() : null;
+        String storedUserId = storableText == null ? userId : storableText.apply(userId);
+        String storedHash = storedUserId.equals(userId) ? null : KvKeys.sha256(storedUserId);
         if (clusterSigner != null && clusterSigner.isResolvable()) {
             String sealed = clusterSigner.get().seal(hash);
-            if (sealed != null) {
+            String storedSealed = storedHash == null ? null : clusterSigner.get().seal(storedHash);
+            if (sealed != null && (storedHash == null || storedSealed != null)) {
                 request.put("userIdSealed", sealed);
+                if (storedSealed != null) {
+                    request.put("storedUserIdSealed", storedSealed);
+                }
                 return request;
             }
         }
         request.put("userIdHash", hash);
+        if (storedHash != null) {
+            request.put("storedUserIdHash", storedHash);
+        }
         return request;
     }
 

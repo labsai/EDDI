@@ -16,6 +16,10 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.engine.security.TurnOrigin;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,6 +32,7 @@ import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -110,6 +115,38 @@ class ApiCallsTaskTest {
             task.execute(memory, config);
 
             verify(httpCallExecutor).execute(eq(greetCall), eq(memory), any(), eq("http://localhost:8080"));
+        }
+
+        @Test
+        @DisplayName("an email sender role's tool ceiling sends only the rule-driven calls it names")
+        @SuppressWarnings("unchecked")
+        void senderRoleCeiling() throws Exception {
+            IData<List<String>> actionsData = mock(IData.class);
+            when(actionsData.getResult()).thenReturn(List.of("greet"));
+            when(currentStep.getLatestData(MemoryKeys.ACTIONS)).thenReturn(actionsData);
+            when(memoryItemConverter.convert(memory)).thenReturn(new HashMap<>());
+            ApiCall allowed = new ApiCall();
+            allowed.setName("kb_search");
+            allowed.setActions(List.of("greet"));
+            ApiCall refused = new ApiCall();
+            refused.setName("http_post");
+            refused.setActions(List.of("greet"));
+            ApiCallsConfiguration config = new ApiCallsConfiguration();
+            config.setHttpCalls(List.of(allowed, refused));
+            config.setTargetServerUrl("http://localhost:8080");
+            when(httpCallExecutor.execute(any(), any(), any(), any())).thenReturn(Map.of("result", "ok"));
+
+            var principals = new ResolutionPrincipalContext();
+            principals.bind(new ResolutionPrincipal("email:x:ann@customer-a.com", Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
+                    Set.of("kb_search")));
+            try {
+                task.execute(memory, config);
+            } finally {
+                principals.clear();
+            }
+
+            verify(httpCallExecutor).execute(eq(allowed), eq(memory), any(), any());
+            verify(httpCallExecutor, never()).execute(eq(refused), any(), any(), any());
         }
 
         @Test
@@ -540,6 +577,33 @@ class ApiCallsTaskTest {
                 ApiCallsTask.toolArgumentFindings(call).toString());
         call.setEscapeToolArguments(false);
         assertEquals(List.of(), ApiCallsTask.rawAliasFindings(call));
+    }
+
+    /**
+     * An LLM task's httpCallRag runs the call with the user's input bound as
+     * {@code userInput} and no escaper. Declaring that name as a parameter used to
+     * silence the warning for the one path it is about.
+     */
+    @Test
+    void unescapedSplices_keepTheRagInputEvenWhenDeclared() {
+        ApiCall call = jsonCall("{\"query\":\"{userInput}\",\"lang\":\"{lang}\"}", "application/json");
+        call.setParameters(Map.of("userInput", "search terms", "lang", "language"));
+
+        assertEquals(List.of("{userInput}"), ApiCallsTask.unescapedSplices(call));
+    }
+
+    /**
+     * The content type the wire carries may come from the headers, with
+     * {@code contentType} left empty.
+     */
+    @Test
+    void unescapedSplices_readTheContentTypeFromTheHeadersToo() {
+        ApiCall call = jsonCall("{\"a\":\"{name}\",\"b\":\"{properties.p}\"}", "");
+        call.setParameters(Map.of("name", "the name"));
+        assertEquals(2, ApiCallsTask.unescapedSplices(call).size(), "no JSON content type anywhere: nothing is escaped");
+
+        call.getRequest().setHeaders(new HashMap<>(Map.of("Content-Type", "application/json")));
+        assertEquals(List.of("{properties.p}"), ApiCallsTask.unescapedSplices(call));
     }
 
     @Test

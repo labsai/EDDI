@@ -7,8 +7,10 @@ package ai.labs.eddi.engine.memory.rest;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.security.ForbiddenException;
@@ -19,6 +21,7 @@ import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.eclipse.microprofile.openapi.annotations.Operation;
@@ -30,6 +33,7 @@ import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +63,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 @Path("/conversations")
 @Tag(name = "Conversations / Attachments", description = "Upload and manage binary conversation attachments")
 @RolesAllowed({"eddi-admin", "eddi-editor", "eddi-user"})
+@OrgBound
 public class RestAttachmentUpload {
 
     private static final Logger LOGGER = Logger.getLogger(RestAttachmentUpload.class);
@@ -193,7 +198,10 @@ public class RestAttachmentUpload {
                 String safeTenantId = sanitizeTenantId(tenantId);
 
                 String fileName = file.fileName();
-                String mimeType = file.contentType() != null ? file.contentType() : "application/octet-stream";
+                // Null for a part without a type or with the generic one: the store then
+                // records the type it detects, instead of refusing a PNG sent as
+                // application/octet-stream as a mislabelled file.
+                String mimeType = MimeValidator.declaredOrNull(file.contentType());
 
                 // Early size guard — reject before reading into memory
                 long fileSize = Files.size(file.uploadedFile());
@@ -313,12 +321,28 @@ public class RestAttachmentUpload {
         requireExistingConversationOwner(conversationId);
 
         CompletableFuture.runAsync(() -> {
+            // The stream of a large download is closed by the response once it is sent;
+            // on any path that never sends it, it is closed here.
+            InputStream streamed = null;
+            boolean submitted = false;
             try {
                 Attachment meta = attachmentStore.getMetadata(storageRef, conversationId);
-                byte[] bytes = attachmentStore.load(storageRef, conversationId);
+                Object body;
+                try {
+                    body = attachmentStore.load(storageRef, conversationId);
+                } catch (IAttachmentStore.AttachmentTooLargeForMemoryException aboveTheGuard) {
+                    // Readable still: a guard lowered after the file was stored streams it.
+                    InputStream in = attachmentStore.open(storageRef, conversationId);
+                    streamed = in;
+                    body = (StreamingOutput) out -> {
+                        try (in) {
+                            in.transferTo(out);
+                        }
+                    };
+                }
                 String downloadName = sanitizeContentDisposition(
                         meta.filename() != null ? meta.filename() : "attachment");
-                asyncResponse.resume(Response.ok(bytes)
+                submitted = asyncResponse.resume(Response.ok(body)
                         .header("Content-Type", meta.mimeType() != null ? meta.mimeType() : "application/octet-stream")
                         .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"")
                         .build());
@@ -342,6 +366,14 @@ public class RestAttachmentUpload {
                 LOGGER.errorf(e, "Failed to download attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of("error", "Failed to download attachment")).build());
+            } finally {
+                if (streamed != null && !submitted) {
+                    try {
+                        streamed.close();
+                    } catch (IOException closeFailure) {
+                        LOGGER.debugf("Could not close an unsent attachment stream: %s", sanitize(closeFailure.getMessage()));
+                    }
+                }
             }
         }, managedExecutor);
     }

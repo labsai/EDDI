@@ -17,8 +17,12 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.modules.llm.impl.HttpCallToolsProvider;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -34,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 import static java.lang.String.format;
 
@@ -86,7 +91,20 @@ public class ApiCallsTask implements ILifecycleTask {
         Map<String, Object> templateDataObjects = memoryItemConverter.convert(memory);
         List<String> actions = latestData.getResult();
 
+        // The tool ceiling of an email sender role (email plan v3 §9): a rule-driven
+        // call is a tool call too, so a call the role does not name is not sent. Read
+        // from the turn's bound principal, which carries the conversation's stored
+        // ceiling, as ToolExecutionService reads it.
+        Set<String> ceiling = TurnToolCeiling.current();
         for (var call : collectMatchingApiCalls(httpCallsConfig.getHttpCalls(), actions)) {
+            if (!TurnToolCeiling.permits(ceiling, call.getName())) {
+                LOGGER.warnf("Refused http call '%s' in conversation %s: the email sender role does not allow it",
+                        sanitize(call.getName()), sanitize(memory.getConversationId()));
+                continue;
+            }
+            if (refusedByEmailGate(memory, currentStep, call)) {
+                continue;
+            }
             var httpCallResult = httpCallExecutor.execute(call, memory, templateDataObjects, httpCallsConfig.getTargetServerUrl());
             // ApiCallExecutor stores response in conversation memory via prePostUtils.
             // We also merge into templateDataObjects so subsequent calls in this loop can
@@ -106,6 +124,36 @@ public class ApiCallsTask implements ILifecycleTask {
                 templateDataObjects.putAll(httpCallResult);
             }
         }
+    }
+
+    /** Step datum listing the rule-driven calls the email approval gate refused. */
+    static final String EMAIL_GATE_REFUSED_KEY = "httpCalls:emailGateRefused";
+
+    /**
+     * The email approval gate (email plan v3 §8.1) for a rule-driven call: a mail
+     * turn whose target has an approval policy cannot pause here — there is no tool
+     * loop to resume into — so a call its {@code readOnlyTools} do not name is
+     * refused, never sent. Recorded on the step for the trace.
+     */
+    private static boolean refusedByEmailGate(IConversationMemory memory, IWritableConversationStep currentStep, ApiCall call) {
+        var request = call.getRequest();
+        // The path as the LLM loop addresses its http tools, so one readOnlyTools
+        // pattern means the same endpoint for a rule-driven call and a tool call.
+        var addresses = EmailApprovalGate.httpCallAddresses(call.getName(), request != null ? request.getMethod() : null,
+                request != null && request.getPath() != null ? HttpCallToolsProvider.normalizeEndpointPath(request.getPath()) : null);
+        if (!EmailApprovalGate.refusesRuleCall(memory, addresses)) {
+            return false;
+        }
+        LOGGER.warnf("httpCall '%s' not executed: this turn was started by a mail and its target's approvalPolicy refuses rule-driven "
+                + "calls that readOnlyTools does not name (conversation %s)", call.getName(), memory.getConversationId());
+        List<String> refused = new ArrayList<>();
+        IData<Object> previous = currentStep.getData(EMAIL_GATE_REFUSED_KEY);
+        if (previous != null && previous.getResult() instanceof List<?> list) {
+            list.forEach(entry -> refused.add(String.valueOf(entry)));
+        }
+        refused.add(call.getName() == null ? "httpcall" : call.getName());
+        currentStep.storeData(new Data<>(EMAIL_GATE_REFUSED_KEY, refused));
+        return true;
     }
 
     /**
@@ -230,8 +278,11 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         for (ApiCall call : httpCallsConfig.getHttpCalls()) {
             Request request = call.getRequest();
-            if (request == null || request.getBody() == null || request.getContentType() == null
-                    || !request.getContentType().toLowerCase(Locale.ROOT).contains("json")) {
+            // By the header as well: a Content-Type among the headers is what the wire
+            // carries, whatever contentType says (or leaves empty).
+            boolean jsonByContentType = request != null && request.getContentType() != null
+                    && request.getContentType().toLowerCase(Locale.ROOT).contains("json");
+            if (request == null || request.getBody() == null || !jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
                 continue;
             }
             List<String> spliced = unescapedSplices(call);
@@ -266,7 +317,7 @@ public class ApiCallsTask implements ILifecycleTask {
      * JSON content type by the escaper's own predicate.
      */
     private static boolean escapesArguments(ApiCall call) {
-        return call.escapesToolArguments() && ToolArgumentBodyEscaper.isJsonContentType(call.getRequest().getContentType());
+        return call.escapesToolArguments() && ToolArgumentBodyEscaper.sendsJsonBody(call.getRequest());
     }
 
     /**
@@ -286,11 +337,19 @@ public class ApiCallsTask implements ILifecycleTask {
             return spliced.stream().map(Splice::expression).toList();
         }
         Set<String> declared = declaredArgumentNames(call);
+        // An LLM task's httpCallRag runs a call by name with the user's input bound
+        // as `userInput`, without the escaper and whatever the call declares. Whether
+        // a task names this call is not known here, so that one name keeps its
+        // warning even when it is a declared argument.
+        declared.remove(RAG_INPUT_NAME);
         return spliced.stream()
                 .filter(splice -> splice.scoped() || !ToolArgumentBodyEscaper.isArgumentExpression(splice.expression(), declared))
                 .map(Splice::expression)
                 .toList();
     }
+
+    /** The template-data key {@code LlmTask}'s httpCallRag binds the input as. */
+    static final String RAG_INPUT_NAME = "userInput";
 
     /**
      * The constructs of the call's body that read a tool argument outside a JSON

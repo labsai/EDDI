@@ -39,10 +39,24 @@ import java.util.Set;
  *            the conversation's state after the turn
  * @param modelNames
  *            the step's {@code audit:model_name} values
+ * @param gatedCalls
+ *            the tool calls that waited for human approval during the turn
+ *            (with the arguments an approver sees), across every pause of it
+ * @param pauses
+ *            how often the turn paused for a human
+ * @param toolResults
+ *            the LLM tool results of the step's trace
+ *            ({@code audit:tool_calls}), redacted as stored
  * @since 6.5.0
  */
 public record TurnObservation(List<String> actions, Map<String, Object> properties, String output, List<ObservedToolCall> toolCalls,
-        double costUsd, String conversationState, Set<String> modelNames) {
+        double costUsd, String conversationState, Set<String> modelNames, List<ObservedToolCall> gatedCalls, int pauses,
+        List<ObservedToolResult> toolResults) {
+
+    public TurnObservation(List<String> actions, Map<String, Object> properties, String output, List<ObservedToolCall> toolCalls,
+            double costUsd, String conversationState, Set<String> modelNames) {
+        this(actions, properties, output, toolCalls, costUsd, conversationState, modelNames, List.of(), 0, List.of());
+    }
 
     /**
      * One tool call.
@@ -55,12 +69,36 @@ public record TurnObservation(List<String> actions, Map<String, Object> properti
     public record ObservedToolCall(String tool, String arguments) {
     }
 
+    /**
+     * One tool result of the LLM trace.
+     *
+     * @param tool
+     *            the tool
+     * @param result
+     *            the result text the model received, secret-redacted
+     */
+    public record ObservedToolResult(String tool, String result) {
+    }
+
     public TurnObservation withCost(double usd, Set<String> models) {
-        return new TurnObservation(actions, properties, output, toolCalls, usd, conversationState, models);
+        return new TurnObservation(actions, properties, output, toolCalls, usd, conversationState, models, gatedCalls, pauses, toolResults);
     }
 
     public TurnObservation withToolCalls(List<ObservedToolCall> calls) {
-        return new TurnObservation(actions, properties, output, calls, costUsd, conversationState, modelNames);
+        return new TurnObservation(actions, properties, output, calls, costUsd, conversationState, modelNames, gatedCalls, pauses,
+                toolResults);
+    }
+
+    /** This observation with the turn's pauses and their gated calls. */
+    public TurnObservation withApprovals(List<ObservedToolCall> gated, int pauseCount) {
+        return new TurnObservation(actions, properties, output, toolCalls, costUsd, conversationState, modelNames, gated, pauseCount,
+                toolResults);
+    }
+
+    /** This observation with the tool results of the stored step. */
+    public TurnObservation withToolResults(List<ObservedToolResult> results) {
+        return new TurnObservation(actions, properties, output, toolCalls, costUsd, conversationState, modelNames, gatedCalls, pauses,
+                results);
     }
 
     /**
@@ -108,6 +146,7 @@ public record TurnObservation(List<String> actions, Map<String, Object> properti
         double cost = 0.0;
         Set<String> models = new LinkedHashSet<>();
         List<ObservedToolCall> toolCalls = new ArrayList<>();
+        List<ObservedToolResult> toolResults = List.of();
         for (var data : stepData) {
             String key = data.getKey();
             Object result = data.getValue();
@@ -122,6 +161,7 @@ public record TurnObservation(List<String> actions, Map<String, Object> properti
                 models.add(String.valueOf(result));
             } else if (MemoryKeys.AUDIT_TOOL_CALLS.equals(key)) {
                 toolCalls = toolCallsOf(result);
+                toolResults = toolResultsOf(result);
             }
         }
 
@@ -142,7 +182,25 @@ public record TurnObservation(List<String> actions, Map<String, Object> properti
         }
 
         String state = conversationState != null ? conversationState.name() : null;
-        return new TurnObservation(actions, properties, output, toolCalls, cost, state, models);
+        return new TurnObservation(actions, properties, output, toolCalls, cost, state, models, List.of(), 0, toolResults);
+    }
+
+    /**
+     * The {@code tool_result} entries of an LLM tool trace, in order: what each
+     * call returned to the model (a mock's answer included), as stored —
+     * secret-redacted.
+     */
+    static List<ObservedToolResult> toolResultsOf(Object auditToolCalls) {
+        var results = new ArrayList<ObservedToolResult>();
+        if (auditToolCalls instanceof Map<?, ?> map && map.get("calls") instanceof List<?> entries) {
+            for (Object entry : entries) {
+                if (entry instanceof Map<?, ?> step && "tool_result".equals(step.get("type")) && step.get("tool") != null
+                        && step.get("result") != null) {
+                    results.add(new ObservedToolResult(String.valueOf(step.get("tool")), String.valueOf(step.get("result"))));
+                }
+            }
+        }
+        return results;
     }
 
     /**

@@ -203,6 +203,16 @@ class DocumentStructureServiceTest {
         }
 
         @Test
+        void aPdfAboveTheMemoryGuard_isReportedAsTooLarge_notAsNotFound() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(50_000_000L, 20_971_520L)).when(store).load(PDF, OWNER);
+
+            SelectorException e = assertThrows(SelectorException.class, () -> service.manifest(PDF, OWNER, SplitConfig.defaults()));
+
+            assertEquals(Reason.UNREADABLE, e.reason());
+            assertTrue(e.getMessage().contains("too large"), e.getMessage());
+        }
+
+        @Test
         void withoutAStore_isNotFound() {
             var none = new DocumentStructureService((IAttachmentStore) null, extractor, null);
             assertEquals(Reason.NOT_FOUND, assertThrows(SelectorException.class, () -> none.manifest(PDF, OWNER, null)).reason());

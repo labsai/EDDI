@@ -5,8 +5,10 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import org.apache.pdfbox.contentstream.PDFStreamEngine;
+import org.apache.pdfbox.contentstream.operator.MissingOperandException;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.contentstream.operator.state.Concatenate;
+import org.apache.pdfbox.contentstream.operator.state.EmptyGraphicsStackException;
 import org.apache.pdfbox.contentstream.operator.state.Restore;
 import org.apache.pdfbox.contentstream.operator.state.Save;
 import org.apache.pdfbox.cos.COSArray;
@@ -210,7 +212,9 @@ public final class PdfImageCollector {
         }
 
         private long declared(COSName name, COSName abbreviation) {
-            COSBase value = dictionary.getDictionaryObject(name, abbreviation);
+            // The key PDFBox and the guard read: /W before /Width inline, /Width only on
+            // an XObject
+            COSBase value = ImageDecodeGuard.entry(dictionary, inline(), name, abbreviation);
             return value instanceof COSNumber number ? number.longValue() : -1;
         }
 
@@ -271,6 +275,9 @@ public final class PdfImageCollector {
             }
         }
         PdfDecodeBudget.requireNotExceeded();
+        // The last page may have ended (or been cut by a cap) after the deadline: a
+        // collection that came late is not returned
+        requireBefore(deadline);
         return new Collection(engine.images, engine.truncated);
     }
 
@@ -312,6 +319,20 @@ public final class PdfImageCollector {
             addOperator(new Concatenate(this));
         }
 
+        /**
+         * A {@code cm} short of operands or a {@code Q} with nothing saved is skipped
+         * without a word: PDFBox logs each with a stack trace, and the operator cap
+         * allows millions of them in one page of a few compressed bytes.
+         */
+        @Override
+        protected void operatorException(Operator operator, List<COSBase> operands, IOException exception)
+                throws IOException {
+            if (exception instanceof MissingOperandException || exception instanceof EmptyGraphicsStackException) {
+                return;
+            }
+            super.operatorException(operator, operands, exception);
+        }
+
         /** @return false once a cap stopped the collection */
         boolean process(PDPage page, int number) throws IOException {
             pageNumber = number;
@@ -326,6 +347,10 @@ public final class PdfImageCollector {
                 processPage(page);
                 return true;
             } catch (Stop stop) {
+                // PDFBox's operator loop has no finally around its parser, so the parser is
+                // not closed on this early exit; its inflater is released by the JDK's
+                // cleaner, and draining the rest of the page to close it would parse
+                // exactly what the cap exists to avoid
                 truncated = true;
                 return false;
             }

@@ -168,6 +168,18 @@ class StreamingLegacyChatExecutor {
                             ConversationEventSink eventSink, LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy,
                             IConversationMemory memory, String effectiveType, Map<String, String> effectiveParams)
             throws LifecycleException {
+        return execute(streamingModel, messages, eventSink, task, jsonPolicy, memory, effectiveType, effectiveParams, null);
+    }
+
+    /**
+     * As above, with an output-token cap set on the request — the truncation re-ask
+     * of a streamed {@code streamTextField} answer, which raises the cap without
+     * touching the cached model. Null leaves the model's own cap.
+     */
+    StreamingResult execute(StreamingChatModel streamingModel, List<ChatMessage> messages,
+                            ConversationEventSink eventSink, LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy,
+                            IConversationMemory memory, String effectiveType, Map<String, String> effectiveParams, Integer maxOutputTokens)
+            throws LifecycleException {
         StreamPolicy policy = streamPolicy(task, effectiveType, effectiveParams, memory);
         // JSON-formatted answers are forwarded token by token too, as before 6.7: the
         // only re-ask that could make that unsafe (responseValidation "retry") buffers
@@ -177,7 +189,7 @@ class StreamingLegacyChatExecutor {
                 .forwardingJsonRounds();
         LegacyChatExecutor.ChatResult result;
         try {
-            result = legacyChatExecutor.execute(bridge, messages, task != null ? task : new LlmConfiguration.Task(), jsonPolicy, null,
+            result = legacyChatExecutor.execute(bridge, messages, task != null ? task : new LlmConfiguration.Task(), jsonPolicy, maxOutputTokens,
                     memory != null ? memory.getTurnDeadline() : null, policy.cancelled());
         } catch (LifecycleException e) {
             PartiallyStreamedRoundException partial = partialFailure(e);
