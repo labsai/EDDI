@@ -275,6 +275,20 @@ class HealthAlertEvaluatorTest {
             run(rule, assessment("WATCH", List.of(), calm, p), lastState);
             assertTrue(lastState.active().isEmpty());
         }
+
+        @Test
+        @DisplayName("an alerted burn ends when the long window recovered or lacks turns, even while today is short")
+        void endsWhenLongWindowIsNotBurning() {
+            EffectiveHealthProfile p = EffectiveHealthProfile.ofPreset("support");
+            // Today is short, the long window has recovered: the burn ends.
+            List<HealthTurnAggregate> recovered = List.of(day(TODAY.minusDays(2), 100, 0), day(TODAY.minusDays(1), 100, 0), day(TODAY, 5, 0));
+            run(rule, assessment("WATCH", List.of(), recovered, p), state("WATCH", List.of("burn")));
+            assertTrue(lastState.active().isEmpty(), "a recovered long window clears the held burn");
+            // Low traffic: neither window reaches the floor, so nothing holds the burn.
+            List<HealthTurnAggregate> quiet = List.of(day(TODAY.minusDays(1), 5, 5), day(TODAY, 3, 3));
+            run(rule, assessment("WATCH", List.of(), quiet, p), state("WATCH", List.of("burn")));
+            assertTrue(lastState.active().isEmpty(), "a long window below the floor does not hold the burn");
+        }
     }
 
     @Nested

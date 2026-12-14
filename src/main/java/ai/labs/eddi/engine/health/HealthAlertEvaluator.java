@@ -350,9 +350,11 @@ public class HealthAlertEvaluator {
                 } else {
                     unrecorded[0] = true;
                 }
-            } else if (burn.undecided() && wasActive.contains(CONDITION_BURN)) {
-                // Too few turns in a window to tell: an ongoing burn stays active, so it
-                // does not page again once the window has enough turns (after midnight UTC).
+            } else if (burn.holdsActive() && wasActive.contains(CONDITION_BURN)) {
+                // Only today has too few turns to tell while the long window still burns: an
+                // ongoing burn stays active, so it does not page again once today has enough
+                // turns (after midnight UTC). A recovered long window, or one that lacks
+                // turns itself, ends it.
                 active.add(CONDITION_BURN);
             }
         }
@@ -434,6 +436,15 @@ public class HealthAlertEvaluator {
          */
         boolean undecided() {
             return longTurns < floor || shortTurns < floor;
+        }
+
+        /**
+         * Only the short window lacks turns, and the long window is decided and still
+         * burning: the one case where an alerted burn is carried forward.
+         */
+        boolean holdsActive() {
+            Double l = longBurn();
+            return shortTurns < floor && longTurns >= floor && l != null && l >= BURN_FACTOR - BURN_EPSILON;
         }
 
         String describe(EffectiveHealthProfile profile) {
