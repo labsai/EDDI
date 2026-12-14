@@ -318,12 +318,14 @@ public class RestRagStore implements IRestRagStore {
         // Strict before the write: a location that cannot be resolved must fail the
         // update, not compare as "different" and skip recording the previous space.
         // After the write it only decides a warning, so it stays best effort.
-        String location = resolvedLocation(id, updated, strict);
-        if (location == null || !location.equals(resolvedLocation(id, previous, strict))) {
+        // The spaces are compared first (best effort, no location needed): a save
+        // that keeps the model must not fail on a location it never uses.
+        if (!VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
+                .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)))) {
             return false;
         }
-        return VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
-                .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)));
+        String location = resolvedLocation(id, updated, strict);
+        return location != null && location.equals(resolvedLocation(id, previous, strict));
     }
 
     private String resolvedLocation(String id, RagConfiguration config, boolean strict) {

@@ -801,6 +801,8 @@ public class VectorSpaceGuard {
      * configuration in force instead of storing a change the guard does not know
      * about.
      *
+     * @throws VectorSpaceMismatchException
+     *             when a re-embed holds the rebuild mark
      * @throws OperatorFailureException
      *             when the state store cannot be read or written
      */
@@ -811,16 +813,28 @@ public class VectorSpaceGuard {
                 return;
             }
             String current = read(identity.modelKey(), true);
-            if (isRebuilding(current) || VectorSpace.decode(current) != null) {
+            if (isRebuilding(current)) {
+                // A re-embed claimed the knowledge base after the caller's check: a model
+                // stored now would be recorded for vectors the old one is still making.
+                throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+            }
+            if (VectorSpace.decode(current) != null) {
                 return;
             }
             VectorSpace before = configured(previous);
             if (!writeIfAbsent(identity.modelKey(), before.withDimension(null).encode())) {
-                return; // a record appeared since the read, and stays
+                // A record appeared since the read, and stays - unless it is the
+                // rebuild mark of a re-embed that started in between.
+                if (isRebuilding(read(identity.modelKey(), true))) {
+                    throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+                }
+                return;
             }
             LOGGER.infof("Knowledge base %s had no recorded vector space when its embedding model was changed; recorded the previous "
                     + "one, %s, so the change is refused until the knowledge base is re-embedded", LogSanitizer.sanitize(ragConfigId),
                     before.describe());
+        } catch (VectorSpaceMismatchException e) {
+            throw e;
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not record the previous vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
             throw new OperatorFailureException("The embedding space the knowledge base is configured for now could not be recorded, so "

@@ -632,6 +632,33 @@ class VectorSpaceGuardTest {
     }
 
     @Test
+    @DisplayName("a rebuild mark that exists when the previous space is adopted refuses the change instead of passing it")
+    void previousSpaceAdoptionRefusesARebuildMark() {
+        RagConfiguration config = qdrant("model-a");
+        String modelKey = VectorSpaceGuard.MODEL_PREFIX + VectorSpaceGuard.digest(
+                KnowledgeBaseStorage.vectorSpaceLocation(ID, config) + "\n" + KnowledgeBaseStorage.chunkKbId(ID, config));
+        records.put(modelKey, "rebuilding|v1|openai|model-a|||");
+
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.adoptPreviousIfAbsent(ID, config));
+        assertEquals("rebuilding|v1|openai|model-a|||", records.get(modelKey), "the mark is still there");
+    }
+
+    @Test
+    @DisplayName("a rebuild mark that appears between the read and the conditional write refuses the change")
+    void previousSpaceWriteRefusesAMarkWrittenMeanwhile() {
+        RagConfiguration config = qdrant("model-a");
+        String modelKey = VectorSpaceGuard.MODEL_PREFIX + VectorSpaceGuard.digest(
+                KnowledgeBaseStorage.vectorSpaceLocation(ID, config) + "\n" + KnowledgeBaseStorage.chunkKbId(ID, config));
+        when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenAnswer(call -> {
+            // A re-embed claimed the knowledge base between the read and the write.
+            records.put(modelKey, "rebuilding|v1|openai|model-a|||");
+            return false;
+        });
+
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.adoptPreviousIfAbsent(ID, config));
+    }
+
+    @Test
     @DisplayName("a previous space that cannot be recorded fails the call, so the update that needs it is not stored")
     void previousSpaceFailureIsNotDiscarded() {
         when(stateStore.recordStoreFingerprintIfAbsent(anyString(), anyString())).thenThrow(new IllegalStateException("db down"));

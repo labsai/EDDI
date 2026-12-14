@@ -132,6 +132,22 @@ class RestRagStoreEmbeddingSpaceWarningTest {
     }
 
     @Test
+    @DisplayName("a save that keeps the model is not blocked by a location that cannot be resolved")
+    void unresolvableLocationDoesNotBlockAnUnchangedModel() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        var written = qdrant("emb-8", "docs");
+        written.setStoreParameters(Map.of("host", "${vars:db-host}", "collectionName", "docs"));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(written);
+        when(guard.locationOf(eq(KB_ID), any(RagConfiguration.class))).thenThrow(new IllegalStateException("variables unavailable"));
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("emb-8", "docs"));
+
+        verify(ragStore).update(eq(KB_ID), anyInt(), any(RagConfiguration.class));
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+    }
+
+    @Test
     @DisplayName("a model change is refused while a re-embed holds the rebuild mark: nothing is stored")
     void modelChangeRefusedDuringReembed() throws Exception {
         var guard = guard();
