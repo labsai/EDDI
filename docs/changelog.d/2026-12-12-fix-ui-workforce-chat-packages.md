@@ -138,3 +138,5 @@ because they test `@eddi/app-kit` code the Manager renders.
   apart.
 - The author dashboard reads one group configuration per task force on every load;
   enriching only the cards on screen is left for later.
+
+- **Secret picker paste detection.** `SecretKeyPicker` trims a pasted reference from the input's paste event instead of comparing value lengths, so a replacement paste one character longer no longer reaches the parent with a trailing newline; typing is unchanged (spaces inside key names survive). Regression test in `secret-key-picker.test.tsx`.

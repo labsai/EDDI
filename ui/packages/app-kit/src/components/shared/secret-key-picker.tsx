@@ -936,6 +936,16 @@ export function SecretKeyPicker({
     onChange("");
   }, [readOnly, onChange]);
 
+  // Set by the input's paste event and read by the change event that follows it
+  // in the same task; cleared on the next tick in case no change follows.
+  const pasteRef = useRef(false);
+  const handleInputPaste = useCallback(() => {
+    pasteRef.current = true;
+    window.setTimeout(() => {
+      pasteRef.current = false;
+    }, 0);
+  }, []);
+
   const handleDirectChange = useCallback(
     (newValue: string) => {
       setTypedValue(newValue);
@@ -956,18 +966,21 @@ export function SecretKeyPicker({
       // being stored with the whitespace and refused by the backend's anchored
       // pattern.
       //
-      // Only a PASTE is trimmed. A keystroke changes the value by one character,
-      // and trimming that would remove a space typed inside a key name (`${vault:my key}`
-      // would become `${vault:mykey}`, a different secret).
+      // Only a PASTE is trimmed, detected from the paste event itself. A keystroke
+      // must keep a space typed inside a key name (`${vault:my key}` would become
+      // `${vault:mykey}`, a different secret), and a length comparison cannot tell
+      // the two apart: a paste that replaces the value with a text one character
+      // longer looks like a keystroke.
+      const pasted = pasteRef.current;
+      pasteRef.current = false;
       if (isVaultRef(newValue) || isSecretReference(newValue)) {
-        const typing = Math.abs(newValue.length - value.length) <= 1;
-        onChange(typing ? newValue : newValue.trim());
+        onChange(pasted ? newValue.trim() : newValue);
         closePopup();
         return;
       }
       onChange(newValue);
     },
-    [onChange, closePopup, value],
+    [onChange, closePopup],
   );
 
   /**
@@ -1257,6 +1270,7 @@ export function SecretKeyPicker({
             }
             value={value}
             onChange={(e) => handleDirectChange(e.target.value)}
+            onPaste={handleInputPaste}
             onKeyDown={handleInputKeyDown}
             onBlur={handleBlur}
             readOnly={readOnly}

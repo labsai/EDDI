@@ -146,6 +146,35 @@ describe("SecretKeyPicker", () => {
     expect(mockOnChange).toHaveBeenLastCalledWith("${vault:openai-key}");
   });
 
+  /**
+   * A paste that replaces the value with text one character longer used to be
+   * classified as a keystroke by a length comparison, so the trailing newline
+   * reached the parent while the chip showed a finished reference.
+   */
+  it("trims a paste that replaces the value with a reference one character longer", async () => {
+    const user = userEvent.setup();
+    function Controlled() {
+      const [v, setV] = useState("abcdefghij");
+      return (
+        <SecretKeyPicker
+          value={v}
+          onChange={(next) => {
+            mockOnChange(next);
+            setV(next);
+          }}
+        />
+      );
+    }
+    renderWithProviders(<Controlled />);
+
+    const input = screen.getByTestId("secret-key-picker-input") as HTMLInputElement;
+    await user.click(input);
+    input.setSelectionRange(0, input.value.length);
+    await user.paste("${vault:k}\n");
+
+    expect(mockOnChange).toHaveBeenLastCalledWith("${vault:k}");
+  });
+
   it("keeps a space typed inside a vault key name", async () => {
     const user = userEvent.setup();
     function Controlled() {
