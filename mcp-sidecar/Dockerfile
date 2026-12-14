@@ -15,7 +15,7 @@
 # TODO: re-pin after verifying the digest yourself; this one was current at the
 #       time of writing, not blessed.
 # ─────────────────────────────────────────────────────────────────────────────
-FROM ghcr.io/sparfenyuk/mcp-proxy@sha256:d7a6f4984500ba3b813c2c3a9cc3fcb577d8ee965ecd3e668dca58f886db9776
+FROM ghcr.io/sparfenyuk/mcp-proxy@sha256:814ab372fdb57c0055b59227f26dfbde9c086b619c937ddf4f3b9337c86b4a89
 
 # Pin the SERVER version too. `npx -y pkg` without one resolves *latest* at every
 # container start, which is a supply-chain change with no deploy behind it.
