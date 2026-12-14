@@ -376,7 +376,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
         return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null, null,
-                listing.summary(visited.size(), api.requests()));
+                listing.summary(visited.size(), api.requests(), outOfScope.size()));
     }
 
     @Override
@@ -892,6 +892,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (e.error().kind() == SourceError.Kind.AUTH) {
                 throw e;
             }
+            if (e.error().kind() == SourceError.Kind.NOT_FOUND && folder.verify()) {
+                // A shortcut whose target is deleted, or one the service account cannot
+                // see. Neither lists a file of this source: a folder of the drive the
+                // account can no longer see is missing from the drive's own listing
+                // too, and is reconciled like one, after tombstoneAfterMissedRuns
+                // complete runs. Counted against coverage, one dangling shortcut would
+                // turn off deletion reconciliation for the whole source on every run.
+                return outOfScope(folder, outOfScope);
+            }
             return "could not confirm access to " + folder.label();
         }
         boolean wellFormed = folder.id().equals(meta.path("id").asText(null))
@@ -909,6 +918,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             // A shortcut into another Shared Drive is out of scope and lists as nothing.
             // A folder listed directly in this drive that now answers from another one
             // was moved out while the run listed it, and its emptiness says nothing.
+            return outOfScope(folder, outOfScope);
+        }
+        if (meta.path("trashed").asBoolean(false) && folder.verify()) {
+            // A shortcut into the trash: every listing excludes trashed items, so the
+            // target lists nothing whatever it held, as a target outside the drive
+            // does. A folder listed directly and trashed during the run is not
+            // dismissed: it falls to the check below.
             return outOfScope(folder, outOfScope);
         }
         if (!meta.path("capabilities").path("canListChildren").isBoolean()
@@ -1236,7 +1252,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         }
 
         /** One line for a preview's message and a run's log. */
-        String summary(int folders, int requests) {
+        String summary(int folders, int requests, int shortcutsOutOfScope) {
             StringBuilder text = new StringBuilder("Google Drive listing: ").append(accepted).append(" file(s) to read");
             if (!acceptedByFormat.isEmpty()) {
                 text.append(" (");
@@ -1263,6 +1279,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             if (repeatedFolders > 0) {
                 text.append(". ").append(repeatedFolders).append(" shortcut(s) to an already listed folder not followed");
+            }
+            if (shortcutsOutOfScope > 0) {
+                text.append(". ").append(shortcutsOutOfScope)
+                        .append(" shortcut(s) to a folder outside the drive, trashed or deleted listed nothing");
             }
             return text.toString();
         }

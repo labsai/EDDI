@@ -389,6 +389,60 @@ class GoogleDriveSourceConnectorTest {
             Recorder run = discover();
 
             assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+            assertTrue(run.result.summary().contains("1 shortcut(s) to a folder outside the drive, trashed or deleted"),
+                    run.result.summary());
+        }
+
+        @Test
+        @DisplayName("a shortcut to a deleted or invisible folder lists nothing and leaves coverage full")
+        void shortcutToDeletedFolderIsFullCoverage() throws SourceException {
+            // No item "fgone": files.get answers 404, as Drive does for a deleted target
+            // and for one the service account cannot see.
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s0", "gone", DRIVE, "fgone", FakeDrive.FOLDER);
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage(),
+                    "deletions are still reconciled: " + run.result.incompleteReason());
+            assertTrue(run.result.summary().contains("1 shortcut(s) to a folder outside the drive, trashed or deleted"),
+                    run.result.summary());
+        }
+
+        @Test
+        @DisplayName("a shortcut to a trashed folder of the drive lists nothing and leaves coverage full")
+        void shortcutToTrashedFolderIsFullCoverage() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s0", "binned", DRIVE, "fbin", FakeDrive.FOLDER)
+                    .folder("fbin", "Binned", DRIVE).trash("fbin");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage(),
+                    "deletions are still reconciled: " + run.result.incompleteReason());
+            assertTrue(run.result.summary().contains("1 shortcut(s) to a folder outside the drive, trashed or deleted"),
+                    run.result.summary());
+        }
+
+        @Test
+        @DisplayName("an empty folder listed in the drive whose files.get answers 404 is not believed")
+        void directFolderNotFoundIsPartial() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Vanished", DRIVE);
+            fake.script("/files/fx?", FakeDrive.error(404, "notFound", "File not found: fx"));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("a shortcut whose target cannot be checked for another reason is still not believed")
+        void shortcutTargetCheckFailingIsPartial() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s0", "alias", DRIVE, "fx", FakeDrive.FOLDER)
+                    .folder("fx", "Empty", DRIVE);
+            fake.script("/files/fx?", FakeDrive.error(400, "badRequest", "Invalid field selection"));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
         }
 
         @Test

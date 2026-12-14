@@ -1492,7 +1492,10 @@ at Google's end.
   the file is listed in its own folder, or it is out of scope. A followed target that lists empty and
   answers from outside the drive is out of scope and leaves the run complete — unless the drive also
   lists that folder directly, before or after the shortcut, in which case it moved out during the run
-  and the run is partial.
+  and the run is partial. A followed target in the trash, or one Drive answers 404 for (deleted, or not
+  visible to the service account), is treated the same way, so a dangling shortcut does not turn off
+  deletion reconciliation for the whole source; the listing summary counts these shortcuts. A folder
+  listed directly that answers 404 or is trashed during the run still makes it partial.
 - **A listing it cannot read is not coverage.** An entry without a valid `id` or `mimeType`, a
   shortcut to a folder without a valid target, and a `nextPageToken` that is not a token are refused:
   that folder's listing fails and the run is partial, so nothing is reconciled away on its strength.
