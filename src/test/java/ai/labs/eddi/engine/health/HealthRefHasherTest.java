@@ -68,7 +68,7 @@ class HealthRefHasherTest {
     }
 
     @Test
-    @DisplayName("once the sealed salt is pinned, the unsealed salt of earlier builds is deleted from the vault metadata, once")
+    @DisplayName("once the sealed salt is pinned, the unsealed salt of earlier builds is deleted from the vault metadata, and not again within the sweep interval")
     void legacySaltDeletedOnceAfterThePin() throws Exception {
         ISecretPersistence store = mock(ISecretPersistence.class);
         HealthRefHasher hasher = new HealthRefHasher(instance(pinning(new byte[HealthRefHasher.SALT_LENGTH])), persistence(store));
@@ -78,6 +78,23 @@ class HealthRefHasherTest {
 
         verify(store, times(1)).deleteMetaValue("health-ref-salt");
         verify(store, never()).deleteMetaValue(startsWith("system-value:"));
+    }
+
+    @Test
+    @DisplayName("a legacy row written again by an earlier build's replica is deleted at the next sweep")
+    void legacySaltRowRecreatedIsDeletedAgain() throws Exception {
+        ISecretPersistence store = mock(ISecretPersistence.class);
+        HealthRefHasher hasher = new HealthRefHasher(instance(pinning(new byte[HealthRefHasher.SALT_LENGTH])), persistence(store));
+
+        assertNotNull(hasher.hash("orderId", "A-1"));
+        verify(store, times(1)).deleteMetaValue("health-ref-salt");
+
+        hasher.lastLegacySweep = System.currentTimeMillis() - HealthRefHasher.LEGACY_SWEEP_INTERVAL_MS - 1;
+        assertNotNull(hasher.hash("orderId", "A-2"));
+        verify(store, times(2)).deleteMetaValue("health-ref-salt");
+
+        assertNotNull(hasher.hash("orderId", "A-3"));
+        verify(store, times(2)).deleteMetaValue("health-ref-salt");
     }
 
     @Test

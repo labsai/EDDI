@@ -730,7 +730,16 @@ from before the sealed salt** (no release carries one): the sealed salt is a
 new one, so references hashed before the upgrade no longer match — an event sent
 after it does not find a session hashed before it, and expires unmatched. This
 is a one-time split; the earlier build's salt row (`health-ref-salt` in the
-vault metadata) is deleted once the new salt is in use. Rows carrying references are personal data
+vault metadata) is deleted once the new salt is in use, and again every ten
+minutes by each node that hashes. **Roll out without overlap** if a deployment
+used `hashRefs` on the earlier build: the earlier and the new build hash under
+different salts, so a turn recorded by one and an event ingested by the other
+never match, and an earlier-build replica that is still running can write the
+plaintext salt row again. Stop every earlier-build replica before the new ones
+take traffic (or accept unmatched events for the window), then check that the
+vault metadata holds no `health-ref-salt` row once the last earlier replica has
+stopped (the new nodes remove it within ten minutes) and that
+`eddi.health.event-match-window` has passed before judging matching. Rows carrying references are personal data
 like every health row: erased and exported with the user ([GDPR](#gdpr)).
 
 ### Sending events — the `health-outcomes` webhook target

@@ -337,6 +337,13 @@ stay behind the catch-all. What protects it:
   EDDI scrubs it from its trace spans (`HealthReportSpanScrubber`); a reverse
   proxy's access log is the proxy's to mask — exclude `/health/reports/` or
   redact the segment.
+- **Links handed out before the fragment form still carry the token in the
+  path** of the Manager page, `/manage/health-report/<token>` (EDDI serves the
+  same page there, and the report API accepts the token as long as the link is
+  live). Keep excluding or redacting `/manage/health-report/` in the proxy's
+  access log until every such link has expired or been revoked (at most 90
+  days after the last one was created); revoking a link retires its token
+  sooner.
 - Creation and revocation need `EDIT` on the agent and are logged and recorded
   in the audit ledger without the token. The Platform Operator cannot create
   or revoke links (its tool results are kept in conversation memory and the

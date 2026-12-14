@@ -41,9 +41,12 @@ import java.util.HexFormat;
  * Builds before the sealed salt kept theirs in the vault's metadata under
  * {@value #LEGACY_SALT_META_KEY}. The sealed salt is a new value, not seeded
  * from it, so that row is of no further use: once this node has its sealed salt
- * it deletes the row, once per node; an absent row is not an error, and a
- * failed delete is logged and retried on the next start, never a reason to stop
- * hashing.
+ * it deletes the row; an absent row is not an error, and a failed delete is
+ * logged and retried, never a reason to stop hashing. The delete repeats every
+ * {@value #LEGACY_SWEEP_INTERVAL_MS} ms while the node hashes, because a
+ * replica of an earlier build still running during a rolling upgrade can write
+ * the row again; the row is gone for good only once the last such replica has
+ * stopped.
  */
 @ApplicationScoped
 public class HealthRefHasher {
@@ -60,10 +63,14 @@ public class HealthRefHasher {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final long RETRY_AFTER_MS = 60_000L;
 
+    /** How often a node that has its sealed salt deletes the legacy row again. */
+    static final long LEGACY_SWEEP_INTERVAL_MS = 600_000L;
+
     private final Instance<ISecretProvider> secrets;
     private final Instance<ISecretPersistence> persistence;
     private volatile byte[] salt;
     private volatile long lastFailure;
+    volatile long lastLegacySweep;
 
     @Inject
     public HealthRefHasher(Instance<ISecretProvider> secrets, Instance<ISecretPersistence> persistence) {
@@ -94,6 +101,7 @@ public class HealthRefHasher {
         if (key == null) {
             return null;
         }
+        sweepLegacySalt();
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
@@ -145,18 +153,30 @@ public class HealthRefHasher {
         }
     }
 
+    /** Deletes the legacy row again when the sweep interval has passed. */
+    private void sweepLegacySalt() {
+        if (persistence == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastLegacySweep >= LEGACY_SWEEP_INTERVAL_MS) {
+            deleteLegacySalt();
+        }
+    }
+
     /**
      * Deletes the salt of earlier builds. Never throws: the sealed salt is already
-     * in use, and the row is retried on the next start.
+     * in use, and the row is retried at the next sweep.
      */
     private void deleteLegacySalt() {
+        lastLegacySweep = System.currentTimeMillis();
         try {
             if (persistence != null && persistence.isResolvable()) {
                 persistence.get().deleteMetaValue(LEGACY_SALT_META_KEY);
             }
         } catch (RuntimeException e) {
             LOGGER.warnf("Agent Health: could not delete the reference salt of an earlier version from the vault metadata (%s); "
-                    + "the next start tries again", e.getClass().getSimpleName());
+                    + "the next sweep tries again", e.getClass().getSimpleName());
         }
     }
 

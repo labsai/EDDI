@@ -111,6 +111,14 @@ contains the earlier behaviour.
   longer match events sent after it; such events expire unmatched after
   `eddi.health.event-match-window`. The old salt row is deleted from the vault
   metadata.
+- **Roll out `hashRefs` deployments without overlap.** An earlier-build and a
+  new-build replica hash under different salts, and an earlier replica can
+  recreate the plaintext salt row; the new nodes delete that row every ten
+  minutes, and `agent-health.md` says to stop every earlier replica first and
+  verify the row is gone.
+- **Owner links handed out before the fragment form** still carry the token in
+  `/manage/health-report/<token>`: `security.md` keeps the proxy-log redaction
+  of that path until those links expire or are revoked.
 - **Wider identifier list.** An agent whose `externalRefs` name, for example,
   `userId`, `customer_no`, `accountNumber` or `customerName` without `hashRefs`
   is refused on its next save, and an export carrying it is refused on import.
