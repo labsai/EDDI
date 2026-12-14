@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.MemberUnavailablePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
@@ -885,6 +886,7 @@ class MemberTurnExecutorTest {
         var groupConversationService = Mockito.mock(GroupConversationService.class);
         var subConversation = new GroupConversation();
         subConversation.setId("sub-gc-1");
+        subConversation.setState(GroupConversationState.COMPLETED);
         subConversation.setSynthesizedAnswer("Nested answer");
         when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
                 .thenReturn(subConversation);
@@ -909,6 +911,34 @@ class MemberTurnExecutorTest {
         // parent, named after the GROUP member; the REST and MCP close deletes them.
         verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", gc, "Sub Group");
         verify(groupConversationService, never()).closeGroupConversation("sub-gc-1");
+    }
+
+    /**
+     * Only a child that completed hands its artifacts up: a failed one is closed
+     * with no parent, so its partial work is removed with it instead of appearing
+     * as an ordinary artifact of the parent.
+     */
+    @Test
+    void executeGroupMemberTurn_aFailedChildCarriesNoArtifactsUp() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setState(GroupConversationState.FAILED);
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        executor.executeAgentTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", null, "Sub Group");
+        verify(groupConversationService, never()).closeNestedGroupConversation(any(), eq(gc), any());
     }
 
     /**

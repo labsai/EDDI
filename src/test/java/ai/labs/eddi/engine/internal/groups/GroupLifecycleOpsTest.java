@@ -993,6 +993,23 @@ class GroupLifecycleOpsTest {
     }
 
     /**
+     * A parent whose document is gone (deleted while its child ran) is not a place
+     * to carry to: the move would re-create artifacts keyed to a deleted
+     * conversation that no later delete reaches. They stay on the closed child.
+     */
+    @Test
+    void closeNestedGroupConversation_carriesNothingIntoAParentThatIsGone() throws Exception {
+        var ops = ops();
+        stubClosableChild();
+        when(sharedArtifactStore.listByGroupConversationId("gc-1")).thenReturn(List.of(artifact("a1", "gc-1", "Plan", 1)));
+        when(conversationStore.read("parent-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        assertDoesNotThrow(() -> ops.closeNestedGroupConversation("gc-1", liveParent(), "Research Team"));
+
+        verify(sharedArtifactStore, never()).updateIfVersion(any(), anyLong());
+    }
+
+    /**
      * A human rejection is terminal in its own right ({@code REJECTED}, added so
      * the Manager stops rendering a recorded decision as a red "Failed"), and an
      * operator has to be able to close it for exactly the reason a {@code FAILED}

@@ -1211,13 +1211,20 @@ public class MemberTurnExecutor {
      * {@code parent} rather than deleting them; they are announced to the parent's
      * listener when this turn ends. Best-effort: a child that cannot be closed
      * (still pausing, already closed) is logged, never fails the parent's turn.
+     * <p>
+     * Only a child that COMPLETED with an answer hands its artifacts up. A failed,
+     * cancelled, rejected or stranded child is closed like any other (its artifacts
+     * are removed with it): the partial work of an unsuccessful turn must not
+     * appear as an ordinary artifact of the parent.
      */
     private void closeNestedDiscussion(GroupConversation subConversation, GroupConversation parent, String memberDisplayName) {
         if (subConversation == null || subConversation.getId() == null) {
             return;
         }
+        boolean answered = subConversation.getState() == GroupConversationState.COMPLETED
+                && (subConversation.getOutcome() == null || subConversation.getOutcome() == GroupConversation.DiscussionOutcome.ANSWERED);
         try {
-            groupConversationService.closeNestedGroupConversation(subConversation.getId(), parent, memberDisplayName);
+            groupConversationService.closeNestedGroupConversation(subConversation.getId(), answered ? parent : null, memberDisplayName);
         } catch (Exception e) {
             LOGGER.warnf("Could not close nested group conversation %s: %s", LogSanitizer.sanitize(subConversation.getId()),
                     e.getMessage());
