@@ -94,8 +94,20 @@ class PostgresHealthTurnStoreTest {
     void feedAfterPair() {
         String sql = PostgresHealthTurnStore.CONVERSATIONS_UPDATED_AFTER;
         assertEquals(placeholders(PostgresHealthTurnStore.CONVERSATIONS_UPDATED_BETWEEN) + 3, placeholders(sql));
-        assertTrue(sql.contains("HAVING MAX(updated_at_ms) > ? OR (MAX(updated_at_ms) = ? AND conversation_id > ?)"), sql);
+        assertTrue(sql.contains("HAVING MAX(GREATEST(updated_at_ms, written_at_ms)) > ? OR (MAX(GREATEST(updated_at_ms, written_at_ms)) = ? "
+                + "AND conversation_id > ?)"), sql);
         assertTrue(sql.endsWith("ORDER BY last, conversation_id LIMIT ?"), sql);
+    }
+
+    @Test
+    @DisplayName("the feed finds a row written late by its late-write stamp, not only by its capture time")
+    void feedFindsLateWrites() {
+        for (String sql : List.of(PostgresHealthTurnStore.CONVERSATIONS_UPDATED_BETWEEN, PostgresHealthTurnStore.CONVERSATIONS_UPDATED_AFTER)) {
+            assertTrue(sql.contains("((updated_at_ms >= ? AND updated_at_ms < ?) OR (written_at_ms >= ? AND written_at_ms < ?)) AND "
+                    + "GREATEST(updated_at_ms, written_at_ms) < ?"), "both arms bounded, so a page never scans up to now: " + sql);
+            assertTrue(sql.startsWith("SELECT conversation_id, MAX(GREATEST(updated_at_ms, written_at_ms)) AS last"), sql);
+        }
+        assertEquals(6, placeholders(PostgresHealthTurnStore.CONVERSATIONS_UPDATED_BETWEEN));
     }
 
     @Test

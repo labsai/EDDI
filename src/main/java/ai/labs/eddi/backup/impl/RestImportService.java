@@ -60,6 +60,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
+import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
@@ -1089,11 +1090,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * anything — including a merge that an agent-originated call
      * ({@code X-EDDI-Agent-Call}) would use to change an existing agent's oversight
      * ({@link #requireNoAgentOriginatedOversightChange}). An invalid HITL config,
-     * continuation or {@code healthConfig} used to be caught only when the agent
-     * was created, after its workflows, extensions and the global snippets and
+     * Dream setting, continuation, presentation block, {@code healthConfig} or (on
+     * a merge) {@code ratingConfig} used to be caught only when the agent was
+     * created, after its workflows, extensions and the global snippets and
      * connections had landed, and surfaced as a 500 rather than a 400. The health
-     * checks refuse only what no save ever accepted, never an earlier export: the
-     * field shipped together with its validator.
+     * checks refuse only what no released build's save accepted: the field shipped
+     * together with its validator. The exception is an export from a pre-release
+     * build whose {@code externalRefs} name an identifier-like property (such as
+     * {@code email}, {@code userId} or {@code customer_no}) without
+     * {@code hashRefs}: the identifier-name list was widened before any release
+     * carried the field, and such an archive is refused with a 400 naming the
+     * reference.
      */
     private void validateAgentFiles(Path archiveRoot, boolean isMerge, Set<String> selectedSet) throws IOException {
         for (var agentFilePath : singleAgentFileIn(archiveRoot)) {
@@ -1111,6 +1118,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 AgentStore.validateSettings(agentConfig);
             }
             if (isMerge && isSelected(selectedSet, agentOriginId)) {
+                // The merge path ends in RestAgentStore.updateAgent, which refuses an
+                // invalid ratingConfig as well.
+                RatingConfigValidator.validate(agentConfig);
                 requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
             }
         }

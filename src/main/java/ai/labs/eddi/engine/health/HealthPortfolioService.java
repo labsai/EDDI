@@ -50,10 +50,14 @@ import java.util.TreeMap;
  * of the largest significant change for the worse
  * ({@link HealthMeasures#worsening}); then traffic; then name.
  * <p>
- * <b>Paging</b>: {@code nextCursor} is an offset into this order, recomputed on
- * every page (from cached numbers, see {@code HealthQueryCache}); an agent
- * whose numbers change between two pages can move, so a page may repeat or skip
- * one.
+ * <b>Paging</b>: {@code nextCursor} is an offset into this order. The agents
+ * are judged once per agent set and period and the result is kept for
+ * {@code eddi.health.cache-ttl} (at most {@value #MAX_COMPUTED_ROWS} rows over
+ * all kept portfolios), so the pages, sorts and status filters of one listing
+ * order the same judgement while it lasts instead of judging every agent again;
+ * once it has expired, an agent whose numbers changed can move, so a page may
+ * repeat or skip one. A portfolio judged on inputs that could not all be read
+ * (an incomplete assessment) is shown but not kept: the next page judges again.
  * <p>
  * <b>Platform incidents</b> are days on which one platform failure class
  * ({@code TRANSIENT}, {@code RATE_LIMITED}, {@code TIMEOUT}) hit at least
@@ -87,12 +91,36 @@ public class HealthPortfolioService {
      * @param traffic
      *            what {@code sort=traffic} orders by: the sessions, or the turns of
      *            the daily rows when sessions cannot be counted
+     * @param complete
+     *            whether every input could be read: the outcome counts (when the
+     *            window has any) and the stored profiles. A read-only view shows an
+     *            incomplete assessment as it is; whatever acts on it (the
+     *            {@code HEALTH} alerts) skips it
+     * @param outcomesPending
+     *            whether outcomes are still being evaluated for the window (a
+     *            backfill, or a feed more than about an hour behind): the status
+     *            and the effectiveness measures are partial, the daily rows are not
      */
     public record Assessment(AgentRef agent, EffectiveHealthProfile profile, Verdict verdict, List<Measure> measures, List<Measure> keyMeasures,
-            Long sessions, Double sessionsDelta, String hint, long traffic, List<HealthTurnAggregate> rows) {
+            Long sessions, Double sessionsDelta, String hint, long traffic, List<HealthTurnAggregate> rows, boolean complete,
+            boolean outcomesPending) {
     }
 
+    /**
+     * Rows of computed portfolios kept at once, over all of them: each holds one
+     * row per agent of its set (up to {@link HealthAccess#MAX_AGENTS}), not the
+     * agents' daily rows. Bounded by rows, not by portfolios, because the window is
+     * the caller's choice: many windows over a large agent set must not add up to
+     * many times its size. Ten full portfolios, or many more small ones.
+     */
+    static final long MAX_COMPUTED_ROWS = 10L * HealthAccess.MAX_AGENTS;
+
     private final HealthReportService reports;
+    /**
+     * The computed portfolio per agent set and window ({@link #computed}); built on
+     * first use, {@code null} inside until then.
+     */
+    private volatile HealthQueryCache computedCache;
 
     @Inject
     public HealthPortfolioService(HealthReportService reports) {
@@ -100,6 +128,26 @@ public class HealthPortfolioService {
     }
 
     private record Row(PortfolioItem item, Verdict verdict, long traffic) {
+    }
+
+    /**
+     * Everything of a portfolio that does not depend on the request's sort, status
+     * filter or page: one row per agent, and the platform incidents.
+     *
+     * @param complete
+     *            whether every agent's assessment read all its inputs; an
+     *            incomplete portfolio is not cached
+     */
+    private record Computed(List<Row> rows, List<PlatformIncident> incidents, boolean complete) {
+    }
+
+    /**
+     * What a computed portfolio is keyed by: the viewable agents, the window, and
+     * this node's profile generation
+     * ({@link HealthReportService#profilesGeneration}), so a profile saved here is
+     * judged by the next page at once.
+     */
+    private record ComputedKey(List<AgentRef> agents, Window window, long profilesGeneration) {
     }
 
     /**
@@ -115,10 +163,20 @@ public class HealthPortfolioService {
         Map<String, List<HealthOutcomeCount>> outcomesNow = ids.isEmpty() ? Map.of() : reports.outcomeCountsByAgent(ids, window);
         Map<String, List<HealthOutcomeCount>> outcomesBefore = ids.isEmpty() ? Map.of() : reports.outcomeCountsByAgent(ids, baseline);
         Map<String, EffectiveHealthProfile> profiles = reports.profiles(ids, rowsByAgent);
+        boolean profilesRead = profiles != null;
+        if (!profilesRead) {
+            // Every agent under its preset (below); the assessment says it is incomplete.
+            profiles = Map.of();
+        }
         double nowExposure = reports.exposureDays(window);
         // While outcomes are still being evaluated (a backfill), session counts are
         // partial: their change is not presented as real.
         String pendingHint = reports.outcomesPendingHint(window);
+        // A null count for a window the outcomes cover is a store that could not
+        // answer.
+        boolean outcomesRead = ids.isEmpty()
+                || (outcomesNow != null || !reports.outcomesCountable(window)) && (outcomesBefore != null || !reports.outcomesCountable(baseline));
+        boolean complete = profilesRead && outcomesRead;
         double beforeExposure = baseline.days();
         double minCoverage = reports.minOutcomeCoverage();
 
@@ -163,7 +221,8 @@ public class HealthPortfolioService {
             }
             String hint = sessions == null ? HealthMeasures.HINT_USAGE_UNAVAILABLE : pendingHint;
             long trafficKey = sessions != null ? sessions : nowTotals.turns();
-            out.put(agent.agentId(), new Assessment(agent, profile, verdict, measures, key, sessions, delta, hint, trafficKey, selected));
+            out.put(agent.agentId(), new Assessment(agent, profile, verdict, measures, key, sessions, delta, hint, trafficKey, selected, complete,
+                    pendingHint != null));
         }
         return out;
     }
@@ -181,7 +240,62 @@ public class HealthPortfolioService {
         return OutcomeStats.of(counts, minCoverage).withPending(pending);
     }
 
+    /**
+     * One page of the portfolio. The agents are judged once per agent set and
+     * window and kept for {@code eddi.health.cache-ttl} ({@link #computed}), so the
+     * next page, another sort or another status filter of the same agents and
+     * period orders the kept rows instead of judging every agent again.
+     */
     public Portfolio portfolio(List<AgentRef> agents, Window window, String sort, List<String> statuses, int limit, int offset) {
+        Computed computed = computed(agents, window);
+        List<Row> listed = new ArrayList<>(computed.rows());
+        List<PlatformIncident> incidents = computed.incidents();
+        if (statuses != null && !statuses.isEmpty()) {
+            listed.removeIf(r -> r.item().status() == null || !statuses.contains(r.item().status()));
+        }
+        listed.sort(comparator(sort));
+        int from = Math.min(offset, listed.size());
+        int to = Math.min(from + limit, listed.size());
+        List<PortfolioItem> page = listed.subList(from, to).stream().map(Row::item).toList();
+        String next = to < listed.size() ? String.valueOf(to) : null;
+        return new Portfolio(page, incidents, next);
+    }
+
+    /**
+     * The computed portfolio of the agent set over the window, cached per (agents,
+     * window) — the agents with their names, in the order given, so two callers who
+     * may view the same agents share one entry and a caller who may view other
+     * agents never reads it. Single-flight: concurrent requests for the same key
+     * wait for one computation. An incomplete result is handed to those requests
+     * and not kept. Never cached for the {@code HEALTH} alerts, which call
+     * {@link #assess} directly.
+     */
+    private Computed computed(List<AgentRef> agents, Window window) {
+        HealthQueryCache cache = computedCache();
+        return cache.get(new ComputedKey(List.copyOf(agents), window, reports.profilesGeneration()), () -> compute(agents, window),
+                Computed::complete);
+    }
+
+    /** The weight of a kept portfolio: its rows. */
+    static int weight(Object computed) {
+        return computed instanceof Computed c ? c.rows().size() : 1;
+    }
+
+    private HealthQueryCache computedCache() {
+        HealthQueryCache cache = computedCache;
+        if (cache == null) {
+            synchronized (this) {
+                cache = computedCache;
+                if (cache == null) {
+                    cache = HealthQueryCache.weighed(reports.cacheTtl(), reports.clock(), MAX_COMPUTED_ROWS, HealthPortfolioService::weight);
+                    computedCache = cache;
+                }
+            }
+        }
+        return cache;
+    }
+
+    private Computed compute(List<AgentRef> agents, Window window) {
         Map<String, Assessment> assessed = assess(agents, window);
         Map<LocalDate, Map<String, Set<String>>> hits = new TreeMap<>();
         for (Assessment a : assessed.values()) {
@@ -196,15 +310,8 @@ public class HealthPortfolioService {
             listed.add(new Row(new PortfolioItem(a.agent().agentId(), a.agent().agentName(), v.status(), a.profile().preset(), top, a.sessions(),
                     a.sessionsDelta(), a.keyMeasures(), affected.contains(a.agent().agentId()), a.hint()), v, a.traffic()));
         }
-        if (statuses != null && !statuses.isEmpty()) {
-            listed.removeIf(r -> r.item().status() == null || !statuses.contains(r.item().status()));
-        }
-        listed.sort(comparator(sort));
-        int from = Math.min(offset, listed.size());
-        int to = Math.min(from + limit, listed.size());
-        List<PortfolioItem> page = listed.subList(from, to).stream().map(Row::item).toList();
-        String next = to < listed.size() ? String.valueOf(to) : null;
-        return new Portfolio(page, incidents, next);
+        boolean complete = assessed.values().stream().allMatch(Assessment::complete);
+        return new Computed(List.copyOf(listed), List.copyOf(incidents), complete);
     }
 
     private static Comparator<Row> comparator(String sort) {

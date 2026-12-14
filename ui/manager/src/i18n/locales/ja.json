@@ -6683,5 +6683,61 @@
     "maxPerDomain": "送信元ドメインごとの1日上限",
     "reviewers": "レビュー担当者",
     "reviewersHint": "この連携の編集者に加えて: role:eddi-approver、role:eddi-editor、role:eddi-admin、またはこれらのいずれかのロールを持つユーザーの ID。空の場合は eddi-approver。実行して許可には常に編集権限が必要です。"
+  },
+  "ownerReport": {
+    "title": "エージェントの健全性レポート",
+    "loading": "レポートを読み込んでいます…",
+    "noToken": {
+      "title": "このリンクは不完全です",
+      "text": "送られてきたリンクを最後まで開いてください。# 記号の後に長いコードが続きます。"
+    },
+    "notFound": {
+      "title": "このレポートは利用できません",
+      "text": "リンクの有効期限が切れたか、取り消されました。送信者に新しいリンクを依頼してください。"
+    },
+    "busy": {
+      "title": "レポートが混み合っています",
+      "text": "現在リクエストが多すぎます。1 分後にもう一度お試しください。"
+    },
+    "error": {
+      "title": "レポートを読み込めませんでした",
+      "text": "サーバーで問題が発生しました。後でもう一度お試しください。"
+    },
+    "retry": "再試行",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "{{date}} までのデータ",
+    "reasons": "このステータスの理由",
+    "checks": "チェック",
+    "expires": "このリンクは {{date}} まで有効です。",
+    "column": {
+      "measure": "指標",
+      "value": "値",
+      "band": "評価"
+    },
+    "status": {
+      "healthy": "正常",
+      "watch": "要観察",
+      "needsAttention": "要対応",
+      "notEnoughData": "データ不足"
+    },
+    "band": {
+      "green": "良好",
+      "amber": "要観察",
+      "red": "不良",
+      "grey": "データ不足"
+    },
+    "section": {
+      "reliability": "信頼性",
+      "effectiveness": "有効性",
+      "quality": "品質",
+      "efficiency": "効率",
+      "adoption": "利用状況",
+      "business": "ビジネス"
+    },
+    "check": {
+      "pass": "合格",
+      "fail": "不合格",
+      "unknown": "未実行"
+    }
   }
 }

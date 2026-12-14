@@ -555,6 +555,16 @@ class HealthReportServiceTest {
     }
 
     @Test
+    @DisplayName("outcomesPendingHint: an unreadable watermark is reported as unknown, not as caught up")
+    void outcomesWatermarkUnreadable() {
+        IHealthOutcomeStore broken = mock(IHealthOutcomeStore.class);
+        when(broken.watermark()).thenThrow(new IllegalStateException("store down"));
+        service.withOutcomes(broken);
+        assertEquals(HealthReportService.OUTCOMES_PROGRESS_UNREADABLE,
+                service.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)));
+    }
+
+    @Test
     @DisplayName("compare: the side of a version without turns is all null — no zero sessions, no -100 % delta — the other keeps its values")
     void compareVersionWithoutTurns() {
         when(daily.firstDayByVersion(eq("agent"), any())).thenReturn(Map.of(7, TODAY.minusDays(60)));

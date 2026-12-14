@@ -13,6 +13,8 @@ import ai.labs.eddi.engine.health.report.HealthReports.Reason;
 import ai.labs.eddi.engine.health.report.HealthReports.Section;
 import ai.labs.eddi.engine.health.report.HealthReports.Thresholds;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -319,6 +321,12 @@ public final class HealthStatusRules {
     }
 
     private static String percent(double value) {
+        double abs = Math.abs(value);
+        if (abs > 99 && abs < 100) {
+            // Near 100 %: an SLO of 99.5 % or 99.95 % must not read "100 %". Rounded to
+            // four places first (0.995 * 100 is 99.4999...), then cut, never up, to two.
+            return BigDecimal.valueOf(value).setScale(4, RoundingMode.HALF_UP).setScale(2, RoundingMode.DOWN).stripTrailingZeros().toPlainString();
+        }
         double rounded = Math.round(value * 10) / 10.0;
         if (Math.abs(rounded) >= 10 || rounded == Math.rint(rounded)) {
             return String.valueOf(Math.round(value));

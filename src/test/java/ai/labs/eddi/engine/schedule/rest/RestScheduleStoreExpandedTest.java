@@ -656,6 +656,32 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("a refused health-rollup schedule is answered with its own name and purpose, not the alert one")
+        @SuppressWarnings("unchecked")
+        void healthRollupRefusalNamesItself() throws Exception {
+            var s = new ScheduleConfiguration();
+            s.setAgentId("agent-1");
+            s.setCronExpression("0 9 * * *");
+            s.setMessage("hello");
+            s.setName("health-rollup");
+
+            String refused = String.valueOf(sut.createSchedule(s).getEntity());
+
+            assertTrue(refused.contains("health-rollup") && refused.contains("healthType") && refused.contains("Agent Health"), refused);
+            assertFalse(refused.contains("alert"), refused);
+
+            var stored = makeHeartbeatSchedule("sys-health");
+            stored.setName("health-rollup");
+            stored.setAgentId(null);
+            stored.setMetadata(Map.of("healthType", "rollup"));
+            when(scheduleStore.readSchedule("sys-health")).thenReturn(stored);
+            Response delete = sut.deleteSchedule("sys-health");
+            assertEquals(409, delete.getStatus());
+            String message = ((Map<String, String>) delete.getEntity()).get("message");
+            assertTrue(message.contains("Agent Health") && !message.contains("alert"), message);
+        }
+
+        @Test
         @DisplayName("the stored alerts-maintenance schedule cannot be updated, deleted or disabled — 409 SYSTEM_SCHEDULE")
         @SuppressWarnings("unchecked")
         void systemScheduleIsProtected() throws Exception {

@@ -6738,5 +6738,61 @@
     "maxPerDomain": "Au maximum par domaine d'expéditeur et par jour",
     "reviewers": "Réviseurs",
     "reviewersHint": "En plus des éditeurs de cette intégration : role:eddi-approver, role:eddi-editor ou role:eddi-admin, ou les identifiants de personnes ayant l'un de ces rôles. Vide : eddi-approver. Exécuter et autoriser exige toujours le droit de modification."
+  },
+  "ownerReport": {
+    "title": "Rapport de santé de l'agent",
+    "loading": "Chargement du rapport…",
+    "noToken": {
+      "title": "Ce lien est incomplet",
+      "text": "Ouvrez le lien complet que vous avez reçu : il se termine par un long code après un signe #."
+    },
+    "notFound": {
+      "title": "Ce rapport n'est pas disponible",
+      "text": "Le lien a expiré ou a été révoqué. Demandez-en un nouveau à la personne qui vous l'a envoyé."
+    },
+    "busy": {
+      "title": "Le rapport est occupé",
+      "text": "Trop de requêtes pour le moment. Réessayez dans une minute."
+    },
+    "error": {
+      "title": "Le rapport n'a pas pu être chargé",
+      "text": "Une erreur s'est produite sur le serveur. Réessayez plus tard."
+    },
+    "retry": "Réessayer",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Données jusqu'au {{date}}",
+    "reasons": "Pourquoi ce statut",
+    "checks": "Vérifications",
+    "expires": "Ce lien est valable jusqu'au {{date}}.",
+    "column": {
+      "measure": "Indicateur",
+      "value": "Valeur",
+      "band": "Évaluation"
+    },
+    "status": {
+      "healthy": "En bonne santé",
+      "watch": "À surveiller",
+      "needsAttention": "Action requise",
+      "notEnoughData": "Données insuffisantes"
+    },
+    "band": {
+      "green": "Bon",
+      "amber": "À surveiller",
+      "red": "Mauvais",
+      "grey": "Données insuffisantes"
+    },
+    "section": {
+      "reliability": "Fiabilité",
+      "effectiveness": "Efficacité",
+      "quality": "Qualité",
+      "efficiency": "Efficience",
+      "adoption": "Adoption",
+      "business": "Activité"
+    },
+    "check": {
+      "pass": "Réussi",
+      "fail": "Échoué",
+      "unknown": "Pas encore exécuté"
+    }
   }
 }

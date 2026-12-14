@@ -293,12 +293,17 @@ stay behind the catch-all. What protects it:
   is compared character by character.
 - **No enumeration**: a malformed (never looked up), unknown, expired or revoked
   token gets the same `404`. Links expire after 1–90 days and can be revoked.
-- **Rate limits** per node, ordered so that junk never costs a real link: a
-  malformed token is a 404 before any limit; a token not recently found is
-  charged, before its database lookup, to 10 lookups a minute per client
-  address and 60 in all (refunded when it turns out to be live); only a found
-  link is charged to its 30 reads a minute and the 300 a minute for all found
-  reports. `429` with `Retry-After` beyond. The client address is the remote
+- **Rate limits** per node, ordered so that junk never costs a link already
+  being read: a malformed token is a 404 before any limit, and so is one the
+  node looked up and did not find in the last 10 minutes (a negative cache, so
+  the same junk sent again costs neither a lookup nor a limit); a token not recently
+  found is charged, before its database lookup, to 10 lookups a minute per
+  client address and 60 in all (refunded when it turns out to be live); only a
+  found link is charged to its 30 reads a minute and the 300 a minute for all
+  found reports. `429` with `Retry-After` beyond. The lookup limit for all
+  clients is shared per node: while it is used up, the **first** read on that
+  node of a link not read there in the last 10 minutes can be refused with
+  `429` as well; a link already being read is not affected. The client address is the remote
   address as Quarkus resolves it — a forwarded one only from a proxy in
   `quarkus.http.proxy.trusted-proxies`, never a raw `X-Forwarded-For`.
 - **The creator's authority is re-checked on every read**: where workspaces
@@ -318,15 +323,27 @@ stay behind the catch-all. What protects it:
   conversation ids, user ids, series, hints or marker ids; `quality` only when
   the creator could read the agent's ratings.
 - **Headers**: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the
-  token is in the page URL; it replaces the deployment-wide value instead of
+  token is in the request URL; it replaces the deployment-wide value instead of
   adding a second header), `X-Robots-Tag: noindex`; no cookie, no CORS of its
   own.
-- **The token is in the URL path** — of the report, `/health/reports/<token>`,
-  and of the Manager page the link's URL names,
-  `/manage/health-report/<token>`. EDDI scrubs it from its trace spans on both
-  paths (`HealthReportSpanScrubber`); a reverse proxy's access log is the
-  proxy's to mask — exclude both `/manage/health-report/` and
-  `/health/reports/`, or redact the token segment.
+- **The link itself keeps the token in its fragment.** A link is
+  `/manage/health-report#<token>`; a browser never sends a fragment, so the
+  request for that page and its referrer carry no token. That Manager page is
+  routed outside the Manager's sign-in, so it never redirects to the identity
+  provider with its address, and EDDI serves it with `Referrer-Policy:
+  no-referrer` and `X-Robots-Tag: noindex`. It reads the report without
+  credentials.
+- **The report read has the token in its URL path** (`/health/reports/<token>`).
+  EDDI scrubs it from its trace spans (`HealthReportSpanScrubber`); a reverse
+  proxy's access log is the proxy's to mask — exclude `/health/reports/` or
+  redact the segment.
+- **Links handed out before the fragment form still carry the token in the
+  path** of the Manager page, `/manage/health-report/<token>` (EDDI serves the
+  same page there, and the report API accepts the token as long as the link is
+  live). Keep excluding or redacting `/manage/health-report/` in the proxy's
+  access log until every such link has expired or been revoked (at most 90
+  days after the last one was created); revoking a link retires its token
+  sooner.
 - Creation and revocation need `EDIT` on the agent and are logged and recorded
   in the audit ledger without the token. The Platform Operator cannot create
   or revoke links (its tool results are kept in conversation memory and the

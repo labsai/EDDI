@@ -6683,5 +6683,61 @@
     "maxPerDomain": "발신 도메인별 하루 최대",
     "reviewers": "검토자",
     "reviewersHint": "이 연동의 편집자 외에: role:eddi-approver, role:eddi-editor 또는 role:eddi-admin, 또는 이 역할 중 하나를 가진 사용자 ID. 비우면 eddi-approver. 실행 후 허용에는 항상 편집 권한이 필요합니다."
+  },
+  "ownerReport": {
+    "title": "에이전트 상태 보고서",
+    "loading": "보고서를 불러오는 중…",
+    "noToken": {
+      "title": "이 링크는 불완전합니다",
+      "text": "받은 링크 전체를 여세요. 링크는 # 기호 뒤의 긴 코드로 끝납니다."
+    },
+    "notFound": {
+      "title": "이 보고서를 볼 수 없습니다",
+      "text": "링크가 만료되었거나 취소되었습니다. 보낸 사람에게 새 링크를 요청하세요."
+    },
+    "busy": {
+      "title": "보고서 요청이 많습니다",
+      "text": "지금은 요청이 너무 많습니다. 1분 후에 다시 시도하세요."
+    },
+    "error": {
+      "title": "보고서를 불러올 수 없습니다",
+      "text": "서버에 문제가 발생했습니다. 나중에 다시 시도하세요."
+    },
+    "retry": "다시 시도",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "{{date}}까지의 데이터",
+    "reasons": "이 상태인 이유",
+    "checks": "점검",
+    "expires": "이 링크는 {{date}}까지 유효합니다.",
+    "column": {
+      "measure": "지표",
+      "value": "값",
+      "band": "평가"
+    },
+    "status": {
+      "healthy": "정상",
+      "watch": "관찰 필요",
+      "needsAttention": "조치 필요",
+      "notEnoughData": "데이터 부족"
+    },
+    "band": {
+      "green": "좋음",
+      "amber": "관찰 필요",
+      "red": "나쁨",
+      "grey": "데이터 부족"
+    },
+    "section": {
+      "reliability": "안정성",
+      "effectiveness": "효과성",
+      "quality": "품질",
+      "efficiency": "효율성",
+      "adoption": "사용 현황",
+      "business": "비즈니스"
+    },
+    "check": {
+      "pass": "통과",
+      "fail": "실패",
+      "unknown": "아직 실행 안 됨"
+    }
   }
 }
