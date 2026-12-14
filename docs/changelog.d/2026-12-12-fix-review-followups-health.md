@@ -150,3 +150,4 @@ contains the earlier behaviour.
   evaluation progress could not be read"), not as caught up. The owner report
   ignores completions of cancelled reads and marks a stale check result.
 - **An alerted burn no longer lingers.** It is carried forward only while today lacks turns and the long window is decided and still burning; a recovered long window, or one below the volume floor, ends it, so a later real burn pages again.
+- **Unused weigher key.** The weighted `HealthQueryCache` weigher no longer names the key it does not use.

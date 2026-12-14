@@ -67,7 +67,7 @@ final class HealthQueryCache {
             } else {
                 // A query still running weighs nothing; its result is weighed once it
                 // completes.
-                builder.maximumWeight(Math.max(1, maxWeight)).weigher((Object key, Object value) -> Math.max(1, weigher.applyAsInt(value)));
+                builder.maximumWeight(Math.max(1, maxWeight)).weigher((_, value) -> Math.max(1, weigher.applyAsInt(value)));
             }
             this.cache = builder.buildAsync();
         }
