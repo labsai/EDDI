@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.groups.model;
 
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -632,6 +633,18 @@ public class GroupConversation {
      */
     @JsonIgnore
     private transient List<Attachment> attachments;
+
+    /**
+     * The stored files of {@link #attachments}, in order, each with the part a
+     * member is sent ({@code pages}, {@code unit}, {@code split}; none for a whole
+     * file). Persisted, unlike the list itself, so that a discussion resumed after
+     * a HITL pause rebuilds the same files and the same parts: the files it was
+     * passed by reference as well as its own uploads, and a part never as the whole
+     * file. URL attachments are not listed and are not rebuilt. {@code null} — a
+     * document written before the field — rebuilds only the files the discussion
+     * owns, as before.
+     */
+    private List<AttachmentSelector> attachmentSelectors;
 
     /**
      * Set by a phase executor (I1) when a turn/wave observes
@@ -2080,6 +2093,14 @@ public class GroupConversation {
 
     public void setAttachments(List<Attachment> attachments) {
         this.attachments = attachments;
+    }
+
+    public List<AttachmentSelector> getAttachmentSelectors() {
+        return attachmentSelectors;
+    }
+
+    public void setAttachmentSelectors(List<AttachmentSelector> attachmentSelectors) {
+        this.attachmentSelectors = attachmentSelectors;
     }
 
     @JsonIgnore

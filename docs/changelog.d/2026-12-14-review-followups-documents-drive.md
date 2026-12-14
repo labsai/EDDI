@@ -1,0 +1,55 @@
+## fix: Drive coverage, crawled-page citations, PDF slices, withheld files and resumed group parts (2026-12-14)
+
+**Repo:** labsai/EDDI (`fix/review-followups-documents-drive`). Five fixes that were written against older code and
+had not reached `main`, re-implemented on its current code.
+
+### Google Drive: a dangling or trashed shortcut target keeps full coverage
+
+- `GoogleDriveSourceConnector.unconfirmedEmptyFolder` treated a shortcut target that answers 404 (deleted, or not
+  visible to the service account) or is in the trash as "could not confirm access", so every run of the source was
+  `PARTIAL` and deletion reconciliation never ran. Such a target is now out of scope, like one in My Drive or another
+  Shared Drive. A folder listed directly in the drive that answers 404 or is trashed still makes the run partial.
+- The listing summary counts these shortcuts ("N shortcut(s) to a folder outside the drive, trashed or deleted
+  listed nothing"). [`rag.md`](../rag.md) says so.
+
+### Ingestion: re-embed for a changed citation only where the source reports it at discovery
+
+- On a vector store that cannot rewrite chunk metadata in place, `IngestionPipeline.refreshCitation` re-embedded an
+  unchanged document whenever its title or URL differed. For a crawled page, whose `<title>` and final URL can vary
+  between fetches of the same content, that meant embedding the page again on every run.
+- New `SourceConnector.reportsCitationAtDiscovery()` (default `false`; `true` for the Drive and upload connectors).
+  Only those connectors get the re-embedding fallback; a crawled page keeps the citation it was embedded with until
+  its content changes, and a preview counts it as unchanged. When the store refuses the update after the row was
+  marked pending, the row's previous fingerprint is restored so the page is not re-embedded on the next run either.
+
+### PDF slices skip the structure tree and keep the deadline
+
+- `PdfSliceBuilder` removes `/StructTreeRoot` and `/MarkInfo` from the loaded source before `Splitter.split`.
+  Splitter clones the structure tree recursively without remembering arrays it has already cloned, so a few hundred
+  bytes of arrays that each name the next one twice cost 2^n copies that neither decode budget sees. A slice for a
+  model needs no tags.
+- The extraction deadline and the thread's interrupt flag are now checked before each page is copied and before the
+  slice is saved, not only by the raw-byte pre-scan.
+- `AttachmentForwarder.rangeText` names the pages actually read when `AttachmentTextExtractor` clamps a range to
+  `eddi.attachments.extraction.max-pages`: the header reads "text of pages 3–4 of the requested 3–5", and
+  `attachments:errors` records the cut. [`attachments-guide.md`](../attachments-guide.md) documents both.
+
+### A withheld file attached again whole is not sent
+
+- The forwarder computed the set of files an input guardrail withheld on an earlier turn only when a part was
+  attached, and only the part path consulted it. A withheld stored file attached again whole by `storageRef` was
+  forwarded to the model. The set is now read whenever a stored file is attached, and a whole file whose reference
+  or root is in it is dropped before its bytes are loaded, with the same note as a part.
+
+### A resumed group discussion keeps the files and parts it was passed
+
+- `GroupConversation.attachmentSelectors` (persisted) lists the discussion's stored files in order with each one's
+  `pages`, `unit` and `split`. `GroupAttachmentBinder.materializeAttachments` writes it next to the transient list,
+  and `rehydrateAttachmentsFromStore` rebuilds from it after a HITL resume, checking with `getMetadata` that the
+  discussion can still read each file and leaving out one it cannot. Before, the resume rebuilt from
+  `listByConversation` as whole files: only the discussion's own uploads, and no part passed by reference.
+- A document written before the field has none and rebuilds as before.
+- Both storage backends persist the field: MongoDB and PostgreSQL group conversations are serialized by the same
+  `@PersistenceMapper` Jackson mapper (`PersistenceMapperProducer`), which the new round-trip test uses.
+  [`attachments-guide.md`](../attachments-guide.md) no longer lists this as a known gap, and
+  [`group-conversations.md`](../group-conversations.md) describes the rebuild.

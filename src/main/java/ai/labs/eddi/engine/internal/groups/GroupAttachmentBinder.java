@@ -147,8 +147,24 @@ public class GroupAttachmentBinder {
         }
         if (!materialized.isEmpty()) {
             gc.setAttachments(materialized);
+            gc.setAttachmentSelectors(selectorsOf(materialized));
             LOGGER.infof("Group conversation '%s' has %d shared attachment(s)", gc.getId(), materialized.size());
         }
+    }
+
+    /**
+     * The stored files of {@code attachments} with their parts, persisted on the
+     * group conversation so a resume can rebuild them (see
+     * {@link #rehydrateAttachmentsFromStore}).
+     */
+    private static List<AttachmentSelector> selectorsOf(List<Attachment> attachments) {
+        List<AttachmentSelector> selectors = new ArrayList<>();
+        for (Attachment a : attachments) {
+            if (a.getStorageRef() != null && !a.getStorageRef().isBlank()) {
+                selectors.add(AttachmentSelector.fromAttachment(a));
+            }
+        }
+        return selectors;
     }
 
     /**
@@ -215,9 +231,20 @@ public class GroupAttachmentBinder {
      * No-op when attachments are already present (fresh discussion — set by
      * {@link #materializeAttachments}) or when the store holds none. URL-only
      * attachments are not blob-backed and are intentionally not recovered here.
+     * <p>
+     * The files are rebuilt from {@link GroupConversation#getAttachmentSelectors()}
+     * when the document carries it: every stored file in its order, those passed by
+     * reference included, each with its part. A file the discussion can no longer
+     * read is left out with a warning, never replaced by another or by the whole
+     * file. A document written before the field rebuilds as before it: only the
+     * files the discussion owns, as whole files.
      */
     public void rehydrateAttachmentsFromStore(GroupConversation gc) {
         if (attachmentStore == null || gc.getAttachments() != null && !gc.getAttachments().isEmpty()) {
+            return;
+        }
+        if (gc.getAttachmentSelectors() != null) {
+            rehydrateFromSelectors(gc);
             return;
         }
         try {
@@ -236,6 +263,37 @@ public class GroupAttachmentBinder {
         } catch (Exception e) {
             LOGGER.warnf("Failed to re-hydrate shared attachments for group conversation '%s': %s",
                     gc.getId(), e.getMessage());
+        }
+    }
+
+    private void rehydrateFromSelectors(GroupConversation gc) {
+        List<Attachment> rehydrated = new ArrayList<>();
+        for (AttachmentSelector selector : gc.getAttachmentSelectors()) {
+            if (selector == null || selector.storageRef() == null || selector.storageRef().isBlank()) {
+                continue;
+            }
+            IAttachmentStore.Attachment stored;
+            try {
+                // The same check as when the reference was accepted: the discussion must
+                // still be able to read the file (as owner or grantee).
+                stored = attachmentStore.getMetadata(selector.storageRef(), gc.getId());
+            } catch (Exception e) {
+                stored = null;
+                LOGGER.warnf("A shared attachment of group conversation '%s' was not re-hydrated: %s", gc.getId(),
+                        e.getClass().getSimpleName());
+            }
+            if (stored == null) {
+                continue;
+            }
+            Attachment attachment = new Attachment(stored.mimeType(), stored.filename(), stored.sizeBytes(),
+                    selector.storageRef());
+            attachment.getMetadata().putAll(selector.toMetadata());
+            rehydrated.add(attachment);
+        }
+        if (!rehydrated.isEmpty()) {
+            gc.setAttachments(rehydrated);
+            LOGGER.infof("Re-hydrated %d shared attachment(s) for group conversation '%s' from its stored list",
+                    rehydrated.size(), gc.getId());
         }
     }
 
