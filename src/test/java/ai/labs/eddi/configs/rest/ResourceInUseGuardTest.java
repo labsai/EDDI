@@ -19,7 +19,12 @@ import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationStatus;
 import ai.labs.eddi.engine.memory.rest.RestConversationStore;
+import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.runtime.IAgent;
+import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import jakarta.enterprise.inject.UnsatisfiedResolutionException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -383,6 +389,61 @@ class ResourceInUseGuardTest {
         assertTrue(guard.requireNoOpenConversations("a1", List.of(), false).isEmpty());
         when(conversations.getActiveConversationCount("a1", 1)).thenReturn(0L);
         assertTrue(guard.requireNoOpenConversations("a1", List.of(1), false).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a reference spelled with a legacy alias host or store path still counts as a use")
+    void aliasSpelledReferenceIsFound() throws Exception {
+        String rules = "eddi://ai.labs.rules/rulestore/rulesets/";
+        String legacy = "eddi://ai.labs.behavior/behaviorstore/behaviorsets/abc?version=1";
+        when(workflowStore.findWorkflowVersionsReferencing(argThat(uris -> uris != null && uris.contains(legacy))))
+                .thenReturn(new ReferringVersions(List.of(id("wf1", 2)), List.of()));
+
+        var conflict = assertThrows(WebApplicationException.class, () -> guard.requireUnused(rules, "abc", 1, false, false));
+
+        assertEquals(409, conflict.getResponse().getStatus());
+        assertEquals(List.of(rules, "eddi://ai.labs.behavior/behaviorstore/behaviorsets/", "eddi://ai.labs.behavior/rulestore/rulesets/",
+                "eddi://ai.labs.rules/behaviorstore/behaviorsets/"), ResourceInUseGuard.spellingsOf(rules));
+        assertEquals(List.of(LLM_URI), ResourceInUseGuard.spellingsOf(LLM_URI), "a store without an alias is asked for once");
+    }
+
+    @Test
+    @DisplayName("a version running without a deployment record pins what it lists")
+    void runningVersionWithoutRecordPins() throws Exception {
+        var agentFactory = mock(IAgentFactory.class);
+        var running = mock(IAgent.class);
+        when(running.getAgentId()).thenReturn("a1");
+        when(running.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(any())).thenReturn(List.of());
+        when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+        var withRuntime = new ResourceInUseGuard(agentStore, workflowStore, deploymentStore, descriptorStore, conversations, restConversations,
+                accessGuard, agentFactory);
+        when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "wf1?version=1")))
+                .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
+
+        var conflict = assertThrows(WebApplicationException.class, () -> withRuntime.requireUnused(WORKFLOW_URI, "wf1", 1, false, false));
+        assertEquals(409, conflict.getResponse().getStatus());
+
+        when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenThrow(new ServiceException("runtime down"));
+        var refused = assertThrows(WebApplicationException.class, () -> withRuntime.requireUnused(WORKFLOW_URI, "wf1", 1, false, false));
+        assertEquals(503, refused.getResponse().getStatus(), "a runtime that cannot be listed refuses like a failed record read");
+    }
+
+    @Test
+    @DisplayName("the static entry refuses (503) when a running container cannot resolve the guard")
+    void unresolvableGuardRefuses() {
+        var refused = assertThrows(WebApplicationException.class, () -> ResourceInUseGuard.requireUnusedOrForced(() -> {
+            throw new UnsatisfiedResolutionException("removed");
+        }, LLM_URI, "abc", 1, false));
+        assertEquals(503, refused.getResponse().getStatus());
+        assertEquals("IN_USE_CHECK_FAILED", body(refused).get("code"));
+
+        var nullGuard = assertThrows(WebApplicationException.class,
+                () -> ResourceInUseGuard.requireUnusedOrForced(() -> null, LLM_URI, "abc", 1, false));
+        assertEquals(503, nullGuard.getResponse().getStatus());
+
+        assertDoesNotThrow(() -> ResourceInUseGuard.requireUnusedOrForced(() -> guard, LLM_URI, "abc", 1, false),
+                "a resolved guard checks as usual, and nothing uses abc");
     }
 
     @Test

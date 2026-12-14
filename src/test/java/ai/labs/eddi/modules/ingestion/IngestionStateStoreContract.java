@@ -1056,6 +1056,23 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a store fingerprint recorded if absent is written once, and never replaces one that exists")
+    default void storeFingerprintIfAbsentWritesOnce() {
+        assertTrue(store().recordStoreFingerprintIfAbsent(SOURCE, "first"));
+        assertFalse(store().recordStoreFingerprintIfAbsent(SOURCE, "second"));
+        assertEquals(Optional.of("first"), store().storeFingerprint(SOURCE));
+
+        store().recordStoreFingerprint(OTHER_SOURCE, "kept");
+        assertFalse(store().recordStoreFingerprintIfAbsent(OTHER_SOURCE, "other"));
+        assertEquals(Optional.of("kept"), store().storeFingerprint(OTHER_SOURCE));
+
+        // The empty string is what a restored "no record" leaves: still absent.
+        store().recordStoreFingerprint("empty-source", "");
+        assertTrue(store().recordStoreFingerprintIfAbsent("empty-source", "now"));
+        assertEquals(Optional.of("now"), store().storeFingerprint("empty-source"));
+    }
+
+    @Test
     @DisplayName("purging a source forgets its store fingerprint")
     default void purgeForgetsTheStoreFingerprint() {
         store().recordStoreFingerprint(SOURCE, "store-epoch=a");

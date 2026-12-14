@@ -6,28 +6,39 @@ package ai.labs.eddi.configs.rag.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.OperatorFailureException;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -76,6 +87,129 @@ class RestRagStoreEmbeddingSpaceWarningTest {
         String warning = (String) ((List<?>) body.get("warnings")).get(0);
         assertTrue(warning.contains("emb-8") && warning.contains("other-8"), warning);
         assertTrue(warning.contains("/ragstore/rags/" + KB_ID + "/reembed?version=2"), warning);
+    }
+
+    /**
+     * A guard that places a knowledge base the way the real one does, minus
+     * variables.
+     */
+    private static VectorSpaceGuard guard() {
+        var guard = mock(VectorSpaceGuard.class);
+        when(guard.locationOf(anyString(), any(RagConfiguration.class)))
+                .thenAnswer(call -> KnowledgeBaseStorage.vectorSpaceLocation(call.getArgument(0), call.getArgument(1)));
+        return guard;
+    }
+
+    @Test
+    @DisplayName("a host written as a variable and the host it resolves to are one location: the previous space is still recorded")
+    void resolvedLocationIsComparedNotTheText() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        var written = qdrant("emb-8", "docs");
+        written.setStoreParameters(Map.of("host", "${vars:db-host}", "collectionName", "docs"));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(written);
+        when(guard.locationOf(eq(KB_ID), any(RagConfiguration.class))).thenReturn("qdrant.internal|docs");
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
+
+        verify(guard).adoptPreviousIfAbsent(eq(KB_ID), any());
+    }
+
+    @Test
+    @DisplayName("a location that cannot be resolved fails the update before the write instead of skipping the previous-space record")
+    void unresolvableLocationFailsBeforeTheWrite() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        var written = qdrant("emb-8", "docs");
+        written.setStoreParameters(Map.of("host", "${vars:db-host}", "collectionName", "docs"));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(written);
+        when(guard.locationOf(eq(KB_ID), any(RagConfiguration.class))).thenThrow(new IllegalStateException("variables unavailable"));
+
+        assertThrows(IllegalStateException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
+
+        verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a save that keeps the model is not blocked by a location that cannot be resolved")
+    void unresolvableLocationDoesNotBlockAnUnchangedModel() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        var written = qdrant("emb-8", "docs");
+        written.setStoreParameters(Map.of("host", "${vars:db-host}", "collectionName", "docs"));
+        when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(written);
+        when(guard.locationOf(eq(KB_ID), any(RagConfiguration.class))).thenThrow(new IllegalStateException("variables unavailable"));
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("emb-8", "docs"));
+
+        verify(ragStore).update(eq(KB_ID), anyInt(), any(RagConfiguration.class));
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a model change is refused while a re-embed holds the rebuild mark: nothing is stored")
+    void modelChangeRefusedDuringReembed() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        doThrow(new VectorSpaceMismatchException("being re-embedded")).when(guard).requireNoReembedInFlight(eq(KB_ID), any());
+
+        assertThrows(VectorSpaceMismatchException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
+
+        verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a changed model records the previous space when none is recorded, so the first use refuses instead of adopting the new one")
+    void changedModelRecordsThePreviousSpace() {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
+
+        var previous = ArgumentCaptor.forClass(RagConfiguration.class);
+        verify(guard).adoptPreviousIfAbsent(eq(KB_ID), previous.capture());
+        assertEquals("emb-8", previous.getValue().getEmbeddingParameters().get("model"));
+    }
+
+    @Test
+    @DisplayName("a previous space that cannot be recorded leaves the old configuration in force: the update is not stored")
+    void unrecordablePreviousSpaceRefusesTheUpdate() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        doThrow(new OperatorFailureException("state store down")).when(guard).adoptPreviousIfAbsent(eq(KB_ID), any());
+
+        assertThrows(OperatorFailureException.class, () -> restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs")));
+
+        verify(ragStore, never()).update(anyString(), anyInt(), any(RagConfiguration.class));
+    }
+
+    @Test
+    @DisplayName("an explicit historical version records no space: the store refuses that write, so the old model must not be pinned")
+    void historicalVersionRecordsNothing() throws Exception {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(3);
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(current);
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "docs"));
+
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+        verify(guard, never()).requireNoReembedInFlight(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("an unchanged model records nothing")
+    void unchangedModelRecordsNothing() {
+        var guard = guard();
+        restRagStore.vectorSpaceGuard = guard;
+
+        restRagStore.updateRag(KB_ID, 1, qdrant("emb-8", "docs"));
+
+        verify(guard, never()).adoptPreviousIfAbsent(anyString(), any());
+        verify(guard, never()).requireNoReembedInFlight(anyString(), any());
     }
 
     @Test

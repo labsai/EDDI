@@ -57,6 +57,7 @@ class ReservedPrincipalsTest {
                     "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),
             Map.entry("health:",
                     "Agent Health alert dedupe subject (AlertEngine.fireHealth), a ledger key naming the condition, not a principal"),
+            Map.entry("discussion:", "Slack thread-to-discussion cache key (SlackEventHandler), names a thread, not a principal"),
             Map.entry("refused:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
             Map.entry("role-:", "audit change label of a sender role (EmailSenderRoles), names a role entry, never a principal"),
             Map.entry("policy-:", "audit change label of a role policy (EmailSenderRoles), names a policy entry, never a principal"),

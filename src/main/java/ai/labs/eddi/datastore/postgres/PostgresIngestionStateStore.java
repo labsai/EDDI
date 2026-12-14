@@ -444,6 +444,26 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
+        String sql = """
+                INSERT INTO rag_ingestion_sources (source_id, store_fingerprint, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (source_id) DO UPDATE SET
+                    store_fingerprint = EXCLUDED.store_fingerprint,
+                    updated_at = EXCLUDED.updated_at
+                WHERE rag_ingestion_sources.store_fingerprint IS NULL OR rag_ingestion_sources.store_fingerprint = ''
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, fingerprint);
+            statement.setTimestamp(3, Timestamp.from(Instant.now()));
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a source's store fingerprint", e);
+        }
+    }
+
+    @Override
     public List<DocumentState> listDocuments(String sourceId, int limit) {
         List<DocumentState> states = new ArrayList<>();
         String sql = "SELECT * FROM rag_ingestion_documents WHERE source_id = ? LIMIT ?";

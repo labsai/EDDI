@@ -594,7 +594,9 @@ public class KnowledgeBaseReembedService {
                         + "table EDDI created, so EDDI will not delete from or drop it. Nothing was changed. Name a table of this "
                         + "knowledge base's own.", List.of());
             }
-            int declared = declaredDimension(knowledgeBase);
+            // Resolved like the store factory resolves it: a ${vars:…} dimension is a
+            // number.
+            int declared = vectorSpaceGuard.declaredPgVectorDimension(knowledgeBase);
             if (declared != newSize) {
                 throw new ReembedRefusedException(CODE_DIMENSION_SETTING, "The embedding model returns vectors of " + newSize
                         + " dimensions, but storeParameters.dimension is " + (declared > 0 ? declared : "not a number")
@@ -679,19 +681,6 @@ public class KnowledgeBaseReembedService {
      */
     private String failureLog(RagConfiguration knowledgeBase, Throwable e) {
         return KnowledgeBaseFailureRedactor.logText(failureRedactor, knowledgeBase, e);
-    }
-
-    private static int declaredDimension(RagConfiguration knowledgeBase) {
-        var params = knowledgeBase.getStoreParameters();
-        String raw = params == null ? null : params.get("dimension");
-        if (raw == null || raw.isBlank()) {
-            return VectorSpaceGuard.PGVECTOR_DEFAULT_DIMENSION;
-        }
-        try {
-            return Integer.parseInt(raw.trim());
-        } catch (NumberFormatException e) {
-            return -1;
-        }
     }
 
     private void release(String ragConfigId, List<IngestionSource> claimed, List<String> claims) {
