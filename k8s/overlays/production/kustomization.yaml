@@ -29,6 +29,48 @@ resources:
   - network-policy.yaml
 
 patches:
+  # SSRF protection for every outbound target that comes from configuration:
+  # httpcalls, LLM provider and embedding endpoints, vector-store hosts (pgvector,
+  # Qdrant, MongoDB, Elasticsearch, Chroma), MCP servers, A2A peers and OpenAPI
+  # spec locations. EDDI's own default is off so a self-hosted install can reach
+  # internal hosts; a production deployment should not leave an agent config able
+  # to point at loopback, the pod network or the node's metadata service. The
+  # allow-list keeps the Platform Operator's calls to EDDI's own API
+  # (127.0.0.1:7070) and the reference agent's (localhost:7070, matched as exact
+  # host text) working; add the in-cluster hosts your httpcalls, LLM, embedding,
+  # vector-store and spec targets need (host or host:port, comma-separated) — an
+  # Ollama Service, a pgvector PostgreSQL — before applying this component to a
+  # running install. MCP server and A2A peer URLs honour the list only on images
+  # newer than 6.7.1; up to and including 6.7.1 (the 6.6.0 that k8s/base pins among
+  # them) they ignore it, so an in-cluster MCP server or A2A peer is refused while
+  # this is on: set the flag to "false" for such an install on those images, or if
+  # every agent author is as trusted as you are.
+  # The allow-list is the application's check only. The NetworkPolicy this
+  # component adds (network-policy.yaml) still decides what the pod can reach: its
+  # egress admits DNS, the shipped MongoDB, PostgreSQL, NATS and Keycloak pods on
+  # their ports, and HTTPS (443) to public addresses, nothing else. On an enforcing
+  # CNI every other in-cluster target you list (an Ollama on TCP 11434, an internal
+  # API, an MCP server) also needs its own narrow egress rule in that policy, for
+  # those pods and that port; a pgvector store on the shipped PostgreSQL (TCP 5432)
+  # is already covered.
+  # EDDI reads eddi-config through envFrom, i.e. once at container start. The
+  # first apply of this component also changes the Deployment's resources below,
+  # which rolls the pods; a re-apply that changes this value but leaves the pod
+  # template as it is (say, flipping it on an install that already uses the
+  # component) updates only the ConfigMap, and the running pods keep their old
+  # setting until they are replaced. Restart them then:
+  #   kubectl rollout restart deployment/eddi -n eddi
+  # See docs/security.md, "SSRF Protection".
+  - target:
+      kind: ConfigMap
+      name: eddi-config
+    patch: |
+      - op: add
+        path: /data/EDDI_SECURITY_SSRF_PROTECTION_ENABLED
+        value: "true"
+      - op: add
+        path: /data/EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS
+        value: "127.0.0.1:7070,localhost:7070"
   # Bump resource limits for production
   - target:
       kind: Deployment

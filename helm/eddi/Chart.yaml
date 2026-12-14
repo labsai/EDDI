@@ -27,7 +27,36 @@ type: application
 # `eddi.oidc.publicUrl` when OIDC is on, `nats.buildProfileImage` when
 # messagingType is not in-memory. An upgrade that keeps an old values file
 # either fails to render or silently drops a setting.
-version: 2.14.4
+#
+# 3.0.0, not 2.15.0: BREAKING again for an unchanged values file. Three things
+# can break on `helm upgrade`, the first two only when the values file sets
+# eddi.oidc.enabled or ingress.enabled:
+#   - Render failure: with ingress.enabled and eddi.oidc.enabled, an Ingress
+#     with no ingress.tls entry no longer renders. Installs whose TLS comes from
+#     controller annotations (an ALB certificate ARN, a GKE managed certificate)
+#     or from a load balancer or mesh in front must set
+#     ingress.allowPlainHttp=true.
+#   - Refused calls at runtime: eddi.security.ssrfProtection.enabled defaults
+#     to on for those installs, so an agent-configured target on a private
+#     address is refused unless eddi.security.ssrfProtection.allowedHosts lists
+#     it: httpcalls, LLM base URLs (an in-cluster http://ollama.ai.svc:11434),
+#     embedding endpoints, vector-store hosts (the bundled Postgres for
+#     pgvector) and OpenAPI spec locations. MCP servers and A2A peers honour
+#     the list only on images newer than 6.7.1; on older images, the default
+#     appVersion among them, they need enabled=false. The upgrade itself
+#     succeeds; the first such call fails. List the hosts, or set
+#     enabled=false to keep the old behaviour.
+#   - Failed logins with a pre-escaped credential, on any image:
+#     postgres.username and postgres.password are now escaped for the
+#     properties file EDDI reads (eddi.propertyValue). A value written
+#     pre-escaped for the old raw file (a backslash as "\\", or "$${") is
+#     escaped again, and EDDI's database logins fail from the chart upgrade on.
+#     Write the plain value before upgrading. Only a "$$" workaround depends on
+#     the image: images up to 6.7.1 still read it as "$", newer images read it
+#     as written. On images up to 6.7.1, an external NATS credential
+#     (nats.externalUsername / nats.externalPassword) holding a backslash
+#     together with "${" read back correctly before and no longer does.
+version: 3.0.0
 appVersion: "6.6.0"
 home: https://eddi.technology
 sources:

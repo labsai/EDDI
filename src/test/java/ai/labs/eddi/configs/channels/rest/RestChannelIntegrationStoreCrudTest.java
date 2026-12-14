@@ -194,7 +194,7 @@ class RestChannelIntegrationStoreCrudTest {
             sut.updateChannel(CHANNEL_ID, 1, config);
 
             verify(documentDescriptorStore).setDescriptor(eq(CHANNEL_ID), eq(1),
-                    argThat(d -> "My Slack Hub".equals(d.getName()) && "slack integration".equals(d.getDescription())));
+                    argThat(d -> "My Slack Hub".equals(d.getName()) && "slack integration".equals(d.getDescription())), any());
         }
 
         @Test
@@ -609,11 +609,11 @@ class RestChannelIntegrationStoreCrudTest {
             doAnswer(invocation -> {
                 heldWhileWriting[0] = Thread.holdsLock(lock);
                 return null;
-            }).when(documentDescriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), any());
+            }).when(documentDescriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), any(), any());
 
             sut.createChannel(config);
 
-            verify(documentDescriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), any());
+            verify(documentDescriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), any(), any());
             assertTrue(heldWhileWriting[0], "the descriptor must exist before the next save can run its uniqueness checks");
         }
 
@@ -625,9 +625,9 @@ class RestChannelIntegrationStoreCrudTest {
             lenient().when(documentDescriptorStore.readDescriptors(eq("ai.labs.channel"), eq(""), eq(0), eq(IDescriptorStore.NO_LIMIT), eq(false)))
                     .thenReturn(List.of());
             doThrow(new IResourceStore.ResourceStoreException("descriptor store down"))
-                    .when(documentDescriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), any());
+                    .when(documentDescriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), any(), any());
             doThrow(new IResourceStore.ResourceStoreException("descriptor store down"))
-                    .when(documentDescriptorStore).setDescriptor(eq(CHANNEL_ID), eq(1), any());
+                    .when(documentDescriptorStore).setDescriptor(eq(CHANNEL_ID), eq(1), any(), any());
 
             assertThrows(InternalServerErrorException.class, () -> sut.createChannel(config));
             verify(channelStore).deleteAllPermanently(CHANNEL_ID);

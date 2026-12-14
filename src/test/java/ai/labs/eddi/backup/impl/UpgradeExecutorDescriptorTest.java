@@ -258,7 +258,7 @@ class UpgradeExecutorDescriptorTest {
         givenTargetAt(3);
         // The agent write lands, its descriptor does not move: the deployment and the
         // next sync still resolve v3, so nothing written for v4 is delivered.
-        when(descriptorStore.updateDescriptor(eq(AGENT_ID), anyInt(), any()))
+        when(descriptorStore.updateDescriptor(eq(AGENT_ID), anyInt(), any(), any()))
                 .thenThrow(new IllegalStateException("descriptor store unavailable"));
 
         UpgradeResult result = withLlmStoreInCdi(() -> executor.executeUpgrade(sourceWithOneLlm(), AGENT_ID, null, null));
@@ -366,7 +366,7 @@ class UpgradeExecutorDescriptorTest {
      */
     private List<String> recordDescriptorMoves(String resourceId) throws Exception {
         List<String> moves = new ArrayList<>();
-        when(descriptorStore.updateDescriptor(eq(resourceId), anyInt(), any())).thenAnswer(invocation -> {
+        when(descriptorStore.updateDescriptor(eq(resourceId), anyInt(), any(), any())).thenAnswer(invocation -> {
             DocumentDescriptor descriptor = invocation.getArgument(2);
             String uri = descriptor.getResource().toString();
             moves.add(invocation.getArgument(1) + "->" + uri.substring(uri.lastIndexOf('=') + 1));
@@ -401,7 +401,7 @@ class UpgradeExecutorDescriptorTest {
      */
     private void assertDescriptorMovedTo(String resourceId, int from, int to) throws Exception {
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).updateDescriptor(eq(resourceId), eq(from), captor.capture());
+        verify(descriptorStore).updateDescriptor(eq(resourceId), eq(from), captor.capture(), any());
         assertTrue(captor.getValue().getResource().toString().endsWith("?version=" + to),
                 "descriptor of " + resourceId + " should name v" + to + ", got "
                         + captor.getValue().getResource());

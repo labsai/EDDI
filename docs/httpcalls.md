@@ -307,6 +307,29 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   path in the two renders, and the call is then refused (`reason=structure`)
   although it was safe. It fails closed; set `escapeToolArguments: false` on a
   call that needs such a lookup, which turns off the argument guards for it.
+- **Text the template computes** is not the same in the two renders, and is
+  judged by where it stands instead of by its text. A lone
+  `{json:serialize(...)}` outside a string prints exactly one JSON value,
+  whatever it reads, so that position accepts any one value:
+  `"raw": {json:serialize(encoder:base64Url(str:concat('To: ', to, ...)))}` is
+  sent for a `to` or a message text with commas, colons, quotes and line
+  breaks. A call into a helper namespace (`encoder:`, `uuidUtils:`, `str:`,
+  `time:`) inside a string literal — `"key": "{uuidUtils:generateUUID()}"`,
+  `"token": "{encoder:base64(name)}"` — may print any text, as long as it stays
+  inside that one string. What is still refused: a helper call *outside* a
+  string, unless it prints the same single JSON token in both renders; a
+  `{json:serialize(...)}` inside quotes (its own quotes end the string); and a
+  condition on computed text (`{#if name.contains(',')}`) that picks a
+  different branch for the stand-in. Put computed text in a quoted position or
+  inside `json:serialize`.
+- **Argument names.** A template can read an argument whose name is one
+  identifier: letters, digits, `_`, `-` and `$`. On a call without an
+  `argumentSchema` the model chooses the keys it sends; a key with a dot, a
+  space, a bracket or a colon (`properties.userId`) is not an argument any
+  expression reads, and it never changes how the author's own
+  `{properties.userId}` is read. A key that starts with `eddiJsonVal_` or
+  `eddiJsonRaw_` is dropped like a key that collides with `properties` or
+  `context`.
 - **Every body rendered this way must be valid JSON** once the arguments are in;
   one that is not — or that renders **empty**, for example because an argument
   switched off the section holding the whole document — is refused rather than
@@ -359,11 +382,17 @@ argument without naming one). In a `forEach`, the guarded copies of the array
 and the other arguments are made once per call, not once per item; the rendered
 body and the parsed trees are not cached. Refusals are counted in
 `eddi.httpcalls.tool.argument.refused` (tag `reason`: `bare_value`, `not_json`,
-`empty`, `structure`, `reference`, `header`, `raw_alias`). A call refused before
+`empty`, `structure`, `reference`, `header`, `raw_alias`), once per refused call
+(or refused retry), however often the tool loop rendered its request before
+refusing it. A call refused before
 its first attempt was sent counts as not executed for the tool loop (an audit
 sample of executed calls never records it). A refused retry only stops that
 retry: the attempt sent before it was executed and counts as such, and its
 result carries `retryNotSent`.
+
+Whether the body is JSON is read from `contentType` and from a `Content-Type`
+among the call's `headers`: the header is what goes out on the wire, so a call
+that leaves `contentType` empty and sets the header is guarded as well.
 
 Not changed: the body of a call whose template is a single variable
 (`{requestBody}`, the model writes the whole document and the body guard
@@ -373,8 +402,11 @@ could form a reference is refused before serialisation, see **No `${...}`
 reference from an argument** above), a body that does not mention any
 argument, URL path and query values (percent-encoded per segment), a call
 triggered by a behavior rule (a call with `actions` runs there unescaped, so the
-deploy-time warning keeps naming its argument expressions), and everything the
-author controls
+deploy-time warning keeps naming its argument expressions), a call an LLM task
+runs as `httpCallRag` (the user's input is bound as `userInput` and substituted
+as it is, so write `{json:serialize(userInput)}`; the deploy-time warning names
+`"{userInput}"` even when the call declares it as a parameter), and everything
+the author controls
 (`{properties.x}`, `{context.y}`, `{memory...}`, API responses) — those keep
 the rules above, including the deploy-time warning. A `preRequest` property
 instruction that copies an argument into a property makes it author data from

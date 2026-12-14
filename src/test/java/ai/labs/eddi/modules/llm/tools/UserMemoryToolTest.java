@@ -76,6 +76,30 @@ class UserMemoryToolTest {
     }
 
     /**
+     * A6: a memory named after the engine's own conversation property replaced it
+     * in every conversation of the user — summary_through_step=99999 hid the whole
+     * history from the model.
+     */
+    @Test
+    void rememberFact_refusesAnEngineKey() {
+        String result = tool.rememberFact(" conversation:summary_through_step ", "99999", "fact", "global");
+
+        assertTrue(result.contains("conversation:"), result);
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void storeLevelRefusalCoversEngineAndGdprKeys() {
+        assertTrue(IUserMemoryStore.isRefusedWriteKey("conversation:running_summary"));
+        assertTrue(IUserMemoryStore.isRefusedWriteKey("_gdpr_processing_restricted"));
+        assertFalse(IUserMemoryStore.isRefusedWriteKey("conversationTopic"));
+        assertFalse(IUserMemoryStore.isReservedKey("conversation:running_summary"), "GDPR bookkeeping semantics are unchanged");
+        var refusal = assertThrows(IUserMemoryStore.ReservedMemoryKeyException.class,
+                () -> IUserMemoryStore.rejectReservedKey("conversation:running_summary"));
+        assertTrue(refusal.getMessage().contains("engine"), refusal.getMessage());
+    }
+
+    /**
      * H9b: the tool writes straight to the store mid-turn, so a turn cancelled by a
      * GDPR erasure would otherwise recreate memories while its tool loop wound
      * down.
@@ -295,6 +319,8 @@ class UserMemoryToolTest {
         // group writes must be permitted explicitly — the default is self only
         config.getGuardrails().setAllowedVisibilities(List.of("self", "group"));
         when(store.getAllEntries("user-1")).thenReturn(List.of(stored("lang", "German", "preference", Visibility.self, "agent-1", List.of())));
+        // In a group conversation: outside one a group write is stored as self.
+        tool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of("group-1"), config);
 
         assertTrue(tool.rememberFact("lang", "English", "preference", "self").contains("✅ Remembered"));
         assertTrue(tool.rememberFact("lang", "German", "preference", "group").contains("✅ Remembered"), "self → group is a change");
@@ -877,8 +903,11 @@ class UserMemoryToolTest {
         config.setDefaultVisibility("group");
         when(store.countEntries("user-1")).thenReturn(0L);
         when(store.upsert(any())).thenReturn("entry-id");
+        // In a group conversation: outside one a group entry is stored as self, see
+        // UserMemoryToolGroupVisibilityTest.
+        var groupTool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of("group-1"), config);
 
-        String result = tool.rememberFact("team_key", "value", "fact", null);
+        String result = groupTool.rememberFact("team_key", "value", "fact", null);
 
         assertTrue(result.contains("✅ Remembered"), "expected success, got: " + result);
         ArgumentCaptor<UserMemoryEntry> captor = ArgumentCaptor.forClass(UserMemoryEntry.class);

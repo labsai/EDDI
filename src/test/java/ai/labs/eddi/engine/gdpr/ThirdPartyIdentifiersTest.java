@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.HumanTaskNotes;
+import ai.labs.eddi.configs.groups.model.HumanTieBreakNotes;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.PendingHumanInput;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
@@ -198,6 +199,82 @@ class ThirdPartyIdentifiersTest {
 
     private static TranscriptEntry entry(String speaker, String name, TranscriptEntryType type, String target) {
         return new TranscriptEntry(speaker, name, "text", 0, "phase", type, Instant.EPOCH, null, target);
+    }
+
+    @Test
+    @DisplayName("a human decider's name leaves neither an unanswered tie-break's reason nor an answered one's note")
+    void tieBreakNamesAreMasked() {
+        for (GroupConversation discussion : List.of(recorded(), new GroupConversation())) {
+            discussion.setTranscript(List.of(
+                    // as GroupTieBreakPauses.onTimeout writes it
+                    new TranscriptEntry("bob", "Bob Meyer", null, 1, "Vote", TranscriptEntryType.SKIPPED, Instant.EPOCH,
+                            HumanTieBreakNotes.noDecision("Bob Meyer", "PT24H", false), null),
+                    new TranscriptEntry("bob", "Bob Meyer", null, 1, "Vote", TranscriptEntryType.SKIPPED, Instant.EPOCH,
+                            HumanTieBreakNotes.noDecision("Bob Meyer", null, true), null),
+                    // as GroupTieBreakPauses writes an answered tie-break
+                    new TranscriptEntry("bob", "Bob Meyer", HumanTieBreakNotes.brokenBy("Bob Meyer", "Option A", " it is cheaper "), 1, "Vote",
+                            TranscriptEntryType.HUMAN_INPUT, Instant.EPOCH, null, null),
+                    // the subject's own tie-break stays as it is
+                    new TranscriptEntry("owner", "Owner", HumanTieBreakNotes.brokenBy("Owner", "Option B", null), 2, "Vote",
+                            TranscriptEntryType.HUMAN_INPUT, Instant.EPOCH, null, null)));
+
+            List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+            assertEquals(OTHER_PERSON, masked.get(0).speakerAgentId());
+            assertEquals("No decision from " + OTHER_PERSON + " within PT24H — the vote stays undecided", masked.get(0).errorReason());
+            assertEquals("No decision from " + OTHER_PERSON + " — the moderator decides", masked.get(1).errorReason());
+            // Only the generated prefix: the choice and the rationale are what the person
+            // wrote.
+            assertEquals("Tie broken by " + OTHER_PERSON + ": \"Option A\" — it is cheaper", masked.get(2).content());
+            assertEquals(OTHER_PERSON, masked.get(2).speakerDisplayName());
+            assertSame(discussion.getTranscript().get(3), masked.get(3));
+            for (TranscriptEntry entry : masked.subList(0, 3)) {
+                assertFalse(String.valueOf(entry).contains("Bob"), String.valueOf(entry));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("an unanswered tie-break is evidence of a human speaker, and a name the texts cannot be parsed for is dropped whole")
+    void tieBreakTextsFailClosed() {
+        GroupConversation discussion = recorded();
+        // agent evidence for the id: without the reason it would stay recognisable
+        discussion.getMemberConversationIds().put("bob", "conv-bob");
+        discussion.setTranscript(List.of(new TranscriptEntry("bob", "Bob Meyer", null, 1, "Vote", TranscriptEntryType.SKIPPED,
+                Instant.EPOCH, HumanTieBreakNotes.noDecision("Bob Meyer", "PT1H", true), null)));
+
+        assertEquals(OTHER_PERSON, ThirdPartyIdentifiers.transcriptFor(discussion, "owner").get(0).speakerAgentId());
+
+        // a name that itself contains the window separator, written without a window
+        assertEquals("No decision from " + OTHER_PERSON + " — the vote stays undecided",
+                HumanTieBreakNotes.maskNoDecisionName(HumanTieBreakNotes.noDecision("Ann within Smith", null, false), OTHER_PERSON));
+        // an ending the writer does not produce: nothing after the name survives
+        assertEquals("No decision from " + OTHER_PERSON, HumanTieBreakNotes.maskNoDecisionName("No decision from Bob Meyer, sadly", OTHER_PERSON));
+        // a note whose name is not the entry's display name: cut at the last separator
+        assertEquals("Tie broken by " + OTHER_PERSON + ": \"B\"",
+                HumanTieBreakNotes.maskDecider("Tie broken by Bob: \"Meyer: \"B\"", "Robert", OTHER_PERSON));
+        assertEquals("Tie broken by " + OTHER_PERSON, HumanTieBreakNotes.maskDecider("Tie broken by Bob Meyer", "Robert", OTHER_PERSON));
+        assertEquals("some other text", HumanTieBreakNotes.maskDecider("some other text", "Bob", OTHER_PERSON));
+    }
+
+    @Test
+    @DisplayName("a reviewer's edit (hitl:<reviewer>) is the subject's own when the reviewer is the subject, another person's otherwise")
+    void reviewerEditsFollowTheReviewer() {
+        GroupConversation discussion = recorded();
+        discussion.setTranscript(List.of(
+                // as GroupReviewEditor writes a reviewer's synthesis edit
+                new TranscriptEntry("hitl:owner", "Reviewer", "edited synthesis", 0, "p", TranscriptEntryType.SYNTHESIS, Instant.EPOCH,
+                        "reviewer-edit", null),
+                new TranscriptEntry("hitl:bob", "Reviewer", "edited synthesis", 0, "p", TranscriptEntryType.SYNTHESIS, Instant.EPOCH,
+                        "reviewer-edit", null),
+                new TranscriptEntry("hitl:unknown", "Reviewer", "edited synthesis", 0, "p", TranscriptEntryType.SYNTHESIS, Instant.EPOCH,
+                        "reviewer-edit", null)));
+
+        List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+        assertSame(discussion.getTranscript().get(0), masked.get(0), "the subject's own edit is theirs");
+        assertEquals(OTHER_PERSON, masked.get(1).speakerAgentId(), "another reviewer's edit is another person's");
+        assertSame(discussion.getTranscript().get(2), masked.get(2), "no reviewer recorded: names no person");
     }
 
     @Test

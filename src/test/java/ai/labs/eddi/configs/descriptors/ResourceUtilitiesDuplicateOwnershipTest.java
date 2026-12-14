@@ -69,7 +69,7 @@ class ResourceUtilitiesDuplicateOwnershipTest {
         ResourceUtilities.createDocumentDescriptorForDuplicate(store, guard, OLD_ID, 1, NEW_LOCATION);
 
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(store).createDescriptor(anyString(), anyInt(), captor.capture());
+        verify(store).createDescriptor(anyString(), anyInt(), captor.capture(), any());
         DocumentDescriptor copy = captor.getValue();
 
         assertEquals("bob", copy.getOwnerId(), "the copy belongs to whoever made it");
@@ -95,7 +95,7 @@ class ResourceUtilitiesDuplicateOwnershipTest {
         ResourceUtilities.createDocumentDescriptorForDuplicate(store, guard, OLD_ID, 1, NEW_LOCATION);
 
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(store).createDescriptor(anyString(), anyInt(), captor.capture());
+        verify(store).createDescriptor(anyString(), anyInt(), captor.capture(), any());
         assertEquals("Alice's agent - Copy", captor.getValue().getName());
         assertEquals("hers", captor.getValue().getDescription());
     }

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { Bot, Search, Plus, Upload, ExternalLink, Trash2, Copy, Download, Share2, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
+import { openConversationsRefusal } from "@eddi/app-kit/lib/api/agents";
 import { useDebounce } from "@eddi/app-kit/hooks/use-debounce";
 import { useInfiniteAgentDescriptors, useDeleteAgent, useDuplicateAgent, groupAgentsByName } from "@eddi/app-kit/hooks/use-agents";
 import { AgentCard } from "@/components/agents/agent-card";
@@ -44,6 +45,8 @@ export function AgentsPage() {
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; version: number } | null>(null);
+  /** The delete was refused because the agent has active conversations; the dialog asks before ending them. */
+  const [deleteOpenConversations, setDeleteOpenConversations] = useState<{ count: number | null } | null>(null);
   const [exportTarget, setExportTarget] = useState<{ id: string; version: number } | null>(null);
   const [shareTarget, setShareTarget] = useState<{ id: string; name: string } | null>(null);
   const [view, setView] = useState<ViewMode>(() => getStoredViewMode("agents"));
@@ -106,18 +109,36 @@ export function AgentsPage() {
   }
 
   function handleDelete(id: string, version: number) {
+    setDeleteOpenConversations(null);
     setDeleteTarget({ id, version });
   }
 
+  function closeDeleteDialog() {
+    setDeleteTarget(null);
+    setDeleteOpenConversations(null);
+  }
+
+  /**
+   * `endAllActiveConversations` is only sent from the second confirmation,
+   * shown after the server refused because the agent has active conversations.
+   */
   function confirmDelete() {
     if (deleteTarget) {
-      deleteMutation.mutate(deleteTarget, {
-        onSuccess: () => {
-          toast.success(t("common.delete") + " ✓");
-          setDeleteTarget(null);
+      const endConversations = deleteOpenConversations !== null;
+      deleteMutation.mutate(
+        endConversations ? { ...deleteTarget, endAllActiveConversations: true } : deleteTarget,
+        {
+          onSuccess: () => {
+            toast.success(t("common.delete") + " ✓");
+            closeDeleteDialog();
+          },
+          onError: (err) => {
+            const open = endConversations ? null : openConversationsRefusal(err);
+            if (open) setDeleteOpenConversations(open);
+            else toast.error(getErrorMessage(err));
+          },
         },
-        onError: (err) => toast.error(getErrorMessage(err)),
-      });
+      );
     }
   }
 
@@ -491,14 +512,36 @@ export function AgentsPage() {
       {/* Delete confirmation dialog */}
       <AlertDialog
         open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        onOpenChange={(open) => !open && closeDeleteDialog()}
         title={t("agents.confirmDelete")}
         description={t("agents.confirmDeleteDescription", "This action cannot be undone. The agent and all its data will be permanently removed.")}
-        confirmLabel={t("common.delete")}
+        confirmLabel={
+          deleteOpenConversations
+            ? t("agents.deleteEndConversationsConfirm", "End conversations and delete")
+            : t("common.delete")
+        }
         cancelLabel={t("common.cancel")}
         onConfirm={confirmDelete}
         isPending={deleteMutation.isPending}
-      />
+      >
+        {deleteOpenConversations && (
+          <p
+            className="rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm text-foreground"
+            data-testid="delete-agent-open-conversations"
+          >
+            {deleteOpenConversations.count != null
+              ? t(
+                  "agents.deleteOpenConversations",
+                  "It was not deleted: the agent is deployed and has {{n}} active conversation(s). Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+                  { n: deleteOpenConversations.count },
+                )
+              : t(
+                  "agents.deleteOpenConversationsNoCount",
+                  "It was not deleted: the agent is deployed and has active conversations. Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+                )}
+          </p>
+        )}
+      </AlertDialog>
 
       {/* Export dialog */}
       {exportTarget && (

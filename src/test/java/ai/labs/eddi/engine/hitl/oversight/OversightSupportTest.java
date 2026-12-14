@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.ThirdPartyIdentifiers;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalDecision;
+import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalDecision.DeciderKind;
 import ai.labs.eddi.engine.hitl.oversight.analytics.IApprovalDecisionStore;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState.Recommendation;
@@ -94,6 +95,21 @@ class OversightSupportTest {
             }
             assertNull(refusal("/hitl/analytics/summary", null, null));
             assertNull(refusal("/hitl/samplesX", null, null));
+        }
+
+        @Test
+        @DisplayName("an approved tool call may not decide a paused conversation: resume, group approve and human-input are refused")
+        void decisionPaths() {
+            for (String uri : List.of("http://127.0.0.1:7070/agents/c2/resume", "/agents/c2/resume/stream", "/agents/c2/resume?x=1",
+                    "/groups/g1/conversations/gc1/approve", "/groups/g1/conversations/gc1/approve/stream",
+                    "/groups/g1/conversations/gc1/human-input", "/agents/a/b/resume", "/agents/c2/resume;v=1",
+                    // a matrix value whose encoded slash was decoded still names the decision
+                    "/groups/g1/conversations/gc1/approve;x=/zzz", "/agents/c2/resume;x=/zzz")) {
+                assertEquals(OversightWriteGuard.DECISION_API_REASON, refusal(uri, null, null), uri);
+            }
+            assertNull(refusal("/agents/c2/approval-status", null, null));
+            assertNull(refusal("/agents/c2/resumex", null, null));
+            assertNull(refusal("/groups/g1/conversations/gc1/followup", null, null));
         }
 
         @Test
@@ -207,6 +223,59 @@ class OversightSupportTest {
             assertEquals("pseudo-1", states.read(AGENT, "suspended").orElseThrow().suspension().suspendedBy());
             assertEquals("pseudo-1", states.read(AGENT, "lifted").orElseThrow().suspension().liftedBy());
             assertEquals("carol", states.read(AGENT, "others").orElseThrow().suspension().liftedBy());
+        }
+
+        @Test
+        @DisplayName("erasure also covers the forms a channel records the decider in: mcp:<user> and slack:<slackUserId>")
+        void eraseCoversChannelDeciders() {
+            String slackUser = "slack:T0001:U0002";
+            when(ledger.pseudonymOf(slackUser)).thenReturn("pseudo-2");
+            // Each form its own pseudonym: the one the projector writes when it
+            // rebuilds a row that names that form.
+            when(ledger.pseudonymOf("mcp:" + slackUser)).thenReturn("pseudo-mcp");
+            when(ledger.pseudonymOf("slack:U0002")).thenReturn("pseudo-slack");
+            when(decisions.eraseDecider("mcp:" + slackUser, "pseudo-mcp")).thenReturn(1L);
+            when(decisions.eraseDecider("slack:U0002", "pseudo-slack")).thenReturn(3L);
+            when(samples.pseudonymizeReviewer("slack:U0002", "pseudo-slack")).thenReturn(1L);
+            states.save(AutonomyState.initial(AGENT, "suspended").withSuspension(suspension("slack:U0002", null)), 0);
+            states.save(AutonomyState.initial(AGENT, "applied").withRecommendation(rec("mcp:" + slackUser, null)), 0);
+            states.save(AutonomyState.initial(AGENT, "others").withSuspension(suspension("slack:U0009", "mcp:bob")), 0);
+
+            long changed = participant.erase(slackUser);
+
+            assertEquals(1 + 3 + 1 + 2, changed);
+            assertEquals("pseudo-slack", states.read(AGENT, "suspended").orElseThrow().suspension().suspendedBy());
+            assertEquals("pseudo-mcp", states.read(AGENT, "applied").orElseThrow().recommendation().appliedBy());
+            assertEquals("slack:U0009", states.read(AGENT, "others").orElseThrow().suspension().suspendedBy());
+            assertEquals("mcp:bob", states.read(AGENT, "others").orElseThrow().suspension().liftedBy());
+        }
+
+        @Test
+        @DisplayName("a plain user id has one channel form (mcp:), and only a workspace-qualified Slack id has the Slack one")
+        void channelForms() {
+            assertEquals(List.of("mcp:alice"), OversightGdprParticipant.channelDeciderIds("alice"));
+            assertEquals(List.of("mcp:slack:T1:U2", "slack:U2"), OversightGdprParticipant.channelDeciderIds("slack:T1:U2"));
+            assertEquals(List.of("mcp:slack:U2"), OversightGdprParticipant.channelDeciderIds("slack:U2"));
+            assertEquals(List.of("mcp:slack:T1:"), OversightGdprParticipant.channelDeciderIds("slack:T1:"));
+            assertEquals(List.of(), OversightGdprParticipant.channelDeciderIds(" "));
+            assertEquals(List.of(), OversightGdprParticipant.channelDeciderIds(null));
+        }
+
+        @Test
+        @DisplayName("export includes the decisions the user made over MCP, once each, with the conversation owner masked")
+        void exportCoversChannelDeciders() {
+            ApprovalDecision own = decision("APPROVED", NOW);
+            ApprovalDecision overMcp = decision("REJECTED", NOW.minusSeconds(60), "mcp:alice", DeciderKind.HUMAN_VERIFIED, "MCP", null);
+            when(decisions.readByUser(eq("alice"), anyInt())).thenReturn(List.of(own));
+            when(decisions.readByDecider(eq("mcp:alice"), anyInt())).thenReturn(List.of(overMcp, own));
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> export = (Map<String, Object>) participant.export("alice");
+
+            // The subject's own forms stay (alice, mcp:alice); the owner of the
+            // conversation they decided in is someone else (Art. 15(4)).
+            assertEquals(List.of(own.withPersonalFields(ThirdPartyIdentifiers.OTHER_PERSON, "alice"),
+                    overMcp.withPersonalFields(ThirdPartyIdentifiers.OTHER_PERSON, "mcp:alice")), export.get("approvalDecisions"));
         }
 
         @Test

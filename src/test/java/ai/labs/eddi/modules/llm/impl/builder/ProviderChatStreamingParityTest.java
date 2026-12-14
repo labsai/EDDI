@@ -89,6 +89,18 @@ class ProviderChatStreamingParityTest {
     private static final Set<String> UNCOMPARED_HEADERS = Set.of("content-length", "date", "x-ms-client-request-id");
 
     /**
+     * The streaming switch again, in a header: the Responses API client asks for
+     * {@code text/event-stream} when it streams and for JSON when it does not. Only
+     * that pair is normalised; any other {@code accept} difference still fails.
+     */
+    private static List<String> normalisedAccept(String name, List<String> values) {
+        if ("accept".equals(name) && (values.equals(List.of("text/event-stream")) || values.equals(List.of("application/json")))) {
+            return List.of("<streaming switch>");
+        }
+        return values;
+    }
+
+    /**
      * One provider: the parameter maps that together set every recognised key, and
      * how to build each client on a recording transport.
      */
@@ -112,7 +124,11 @@ class ProviderChatStreamingParityTest {
         List<Case> cases = new ArrayList<>();
 
         var openAi = new OpenAILanguageModelBuilder();
-        cases.add(httpCase("openai", openAi.recognisedParameters(), List.of(openAiParameters()),
+        // The second variant runs the Responses API clients (api=responses).
+        Map<String, String> openAiResponses = openAiParameters();
+        openAiResponses.put("api", "responses");
+        openAiResponses.put("modelName", "gpt-6-astra");
+        cases.add(httpCase("openai", openAi.recognisedParameters(), List.of(openAiParameters(), openAiResponses),
                 (p, http) -> openAi.build(p, Map.of(), http), (p, http) -> openAi.buildStreaming(p, Map.of(), http)));
 
         for (OpenAiCompatibleProvider provider : OpenAiCompatibleProviders.all()) {
@@ -406,8 +422,9 @@ class ProviderChatStreamingParityTest {
     private static Sent sent(RecordingHttpClient http) {
         Map<String, List<String>> headers = new TreeMap<>();
         http.request().headers().forEach((name, values) -> {
-            if (!UNCOMPARED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
-                headers.put(name.toLowerCase(Locale.ROOT), values);
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!UNCOMPARED_HEADERS.contains(lower)) {
+                headers.put(lower, normalisedAccept(lower, values));
             }
         });
         return new Sent(sameMethod(http.request().url()), headers, withoutStreamingFields(http.body()), http.connectTimeout(),

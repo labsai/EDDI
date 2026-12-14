@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanTaskNotes;
+import ai.labs.eddi.configs.groups.model.HumanTieBreakNotes;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
 
@@ -85,12 +86,15 @@ public final class ThirdPartyIdentifiers {
      * ({@code system:*}, {@code unknown}, {@code anonymous}) or is <em>positively
      * known</em> to be an agent. The engine's own speakers ({@code system} and
      * {@code user}, see {@link #ENGINE_SPEAKERS}) are kept too, unless a human
-     * member was recorded under the same id. Every other speaker id and target id,
-     * and the display name of a masked speaker, becomes {@value #OTHER_PERSON}. The
-     * content of the entries is not changed, except where the engine generated it
-     * with a member's name in it: a timed-out human turn's skip reason, a human
-     * task's not-reworked note ({@link HumanTaskNotes}), and the display name of an
-     * engine entry about a masked member.
+     * member was recorded under the same id, and so is a reviewer's edit
+     * ({@code hitl:<reviewer>}) when the reviewer is the subject. Every other
+     * speaker id and target id, and the display name of a masked speaker, becomes
+     * {@value #OTHER_PERSON}. The content of the entries is not changed, except
+     * where the engine generated it with a member's name in it: a timed-out human
+     * turn's skip reason, an unanswered tie-break's reason and the prefix of an
+     * answered one's note ({@link HumanTieBreakNotes}), a human task's not-reworked
+     * note ({@link HumanTaskNotes}), and the display name of an engine entry about
+     * a masked member.
      * <p>
      * A transcript entry does not record whether its speaker was human — a human
      * member's turn can carry any entry type, and a human id need not look like an
@@ -196,6 +200,12 @@ public final class ThirdPartyIdentifiers {
             String content = "system".equals(entry.speakerAgentId()) && entry.type() == TranscriptEntryType.VERIFICATION
                     ? HumanTaskNotes.maskAssignee(entry.content(), OTHER_PERSON)
                     : entry.content();
+            if (speakerMasked && entry.type() == TranscriptEntryType.HUMAN_INPUT) {
+                // An answered tie-break's note is generated around the decider's choice,
+                // and its generated prefix names them. The choice and the rationale are
+                // what the person wrote, and stay.
+                content = HumanTieBreakNotes.maskDecider(content, entry.speakerDisplayName(), OTHER_PERSON);
+            }
             if (!speakerMasked && !targetMasked && !nameMasked && Objects.equals(content, entry.content())) {
                 masked.add(entry);
                 continue;
@@ -203,10 +213,12 @@ public final class ThirdPartyIdentifiers {
             masked.add(new TranscriptEntry(speakerMasked ? OTHER_PERSON : entry.speakerAgentId(),
                     nameMasked ? OTHER_PERSON : entry.speakerDisplayName(), content, entry.phaseIndex(), entry.phaseName(),
                     entry.type(), entry.timestamp(),
-                    // A timed-out human turn's reason is generated with the member's display
-                    // name in it; masked with the speaker. Nothing a person wrote is touched.
+                    // A timed-out human turn's reason, and an unanswered tie-break's, is
+                    // generated with the member's display name in it; masked with the
+                    // speaker. Nothing a person wrote is touched.
                     speakerMasked && entry.type() == TranscriptEntryType.SKIPPED
-                            ? HumanTurnSkipReasons.maskTimedOutName(entry.errorReason(), OTHER_PERSON)
+                            ? HumanTieBreakNotes.maskNoDecisionName(HumanTurnSkipReasons.maskTimedOutName(entry.errorReason(), OTHER_PERSON),
+                                    OTHER_PERSON)
                             : entry.errorReason(),
                     targetMasked ? OTHER_PERSON : entry.targetAgentId(),
                     entry.signature(), entry.signatureNonce(), entry.signatureTimestampMs(), entry.signatureKeyVersion(),
@@ -243,6 +255,18 @@ public final class ThirdPartyIdentifiers {
         if (!humans.contains(id) && (namesNoPerson(id) || ENGINE_SPEAKERS.contains(id))) {
             return true;
         }
+        if (!humans.contains(id) && id.startsWith(GroupConversation.REVIEWER_SPEAKER_PREFIX)) {
+            // A reviewer's synthesis edit is written under hitl:<reviewer>: the
+            // subject's own when the reviewer is the subject, another person's
+            // otherwise. Judged whole, the subject's own edit read as someone else's.
+            String reviewer = id.substring(GroupConversation.REVIEWER_SPEAKER_PREFIX.length());
+            return reviewer.equals(subjectId) || namesNoPerson(reviewer) || sameAddress(reviewer, subjectId);
+        }
+        return sameAddress(id, subjectId);
+    }
+
+    /** Whether {@code id} is the subject's own address, spelled differently. */
+    private static boolean sameAddress(String id, String subjectId) {
         Optional<String> address = AddressNormalizer.tryNormalize(id);
         // The subject's own address, spelled differently (case, IDN form).
         return address.isPresent() && subjectId != null && address.equals(AddressNormalizer.tryNormalize(subjectId));

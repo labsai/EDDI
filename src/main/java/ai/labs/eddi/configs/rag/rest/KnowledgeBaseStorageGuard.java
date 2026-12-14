@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
 /**
@@ -192,12 +193,15 @@ public class KnowledgeBaseStorageGuard {
      * store type, server, layout, location — cannot move: chunks may exist, and an
      * LLM task may name it. Switched off, its users' chunks would sit in a store
      * that agents' retrieval may read; moved, they would be stranded where nothing
-     * deletes them. Delete the configuration instead (its chunks go with the
-     * store);</li>
+     * deletes them. Deleting the configuration does <em>not</em> delete its chunks
+     * from a persistent store (only an in-memory store is dropped);</li>
      * <li>nor can its embedding configuration change: its chunks were embedded with
      * the current one, and nothing re-embeds them;</li>
      * <li>it cannot be turned on while a workflow uses the configuration as a RAG
-     * step — the workflow side refuses the reverse order.</li>
+     * step — the workflow side refuses the reverse order — nor while an earlier
+     * version of it, in the 6.5.0 name layout, addresses the same explicit
+     * location: that version reads the location without the knowledge-base filter,
+     * and a search or evaluation may name it.</li>
      * </ul>
      */
     private void requireDocumentIndexTransitionAllowed(String id, RagConfiguration previous, RagConfiguration updated) {
@@ -205,7 +209,8 @@ public class KnowledgeBaseStorageGuard {
         boolean isIndex = DocumentIndexEligibility.isDocumentIndex(updated);
         if (wasIndex && !isIndex) {
             throw new BadRequestException("documentIndex cannot be switched off: this RAG configuration is a document index and may "
-                    + "hold users' document chunks. Delete it instead, after removing it from every LLM task's documents.index.rag.");
+                    + "hold users' document chunks. Deleting it does not remove those chunks from a persistent store; remove it from "
+                    + "every LLM task's documents.index.rag first.");
         }
         if (wasIndex && (!Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))
                 || KnowledgeBaseStorage.movesServer(previous, updated))) {
@@ -223,8 +228,65 @@ public class KnowledgeBaseStorageGuard {
         requireEligibleIfDocumentIndex(updated);
         if (isIndex && !wasIndex) {
             requireLiteralServerParameters(updated);
+            requireNoUnfilteredPredecessor(id, updated);
             requireNoWorkflowUses(id);
         }
+    }
+
+    /**
+     * Refuses the flag when an earlier version of this configuration reads the same
+     * explicit location without the knowledge-base filter (the 6.5.0 name layout):
+     * a search or an evaluation that names that version ({@code ?version=}) would
+     * read every user's document chunks. The flag is per version, the store per id.
+     */
+    private void requireNoUnfilteredPredecessor(String id, RagConfiguration updated) {
+        String location = KnowledgeBaseStorage.explicitPhysicalName(updated);
+        if (location == null) {
+            return;
+        }
+        int current;
+        try {
+            current = ragStore.getCurrentResourceId(id).getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return;
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Could not read the versions of knowledge base " + id
+                    + " to check that it may become a document index", e);
+        }
+        for (int version = 1; version <= current; version++) {
+            RagConfiguration earlier;
+            try {
+                earlier = ragStore.read(id, version);
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                continue;
+            } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                throw new IllegalStateException("Could not read version " + version + " of knowledge base " + id
+                        + " to check that it may become a document index", e);
+            }
+            if (earlier != null && !KnowledgeBaseStorage.filtersRetrieval(earlier)
+                    && Objects.equals(earlier.getStoreType(), updated.getStoreType())
+                    && sameLocation(updated, location, KnowledgeBaseStorage.explicitPhysicalName(earlier))) {
+                throw new BadRequestException("documentIndex cannot be turned on: version " + version + " of this RAG configuration "
+                        + "reads the same location without the knowledge-base filter, so a search pinned to it would read users' "
+                        + "document chunks. Create a new RAG configuration for the document index instead.");
+            }
+        }
+    }
+
+    /**
+     * Whether two explicit names of one store type are the same place in the store,
+     * however they are spelled: compared as
+     * {@link KnowledgeBaseStorage#collisionKey} compares them (trimmed, case
+     * folded, a pgvector table without the default {@code public.} schema), and
+     * without double quotes, which an older version may still carry. A match that
+     * is none only refuses the flag.
+     */
+    private static boolean sameLocation(RagConfiguration config, String location, String earlierLocation) {
+        if (earlierLocation == null) {
+            return false;
+        }
+        return KnowledgeBaseStorage.collisionKey(config, location.replace("\"", ""))
+                .equals(KnowledgeBaseStorage.collisionKey(config, earlierLocation.replace("\"", "")));
     }
 
     /**
@@ -405,6 +467,134 @@ public class KnowledgeBaseStorageGuard {
                     + MAX_PAGES * PAGE_SIZE + " exist). Omit it to get a location of this knowledge base's own.");
         }
         return matches;
+    }
+
+    /**
+     * Another knowledge base that keeps vectors in the same store location.
+     *
+     * @param chunkKbId
+     *            the tag its chunks carry: equal to the asker's means the two share
+     *            their chunks outright (the 6.5.0 name layout, same name)
+     */
+    public record Sharer(String id, String chunkKbId) {
+    }
+
+    /**
+     * The scan of the other knowledge bases could not be completed, so it cannot be
+     * ruled out that one of them shares the store. Fail closed: a sharer that is
+     * not seen is the one whose data is lost.
+     */
+    public static class SharerScanIncompleteException extends IllegalStateException {
+
+        private final List<String> unreadable;
+
+        public SharerScanIncompleteException(String message, List<String> unreadable) {
+            super(message);
+            this.unreadable = List.copyOf(unreadable);
+        }
+
+        /**
+         * The knowledge bases that could not be read or resolved; for the log, not for
+         * a client.
+         */
+        public List<String> unreadable() {
+            return unreadable;
+        }
+    }
+
+    /**
+     * {@link #sharersOf(String, RagConfiguration, BiFunction)} with the locations
+     * as written.
+     */
+    public List<Sharer> sharersOf(String selfId, RagConfiguration self) {
+        return sharersOf(selfId, self, KnowledgeBaseStorage::vectorSpaceLocation);
+    }
+
+    /**
+     * Every other knowledge base whose vectors are in the same store location as
+     * {@code self}'s — the current version of each is read.
+     *
+     * @param locator
+     *            where a knowledge base's vectors are; the caller passes one that
+     *            resolves global variables, so {@code ${vars:host}} and the host it
+     *            stands for are one place. It may throw an
+     *            {@code IllegalStateException} for one it cannot resolve
+     * @throws SharerScanIncompleteException
+     *             when a knowledge base could not be read or its location resolved,
+     *             or there are too many to list; the unreadable ones are named in
+     *             the log (not in the message)
+     */
+    public List<Sharer> sharersOf(String selfId, RagConfiguration self, BiFunction<String, RagConfiguration, String> locator) {
+        String location = locator.apply(selfId, self);
+        if (location == null) {
+            return List.of();
+        }
+        List<Sharer> sharers = new ArrayList<>();
+        List<String> unreadable = new ArrayList<>();
+        boolean listed = false;
+        for (int page = 0; page < MAX_PAGES && !listed; page++) {
+            List<DocumentDescriptor> descriptors;
+            try {
+                descriptors = documentDescriptorStore.readDescriptors(RAG_DESCRIPTOR_TYPE, null, page, PAGE_SIZE, false);
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+                LOGGER.warnf(e, "Could not list the knowledge bases to find those sharing a store location");
+                throw new SharerScanIncompleteException("The list of knowledge bases could not be read", List.of());
+            }
+            if (descriptors == null || descriptors.isEmpty()) {
+                listed = true;
+                break;
+            }
+            for (DocumentDescriptor descriptor : descriptors) {
+                IResourceStore.IResourceId resourceId;
+                try {
+                    resourceId = descriptor == null || descriptor.getResource() == null
+                            ? null
+                            : RestUtilities.extractResourceId(descriptor.getResource());
+                } catch (IllegalArgumentException e) {
+                    continue;
+                }
+                if (resourceId == null || resourceId.getId() == null || resourceId.getId().equals(selfId)) {
+                    continue;
+                }
+                try {
+                    // The current version from the resource store, not the descriptor's,
+                    // as in occupantOf: an update stores the new version before its
+                    // descriptor follows, and a descriptor left behind would compare the
+                    // knowledge base's previous location and miss that it now shares this
+                    // one. A current version that cannot be told is unreadable (fail closed).
+                    IResourceStore.IResourceId current = ragStore.getCurrentResourceId(resourceId.getId());
+                    if (current == null || current.getVersion() == null) {
+                        throw new IllegalStateException("no current version");
+                    }
+                    RagConfiguration other = ragStore.read(resourceId.getId(), current.getVersion());
+                    if (location.equals(locator.apply(resourceId.getId(), other))) {
+                        String tag;
+                        try {
+                            tag = KnowledgeBaseStorage.chunkKbId(resourceId.getId(), other);
+                        } catch (IllegalArgumentException e) {
+                            tag = null;
+                        }
+                        sharers.add(new Sharer(resourceId.getId(), tag));
+                    }
+                } catch (IResourceStore.ResourceNotFoundException e) {
+                    // Deleted since it was listed: it keeps nothing there.
+                } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                    LOGGER.warnf("Knowledge base %s could not be read or resolved while looking for knowledge bases that share a store "
+                            + "location: %s", LogSanitizer.sanitize(resourceId.getId()), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
+                    unreadable.add(resourceId.getId());
+                }
+            }
+            if (descriptors.size() < PAGE_SIZE) {
+                listed = true;
+            }
+        }
+        if (!listed) {
+            throw new SharerScanIncompleteException("More than " + MAX_PAGES * PAGE_SIZE + " knowledge bases exist", List.of());
+        }
+        if (!unreadable.isEmpty()) {
+            throw new SharerScanIncompleteException(unreadable.size() + " knowledge base(s) could not be read", unreadable);
+        }
+        return sharers;
     }
 
     private Occupant occupantOf(DocumentDescriptor descriptor, String selfId, String collisionKey) {

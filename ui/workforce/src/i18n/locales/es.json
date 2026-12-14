@@ -17,7 +17,8 @@
       "unparsedJudgment": "Veredicto sin interpretar",
       "minorityReport": "Voto particular",
       "finalAnswer": "Respuesta final",
-      "phase": "Fase"
+      "phase": "Fase",
+      "roundResult": "Resultado de la ronda"
     }
   },
   "Workforce": {

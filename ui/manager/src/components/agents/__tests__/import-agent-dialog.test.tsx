@@ -179,7 +179,7 @@ describe("ImportAgentDialog", () => {
 
     mockImportMutate.mockImplementation(
       (_file: File, opts: { onSuccess?: (r: unknown) => void }) => {
-        opts.onSuccess?.({ location: "/agentstore/agents/new-1?version=1", signingTurnedOff: null });
+        opts.onSuccess?.({ location: "/agentstore/agents/new-1?version=1", signingTurnedOff: null, warnings: [] });
       }
     );
     await user.click(screen.getByTestId("import-confirm-strategy"));
@@ -197,13 +197,32 @@ describe("ImportAgentDialog", () => {
 
     mockImportMutate.mockImplementation(
       (_file: File, opts: { onSuccess?: (r: unknown) => void }) => {
-        opts.onSuccess?.({ location: "/agentstore/agents/new-1?version=1", signingTurnedOff: SIGNING_OFF });
+        opts.onSuccess?.({ location: "/agentstore/agents/new-1?version=1", signingTurnedOff: SIGNING_OFF, warnings: [] });
       }
     );
     await user.click(screen.getByTestId("import-confirm-strategy"));
 
     expect(onSuccess).toHaveBeenCalled();
     expect(screen.getByTestId("result-warnings")).toHaveTextContent(SIGNING_OFF);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // What the import dropped, or wrote although it cannot work (an unknown LLM
+  // provider, say), comes back in the 201's body; closing on success hid it.
+  it("stays open after a create import that answered with findings, and lists them", async () => {
+    const { onClose } = renderDialog();
+    const user = userEvent.setup();
+    await uploadFile(user);
+    const finding = "LLM configuration: tasks[0].type 'acme' is not a known LLM provider";
+
+    mockImportMutate.mockImplementation(
+      (_file: File, opts: { onSuccess?: (r: unknown) => void }) => {
+        opts.onSuccess?.({ location: "/agentstore/agents/new-1?version=1", signingTurnedOff: null, warnings: [finding] });
+      }
+    );
+    await user.click(screen.getByTestId("import-confirm-strategy"));
+
+    expect(screen.getByTestId("result-warnings")).toHaveTextContent(finding);
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -274,7 +293,7 @@ describe("ImportAgentDialog", () => {
     // now reports how many of the archive's schedules the selection left out.
     mockMergeMutate.mockImplementation(
       (_args: unknown, opts: { onSuccess?: (r: unknown) => void }) => {
-        opts.onSuccess?.({ location: "", schedulesSkipped: null, signingTurnedOff: null });
+        opts.onSuccess?.({ location: "", schedulesSkipped: null, signingTurnedOff: null, warnings: [] });
       }
     );
     await user.click(screen.getByTestId("import-confirm-merge"));
@@ -338,7 +357,7 @@ describe("ImportAgentDialog", () => {
 
     mockMergeMutate.mockImplementation(
       (_args: unknown, opts: { onSuccess?: (r: unknown) => void }) => {
-        opts.onSuccess?.({ location: "", schedulesSkipped: 2, signingTurnedOff: null });
+        opts.onSuccess?.({ location: "", schedulesSkipped: 2, signingTurnedOff: null, warnings: [] });
       }
     );
     await user.click(screen.getByTestId("import-confirm-merge"));
@@ -355,7 +374,7 @@ describe("ImportAgentDialog", () => {
 
     mockMergeMutate.mockImplementation(
       (_args: unknown, opts: { onSuccess?: (r: unknown) => void }) => {
-        opts.onSuccess?.({ location: "", schedulesSkipped: null, signingTurnedOff: SIGNING_OFF });
+        opts.onSuccess?.({ location: "", schedulesSkipped: null, signingTurnedOff: SIGNING_OFF, warnings: [] });
       }
     );
     await user.click(screen.getByTestId("import-confirm-merge"));
@@ -374,7 +393,7 @@ describe("ImportAgentDialog", () => {
 
     mockMergeMutate.mockImplementation(
       (_args: unknown, opts: { onSuccess?: (r: unknown) => void }) => {
-        opts.onSuccess?.({ location: "", schedulesSkipped: null, signingTurnedOff: null });
+        opts.onSuccess?.({ location: "", schedulesSkipped: null, signingTurnedOff: null, warnings: [] });
       }
     );
     await user.click(screen.getByTestId("import-confirm-merge"));

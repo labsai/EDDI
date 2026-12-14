@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.openai;
 
 import ai.labs.eddi.engine.internal.SseStreams;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionResponse;
 import ai.labs.eddi.integrations.openai.model.ChatMessage;
@@ -64,6 +65,7 @@ import java.util.concurrent.Semaphore;
 // quarkus.security.jaxrs.deny-unannotated-endpoints an unannotated adapter
 // would be refused to every caller.
 @PermitAll
+@OrgBound
 public class RestOpenAiAdapter {
 
     /** Response header correlating an OpenAI request with an EDDI conversation. */
@@ -382,8 +384,16 @@ public class RestOpenAiAdapter {
      */
     private void requireEnabled() {
         if (!config.isEnabled()) {
-            throw OpenAiApiException.notFound(OpenAiErrorResponse.CODE_UNKNOWN_ENDPOINT,
-                    "The OpenAI-compatible API is disabled. Set eddi.openai-compat.enabled=true to enable it.");
+            throw disabledError();
         }
+    }
+
+    /**
+     * The answer to every {@code /v1} request while the adapter is off. Shared with
+     * {@link OpenAiAuthFilter}, which gives it before the request body is read.
+     */
+    static OpenAiApiException disabledError() {
+        return OpenAiApiException.notFound(OpenAiErrorResponse.CODE_UNKNOWN_ENDPOINT,
+                "The OpenAI-compatible API is disabled. Set eddi.openai-compat.enabled=true to enable it.");
     }
 }

@@ -30,6 +30,7 @@ import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.impl.DocumentForwardPlanner.Form;
 import ai.labs.eddi.modules.llm.impl.DocumentForwardPlanner.Sizes;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils.HostResolver;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -48,6 +49,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,6 +115,12 @@ public class AttachmentForwarder {
     private final Counter forwardedCounter;
     private final Counter reinlinedCounter;
     private final Counter errorsCounter;
+
+    /**
+     * Resolves the host of an attachment URL for the address check. Replaceable
+     * only so unit tests need no DNS.
+     */
+    HostResolver hostResolver = InetAddress::getAllByName;
 
     @Inject
     public AttachmentForwarder(IAttachmentStore attachmentStore,
@@ -431,10 +439,18 @@ public class AttachmentForwarder {
                 && capabilityService.supportsVision(provider, model, visionOverride)
                 && capabilityService.supportsImageUrl(provider, model)) {
             try {
+                // The same check the download path makes: the URL came from a client,
+                // and the model client that receives it may fetch it from where it
+                // runs — inside this network when an operator turns image-url on for
+                // a self-hosted provider. Only http(s) to a public address passes.
+                validateUrl(att.getUrl(), hostResolver);
                 return List.of(ImageContent.from(URI.create(att.getUrl())));
             } catch (Exception e) {
                 errors.add("Image '" + name + "' URL could not be attached: " + e.getMessage());
-                return List.of();
+                // Told to the model as the download path tells it, so it does not answer
+                // about an image it never received. Generic: the refusal's detail stays
+                // in the error record.
+                return List.of(TextContent.from("Image '" + name + "' could not be attached and was not sent."));
             }
         }
 
@@ -525,7 +541,12 @@ public class AttachmentForwarder {
         try {
             root = attachmentStore.load(ref, conversationId);
         } catch (IAttachmentStore.AttachmentStoreException e) {
-            String msg = "Stored attachment '" + name + "' could not be loaded: " + e.getMessage();
+            // The store's message tells "not found" from "another conversation's"; the
+            // model and the conversation record get the same fixed reason as the
+            // whole-file path, the detail goes to the log.
+            LOGGER.debugf("A stored PDF could not be loaded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getMessage());
+            String msg = "Stored attachment '" + name + "' could not be loaded: " + AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT;
             errors.add(msg);
             return List.of(TextContent.from(msg));
         }
@@ -647,12 +668,15 @@ public class AttachmentForwarder {
             if (text == null || text.isBlank()) {
                 return partNote(errors, part, "those pages have no extractable text");
             }
-            extracts.add(part + ": " + text);
+            // Third-party page text: fenced like extractInline, and the fenced form is
+            // persisted.
+            String fenced = ToolResultProvenance.markRetrieved("attachment:" + part, text);
+            extracts.add(part + ": " + fenced);
             if (fellBack) {
                 errors.add("Attachment '" + part + "' was sent as text: " + reason + ".");
             }
             return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(range)
-                    + " only" + (reason != null ? "; " + reason : "") + "]\n" + text);
+                    + " only" + (reason != null ? "; " + reason : "") + "]\n" + fenced);
         } catch (AttachmentExtractionException e) {
             return partNote(errors, part, "text extraction failed: " + e.getMessage());
         }
@@ -705,7 +729,13 @@ public class AttachmentForwarder {
         switch (att.getContentSource()) {
             case STORED -> {
                 try {
-                    bytes = attachmentStore.load(att.getStorageRef(), conversationId);
+                    // Bounded by the forward limit: a file above a lowered memory guard that
+                    // still fits is read as a stream, one above the limit is skipped unread.
+                    bytes = IAttachmentStore.loadUpTo(attachmentStore, att.getStorageRef(), conversationId, maxForwardBytes);
+                } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
+                    throw new ForwardSkipException(("Attachment '%s' (%d bytes) exceeds the per-file forward limit of %d bytes "
+                            + "and was not sent. Use the readAttachment tool to access it.")
+                            .formatted(name, e.getSizeBytes(), maxForwardBytes));
                 } catch (IAttachmentStore.AttachmentStoreException e) {
                     // The store's message tells "not found" from "another conversation's";
                     // the model (and the conversation record) get one fixed reason.
@@ -739,7 +769,7 @@ public class AttachmentForwarder {
 
     private byte[] download(String url, String name) throws ForwardSkipException {
         try {
-            validateUrl(url);
+            validateUrl(url, hostResolver);
             OutboundRequest request = OutboundRequest.get(Profile.DEFAULT, URI.create(url)).ssrf(SsrfPolicy.STRICT).build();
             // Bounded at the per-file limit and read as it arrives, so an over-sized
             // or endlessly-streaming URL is aborted rather than buffered whole and

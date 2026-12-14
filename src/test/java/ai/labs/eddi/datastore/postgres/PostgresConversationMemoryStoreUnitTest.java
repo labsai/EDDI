@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import java.sql.*;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -47,6 +49,15 @@ class PostgresConversationMemoryStoreUnitTest {
     private ResultSet resultSet;
     @Mock
     private IJsonSerialization jsonSerialization;
+    /** The index build's session-lock statements and their answers. */
+    @Mock
+    private PreparedStatement lockStatement;
+    @Mock
+    private ResultSet lockResult;
+    @Mock
+    private PreparedStatement unlockStatement;
+    @Mock
+    private ResultSet unlockResult;
 
     private PostgresConversationMemoryStore store;
 
@@ -59,6 +70,120 @@ class PostgresConversationMemoryStoreUnitTest {
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
 
         store = new PostgresConversationMemoryStore(dataSourceInstance, jsonSerialization);
+    }
+
+    // ─── the recovery sweep's index build ───
+
+    /** The build's session lock is granted; the unlock is stubbed by each test. */
+    private void buildLockGranted() throws Exception {
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenReturn(true);
+        when(lockResult.getBoolean(1)).thenReturn(true);
+        when(connection.prepareStatement("SELECT pg_advisory_unlock(?, 0)")).thenReturn(unlockStatement);
+    }
+
+    @Test
+    void indexBuild_lockAcquisitionThatThrowsDiscardsTheSessionAndRethrows() throws Exception {
+        // The server may have granted the lock before reading its answer failed.
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenThrow(new SQLException("connection reset"));
+
+        SQLException thrown = assertThrows(SQLException.class, () -> store.buildPendingContinuationIndex());
+
+        assertEquals("connection reset", thrown.getMessage(), "the acquisition's own failure reaches the caller");
+        verify(connection).abort(any());
+        verify(statement, never()).execute(startsWith("CREATE INDEX"));
+        // The probe's statement and answer are closed on the failure path too.
+        verify(lockResult).close();
+        verify(lockStatement).close();
+    }
+
+    @Test
+    void indexBuild_aRuntimeFailureLetsTheNextSweepStartAnotherBuild() throws Exception {
+        // No index yet: the validity probe finds no row.
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+        // Reading the lock's answer fails with an unchecked exception, not an
+        // SQLException.
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenThrow(new IllegalStateException("driver fault"));
+        var launched = new AtomicInteger();
+        store.indexBuildLauncher = task -> {
+            launched.incrementAndGet();
+            task.run();
+        };
+
+        assertTrue(store.findPendingContinuations(0L, 10).isEmpty(), "the failed build does not fail the sweep");
+        assertTrue(store.findPendingContinuations(0L, 10).isEmpty());
+
+        assertEquals(2, launched.get(), "the failed build released its flag, so the next sweep started another");
+        verify(connection, times(2)).abort(any());
+        // An unchecked failure of the probe closes its answer and its statement too,
+        // once per build.
+        verify(lockResult, times(2)).close();
+        verify(lockStatement, times(2)).close();
+    }
+
+    @Test
+    void indexBuild_lockHeldElsewhereReturnsTheSessionToThePool() throws Exception {
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenReturn(true);
+        when(lockResult.getBoolean(1)).thenReturn(false);
+
+        assertThrows(SQLException.class, () -> store.buildPendingContinuationIndex());
+
+        verify(connection, never()).abort(any());
+        verify(connection).close();
+        verify(lockResult).close();
+        verify(lockStatement).close();
+    }
+
+    @Test
+    void indexBuild_unlockThatFailsDiscardsTheSessionAndKeepsTheBuildError() throws Exception {
+        buildLockGranted();
+        when(unlockStatement.executeQuery()).thenThrow(new SQLException("unlock failed"));
+        // No index yet (the validity probe finds no row), and the build itself fails.
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+        when(statement.execute(startsWith("CREATE INDEX"))).thenThrow(new SQLException("build failed"));
+
+        SQLException thrown = assertThrows(SQLException.class, () -> store.buildPendingContinuationIndex());
+
+        assertEquals("build failed", thrown.getMessage(), "the build's failure, not the unlock's, reaches the caller");
+        verify(connection).abort(any());
+    }
+
+    @Test
+    void indexBuild_unlockThatFailsAfterABuiltIndexStillDiscardsTheSession() throws Exception {
+        buildLockGranted();
+        when(unlockStatement.executeQuery()).thenThrow(new SQLException("unlock failed"));
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getBoolean(1)).thenReturn(true);
+
+        assertDoesNotThrow(() -> store.buildPendingContinuationIndex());
+
+        verify(connection).abort(any());
+    }
+
+    @Test
+    void indexBuild_releasedLockReturnsTheSessionToThePool() throws Exception {
+        buildLockGranted();
+        when(unlockStatement.executeQuery()).thenReturn(unlockResult);
+        when(unlockResult.next()).thenReturn(true);
+        when(unlockResult.getBoolean(1)).thenReturn(true);
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getBoolean(1)).thenReturn(true);
+
+        store.buildPendingContinuationIndex();
+
+        verify(connection, never()).abort(any());
+        verify(connection).close();
     }
 
     // ─── storeConversationMemorySnapshot ───
@@ -390,6 +515,25 @@ class PostgresConversationMemoryStoreUnitTest {
     }
 
     @Test
+    void getActiveConversationCount_nullVersion_countsRowsWithoutOneInsteadOfThrowing() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getLong(1)).thenReturn(0L);
+
+        assertEquals(0L, store.getActiveConversationCount("agent-1", null));
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("AGENT_VERSION IS NULL") && s.contains("conversation_state NOT IN")));
+        verify(preparedStatement, never()).setInt(anyInt(), anyInt());
+        verify(preparedStatement).setString(1, "agent-1");
+        verify(preparedStatement).setString(2, "ENDED");
+        // the store closes what it opened
+        verify(resultSet).close();
+        verify(preparedStatement, atLeastOnce()).close();
+    }
+
+    @Test
     void getActiveConversationCount_sqlException_throwsRuntimeException() throws Exception {
         when(preparedStatement.executeQuery()).thenThrow(new SQLException("error"));
         assertThrows(RuntimeException.class, () -> store.getActiveConversationCount("a", 1));
@@ -541,5 +685,24 @@ class PostgresConversationMemoryStoreUnitTest {
         assertNull(PostgresConversationMemoryStore.parseGeneration("c1", ""));
         assertEquals(3, PostgresConversationMemoryStore.parseGeneration("c1", "3"));
         assertEquals(7, PostgresConversationMemoryStore.parseGeneration("c1", " 7 "));
+    }
+
+    @Test
+    void upgradeCompatibilityGeneration_agentIdWithNul_isComparedAsStored() throws Exception {
+        // The sanitizing data source binds "agent\0x" as "agent\uFFFDx", so the UPDATE
+        // matches nothing when the row is already current; the probe must compare the
+        // same text or it answers WRONG_AGENT instead of ALREADY_CURRENT.
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent\uFFFDx");
+        when(resultSet.getString("generation")).thenReturn("3");
+        when(resultSet.getString("conversation_state")).thenReturn("READY");
+
+        var outcome = store.upgradeCompatibilityGeneration("00000000-0000-0000-0000-0000000000a1", "agent" + (char) 0 + "x", 3);
+
+        assertEquals(GenerationUpgradeOutcome.ALREADY_CURRENT, outcome);
+        // the store owns the probe ResultSet (a mock here): it must release it
+        verify(resultSet).close();
     }
 }

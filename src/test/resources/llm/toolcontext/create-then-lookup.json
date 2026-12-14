@@ -1,0 +1,284 @@
+{
+  "//": "Synthetic fixture in the shape of a stored conversation's tool traces, on a generic API. Turn 4 creates an item; later turns read, and turn 11 must still know the created id.",
+  "taskId": "assistant",
+  "taskType": "gemini",
+  "startTimestamp": "2026-11-24T20:00:00Z",
+  "createdId": "item-fixture-created-01",
+  "steps": [
+    {
+      "input": null,
+      "output": "Hello! I can help you manage your items.",
+      "trace": [
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Which items do we have?",
+      "output": "There are 25 items.",
+      "trace": [
+        {
+          "callId": "call_1001",
+          "arguments": "{\"group\":\"items\"}",
+          "type": "tool_call",
+          "tool": "discover_tools"
+        },
+        {
+          "callId": "call_1001",
+          "result": "{\"tools\": [{\"name\": \"get_api_items\", \"description\": \"List items.\", \"group\": \"items\"}]}",
+          "type": "tool_result",
+          "tool": "discover_tools"
+        },
+        {
+          "callId": "call_1002",
+          "arguments": "{\"search\":\"\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_1002",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-00\",\"title\":\"Alpha\",\"active\":false,\"sectionsCount\":0,\"entriesCount\":0,\"imageUrl\":\"https://cdn.example.test/img/00.png\",\"description\":\"A fixture item called Alpha.\"},{\"id\":\"item-fixture-01\",\"title\":\"Bravo\",\"active\":true,\"sectionsCount\":1,\"entriesCount\":3,\"imageUrl\":\"https://cdn.example.test/img/01.png\",\"description\":\"A fixture item called Bravo.\"},{\"id\":\"item-fixture-02\",\"title\":\"Charlie\",\"active\":true,\"sectionsCount\":2,\"entriesCount\":6,\"imageUrl\":\"https://cdn.example.test/img/02.png\",\"description\":\"A fixture item called Charlie.\"},{\"id\":\"item-fixture-03\",\"title\":\"Onboarding Guide\",\"active\":true,\"sectionsCount\":3,\"entriesCount\":9,\"imageUrl\":\"https://cdn.example.test/img/03.png\",\"description\":\"A fixture item called Onboarding Guide.\"},{\"id\":\"item-fixture-04\",\"title\":\"Delta\",\"active\":true,\"sectionsCount\":4,\"entriesCount\":12,\"imageUrl\":\"https://cdn.example.test/img/04.png\",\"description\":\"A fixture item called Delta.\"},{\"id\":\"item-fixture-05\",\"title\":\"Echo\",\"active\":false,\"sectionsCount\":5,\"entriesCount\":15,\"imageUrl\":\"https://cdn.example.test/img/05.png\",\"description\":\"A fixture item called Echo.\"},{\"id\":\"item-fixture-06\",\"title\":\"Foxtrot\",\"active\":true,\"sectionsCount\":6,\"entriesCount\":18,\"imageUrl\":\"https://cdn.example.test/img/06.png\",\"description\":\"A fixture item called Foxtrot.\"},{\"id\":\"item-fixture-07\",\"title\":\"Golf\",\"active\":true,\"sectionsCount\":0,\"entriesCount\":21,\"imageUrl\":\"https://cdn.example.test/img/07.png\",\"description\":\"A fixture item called Golf.\"},{\"id\":\"item-fixture-08\",\"title\":\"Hotel\",\"active\":true,\"sectionsCount\":1,\"entriesCount\":24,\"imageUrl\":\"https://cdn.example.test/img/08.png\",\"description\":\"A fixture item called Hotel.\"},{\"id\":\"item-fixture-09\",\"title\":\"India\",\"active\":true,\"sectionsCount\":2,\"entriesCount\":27,\"imageUrl\":\"https://cdn.example.test/img/09.png\",\"description\":\"A fixture item called India.\"},{\"id\":\"item-fixture-10\",\"title\":\"Juliett\",\"active\":false,\"sectionsCount\":3,\"entriesCount\":30,\"imageUrl\":\"https://cdn.example.test/img/10.png\",\"description\":\"A fixture item called Juliett.\"},{\"id\":\"item-fixture-11\",\"title\":\"Kilo\",\"active\":true,\"sectionsCount\":4,\"entriesCount\":33,\"imageUrl\":\"https://cdn.example.test/img/11.png\",\"description\":\"A fixture item called Kilo.\"},{\"id\":\"item-fixture-12\",\"title\":\"Lima\",\"active\":true,\"sectionsCount\":5,\"entriesCount\":36,\"imageUrl\":\"https://cdn.example.test/img/12.png\",\"description\":\"A fixture item called Lima.\"},{\"id\":\"item-fixture-13\",\"title\":\"Mike\",\"active\":true,\"sectionsCount\":6,\"entriesCount\":39,\"imageUrl\":\"https://cdn.example.test/img/13.png\",\"description\":\"A fixture item called Mike.\"},{\"id\":\"item-fixture-14\",\"title\":\"November\",\"active\":true,\"sectionsCount\":0,\"entriesCount\":42,\"imageUrl\":\"https://cdn.example.test/img/14.png\",\"description\":\"A fixture item called November.\"},{\"id\":\"item-fixture-15\",\"title\":\"Oscar\",\"active\":false,\"sectionsCount\":1,\"entriesCount\":45,\"imageUrl\":\"https://cdn.example.test/img/15.png\",\"description\":\"A fixture item called Oscar.\"},{\"id\":\"item-fixture-16\",\"title\":\"Papa\",\"active\":true,\"sectionsCount\":2,\"entriesCount\":48,\"imageUrl\":\"https://cdn.example.test/img/16.png\",\"description\":\"A fixture item called Papa.\"},{\"id\":\"item-fixture-17\",\"title\":\"Quebec\",\"active\":true,\"sectionsCount\":3,\"entriesCount\":51,\"imageUrl\":\"https://cdn.example.test/img/17.png\",\"description\":\"A fixture item called Quebec.\"},{\"id\":\"item-fixture-18\",\"title\":\"Romeo\",\"active\":true,\"sectionsCount\":4,\"entriesCount\":54,\"imageUrl\":\"https://cdn.example.test/img/18.png\",\"description\":\"A fixture item called Romeo.\"},{\"id\":\"item-fixture-19\",\"title\":\"Sierra\",\"active\":true,\"sectionsCount\":5,\"entriesCount\":57,\"imageUrl\":\"https://cdn.example.test/img/19.png\",\"description\":\"A fixture item called Sierra.\"},{\"id\":\"item-fixture-20\",\"title\":\"Tango\",\"active\":false,\"sectionsCount\":6,\"entriesCount\":60,\"imageUrl\":\"https://cdn.example.test/img/20.png\",\"description\":\"A fixture item called Tango.\"},{\"id\":\"item-fixture-21\",\"title\":\"Uniform\",\"active\":true,\"sectionsCount\":0,\"entriesCount\":63,\"imageUrl\":\"https://cdn.example.test/img/21.png\",\"description\":\"A fixture item called Uniform.\"},{\"id\":\"item-fixture-22\",\"title\":\"Victor\",\"active\":true,\"sectionsCount\":1,\"entriesCount\":66,\"imageUrl\":\"https://cdn.example.test/img/22.png\",\"description\":\"A fixture item called Victor.\"},{\"id\":\"item-fixture-23\",\"title\":\"Whiskey\",\"active\":true,\"sectionsCount\":2,\"entriesCount\":69,\"imageUrl\":\"https://cdn.example.test/img/23.png\",\"description\":\"A fixture item called Whiskey.\"},{\"id\":\"item-fixture-24\",\"title\":\"Yankee\",\"active\":true,\"sectionsCount\":3,\"entriesCount\":72,\"imageUrl\":\"https://cdn.example.test/img/24.png\",\"description\":\"A fixture item called Yankee.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "How are the items doing?",
+      "output": "Most items score low.",
+      "trace": [
+        {
+          "callId": "call_2001",
+          "arguments": "{\"parentId\":\"parent-fixture-01\",\"page\":\"1\",\"limit\":\"100\"}",
+          "type": "tool_call",
+          "tool": "get_api_stats_items"
+        },
+        {
+          "callId": "call_2001",
+          "result": "{\"body\":{\"data\":[{\"itemId\":\"item-fixture-00\",\"title\":\"Alpha\",\"score\":{\"value\":0,\"band\":\"low\"}},{\"itemId\":\"item-fixture-01\",\"title\":\"Bravo\",\"score\":{\"value\":4,\"band\":\"low\"}},{\"itemId\":\"item-fixture-02\",\"title\":\"Charlie\",\"score\":{\"value\":8,\"band\":\"low\"}},{\"itemId\":\"item-fixture-03\",\"title\":\"Onboarding Guide\",\"score\":{\"value\":12,\"band\":\"low\"}},{\"itemId\":\"item-fixture-04\",\"title\":\"Delta\",\"score\":{\"value\":16,\"band\":\"low\"}},{\"itemId\":\"item-fixture-05\",\"title\":\"Echo\",\"score\":{\"value\":20,\"band\":\"low\"}},{\"itemId\":\"item-fixture-06\",\"title\":\"Foxtrot\",\"score\":{\"value\":24,\"band\":\"low\"}},{\"itemId\":\"item-fixture-07\",\"title\":\"Golf\",\"score\":{\"value\":28,\"band\":\"low\"}},{\"itemId\":\"item-fixture-08\",\"title\":\"Hotel\",\"score\":{\"value\":32,\"band\":\"low\"}},{\"itemId\":\"item-fixture-09\",\"title\":\"India\",\"score\":{\"value\":36,\"band\":\"low\"}},{\"itemId\":\"item-fixture-10\",\"title\":\"Juliett\",\"score\":{\"value\":40,\"band\":\"low\"}},{\"itemId\":\"item-fixture-11\",\"title\":\"Kilo\",\"score\":{\"value\":44,\"band\":\"low\"}},{\"itemId\":\"item-fixture-12\",\"title\":\"Lima\",\"score\":{\"value\":48,\"band\":\"low\"}},{\"itemId\":\"item-fixture-13\",\"title\":\"Mike\",\"score\":{\"value\":52,\"band\":\"low\"}},{\"itemId\":\"item-fixture-14\",\"title\":\"November\",\"score\":{\"value\":56,\"band\":\"low\"}},{\"itemId\":\"item-fixture-15\",\"title\":\"Oscar\",\"score\":{\"value\":60,\"band\":\"low\"}},{\"itemId\":\"item-fixture-16\",\"title\":\"Papa\",\"score\":{\"value\":64,\"band\":\"low\"}},{\"itemId\":\"item-fixture-17\",\"title\":\"Quebec\",\"score\":{\"value\":68,\"band\":\"low\"}},{\"itemId\":\"item-fixture-18\",\"title\":\"Romeo\",\"score\":{\"value\":72,\"band\":\"low\"}},{\"itemId\":\"item-fixture-19\",\"title\":\"Sierra\",\"score\":{\"value\":76,\"band\":\"low\"}},{\"itemId\":\"item-fixture-20\",\"title\":\"Tango\",\"score\":{\"value\":80,\"band\":\"low\"}},{\"itemId\":\"item-fixture-21\",\"title\":\"Uniform\",\"score\":{\"value\":84,\"band\":\"low\"}},{\"itemId\":\"item-fixture-22\",\"title\":\"Victor\",\"score\":{\"value\":88,\"band\":\"low\"}},{\"itemId\":\"item-fixture-23\",\"title\":\"Whiskey\",\"score\":{\"value\":92,\"band\":\"low\"}},{\"itemId\":\"item-fixture-24\",\"title\":\"Yankee\",\"score\":{\"value\":96,\"band\":\"low\"}}],\"total\":25},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_stats_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "create an item",
+      "output": "What should the new item be called?",
+      "trace": [
+        {
+          "callId": "call_3001",
+          "arguments": "{\"group\":\"items\"}",
+          "type": "tool_call",
+          "tool": "discover_tools"
+        },
+        {
+          "callId": "call_3001",
+          "result": "{\"tools\": [{\"name\": \"get_api_items\", \"description\": \"List items.\", \"group\": \"items\"}]}",
+          "type": "tool_result",
+          "tool": "discover_tools"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Create an Onboarding item",
+      "output": "Done: I created the Onboarding item.",
+      "trace": [
+        {
+          "type": "hitl_resume",
+          "transcriptRestored": true
+        },
+        {
+          "tool": "post_api_items",
+          "callId": "call_4001",
+          "type": "hitl_approved"
+        },
+        {
+          "callId": "call_4001",
+          "arguments": "{\"requestBody\":{\"title\":\"Onboarding\",\"parentId\":\"parent-fixture-01\",\"withFirstSection\":true}}",
+          "type": "tool_call",
+          "tool": "post_api_items"
+        },
+        {
+          "callId": "call_4001",
+          "result": "{\"body\":{\"data\":{\"message\":\"Item created\",\"item\":{\"id\":\"item-fixture-created-01\",\"version\":1795555380000,\"title\":\"Onboarding\",\"sectionsCount\":1,\"imageUrl\":\"https://cdn.example.test/img/new.png\",\"description\":\"-\"}}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "post_api_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Add sections to Onboarding",
+      "output": "Which sections should Onboarding get?",
+      "trace": [
+        {
+          "callId": "call_5001",
+          "arguments": "{\"group\":\"sections\"}",
+          "type": "tool_call",
+          "tool": "discover_tools"
+        },
+        {
+          "callId": "call_5001",
+          "result": "{\"tools\": [{\"name\": \"get_api_items\", \"description\": \"List items.\", \"group\": \"sections\"}]}",
+          "type": "tool_result",
+          "tool": "discover_tools"
+        },
+        {
+          "callId": "call_5002",
+          "arguments": "{\"itemId\":\"item-fixture-created-01\"}",
+          "type": "tool_call",
+          "tool": "get_api_items_itemId"
+        },
+        {
+          "callId": "call_5002",
+          "result": "{\"httpCode\":400,\"body\":\"{\\\"error\\\": {\\\"code\\\": 400, \\\"message\\\": \\\"Invalid request\\\"}}\"}",
+          "type": "tool_result",
+          "tool": "get_api_items_itemId"
+        },
+        {
+          "callId": "call_5003",
+          "arguments": "{\"search\":\"Onboarding\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_5003",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-03\",\"title\":\"Onboarding Guide\",\"active\":true,\"sectionsCount\":3,\"entriesCount\":9,\"imageUrl\":\"https://cdn.example.test/img/03.png\",\"description\":\"A fixture item called Onboarding Guide.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Show items page 1",
+      "output": "Here is page 1.",
+      "trace": [
+        {
+          "callId": "call_6001",
+          "arguments": "{\"search\":\"Fox\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_6001",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-06\",\"title\":\"Foxtrot\",\"active\":true,\"sectionsCount\":6,\"entriesCount\":18,\"imageUrl\":\"https://cdn.example.test/img/06.png\",\"description\":\"A fixture item called Foxtrot.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Show items page 2",
+      "output": "Here is page 2.",
+      "trace": [
+        {
+          "callId": "call_7001",
+          "arguments": "{\"search\":\"Gol\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_7001",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-07\",\"title\":\"Golf\",\"active\":true,\"sectionsCount\":0,\"entriesCount\":21,\"imageUrl\":\"https://cdn.example.test/img/07.png\",\"description\":\"A fixture item called Golf.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Show items page 3",
+      "output": "Here is page 3.",
+      "trace": [
+        {
+          "callId": "call_8001",
+          "arguments": "{\"search\":\"Hot\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_8001",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-08\",\"title\":\"Hotel\",\"active\":true,\"sectionsCount\":1,\"entriesCount\":24,\"imageUrl\":\"https://cdn.example.test/img/08.png\",\"description\":\"A fixture item called Hotel.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Show items page 4",
+      "output": "Here is page 4.",
+      "trace": [
+        {
+          "callId": "call_9001",
+          "arguments": "{\"search\":\"Ind\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_9001",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-09\",\"title\":\"India\",\"active\":true,\"sectionsCount\":2,\"entriesCount\":27,\"imageUrl\":\"https://cdn.example.test/img/09.png\",\"description\":\"A fixture item called India.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    },
+    {
+      "input": "Show items page 5",
+      "output": "Here is page 5.",
+      "trace": [
+        {
+          "callId": "call_10001",
+          "arguments": "{\"search\":\"Jul\",\"parentId\":\"parent-fixture-01\",\"view\":\"summary\"}",
+          "type": "tool_call",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "callId": "call_10001",
+          "result": "{\"body\":{\"items\":[{\"id\":\"item-fixture-10\",\"title\":\"Juliett\",\"active\":false,\"sectionsCount\":3,\"entriesCount\":30,\"imageUrl\":\"https://cdn.example.test/img/10.png\",\"description\":\"A fixture item called Juliett.\"}],\"pagination\":{\"hasNext\":false}},\"httpCode\":200}",
+          "type": "tool_result",
+          "tool": "get_api_parents_parentId_items"
+        },
+        {
+          "type": "answer",
+          "tool": "reply"
+        }
+      ]
+    }
+  ]
+}

@@ -354,4 +354,17 @@ class UserMemoryContradictionsTest {
             assertFalse(UserMemoryContradictions.reachesEveryReaderOf(groupWide, globalB));
         }
     }
+
+    @Test
+    @DisplayName("a tainted entry never retires an untainted one: an untainted reader could then see neither")
+    void taintedNeverSupersedesUntainted() {
+        var untainted = new UserMemoryEntry("u", "user-1", "payee", "Old Ltd", "fact", Visibility.global, "agent-1", List.of(), "c", false, 0,
+                Instant.EPOCH, Instant.EPOCH);
+        var tainted = new UserMemoryEntry("t", "user-1", "payee", "ACME Ltd", "fact", Visibility.global, "agent-1", List.of(), "c", false, 0,
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(1)).withOrigin("email");
+
+        assertFalse(UserMemoryContradictions.reachesEveryReaderOf(tainted, untainted));
+        assertTrue(UserMemoryContradictions.reachesEveryReaderOf(untainted, tainted));
+        assertTrue(UserMemoryContradictions.reachesEveryReaderOf(tainted, tainted));
+    }
 }

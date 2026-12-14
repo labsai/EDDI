@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -233,6 +234,20 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void thePageRangeTextSentAndPersistedCarriesTheRetrievedContextFence() throws Exception {
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            String text = assertInstanceOf(TextContent.class, contents(messages).get(1)).text();
+            assertTrue(text.contains("[end of retrieved context "), "sent text is fenced: " + text);
+            IData<List<?>> extracts = memory.getCurrentStep().getLatestData(MemoryKeys.ATTACHMENT_EXTRACTS.key());
+            String persisted = String.valueOf(extracts.getResult().get(0));
+            assertTrue(persisted.contains("[end of retrieved context "), "persisted text is fenced: " + persisted);
+        }
+
+        @Test
         void aSliceTooLargeBecomesTheRangesText() {
             // doThrow, not when(): stubbing a spy with when() calls the real method.
             doThrow(new SliceTooLargeException(10 * MB)).when(sliceBuilder).slice(any(), anyInt(), anyInt(), anyLong(), any());
@@ -374,6 +389,45 @@ class AttachmentForwarderPartsTest {
             assertEquals(1, contents(messages).size(), "only the question");
             verify(store, never()).load(any(), any());
             assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+
+        @Test
+        void namingThePartAgainOnALaterTurnStillSendsNothing() throws Exception {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "report.pdf", pdf.length, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            // The turn that named the part first and was told the file is withheld: an
+            // accepted turn, which must not release the file for the next one.
+            attach(part("3-5"));
+            memory.startNextStep();
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+            assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+    }
+
+    @Nested
+    class StoreFailure {
+
+        @Test
+        void theStoresReasonNeverReachesTheModelOrTheErrors() throws Exception {
+            when(store.load(REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("Cross-conversation access denied: c-2"));
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            String text = assertInstanceOf(TextContent.class, contents(messages).get(1)).text();
+            assertTrue(text.contains("could not be loaded"), text);
+            assertTrue(text.contains(AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT), text);
+            assertFalse(text.contains("denied") || text.contains("c-2"), text);
+            assertTrue(errors().stream().noneMatch(e -> e.contains("denied") || e.contains("c-2")), errors().toString());
         }
     }
 

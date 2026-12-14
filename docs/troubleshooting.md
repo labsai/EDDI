@@ -90,8 +90,8 @@ See [Architecture](architecture.md) and the [Configuration Reference](configurat
 
 ### PostgreSQL profile does not take effect
 
-- **Cause:** The datastore is chosen by `eddi.datastore.type` (default `mongodb`). The `postgres` profile sets it to `postgres` and activates the datasource (`quarkus.datasource.active` is `false` otherwise).
-- **Fix:** Start with `QUARKUS_PROFILE=postgres` (or `-Dquarkus.profile=postgres`) and set `QUARKUS_DATASOURCE_JDBC_URL`, `QUARKUS_DATASOURCE_USERNAME` and `QUARKUS_DATASOURCE_PASSWORD` explicitly; outside tests nothing provides them. `docker-compose.postgres-only.yml` is a working example.
+- **Cause:** The datastore is chosen by `eddi.datastore.type` (default `mongodb`). The `postgres` profile sets it to `postgres` and activates the datasource (`quarkus.datasource.active` is `false` otherwise). An `EDDI_DATASTORE_TYPE` environment variable outranks the profile's setting; EDDI refuses to start when the `postgres` profile and a MongoDB type meet (for example the `EDDI_DATASTORE_TYPE=mongodb` of a copied `.env.example`), and on any value that is not `mongodb` (any case) or exactly `postgres`.
+- **Fix:** Remove `EDDI_DATASTORE_TYPE` from `.env` and the process environment, or set it to `postgres`. Then start with `QUARKUS_PROFILE=postgres` (or `-Dquarkus.profile=postgres`) and set `QUARKUS_DATASOURCE_JDBC_URL`, `QUARKUS_DATASOURCE_USERNAME` and `QUARKUS_DATASOURCE_PASSWORD` explicitly; outside tests nothing provides them. `docker-compose.postgres-only.yml` is a working example.
 - **Check:** `/q/health/ready` shows a `PostgreSQL connection` check. When it is DOWN the server log has `PostgreSQL readiness check failed` with the cause (the JDBC detail is not exposed over HTTP).
 
 ### PostgreSQL: listing search is slow
@@ -324,7 +324,7 @@ See [Deployment management](deployment-management-of-agents.md).
 - **Response:** `404` with `Agent is not deployed or not ready`, from `POST /agents/{agentId}/start` or when sending input.
 - **Log:** `Agent not ready: No version of agent (agentId=...) ready for interaction (environment=production)!`
 - **Cause:** No version of the agent is `READY` in the requested environment. Conversations start in `production` unless `?environment=test` is passed, so an agent deployed only to `test` is not found.
-- **Fix:** Check `GET /administration/production/deploymentstatus/{agentId}?version={n}`. A `NOT_FOUND` status means the version is not deployed: deploy it with `POST /administration/production/deploy/{agentId}?version={n}` (add `&waitForCompletion=true` to wait for the result). `ERROR` means the deployment failed; the server log has the reason, for example a refused vault grant ([above](#agent-deployment-refused-because-of-a-secret-grant)).
+- **Fix:** Check `GET /administration/production/deploymentstatus/{agentId}?version={n}`. A `NOT_FOUND` status means the version is not deployed: deploy it with `POST /administration/production/deploy/{agentId}?version={n}` (add `&waitForCompletion=true` to wait for the result). `ERROR` means the deployment failed; the server log has the reason, for example a refused vault grant ([above](#agent-deployment-refused-because-of-a-secret-grant)). Only a refused grant answers a message with this `404`: any other failed deployment answers `503` `agent_deployment_failed`.
 
 ### Readiness DOWN with `agentsInErrorCount`
 
