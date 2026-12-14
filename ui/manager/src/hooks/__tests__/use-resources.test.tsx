@@ -8,6 +8,7 @@ import { delay, http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import {
   useResourceDescriptors,
+  useInfiniteResourceDescriptors,
   useResource,
   useResourceVersions,
   useCreateResource,
