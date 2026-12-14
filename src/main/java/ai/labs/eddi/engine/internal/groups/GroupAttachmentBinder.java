@@ -268,6 +268,7 @@ public class GroupAttachmentBinder {
 
     private void rehydrateFromSelectors(GroupConversation gc) {
         List<Attachment> rehydrated = new ArrayList<>();
+        int unverified = 0;
         for (AttachmentSelector selector : gc.getAttachmentSelectors()) {
             if (selector == null || selector.storageRef() == null || selector.storageRef().isBlank()) {
                 continue;
@@ -276,11 +277,22 @@ public class GroupAttachmentBinder {
             try {
                 // The same check as when the reference was accepted: the discussion must
                 // still be able to read the file (as owner or grantee).
-                stored = attachmentStore.getMetadata(selector.storageRef(), gc.getId());
-            } catch (Exception e) {
-                stored = null;
+                stored = readMetadata(selector.storageRef(), gc.getId());
+            } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+                // A refusal is final: the file is gone or no longer the discussion's to
+                // read, and the smaller set is the authorized one.
                 LOGGER.warnf("A shared attachment of group conversation '%s' was not re-hydrated: %s", sanitize(gc.getId()),
                         e.getClass().getSimpleName());
+                continue;
+            } catch (Exception e) {
+                // Not a refusal: the store could not answer, so whether the discussion
+                // may read the file is unknown. It is still left out (never sent
+                // unchecked), but told apart from a refusal, and the stored list is
+                // kept, so the next resumed leg tries again.
+                unverified++;
+                LOGGER.errorf("A shared attachment of group conversation '%s' could not be verified and was left out of "
+                        + "this leg: %s", sanitize(gc.getId()), e.getClass().getSimpleName());
+                continue;
             }
             if (stored == null) {
                 continue;
@@ -293,7 +305,26 @@ public class GroupAttachmentBinder {
         if (!rehydrated.isEmpty()) {
             gc.setAttachments(rehydrated);
             LOGGER.infof("Re-hydrated %d shared attachment(s) for group conversation '%s' from its stored list",
-                    rehydrated.size(), gc.getId());
+                    rehydrated.size(), sanitize(gc.getId()));
+        }
+        if (unverified > 0) {
+            LOGGER.errorf("Group conversation '%s' resumes without %d of its shared attachment(s): the attachment store did "
+                    + "not answer. The restore is incomplete, not an authorized smaller set.", sanitize(gc.getId()),
+                    unverified);
+        }
+    }
+
+    /**
+     * One metadata read, tried a second time when the store fails rather than
+     * refuses: a refusal is an answer, a failure is not.
+     */
+    private IAttachmentStore.Attachment readMetadata(String storageRef, String conversationId) throws Exception {
+        try {
+            return attachmentStore.getMetadata(storageRef, conversationId);
+        } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+            throw e;
+        } catch (Exception e) {
+            return attachmentStore.getMetadata(storageRef, conversationId);
         }
     }
 

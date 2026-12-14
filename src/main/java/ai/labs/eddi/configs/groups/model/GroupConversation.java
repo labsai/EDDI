@@ -94,7 +94,13 @@ public class GroupConversation {
     // would re-run the vote's last repeat. Identity hop: a null detail is the
     // pre-v5 speaking turn.
     // Also v5 (same release): teamBudgetState (team budgets). Identity hop as well.
-    public static final int CURRENT_SCHEMA_VERSION = 6;
+    // v7: attachmentSelectors (the stored files and parts a resume rebuilds).
+    // Resume-consumed and not soft: a pod that does not know the field re-saves a
+    // paused document without it, and the resumed leg then drops the files passed
+    // by reference and rebuilds a part as the whole file — for this pod too, since
+    // the list is gone. The bump makes such a pod refuse the document. Identity
+    // hop: a v6 document has no list and rebuilds as it did before.
+    public static final int CURRENT_SCHEMA_VERSION = 7;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is

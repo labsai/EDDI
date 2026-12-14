@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -148,6 +149,40 @@ class GroupAttachmentBinderPartsTest {
         binder.rehydrateAttachmentsFromStore(gc);
 
         assertNull(gc.getAttachments());
+        verify(store, never()).listByConversation(anyString());
+        verify(store, times(1)).getMetadata(REF, GC);
+    }
+
+    @Test
+    void aStoreThatDoesNotAnswerOnce_isAskedAgain_soTheFileIsNotLeftOut() throws Exception {
+        var store = mock(IAttachmentStore.class);
+        when(store.getMetadata(REF, GC)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"))
+                .thenReturn(new IAttachmentStore.Attachment(REF, "report.pdf", "application/pdf", 3, "other"));
+        var binder = new GroupAttachmentBinder(store, "default");
+        var gc = new GroupConversation();
+        gc.setId(GC);
+        gc.setAttachmentSelectors(List.of(new AttachmentSelector(REF, "2-3", null, null)));
+
+        binder.rehydrateAttachmentsFromStore(gc);
+
+        assertNotNull(gc.getAttachments());
+        assertEquals(new AttachmentSelector(REF, "2-3", null, null), AttachmentSelector.fromAttachment(gc.getAttachments().get(0)));
+        verify(store, times(2)).getMetadata(REF, GC);
+    }
+
+    @Test
+    void aStoreThatKeepsFailing_leavesTheFileOut_andKeepsTheListForTheNextLeg() throws Exception {
+        var store = mock(IAttachmentStore.class);
+        when(store.getMetadata(REF, GC)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"));
+        var binder = new GroupAttachmentBinder(store, "default");
+        var gc = new GroupConversation();
+        gc.setId(GC);
+        gc.setAttachmentSelectors(List.of(new AttachmentSelector(REF, "2-3", null, null)));
+
+        binder.rehydrateAttachmentsFromStore(gc);
+
+        assertNull(gc.getAttachments(), "never sent unchecked");
+        assertEquals(1, gc.getAttachmentSelectors().size(), "the next resumed leg restores it");
         verify(store, never()).listByConversation(anyString());
     }
 

@@ -53,3 +53,14 @@ had not reached `main`, re-implemented on its current code.
   `@PersistenceMapper` Jackson mapper (`PersistenceMapperProducer`), which the new round-trip test uses.
   [`attachments-guide.md`](../attachments-guide.md) no longer lists this as a known gap, and
   [`group-conversations.md`](../group-conversations.md) describes the rebuild.
+- The field is resume-consumed, so `GroupConversation.CURRENT_SCHEMA_VERSION` goes to 7 (identity hop): a pod that
+  does not know the field would re-save a paused document without it, and it now refuses the document instead.
+- The rebuild tells a refusal from a store failure. A file that is gone or no longer readable is left out, as the
+  authorized smaller set. A store that does not answer is asked once more; if it still fails, the file is left out
+  of that leg with an ERROR saying the restore is incomplete, and the stored list is kept for the next resumed leg.
+
+### Review follow-up: a shortcut target that listed files is still confirmed
+
+- The dangling and trashed shortcut exception applies only to a target that listed nothing from the start. A target
+  that listed a page of files and then answers 404 or shows as trashed lost its access during the listing, so the
+  run stays partial and its unread pages are not counted as absent.
