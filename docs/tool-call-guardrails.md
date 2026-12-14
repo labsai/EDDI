@@ -1,6 +1,6 @@
 # Tool-Call Guardrails
 
-`toolCallGuardrails` screens the **arguments** of the tool calls a model asks for — the body of a GitHub comment it is about to post, the text of an e-mail, the brief of a handoff — before anyone approves the call and before it runs. It uses the same guardrail types, actions and outcomes as the [input and output guardrails](langchain.md#input-and-output-guardrails), with two extra fields that say which calls and which parts of their arguments an entry applies to.
+`toolCallGuardrails` screens the **arguments** of the tool calls a model asks for — the body of a GitHub comment it is about to post, the text of an e-mail, the brief of a handoff — before anyone approves the call and before it runs. It uses the same guardrail types, actions and outcomes as the [input and output guardrails](guardrails.md), with two extra fields that say which calls and which parts of their arguments an entry applies to.
 
 Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactly what it was without the field.
 
@@ -14,6 +14,8 @@ Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactl
 | `fields` | no | JSON pointers (RFC 6901) into the arguments: `/body`, `/items/0/text`. A segment that is exactly `*` means every element of an array or member of an object (`/items/*/text`). `""` is the whole arguments document as JSON — for `expression` and `json-object`. **Absent: every string in the arguments.** |
 
 **A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry. Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
+
+**A pointer follows an argument sent as a JSON string.** A tool whose argument schema declares an object or array accepts that argument JSON-encoded as a string, and sends it decoded; a tool whose schema holds a free-form object is even offered such a parameter as a string. A pointer that reaches that string and goes on (`/requestBody/comment` when `requestBody` arrived as `"{\"comment\": ...}"`) continues into the decoded object, so the field is screened like any other, and a redaction is encoded back into the string. A pointer that ends at the string screens the string itself.
 
 Entries run in the order written. For each call, every entry whose `tools` match it screens each of its `fields`; a redaction by one entry is what the next entry sees.
 

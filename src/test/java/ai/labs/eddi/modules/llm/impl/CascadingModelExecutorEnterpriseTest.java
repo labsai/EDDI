@@ -179,6 +179,56 @@ class CascadingModelExecutorEnterpriseTest {
     }
 
     @Test
+    @DisplayName("returnBestAcrossSteps with a live answer — the streamed last step is retracted and the earlier, better answer returned")
+    void returnBestAcrossSteps_liveAnswerRetractsStreamedLastStep() throws Exception {
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("heuristic");
+        cascade.setReturnBestAcrossSteps(true);
+        var step1 = new CascadeStep();
+        step1.setType("cheap");
+        step1.setConfidenceThreshold(0.99);
+        var step2 = new CascadeStep();
+        step2.setType("expensive"); // last — streamed live
+        cascade.setSteps(List.of(step1, step2));
+
+        String hedging = "I'm not sure, I don't know.";
+        StreamingChatModel expensiveStream = mock(StreamingChatModel.class);
+        doAnswer(inv -> {
+            StreamingChatResponseHandler h = inv.getArgument(1);
+            h.onPartialResponse(hedging);
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(hedging))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
+            return null;
+        }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        ChatModel cheap = modelReturning("A thorough, confident, well-structured answer to the question.");
+        ChatModel unusedBuffered = modelReturning("unused-buffered");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
+        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(unusedBuffered);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStream);
+
+        var sink = mock(ConversationEventSink.class);
+        when(sink.canRetractStreamedText()).thenReturn(true);
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.getEventSink()).thenReturn(sink);
+        var liveAnswer = new LiveAnswerStream(sink, "t", null, true, null);
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var executor = new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+
+        var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory, mock(AgentOrchestrator.class),
+                Map.of(), false, false, true, null, -1, 1_000_000, null, null, null, false, null, liveAnswer);
+
+        assertEquals(0, result.stepUsed(), "the earlier step (higher confidence) is returned");
+        assertFalse(result.streamedLive(), "the caller shows the returned answer: nothing of it streamed");
+        verify(sink).onToken(hedging);
+        verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "t", hedging.length());
+        assertFalse(liveAnswer.shown());
+    }
+
+    @Test
     @DisplayName("returnBestAcrossSteps=false (default) — last accepted step wins")
     void returnBestAcrossSteps_defaultLastWins() throws Exception {
         var cascade = new ModelCascadeConfig();

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import java.security.Principal;
 import jakarta.enterprise.inject.Instance;
@@ -32,6 +33,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -339,6 +341,38 @@ class ConversationServiceTest {
         }
 
         @Test
+        @DisplayName("an administrator schedule's startup turn records an administrator booking; the plain start does not")
+        void startOfAnAdminSchedule_recordsTheAdministratorBooking() throws Exception {
+            for (boolean adminSchedule : new boolean[]{true, false}) {
+                IAgent agent = mock(IAgent.class);
+                IConversation conversation = mock(IConversation.class);
+                IConversationMemory memory = mock(IConversationMemory.class);
+                var step = mock(IConversationMemory.IWritableConversationStep.class);
+
+                doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+                doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+                doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+                doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+                doReturn(conversation).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+                doReturn(memory).when(conversation).getConversationMemory();
+                doReturn(step).when(memory).getCurrentStep();
+                doReturn(ConversationState.READY).when(memory).getConversationState();
+                doReturn(new Stack<>()).when(memory).getRedoCache();
+                doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+                doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+                doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null, adminSchedule);
+
+                var stored = ArgumentCaptor.forClass(IData.class);
+                verify(step, atLeastOnce()).storeData(stored.capture());
+                var booking = stored.getAllValues().stream().filter(d -> ConversationContinuations.STEP_BOOKED_BY_ADMIN.equals(d.getKey()))
+                        .findFirst();
+                assertEquals(adminSchedule, booking.isPresent() && Boolean.TRUE.equals(booking.get().getResult()));
+            }
+        }
+
+        @Test
         @DisplayName("GDPR restricted user → ProcessingRestrictedException")
         void gdprRestricted_throwsProcessingRestrictedException() {
             doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
@@ -476,6 +510,39 @@ class ConversationServiceTest {
             // belongs to nobody. It must not outlive the failed start.
             verify(conversationMemoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
             verify(conversationStateCache).remove(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("a start whose continuation decision is past the publish window discards the conversation instead of writing its descriptor")
+        void expiredDecision_discardsInsteadOfPublishing() throws Exception {
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            Map<String, Context> context = new LinkedHashMap<>();
+            var continuations = mock(ConversationContinuations.class);
+            conversationService.conversationContinuations = continuations;
+            doReturn(true).when(continuations).descriptorWindowClosed(memory);
+
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), eq(context), any(), isNull());
+            doReturn(memory).when(conversation).getConversationMemory();
+            doReturn(ConversationState.READY).when(memory).getConversationState();
+            doReturn(new Stack<>()).when(memory).getRedoCache();
+            doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+            doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.startConversation(ENV, AGENT_ID, USER_ID, context));
+
+            // The sweep may already have dropped the decision: a descriptor published now,
+            // with the start stopping before its arm, would leave a job nothing recovers.
+            verify(conversationSetup, never()).createConversationDescriptor(any(), any(), any(), any(), any(), any());
+            verify(conversationMemoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+            verify(continuations, never()).armIfDecided(any(), any(), any());
         }
 
         @SuppressWarnings("unchecked")

@@ -6,7 +6,7 @@ package ai.labs.eddi.engine.httpclient.impl;
 
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
+import io.vertx.core.http.HttpHeaders;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -72,7 +72,7 @@ class HttpClientWrapperTest {
         @Test
         @DisplayName("empty MultiMap returns empty Map")
         void emptyHeaders() {
-            MultiMap headers = HeadersMultiMap.httpHeaders();
+            MultiMap headers = HttpHeaders.headers();
             Map<String, String> result = HttpClientWrapper.convertHeaderToMap(headers);
             assertTrue(result.isEmpty());
         }
@@ -80,7 +80,7 @@ class HttpClientWrapperTest {
         @Test
         @DisplayName("headers are converted to Map entries")
         void convertHeaders() {
-            MultiMap headers = HeadersMultiMap.httpHeaders();
+            MultiMap headers = HttpHeaders.headers();
             headers.add("Content-Type", "application/json");
             headers.add("X-Request-Id", "abc123");
 
@@ -106,7 +106,7 @@ class HttpClientWrapperTest {
         @Test
         @DisplayName("lookups are case-insensitive, whatever casing the wire used")
         void lookupIsCaseInsensitive() {
-            MultiMap headers = HeadersMultiMap.httpHeaders();
+            MultiMap headers = HttpHeaders.headers();
             headers.add("location", "eddi://ai.labs.conversation/conversationstore/conversations/c-1");
             headers.add("content-type", "application/json");
 
@@ -120,7 +120,7 @@ class HttpClientWrapperTest {
         @Test
         @DisplayName("duplicate header keys are handled (last value wins in HashMap)")
         void duplicateHeaders() {
-            MultiMap headers = HeadersMultiMap.httpHeaders();
+            MultiMap headers = HttpHeaders.headers();
             headers.add("X-Custom", "first");
             headers.add("X-Custom", "second");
 

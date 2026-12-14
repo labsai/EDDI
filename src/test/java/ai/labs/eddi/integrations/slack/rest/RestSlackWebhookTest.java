@@ -9,6 +9,7 @@ import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.SlackEventHandler;
 import ai.labs.eddi.integrations.slack.SlackInteractivityHandler;
 import ai.labs.eddi.integrations.slack.SlackSignatureVerifier;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
@@ -41,6 +42,7 @@ class RestSlackWebhookTest {
     private SlackEventHandler eventHandler;
     private SlackInteractivityHandler interactivityHandler;
     private ObjectMapper objectMapper;
+    private SlackWorkspaceVerifier workspaceVerifier;
     private RestSlackWebhook webhook;
 
     @BeforeEach
@@ -50,9 +52,11 @@ class RestSlackWebhookTest {
         eventHandler = mock(SlackEventHandler.class);
         interactivityHandler = mock(SlackInteractivityHandler.class);
         objectMapper = new ObjectMapper();
+        workspaceVerifier = mock(SlackWorkspaceVerifier.class);
+        when(workspaceVerifier.verify(any(), any())).thenReturn(SlackWorkspaceVerifier.Outcome.VERIFIED);
 
         webhook = new RestSlackWebhook(channelTargetRouter, signatureVerifier,
-                eventHandler, interactivityHandler, objectMapper);
+                eventHandler, interactivityHandler, objectMapper, workspaceVerifier);
     }
 
     // ─── Signature verification ───────────────────────────────────────────────
@@ -237,6 +241,47 @@ class RestSlackWebhookTest {
             assertEquals(200, response.getStatus());
             verify(eventHandler).handleEventAsync(eq("evt-9"), any(), isNull(),
                     eq(new SlackEventHandler.EventOrigin("T1", null, "secret-b")));
+        }
+
+        /**
+         * inbound-channels-2: the editor who saves an integration types its teamId and
+         * chooses its signing secret, so a validly signed event proves nothing about
+         * the workspace. Only a bot token Slack issued for that workspace does.
+         */
+        @Test
+        @DisplayName("a declared workspace the bot token does not belong to: 403, nothing dispatched")
+        void declaredWorkspaceNotVouchedForIsRefused() {
+            pooledCheckPasses();
+            when(channelTargetRouter.isChannelOwned("slack", "C_OWNED")).thenReturn(true);
+            when(channelTargetRouter.getSigningSecretForChannel("slack", "C_OWNED")).thenReturn(Optional.of("secret-b"));
+            when(signatureVerifier.verifyWithSecret("ts", CHANNEL_EVENT, "sig", "secret-b")).thenReturn(true);
+            var claimsVictim = withTeam("T1");
+            var pc = new HashMap<>(claimsVictim.getPlatformConfig());
+            pc.put("botToken", "xoxb-fixture");
+            claimsVictim.setPlatformConfig(pc);
+            when(channelTargetRouter.getIntegration("slack", "C_OWNED")).thenReturn(Optional.of(claimsVictim));
+            when(workspaceVerifier.verify("xoxb-fixture", "T1")).thenReturn(SlackWorkspaceVerifier.Outcome.REFUSED);
+
+            Response response = webhook.handleEvents(CHANNEL_EVENT, "sig", "ts");
+
+            assertEquals(403, response.getStatus());
+            verifyNoInteractions(eventHandler);
+        }
+
+        @Test
+        @DisplayName("Slack cannot be asked: 503, so Slack redelivers; nothing dispatched")
+        void workspaceCheckUnavailableIsRetryable() {
+            pooledCheckPasses();
+            when(channelTargetRouter.isChannelOwned("slack", "C_OWNED")).thenReturn(true);
+            when(channelTargetRouter.getSigningSecretForChannel("slack", "C_OWNED")).thenReturn(Optional.of("secret-b"));
+            when(signatureVerifier.verifyWithSecret("ts", CHANNEL_EVENT, "sig", "secret-b")).thenReturn(true);
+            when(channelTargetRouter.getIntegration("slack", "C_OWNED")).thenReturn(Optional.of(withTeam("T1")));
+            when(workspaceVerifier.verify(any(), eq("T1"))).thenReturn(SlackWorkspaceVerifier.Outcome.UNAVAILABLE);
+
+            Response response = webhook.handleEvents(CHANNEL_EVENT, "sig", "ts");
+
+            assertEquals(503, response.getStatus());
+            verifyNoInteractions(eventHandler);
         }
 
         @Test
@@ -452,7 +497,7 @@ class RestSlackWebhookTest {
         @DisplayName("a body over eddi.slack.max-body-bytes is refused with 413, unread beyond the limit")
         void bodyTooLarge() {
             RestSlackWebhook small = new RestSlackWebhook(channelTargetRouter, signatureVerifier, eventHandler, interactivityHandler,
-                    objectMapper, 64);
+                    objectMapper, workspaceVerifier, 64);
             byte[] body = ("payload=" + "a".repeat(10_000)).getBytes(StandardCharsets.UTF_8);
             HttpHeaders unsized = mock(HttpHeaders.class);
             when(unsized.getLength()).thenReturn(-1);

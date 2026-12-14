@@ -94,7 +94,7 @@ class WorkspaceAccessIndexMigrationTest {
                 .thenReturn(List.of(unstamped))
                 .thenReturn(List.of());
         doThrow(new IResourceStore.ResourceStoreException("write rejected", null))
-                .when(descriptorStore).setDescriptor(anyString(), anyInt(), any());
+                .when(descriptorStore).setDescriptor(anyString(), anyInt(), any(), any());
 
         new WorkspaceAccessIndexMigration(descriptorStore, logStore).runIfNeeded();
 

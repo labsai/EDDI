@@ -14,13 +14,14 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * The Azure OpenAI provider talks HTTP through azure-core-http-netty, i.e.
- * Reactor Netty on the Netty that Quarkus manages. {@code pom.xml} overrides
- * {@code reactor-netty-http} for a CVE, and the override can pick a Reactor
- * Netty line built against a newer Netty than Quarkus ships: 1.3.x needs Netty
- * 4.2, and on Quarkus's Netty 4.1 its default event loop throws
- * {@code NoClassDefFoundError: io.netty.channel.MultiThreadIoEventLoopGroup} on
- * the first request. Nothing else in the unit suite builds that event loop, so
- * the mismatch otherwise surfaces only when a deployment first calls Azure.
+ * Reactor Netty on the Netty that Quarkus manages. {@code pom.xml} pins
+ * {@code reactor-netty-http}, and every Reactor Netty line is built against one
+ * Netty line: 1.2.x against Netty 4.1, 1.3.x against Netty 4.2 (what Quarkus 4
+ * ships). A mismatched pair fails on the first request, for example with
+ * {@code NoClassDefFoundError: io.netty.channel.MultiThreadIoEventLoopGroup}.
+ * Nothing else in the unit suite builds that event loop, so the mismatch
+ * otherwise surfaces only when a deployment first calls Azure.
+ * {@link AwsNettyCompatibilityTest} does the same for the Bedrock provider.
  */
 class ReactorNettyNettyCompatibilityTest {
 

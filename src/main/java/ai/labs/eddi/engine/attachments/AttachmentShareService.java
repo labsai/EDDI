@@ -257,8 +257,11 @@ public class AttachmentShareService {
             if (matches.size() > 1) {
                 // A number is only an alias when no file is itself named that: a bare
                 // "2" selects the file called "2" first, so it is never offered then.
-                String candidates = matches.stream().map(i -> String.valueOf(i + 1)).filter(n -> !displayNames.contains(n))
-                        .collect(Collectors.joining(", "));
+                // Each number with the type and size listAttachments also shows: the
+                // model sees no numbered list, so this is how it tells which is which.
+                String candidates = matches.stream().filter(i -> !displayNames.contains(String.valueOf(i + 1)))
+                        .map(i -> (i + 1) + ": " + list.entries().get(i).mimeType() + ", " + list.entries().get(i).sizeBytes() + " bytes")
+                        .collect(Collectors.joining("; "));
                 countRefusal(Refusal.AMBIGUOUS);
                 refused.add(new ShareResult.Refused(requested, "ambiguous: " + matches.size() + " files have this name"
                         + (candidates.isEmpty() ? "; rename one of them to tell them apart" : "; name one by its number (" + candidates + ")")));
@@ -368,6 +371,7 @@ public class AttachmentShareService {
             callRefusal = Refusal.NOT_FOUND;
         }
         int sharedByThisCall = 0;
+        int partsTried = 0;
         Set<AttachmentSelector> seen = new HashSet<>();
         for (AttachmentSelector selector : selectors) {
             if (selector != null && !seen.add(selector)) {
@@ -407,7 +411,30 @@ public class AttachmentShareService {
             }
             ConversationListing.Entry e = listed.get();
             AttachmentSelector effective = e.selector();
+            // The checks that need no document come first: a part is resolved — which
+            // may load and parse the whole file — only when it could still be shared,
+            // and no more parts are tried than one call may share
+            if (policy.currentDepth() >= policy.maxDepth()) {
+                refuse(refused, name, Refusal.DEPTH);
+                continue;
+            }
+            if (sharedByThisCall >= policy.maxFilesPerShare()
+                    || (!selector.isWholeFile() && partsTried >= policy.maxFilesPerShare())) {
+                refuse(refused, name, Refusal.FILES_PER_SHARE);
+                continue;
+            }
+            // Check now, count after the grant: safe because the tool calls of a turn
+            // run one at a time (TurnCounter), so nothing races the slot in between.
+            if (policy.sharesThisTurn().get() >= policy.maxSharesPerTurn()) {
+                refuse(refused, name, Refusal.SHARES_PER_TURN);
+                continue;
+            }
             if (!selector.isWholeFile()) {
+                if (!allowsMimeTypes(policy, list, e)) {
+                    refuse(refused, name, Refusal.MIME_TYPE);
+                    continue;
+                }
+                partsTried++;
                 DocumentStructureService structure = structure();
                 if (structure == null) {
                     refuse(refused, name, Refusal.PART);
@@ -441,22 +468,8 @@ public class AttachmentShareService {
                             root.mimeType(), root.sizeBytes(), e.derived(), e.rootRef());
                 }
             }
-            if (!policy.allowsMimeType(e.mimeType())) {
+            if (!allowsMimeTypes(policy, list, e)) {
                 refuse(refused, name, Refusal.MIME_TYPE);
-                continue;
-            }
-            if (policy.currentDepth() >= policy.maxDepth()) {
-                refuse(refused, name, Refusal.DEPTH);
-                continue;
-            }
-            if (sharedByThisCall >= policy.maxFilesPerShare()) {
-                refuse(refused, name, Refusal.FILES_PER_SHARE);
-                continue;
-            }
-            // Check now, count after the grant: safe because the tool calls of a turn
-            // run one at a time (TurnCounter), so nothing races the slot in between.
-            if (policy.sharesThisTurn().get() >= policy.maxSharesPerTurn()) {
-                refuse(refused, name, Refusal.SHARES_PER_TURN);
                 continue;
             }
             String root = e.rootRef();
@@ -478,6 +491,16 @@ public class AttachmentShareService {
             audit(sourceConversationId, targetConversationId, reason, e, parties != null ? parties : ShareParties.UNKNOWN);
         }
         return new ShareResult(shared, refused);
+    }
+
+    /**
+     * Whether the policy allows the entry's MIME type and its root's: the grant is
+     * on the root, so a view recorded as text cannot carry a PDF the policy
+     * refuses.
+     */
+    private static boolean allowsMimeTypes(SharePolicy policy, ConversationListing list, ConversationListing.Entry e) {
+        String rootMime = list.entryForRoot(e.rootRef()).map(ConversationListing.Entry::mimeType).orElse(e.mimeType());
+        return policy.allowsMimeType(e.mimeType()) && policy.allowsMimeType(rootMime);
     }
 
     private void refuse(List<ShareResult.Refused> refused, String name, Refusal refusal) {

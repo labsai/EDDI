@@ -54,7 +54,7 @@ one node. NATS adds:
 | Deploy and undeploy reach every node | A `deployment.changed` event (about a second), plus a two-way reconciliation sweep every 10 s that undeploys what the database no longer lists as deployed. A deploy with `autoDeploy=false` (deliberately not written to the deployment collection) is recorded in the `<prefix>_DEPLOYMENTS` KV bucket instead — deployed, or a tombstone once undeployed — and the sweep reconciles it like a recorded one, so a node that joins later deploys it and a lost undeploy event is still applied. The record lasts while the cluster runs and is forgotten once no node has served it for `eddi.cluster.deployments.transient-ttl`. An event older than the records (an undeploy that arrives after the redeploy that followed it) is dropped. A request that reaches a node before its sweep has caught up deploys that agent there on demand and waits for it (at most 15 s, counted from the start of the request's wait) instead of answering 404; the deployment runs on a worker thread, not inside the sweep, so it never waits behind one, and a version whose deployment already failed on that node answers at once rather than after 15 s (the sweep retries it with its backoff). Which deployments a node counts as done comes from its own registry on every sweep, so a version the node undeployed itself — a REST undeploy, the daily retirement, a delete — is deployed there again when a later deploy is recorded on any node. |
 | Exported agent archives download through any node | The archive is also copied to the `<prefix>_ARCHIVES` object store for the export retention; a node without the file fetches it from there. |
 | Cancel/end/GDPR stop reach the running turn | Node-addressed RPC to the lease holder; GDPR stop is a scatter to every node; the user travels as a hash — sealed with the cluster signing key when one is set — and the erasure waits up to `eddi.cluster.gdpr-stop-timeout` (10 s) for every member of a fresh member count (plus `eddi.gdpr.drain-timeout`, 30 s, because each node also passes its **drain barrier** before it answers: the work its asynchronous writers — alerts — queued before the erasure's tombstones has finished, confirmed by `drained: true`; see [GDPR](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data)). A permanent conversation delete runs the same barrier through its own scatter, `erasure-drain`, and fails unless every node confirms it. Group-discussion cancel is forwarded to the node holding the discussion's `g.<id>` lease; a second node does not start a discussion whose lease a live node holds (only while NATS is unreachable does a discussion run without it, and never a team cadence run). The lease is not a fence, though: a discussion's writes carry no fencing token and a holder that loses its lease is not stopped, so if it is cut off past `lease.ttl` and another node takes the lease, both can act on the discussion until the first one finishes its current leg. A team cadence run is the exception: its leg is cancelled immediately when its lease is declared lost, which the holder does locally (`ttl − 2×heartbeat` after its last confirmed renewal) before the lease expires for the other nodes. |
-| Security and tool state is cluster-wide | KV buckets: replay nonces (`NONCES`), tool rate limits (`RATELIMIT`), per-conversation cost totals (`COSTS`), A2A task mappings (`A2A_*`), paginated tool responses (`TOOL_PAGES`), Slack event and webhook delivery de-duplication (`DEDUP`), channel thread locks (`CHANNEL`), audit chain positions (`AUDIT_SEQ`), knowledge-base ingestion statuses (`RAG_INGESTION`, so an ingestion's status answers on any node). |
+| Security and tool state is cluster-wide | KV buckets: replay nonces (`NONCES`), tool rate limits (`RATELIMIT`), per-conversation cost totals (`COSTS`), A2A task mappings (`A2A_*`), paginated tool responses (`TOOL_PAGES`), Slack event and webhook delivery de-duplication (`DEDUP`), channel thread locks and the group discussion each Slack thread started (`CHANNEL`), audit chain positions (`AUDIT_SEQ`), knowledge-base ingestion statuses (`RAG_INGESTION`, so an ingestion's status answers on any node). |
 | Dead letters are shared | The `EDDI_DEAD_LETTERS` stream: every node lists, discards and replays the same entries. It is capped by age (`dead-letter.max-age`) and size (`dead-letter.max-bytes`, 1 GiB); when full it refuses new entries, which stay in the node-local ring and are forwarded once there is room. That ring is held **in memory only**, capped by `eddi.coordinator.max-dead-letters` (1000, oldest evicted): entries beyond the cap are dropped, and a restart of the node loses all of them. Forward them from the console once NATS is back. A locally kept entry is never forwarded for a conversation that a GDPR erasure marked (`ERASED` bucket) or that no longer exists; if the marker cannot be read (NATS dropped again) the entry stays on the node and is retried. |
 | A retried request is still one turn | An `Idempotency-Key` duplicate that reaches another node while the first request runs queues for the lease and, holding it and having raised the fence, finds the key already recorded by the turn that just committed: it is answered 409 + `Retry-After` instead of running again, and its retry gets the stored answer. A turn the runtime refused after its lease was granted is answered the same way, and its dead letter cannot be replayed (`ANSWERED_RETRY`), so the retry and a replay never both run it. |
 | A RAG document is replaced or deleted by one node at a time, while NATS coordinates | A replacing ingestion holds a `rag.<hash>` lease in `LEASES` (the hash covers the chunk `kbId` tag and the document name, the scope a cleanup deletes by) from before it embeds until it has removed the previous version, renewed by the heartbeat; whatever deletes a document by name takes the same lease. A holder checks the lease before each vector-store write and stops once it is lost. A vector store cannot check a fencing token, so this is mutual exclusion with a check, not a fence: a write already issued when the lease expires still lands. See [rag.md](rag.md#document-ingestion). |
@@ -258,6 +258,16 @@ against those configured names, whichever address the client ends up dialling �
 also holds for servers jnats learns from the cluster's INFO and dials by IP. The node
 dials the host name itself (jnats `HappyEyeballs` resolution), so the TLS handshake also
 carries the name (SNI).
+The jnats client (2.27 and later) adds a host name check of its own on top of that one, and
+the same setting turns it off: the certificate must also name the host the client dialled. A
+server the cluster's INFO advertises by DNS name is checked against that name. One advertised
+by IP address is dialled by IP and checked against the name of the server that reported it,
+and a server learned through a seed given as an IP address has no name to check and is
+refused (an error is logged). So list every node by name in `eddi.nats.url`, and give each
+node's certificate the name it is listed under (and, where brokers advertise each other by IP,
+the name of the node that reports it): a certificate that names only its own node fails the
+handshake on a failover to a peer advertised by IP, and the reconnect then rests on the
+configured names alone.
 Before, a `tls://` URL without `tls.enabled` (the chart's external path) fell back to the
 JVM's default context, which accepts any CA-signed certificate for any host: a man in the
 middle with any public certificate received the node's NATS credentials. `opentls://`
@@ -297,7 +307,10 @@ SHA-256 of the body. A receiving node:
   replayed. Each nonce is remembered exactly until its message expires and never forgotten
   earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
   (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
-  than evict one whose message could still be replayed. A cluster event refused for that
+  than evict one whose message could still be replayed. Events may fill only nine tenths
+  of that capacity: an event's nonce is kept for the whole event retention, an RPC's for
+  its 60-second window, so the last tenth is kept for RPCs and a busy event stream cannot
+  leave an admin drain or a GDPR stop refused. A cluster event refused for that
   reason was genuine, so the node also runs a full cache resync, as it does for a gap in the
   event stream, instead of keeping whatever the event would have invalidated; at most one
   such resync runs per 30 seconds, plus one at the end of that interval for the refusals
@@ -307,6 +320,14 @@ SHA-256 of the body. A receiving node:
   nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more
   than the window refuses its peers' messages as expired until its clock catches up, or
   until it restarts. Run NTP;
+- refuses as expired any message signed more than `eddi.cluster.signing.max-age` before the
+  node's process started. Remembered nonces live in memory and die with a restart, so
+  without this a restarted node accepted a captured event again for the rest of its hour.
+  A starting node subscribes to events from then on and loads its state from the database,
+  so it needs none of them; a node that only reconnects to NATS keeps its nonces. The
+  allowance is the clock skew the RPC window already tolerates: a peer whose clock is
+  further behind than that has its events refused by a freshly started node until its
+  clock passes that node's start, as its RPCs are refused at any time. Run NTP;
 - drops a reply that is not signed over the nonce of the request it answers.
 
 A refused request gets no reply; the caller sees what an unreachable node looks like.

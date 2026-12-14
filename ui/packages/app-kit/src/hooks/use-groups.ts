@@ -16,6 +16,8 @@ import {
   listGroupConversations,
   deleteGroupConversation,
   deleteGroupWithMembers,
+  resumeGroupDeleteEndingConversations,
+  GroupMembersDeleteError,
   type AgentGroupConfiguration,
   type GroupConversationState,
 } from "../lib/api/groups";
@@ -332,6 +334,33 @@ export function useDeleteGroupWithMembers() {
     }) => deleteGroupWithMembers(groupId, version, config, permanent),
     // Settled, not success: a partial failure has still deleted something (the
     // group on the soft path, some members on either), and the lists must say so.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
+      queryClient.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
+/**
+ * The second step of a group-and-members delete that was refused for members
+ * with active conversations: ends those conversations and deletes them (see
+ * `resumeGroupDeleteEndingConversations`). Run it only after the user confirmed.
+ */
+export function useResumeGroupDeleteEndingConversations() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      groupId,
+      version,
+      config,
+      previous,
+    }: {
+      groupId: string;
+      version: number;
+      config: AgentGroupConfiguration;
+      /** The refusal the user answered; only its `withOpenConversations` get their conversations ended. */
+      previous: GroupMembersDeleteError;
+    }) => resumeGroupDeleteEndingConversations(groupId, version, config, previous),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
       queryClient.invalidateQueries({ queryKey: ["agents"] });

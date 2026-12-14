@@ -33,6 +33,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import jakarta.ws.rs.WebApplicationException;
+
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
@@ -81,12 +83,14 @@ class RestExportServiceCleanupTest {
     private Path exportRoot;
     private Path legacyScratchDir;
 
+    private IJsonSerialization jsonSerialization;
+
     @BeforeEach
     void setUp() throws Exception {
         agentStore = mock(IAgentStore.class);
         var workflowStore = mock(IWorkflowStore.class);
         var documentDescriptorStore = mock(IDocumentDescriptorStore.class);
-        var jsonSerialization = mock(IJsonSerialization.class);
+        jsonSerialization = mock(IJsonSerialization.class);
         var scheduleStore = mock(IScheduleStore.class);
         var secretScrubber = mock(SecretScrubber.class);
         zipArchive = mock(IZipArchive.class);
@@ -242,6 +246,28 @@ class RestExportServiceCleanupTest {
             Files.deleteIfExists(legacyFresh);
             Files.deleteIfExists(notAnArchive);
         }
+    }
+
+    @Test
+    @DisplayName("an agent document that cannot be serialized answers 422 naming it, like an extension configuration")
+    void unserializableAgentIs422() throws Exception {
+        when(jsonSerialization.serialize(any(AgentConfiguration.class))).thenThrow(new IOException("cycle"));
+
+        var failure = assertThrows(WebApplicationException.class, () -> exportService.exportAgent(AGENT_ID, 1, null, null, null));
+
+        assertEquals(422, failure.getResponse().getStatus());
+        assertTrue(failure.getMessage().contains("the agent " + AGENT_ID), failure.getMessage());
+    }
+
+    @Test
+    @DisplayName("a workflow document that cannot be serialized answers 422 naming it")
+    void unserializableWorkflowIs422() throws Exception {
+        when(jsonSerialization.serialize(any(WorkflowConfiguration.class))).thenThrow(new IOException("cycle"));
+
+        var failure = assertThrows(WebApplicationException.class, () -> exportService.exportAgent(AGENT_ID, 1, null, null, null));
+
+        assertEquals(422, failure.getResponse().getStatus());
+        assertTrue(failure.getMessage().contains("the workflow " + WORKFLOW_ID), failure.getMessage());
     }
 
     @Test

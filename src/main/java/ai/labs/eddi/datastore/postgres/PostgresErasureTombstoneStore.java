@@ -23,8 +23,11 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * PostgreSQL implementation of {@link IErasureTombstoneStore}: tombstones in
@@ -159,6 +162,37 @@ public class PostgresErasureTombstoneStore implements IErasureTombstoneStore {
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to read an erasure tombstone", e);
+        }
+    }
+
+    /** How many keys one query of {@link #erasedKeys} binds. */
+    static final int ERASED_KEYS_CHUNK = 1_000;
+
+    @Override
+    public Set<String> erasedKeys(Kind kind, Collection<String> keys, Instant now) {
+        Set<String> erased = new LinkedHashSet<>();
+        List<String> all = keys == null ? List.of() : keys.stream().filter(Objects::nonNull).distinct().toList();
+        if (all.isEmpty()) {
+            return erased;
+        }
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn
+                        .prepareStatement("SELECT tkey FROM erasure_tombstones WHERE kind = ? AND tkey = ANY(?) AND expires_at > ?")) {
+            for (int from = 0; from < all.size(); from += ERASED_KEYS_CHUNK) {
+                List<String> chunk = all.subList(from, Math.min(all.size(), from + ERASED_KEYS_CHUNK));
+                ps.setString(1, kind.name());
+                ps.setArray(2, conn.createArrayOf("varchar", chunk.toArray(new String[0])));
+                ps.setObject(3, timestamp(now));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        erased.add(rs.getString(1));
+                    }
+                }
+            }
+            return erased;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read erasure tombstones", e);
         }
     }
 

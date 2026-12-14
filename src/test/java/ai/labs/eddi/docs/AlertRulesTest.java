@@ -9,14 +9,19 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,6 +31,7 @@ import static ai.labs.eddi.docs.MonitoringSeries.read;
 import static ai.labs.eddi.docs.MonitoringSeries.repoRoot;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The shipped Prometheus alert rules: well-formed, loaded, documented, and
@@ -44,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AlertRulesTest {
 
     private static final YAMLMapper YAML = new YAMLMapper();
+    private static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
 
     private static final Path RULES = Path.of("docs", "monitoring", "eddi-alerts.yml");
     private static final Path RULE_TESTS = Path.of("docs", "monitoring", "eddi-alerts.test.yml");
@@ -227,14 +234,126 @@ class AlertRulesTest {
         assertTrue(mounts.contains("./docs/monitoring/eddi-alerts.yml:/etc/prometheus/eddi-alerts.yml:ro"),
                 "docker-compose.monitoring.yml must mount the rules where rule_files expects them: " + mounts);
 
-        // Both installers download every file the overlay bind-mounts; a missing
-        // source makes Docker create a DIRECTORY there and Prometheus refuses to start.
-        for (String installer : List.of("install.sh", "install.ps1")) {
-            assertTrue(read(repoRoot().resolve(installer)).contains("\"docs/monitoring/eddi-alerts.yml\""),
-                    installer + " must download docs/monitoring/eddi-alerts.yml for --with-monitoring");
+        // Both installers download every regular file the SELECTED ref's overlay
+        // bind-mounts (they read the list out of that compose file instead of
+        // naming files); a missing source makes Docker create a DIRECTORY there and
+        // Prometheus refuses to start. So the guarantee is two facts: the overlay
+        // mounts the rules file as a regular file, and the installers derive their
+        // download list from the compose mounts with exactly this extraction.
+        Pattern fileMount = Pattern.compile("\\./(docs/monitoring/[A-Za-z0-9._/-]+\\.(?:json|ya?ml))");
+        Set<String> derived = new TreeSet<>();
+        Matcher mounted = fileMount.matcher(read(repoRoot().resolve(COMPOSE)));
+        while (mounted.find()) {
+            derived.add(mounted.group(1));
         }
+        assertTrue(derived.contains("docs/monitoring/eddi-alerts.yml"),
+                "the derivation must pick the rules file up from the compose mounts: " + derived);
+        assertTrue(read(repoRoot().resolve("install.sh")).contains("[A-Za-z0-9._/-]+\\.(json|ya?ml)")
+                && read(repoRoot().resolve("install.sh")).contains("monitoring_assets \"$EDDI_DIR/docker-compose.monitoring.yml\""),
+                "install.sh must derive the monitoring downloads from the compose file's mounts");
+        assertTrue(read(repoRoot().resolve("install.ps1")).contains("[A-Za-z0-9._/-]+\\.(?:json|ya?ml)")
+                && read(repoRoot().resolve("install.ps1")).contains("Get-MonitoringAssets $monitoringComposePath"),
+                "install.ps1 must derive the monitoring downloads from the compose file's mounts");
         assertTrue(read(repoRoot().resolve(RULE_TESTS)).contains("eddi-alerts.yml"),
                 RULE_TESTS + " must test the shipped rule file");
+    }
+
+    /**
+     * The text checks above prove the installers mention the right extraction, not
+     * that it yields the rules file: a reader whose search prefix drifted (say to
+     * {@code docs/metrics}) would still pass them. So run each installer's own
+     * asset reader on the checked-in overlay: install.sh's fresh-install
+     * {@code monitoring_assets}, the {@code _monitoring_assets} copy in its
+     * {@code eddi update} wrapper, and install.ps1's {@code Get-MonitoringAssets}
+     * (which eddi-fetch.ps1 embeds).
+     */
+    @Test
+    @DisplayName("each installer's asset reader downloads the rules file for the checked-in overlay")
+    void installerAssetReadersDeriveTheRules() throws Exception {
+        String compose = slashed(repoRoot().resolve(COMPOSE));
+        String expected = "docs/monitoring/eddi-alerts.yml";
+        boolean ran = false;
+        // Scripts go to files: Windows' command-line quoting mangles a multi-line -c
+        // argument.
+        Path scripts = Files.createDirectories(Path.of("target", "asset-readers"));
+
+        Path bash = locateBash();
+        if (bash != null) {
+            String script = "eval \"$(sed -n -e '/^monitoring_assets() {$/,/^}$/p' -e '/^_monitoring_assets() {$/,/^}$/p' \"$1\")\"\n"
+                    + "monitoring_assets \"$2\"; echo '--- update'; _monitoring_assets \"$2\"\n";
+            Path file = Files.writeString(scripts.resolve("readers.sh"), script, StandardCharsets.US_ASCII);
+            String out = run(List.of(bash.toString(), slashed(file), slashed(repoRoot().resolve("install.sh")), compose));
+            String[] halves = out.split("--- update", 2);
+            assertEquals(2, halves.length, "install.sh no longer defines both asset readers: " + out);
+            assertTrue(halves[0].lines().anyMatch(expected::equals), "install.sh's monitoring_assets misses " + expected + ":\n" + out);
+            assertTrue(halves[1].lines().anyMatch(expected::equals), "eddi update's _monitoring_assets misses " + expected + ":\n" + out);
+            ran = true;
+        }
+
+        Path pwsh = locateOnPath(WINDOWS ? "pwsh.exe" : "pwsh");
+        if (pwsh != null) {
+            String ps1 = read(repoRoot().resolve("install.ps1")).replace("\r\n", "\n");
+            int start = ps1.indexOf("function Get-MonitoringAssets(");
+            assertTrue(start >= 0, "install.ps1 no longer defines Get-MonitoringAssets");
+            String function = ps1.substring(start, ps1.indexOf("\n}\n", start) + 3);
+            Path file = Files.writeString(scripts.resolve("readers.ps1"),
+                    function + "\nGet-MonitoringAssets '" + compose.replace("'", "''") + "'\n", StandardCharsets.UTF_8);
+            String out = run(List.of(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File", file.toAbsolutePath().toString()));
+            assertTrue(out.lines().anyMatch(expected::equals), "install.ps1's Get-MonitoringAssets misses " + expected + ":\n" + out);
+            ran = true;
+        }
+        assumeTrue(ran, "neither a non-WSL bash nor pwsh is available; CI's ubuntu-latest runner has both");
+    }
+
+    private static String run(List<String> command) throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String out;
+        try (var stream = process.getInputStream()) {
+            out = new String(stream.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        }
+        assertTrue(process.waitFor(1, TimeUnit.MINUTES), "the asset reader did not finish: " + out);
+        assertEquals(0, process.exitValue(), String.join(" ", command.subList(0, 1)) + " failed:\n" + out);
+        return out;
+    }
+
+    private static String slashed(Path path) {
+        return path.toAbsolutePath().toString().replace('\\', '/');
+    }
+
+    /**
+     * Git for Windows' bash; System32\bash.exe is the WSL launcher and cannot see
+     * these files.
+     */
+    private static Path locateBash() {
+        if (!WINDOWS) {
+            return locateOnPath("bash");
+        }
+        for (String programFiles : List.of("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")) {
+            String root = System.getenv(programFiles);
+            if (root != null && Files.isExecutable(Path.of(root, "Git", "bin", "bash.exe"))) {
+                return Path.of(root, "Git", "bin", "bash.exe");
+            }
+        }
+        Path onPath = locateOnPath("bash.exe");
+        return onPath != null && !onPath.toString().toLowerCase(Locale.ROOT).contains("system32") ? onPath : null;
+    }
+
+    private static Path locateOnPath(String executable) {
+        String path = System.getenv("PATH");
+        if (path == null) {
+            return null;
+        }
+        for (String entry : path.split(Pattern.quote(File.pathSeparator))) {
+            try {
+                Path candidate = Path.of(entry, executable);
+                if (!entry.isBlank() && Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                    return candidate;
+                }
+            } catch (InvalidPathException ignored) {
+                // A PATH entry that is not a path cannot hold the executable.
+            }
+        }
+        return null;
     }
 
     /**

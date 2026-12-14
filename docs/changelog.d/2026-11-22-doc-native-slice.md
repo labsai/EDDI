@@ -34,3 +34,9 @@ New `PdfSliceBuilderTest` (exact pages and order, an outlined chapter, one page,
 ### What's next
 
 WP-2a.6 adds `describeDocument` / `readDocumentUnit` and carries parts through `converseWithAgent`; WP-3.1 materializes task selectors.
+
+- Page-range PDF text (the text fallback for a selected slice) is now fenced as retrieved context before it is sent and persisted, like whole-file extraction.
+
+- A stored PDF that cannot be loaded for a page range now reports the same fixed reason as the whole-file path; the store's own message goes to the log only.
+
+- `PdfSliceBuilder` and `PdfStructureExtractor` now open uploaded PDFs through `BoundedPdfLoader` (cross-reference and object-stream entry cap, CWE-770) instead of `Loader.loadPDF`; a PDF over the bound is refused as an unreadable document with the loader's message.

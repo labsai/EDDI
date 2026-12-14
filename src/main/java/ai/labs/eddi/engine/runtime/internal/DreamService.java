@@ -370,7 +370,9 @@ public class DreamService {
         // has no owning agent, so whole-set maintenance used to include it: a stale
         // prune deleted it — lifting a legal restriction with no admin involved and
         // no audit entry — and a consolidation could rewrite it.
-        entries = entries.stream().filter(entry -> !IUserMemoryStore.isReservedKey(entry.key())).toList();
+        // Engine keys (conversation:*) are not memories either: the store refuses them,
+        // so a consolidation over one would fail, and they are never loaded (A6).
+        entries = entries.stream().filter(entry -> !IUserMemoryStore.isRefusedWriteKey(entry.key())).toList();
         if (dreamConfig.isCrossAgentMaintenance()) {
             return entries;
         }
@@ -440,8 +442,11 @@ public class DreamService {
             // Reading is safe because no foreign value is logged or sent anywhere, and
             // only keys this agent itself holds are considered. Resolution WRITES only
             // inside the agent-scoped set, exactly like pruning.
+            // A tainted entry (UserMemoryEntry#origin) takes no part: it must not mark an
+            // untainted one contested, nor be weighed against it.
             if (dreamConfig.isDetectContradictions()) {
-                var outcome = resolveContradictions(userId, userEntries, currentEntries, agentId, dreamConfig, conflicts);
+                var outcome = resolveContradictions(userId, untainted(userEntries), untainted(currentEntries), agentId, dreamConfig,
+                        conflicts);
                 contradictions = outcome.found();
                 if (outcome.written() > 0) {
                     userEntries = userMemoryStore.getAllEntries(userId);
@@ -452,9 +457,11 @@ public class DreamService {
             // 3. Summarize interactions (LLM-driven consolidation). Contested and
             // superseded entries are held back: merging a disputed value into a summary
             // would pick a winner after all, and consolidating a superseded one would
-            // bring the retired value back.
+            // bring the retired value back. Tainted entries are held back too: a summary
+            // built with one would be tainted, and so hide every untainted fact it merged
+            // from the conversations no mail started.
             if (dreamConfig.isSummarizeInteractions()) {
-                var outcome = summarizeInteractions(userId, agentId, acceptedOnly(currentEntries), dreamConfig, conflicts);
+                var outcome = summarizeInteractions(userId, agentId, acceptedOnly(untainted(currentEntries)), dreamConfig, conflicts);
                 summarized = outcome.entriesReduced();
                 estimatedCost = outcome.estimatedCostUsd();
                 summarizationError = outcome.error();
@@ -608,6 +615,17 @@ public class DreamService {
             return UserMemoryContradictions.Resolution.KEEP_NEWEST;
         }
         return resolution;
+    }
+
+    /**
+     * The entries no mail-started conversation wrote
+     * ({@link UserMemoryEntry#isTainted()}).
+     */
+    private static List<UserMemoryEntry> untainted(List<UserMemoryEntry> entries) {
+        if (entries.stream().noneMatch(UserMemoryEntry::isTainted)) {
+            return entries;
+        }
+        return entries.stream().filter(e -> !e.isTainted()).toList();
     }
 
     /** The entries no contradiction holds back from consolidation. */
@@ -970,12 +988,14 @@ public class DreamService {
             Set<String> overwrittenOriginalIds = new LinkedHashSet<>();
             try {
                 for (var entry : consolidated) {
+                    // Derived from every original in the group: tainted when any of them is
+                    // (UserMemoryEntry#origin), so a consolidation cannot launder one.
                     var consolidatedEntry = new UserMemoryEntry(
                             null, userId, entry.key(), entry.value(),
                             groupEntries.getFirst().category(),
                             mergedVisibility, sourceAgent, mergedGroupIds,
                             "dream-consolidation", false, 0,
-                            earliestCreated, Instant.now(), writer);
+                            earliestCreated, Instant.now(), writer).withOrigin(UserMemoryEntry.originOf(groupEntries));
                     var toWrite = cite ? consolidatedEntry.withSourceEntryIds(sourceEntryIds(entry, groupEntries)) : consolidatedEntry;
                     // An entry that reuses an original is meant to overwrite it. Any other
                     // entry must be new: the collision check above ran before this write,

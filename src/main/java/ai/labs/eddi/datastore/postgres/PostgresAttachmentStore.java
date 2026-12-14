@@ -54,6 +54,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -92,9 +93,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Reservations</b> ({@code attachment_reservations}) hold quota for writes
  * in flight. Usage is the bucket's rows plus its live reservations, read in one
- * statement; expiry is compared with the database's {@code NOW()}. A
- * reservation is written under the same advisory locks as an upload, and
- * deleted with its conversation.
+ * statement; expiry is compared with the database's
+ * {@code statement_timestamp()}, so a lock waited on does not make an expired
+ * reservation count. A reservation is written under the same advisory locks as
+ * an upload, and deleted with its conversation, under its conversation lock.
  * <p>
  * <b>Large files.</b> A streamed upload above
  * {@code eddi.attachments.max-size-bytes} keeps its bytes in a blob backend
@@ -189,9 +191,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 not_before TIMESTAMPTZ NOT NULL,
                 attempts INT NOT NULL DEFAULT 0,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                claimed_until TIMESTAMPTZ,
                 PRIMARY KEY (backend, blob_key)
             )
             """;
+    /**
+     * The sweep's claim on a tombstone while it deletes the object. A tombstone
+     * made before the column existed has none.
+     */
+    private static final String ADD_TOMBSTONE_CLAIM = "ALTER TABLE attachment_blob_tombstones ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ";
+    /** How long a sweep holds a tombstone it is working on. */
+    static final Duration TOMBSTONE_CLAIM = Duration.ofMinutes(5);
+    /** The tombstone is not claimed: no sweep is working on it. */
+    private static final String UNCLAIMED = "(claimed_until IS NULL OR claimed_until <= NOW())";
     /**
      * A library document's own fields, on its root row: null on every
      * conversation-owned row. {@code last_accessed_at} (a lineage column) is its
@@ -229,6 +241,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private static final String CREATE_INDEX_TOMBSTONES_OWNER = "CREATE INDEX IF NOT EXISTS idx_attach_tomb_owner ON attachment_blob_tombstones (owner_key)";
     /** How long past its reservation an upload's intent tombstone waits. */
     static final Duration INTENT_GRACE = Duration.ofMinutes(1);
+    /** The most one query reads of an inline row above the memory guard. */
+    static final int INLINE_SLICE_BYTES = 1024 * 1024;
     /** The tombstones a delete or a streamed upload retries on its way out. */
     static final int TOMBSTONE_SWEEP_BATCH = 5;
     private static final String CREATE_BACKFILL_TABLE = "CREATE TABLE IF NOT EXISTS attachment_grants_backfill (name TEXT PRIMARY KEY, cursor_value TEXT)";
@@ -361,6 +375,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @Inject
     BlobBackendSelector blobBackends;
 
+    /** Settable by tests: see {@link #INLINE_SLICE_BYTES}. */
+    int inlineSliceBytes = INLINE_SLICE_BYTES;
+
     /** Announces deleted roots; {@code null} outside CDI (tests). */
     @Inject
     Event<AttachmentRootDeleted> rootDeletedEvent;
@@ -375,38 +392,41 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Inject
     public PostgresAttachmentStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(ADD_GRANTS_COLUMN);
-            stmt.execute(CREATE_INDEX_CONV);
-            stmt.execute(CREATE_INDEX_TENANT);
-            stmt.execute(ADD_USER_COLUMN);
-            stmt.execute(CREATE_INDEX_USER);
-            for (String column : ADD_LINEAGE_COLUMNS) {
-                stmt.execute(column);
-            }
-            stmt.execute(CREATE_GRANTS_TABLE);
-            stmt.execute(CREATE_INDEX_GRANTS_CONV);
-            stmt.execute(CREATE_BACKFILL_TABLE);
-            stmt.execute(CREATE_RESERVATIONS_TABLE);
-            stmt.execute(CREATE_INDEX_RESERVATIONS_CONV);
-            stmt.execute(CREATE_INDEX_RESERVATIONS_USER);
-            stmt.execute(CREATE_INDEX_RESERVATIONS_EXPIRY);
-            for (String column : ADD_BLOB_COLUMNS) {
-                stmt.execute(column);
-            }
-            for (String column : ADD_LIBRARY_COLUMNS) {
-                stmt.execute(column);
-            }
-            stmt.execute(CREATE_TOMBSTONES_TABLE);
-            stmt.execute(CREATE_INDEX_TOMBSTONES_DUE);
-            stmt.execute(CREATE_INDEX_TOMBSTONES_OWNER);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresAttachmentStore", stmt -> {
+                stmt.execute(CREATE_TABLE);
+                stmt.execute(ADD_GRANTS_COLUMN);
+                stmt.execute(CREATE_INDEX_CONV);
+                stmt.execute(CREATE_INDEX_TENANT);
+                stmt.execute(ADD_USER_COLUMN);
+                stmt.execute(CREATE_INDEX_USER);
+                for (String column : ADD_LINEAGE_COLUMNS) {
+                    stmt.execute(column);
+                }
+                stmt.execute(CREATE_GRANTS_TABLE);
+                stmt.execute(CREATE_INDEX_GRANTS_CONV);
+                stmt.execute(CREATE_BACKFILL_TABLE);
+                stmt.execute(CREATE_RESERVATIONS_TABLE);
+                stmt.execute(CREATE_INDEX_RESERVATIONS_CONV);
+                stmt.execute(CREATE_INDEX_RESERVATIONS_USER);
+                stmt.execute(CREATE_INDEX_RESERVATIONS_EXPIRY);
+                for (String column : ADD_BLOB_COLUMNS) {
+                    stmt.execute(column);
+                }
+                for (String column : ADD_LIBRARY_COLUMNS) {
+                    stmt.execute(column);
+                }
+                stmt.execute(CREATE_TOMBSTONES_TABLE);
+                stmt.execute(ADD_TOMBSTONE_CLAIM);
+                stmt.execute(CREATE_INDEX_TOMBSTONES_DUE);
+                stmt.execute(CREATE_INDEX_TOMBSTONES_OWNER);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialize attachments table", e);
@@ -498,8 +518,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return attachment;
         } finally {
             if (!stored) {
-                // Used up either way: converted above, or given back here.
-                release(reservation.id());
+                // Used up either way: converted above, or given back here. A failed release
+                // never replaces the upload's own exception and never skips the sweep below:
+                // the reservation expires by itself.
+                try {
+                    release(reservation.id());
+                } catch (RuntimeException releaseFailure) {
+                    LOGGER.warnf(releaseFailure, "Could not release attachment quota reservation %s; it expires on its own",
+                            reservation.id());
+                }
             }
             sweepTombstonesQuietly();
         }
@@ -582,8 +609,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         long length = upload.declaredLength();
         // Due once the reservation can no longer be converted, by the database's clock.
         writeTombstone(locator, conversationId, reservation.expiresAt().plus(INTENT_GRACE));
+        if (!reservationIsLive(reservation.id())) {
+            // An erasure (or a release) took the reservation while the type was sniffed.
+            // Checked after the intent is written, so an erasure that runs later finds it
+            // and the per-chunk fence stops the write.
+            removeTombstone(locator);
+            throw reservationGone();
+        }
         try {
-            backend.put(locator.key(), upload.stream(), length, length);
+            // A backend that commits in steps (pg-chunks) writes each only while the
+            // intent is live and unclaimed, so a sweep that took the tombstone cannot
+            // be followed by a chunk it never sees (nothing would then delete it if
+            // this node stopped).
+            backend.put(locator.key(), upload.stream(), length, length, conn -> intentIsLive(conn, locator));
         } catch (IOException e) {
             if (StreamedUpload.keyTaken(e)) {
                 removeTombstone(locator);
@@ -600,7 +638,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         String storageRef = UUID.randomUUID().toString();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             inTransaction(conn, () -> {
-                if (removeTombstone(conn, locator) != 1) {
+                if (releaseIntent(conn, locator) != 1) {
                     throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
                             "This upload took longer than its quota reservation lasts. Please retry.");
                 }
@@ -676,11 +714,60 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
     }
 
+    /**
+     * Removes the intent tombstone of the writer recording its upload — but not one
+     * a sweep has claimed: that sweep is about to delete the object, so the upload
+     * is refused rather than recorded without bytes.
+     */
+    private static int releaseIntent(Connection conn, BlobLocator locator) throws SQLException {
+        try (PreparedStatement ps = conn
+                .prepareStatement("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND " + UNCLAIMED)) {
+            ps.setString(1, locator.backend());
+            ps.setString(2, locator.key());
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Whether the upload's intent tombstone is there and no sweep has claimed it (a
+     * claim whose lease has run out still refuses the write: the sweep's delete may
+     * be running yet, and another sweep can take the claim over), share-locked for
+     * the chunk's transaction: a sweep claiming it waits for the chunk, and a chunk
+     * that starts after the claim is not written.
+     */
+    private static boolean intentIsLive(Connection conn, BlobLocator locator) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND claimed_until IS NULL FOR SHARE")) {
+            ps.setString(1, locator.backend());
+            ps.setString(2, locator.key());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     private static int removeTombstone(Connection conn, BlobLocator locator) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ?")) {
             ps.setString(1, locator.backend());
             ps.setString(2, locator.key());
             return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Whether the reservation is still there and unexpired, by the database's
+     * clock.
+     */
+    private boolean reservationIsLive(String reservationId) throws AttachmentStoreException {
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn
+                        .prepareStatement("SELECT 1 FROM attachment_reservations WHERE id = ? AND expires_at > clock_timestamp()")) {
+            ps.setString(1, reservationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            throw new AttachmentStoreException("Failed to check an upload's quota reservation", e);
         }
     }
 
@@ -738,14 +825,24 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Each due tombstone in a transaction of its own, locked {@code FOR UPDATE SKIP
-     * LOCKED}: a writer recording its upload holds its intent tombstone, so the
-     * sweep skips it; a writer that comes after the sweep took it finds it gone and
-     * refuses its upload. An object a row references is kept and only the tombstone
-     * goes. A failed delete is retried later, backing off by the minute.
+     * Each due tombstone claimed in a short transaction of its own, locked
+     * {@code FOR UPDATE SKIP LOCKED}: a writer recording its upload holds its
+     * intent tombstone, so the sweep skips it; a writer that comes after the sweep
+     * claimed it is refused. An object a row references is kept and only the
+     * tombstone goes. A failed delete is retried later, backing off by the minute.
+     * See {@link #sweepOne}.
      */
     @Override
     public int sweepTombstones(int max) {
+        return sweepTombstones(max, null);
+    }
+
+    /**
+     * As {@link #sweepTombstones(int)}, limited to the tombstones of
+     * {@code ownerKeyOrNull} when given (the filter applies before the order and
+     * the limit, so other owners' markers cannot fill the batch).
+     */
+    private int sweepTombstones(int max, String ownerKeyOrNull) {
         if (max < 1) {
             return 0;
         }
@@ -753,8 +850,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         List<BlobLocator> due = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(
-                        "SELECT backend, blob_key FROM attachment_blob_tombstones WHERE not_before <= NOW() ORDER BY not_before LIMIT ?")) {
-            ps.setInt(1, max);
+                        "SELECT backend, blob_key FROM attachment_blob_tombstones WHERE not_before <= NOW() AND " + UNCLAIMED
+                                + (ownerKeyOrNull != null ? " AND owner_key = ?" : "") + " ORDER BY not_before LIMIT ?")) {
+            int index = 1;
+            if (ownerKeyOrNull != null) {
+                ps.setString(index++, ownerKeyOrNull);
+            }
+            ps.setInt(index, max);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     due.add(new BlobLocator(rs.getString(1), rs.getString(2)));
@@ -765,8 +867,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
         int cleared = 0;
         for (BlobLocator locator : due) {
-            try (Connection conn = dataSourceInstance.get().getConnection()) {
-                if (inTransaction(conn, () -> sweepOne(conn, locator))) {
+            try {
+                if (sweepOne(locator)) {
                     cleared++;
                 }
             } catch (SQLException | AttachmentStoreException e) {
@@ -776,14 +878,77 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         return cleared;
     }
 
-    private boolean sweepOne(Connection conn, BlobLocator locator) throws SQLException {
+    /**
+     * Claim, delete, release — on one connection at a time. The claim is a short
+     * transaction (the tombstone row locked {@code FOR UPDATE SKIP LOCKED}, a row's
+     * reference looked for, {@code claimed_until} set) that ends before the backend
+     * is touched, so a backend that borrows a pooled connection of its own (the
+     * {@code pg-chunks} one does) never waits on the sweep's. While the claim
+     * holds, a writer cannot record its upload ({@link #releaseIntent}) and a chunk
+     * is not written ({@link #intentIsLive}); an object a row references is kept
+     * and only the tombstone goes.
+     */
+    private boolean sweepOne(BlobLocator locator) throws SQLException, AttachmentStoreException {
+        Claimed claimed;
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            claimed = inTransaction(conn, () -> claim(conn, locator));
+        }
+        if (claimed.kind() != Claim.TO_DELETE) {
+            return claimed.kind() == Claim.CLEARED;
+        }
+        try {
+            backendFor(locator).delete(locator.key());
+        } catch (IOException | RuntimeException e) {
+            try (Connection conn = dataSourceInstance.get().getConnection();
+                    PreparedStatement ps = conn.prepareStatement("UPDATE attachment_blob_tombstones SET attempts = attempts + 1, "
+                            + "claimed_until = NOW(), not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' "
+                            + "WHERE backend = ? AND blob_key = ? AND claimed_until = ?")) {
+                // Only the claim this sweep took: a delete that ran past it may find another
+                // sweep holding the tombstone now, and that claim and retry time stay. The
+                // claim is lapsed, not cleared: a cleared one would reopen the upload's write
+                // fence (intentIsLive wants no claim), while a lapsed one still refuses a late
+                // chunk and lets the retry take the tombstone at once.
+                ps.setString(1, locator.backend());
+                ps.setString(2, locator.key());
+                ps.setTimestamp(3, claimed.until());
+                ps.executeUpdate();
+            }
+            return false;
+        }
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? AND claimed_until = ?")) {
+            // Only the claim this sweep took, and counted only when this sweep removed it:
+            // a claim that lapsed may have been taken over, and that sweep's removal is its
+            // own.
+            ps.setString(1, locator.backend());
+            ps.setString(2, locator.key());
+            ps.setTimestamp(3, claimed.until());
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    private enum Claim {
+        /** Not due, or another sweep or a writer has it. */
+        SKIPPED,
+        /** A row references the object: the tombstone alone is gone. */
+        CLEARED,
+        /** Claimed for this sweep to delete the object. */
+        TO_DELETE
+    }
+
+    /** The outcome of {@link #claim}; {@code until} is set only for TO_DELETE. */
+    private record Claimed(Claim kind, Timestamp until) {
+    }
+
+    private static Claimed claim(Connection conn, BlobLocator locator) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM attachment_blob_tombstones WHERE backend = ? AND blob_key = ? "
-                + "AND not_before <= NOW() FOR UPDATE SKIP LOCKED")) {
+                + "AND not_before <= NOW() AND " + UNCLAIMED + " FOR UPDATE SKIP LOCKED")) {
             ps.setString(1, locator.backend());
             ps.setString(2, locator.key());
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
-                    return false;
+                    return new Claimed(Claim.SKIPPED, null);
                 }
             }
         }
@@ -795,21 +960,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 referenced = rs.next();
             }
         }
-        if (!referenced) {
-            try {
-                backendFor(locator).delete(locator.key());
-            } catch (IOException | RuntimeException e) {
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE attachment_blob_tombstones SET attempts = attempts + 1, "
-                        + "not_before = NOW() + LEAST(attempts + 1, 60) * INTERVAL '1 minute' WHERE backend = ? AND blob_key = ?")) {
-                    ps.setString(1, locator.backend());
-                    ps.setString(2, locator.key());
-                    ps.executeUpdate();
+        if (referenced) {
+            removeTombstone(conn, locator);
+            return new Claimed(Claim.CLEARED, null);
+        }
+        try (PreparedStatement ps = conn
+                .prepareStatement("UPDATE attachment_blob_tombstones SET claimed_until = NOW() + (?::double precision * INTERVAL '1 millisecond') "
+                        + "WHERE backend = ? AND blob_key = ? RETURNING claimed_until")) {
+            ps.setLong(1, TOMBSTONE_CLAIM.toMillis());
+            ps.setString(2, locator.backend());
+            ps.setString(3, locator.key());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return new Claimed(Claim.SKIPPED, null);
                 }
-                return false;
+                return new Claimed(Claim.TO_DELETE, rs.getTimestamp(1));
             }
         }
-        removeTombstone(conn, locator);
-        return true;
     }
 
     @Override
@@ -868,7 +1035,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException {
-        Located located = locate(storageRef, requestingConversationId, false);
+        Located located = locate(storageRef, requestingConversationId);
         // On size, not on where the bytes are: an inline row above a guard lowered
         // later is refused too, and a located row within one raised later loads.
         if (located.sizeBytes() > maxSizeBytes) {
@@ -886,9 +1053,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public InputStream open(String storageRef, String requestingConversationId) throws AttachmentStoreException {
-        Located located = locate(storageRef, requestingConversationId, true);
+        Located located = locate(storageRef, requestingConversationId);
         if (located.locator() == null) {
-            return new ByteArrayInputStream(located.data());
+            return located.data() != null
+                    ? new ByteArrayInputStream(located.data())
+                    : new InlineSliceInputStream(storageRef, 0, located.sizeBytes());
         }
         try {
             return openLocated(located.locator(), 0, -1);
@@ -901,11 +1070,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     public InputStream openRange(String storageRef, String requestingConversationId, long offset, long length)
             throws AttachmentStoreException {
         BlobStreams.requireValidRange(offset, length);
-        Located located = locate(storageRef, requestingConversationId, true);
+        Located located = locate(storageRef, requestingConversationId);
         if (located.locator() == null) {
             byte[] data = located.data();
-            int from = (int) Math.min(offset, data.length);
-            int count = (int) Math.min(length, data.length - from);
+            long size = data != null ? data.length : located.sizeBytes();
+            int from = (int) Math.min(offset, size);
+            int count = (int) Math.min(length, size - from);
+            if (data == null) {
+                return new InlineSliceInputStream(storageRef, from, count);
+            }
             return new ByteArrayInputStream(data, from, count);
         }
         try {
@@ -940,21 +1113,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     /**
      * What a read needs of a blob the requester may read: its size, and its bytes
      * when they are inline ({@code null} when located elsewhere or larger than the
-     * memory guard — those are never fetched).
+     * memory guard — those are never fetched whole; an inline row above the guard
+     * is read in bounded slices, see {@link InlineSliceInputStream}).
      */
     private record Located(long sizeBytes, byte[] data, BlobLocator locator) {
     }
 
     /**
      * Authorizes like {@link #load} always has, then returns where the bytes are
-     * ({@code forStream}: also an inline row above the memory guard, which
-     * {@link #load} refuses unread). A slice is touched: slices are a
-     * least-recently-used cache; nothing else is, so an ordinary read stays a read.
+     * (an inline row above the memory guard comes back without its bytes:
+     * {@link #load} refuses it unread, a stream reads it in slices). A slice is
+     * touched: slices are a least-recently-used cache; nothing else is, so an
+     * ordinary read stays a read.
      */
-    private Located locate(String storageRef, String requestingConversationId, boolean forStream) throws AttachmentStoreException {
+    private Located locate(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         ensureSchema();
         String sql = "SELECT CASE WHEN a.blob_key IS NULL AND a.size_bytes <= ? THEN a.data END AS data, "
-                + "a.blob_backend, a.blob_key, " + LINEAGE_COLUMNS + LINEAGE_FROM;
+                + "(a.data IS NOT NULL) AS has_inline, a.blob_backend, a.blob_key, " + LINEAGE_COLUMNS + LINEAGE_FROM;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, maxSizeBytes);
             ps.setString(2, requestingConversationId);
@@ -970,7 +1145,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 String key = rs.getString("blob_key");
                 BlobLocator locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
                 byte[] data = rs.getBytes("data");
-                if (locator == null && data == null && size <= maxSizeBytes) {
+                if (locator == null && data == null && !rs.getBoolean("has_inline")) {
                     throw new AttachmentStoreException("Attachment " + storageRef + " has no bytes");
                 }
                 located = new Located(size, data, locator);
@@ -979,31 +1154,108 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             if (slice) {
                 touch(conn, storageRef);
             }
-            if (forStream && located.locator() == null && located.data() == null) {
-                // An inline row above a guard lowered since it was stored: a stream may
-                // have it; load() refuses it on its size without reading it.
-                located = new Located(located.sizeBytes(), readInline(conn, storageRef), null);
-            }
             return located;
         } catch (SQLException e) {
             throw new AttachmentStoreException("Failed to load attachment", e);
         }
     }
 
-    private static byte[] readInline(Connection conn, String storageRef) throws SQLException, AttachmentStoreException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT data FROM attachments WHERE storage_ref = ?")) {
-            ps.setString(1, storageRef);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next() || rs.getBytes(1) == null) {
-                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
-                }
-                return rs.getBytes(1);
+    /**
+     * An inline row above a guard lowered since it was stored, read as a stream:
+     * one bounded {@code substring(data FROM … FOR …)} per query, each on a
+     * connection borrowed for that query alone, so neither the driver nor this node
+     * ever holds the whole value. {@link #load} refuses such a row on its size
+     * without reading it.
+     */
+    private final class InlineSliceInputStream extends InputStream {
+
+        private final String storageRef;
+        private long next;
+        private final long end;
+        private byte[] slice = new byte[0];
+        private int pos;
+        private boolean closed;
+
+        InlineSliceInputStream(String storageRef, long from, long count) {
+            this.storageRef = storageRef;
+            this.next = from;
+            this.end = from + count;
+        }
+
+        private boolean fill() throws IOException {
+            if (closed) {
+                throw new IOException("Stream closed");
             }
+            while (pos >= slice.length) {
+                if (next >= end) {
+                    return false;
+                }
+                int length = (int) Math.min(inlineSliceBytes, end - next);
+                slice = readSlice(next, length);
+                pos = 0;
+                next += length;
+            }
+            return true;
+        }
+
+        private byte[] readSlice(long from, int length) throws IOException {
+            try (Connection conn = dataSourceInstance.get().getConnection();
+                    PreparedStatement ps = conn.prepareStatement("SELECT substring(data FROM ? FOR ?) FROM attachments WHERE storage_ref = ?")) {
+                // 1-based; bytea substring takes int positions
+                ps.setInt(1, (int) Math.min(Integer.MAX_VALUE, from + 1));
+                ps.setInt(2, length);
+                ps.setString(3, storageRef);
+                try (ResultSet rs = ps.executeQuery()) {
+                    byte[] bytes = rs.next() ? rs.getBytes(1) : null;
+                    if (bytes == null || bytes.length != length) {
+                        throw new IOException("The attachment changed while it was being read");
+                    }
+                    return bytes;
+                }
+            } catch (SQLException e) {
+                throw new IOException("Failed to read the attachment's bytes", e);
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            return fill() ? slice[pos++] & 0xFF : -1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
+                return 0;
+            }
+            if (!fill()) {
+                return -1;
+            }
+            int n = Math.min(len, slice.length - pos);
+            System.arraycopy(slice, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+
+        @Override
+        public int available() {
+            return slice.length - pos;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            slice = new byte[0];
+            pos = 0;
         }
     }
 
     private static void touch(Connection conn, String storageRef) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET last_accessed_at = NOW() WHERE storage_ref = ?")) {
+        // The wall clock at the statement, not NOW(): that is the transaction's start,
+        // which lies before a wait for the source lock, so a slice reused after such a
+        // wait would be recorded as used earlier than it was.
+        try (PreparedStatement ps = conn
+                .prepareStatement("UPDATE attachments SET last_accessed_at = clock_timestamp() WHERE storage_ref = ?")) {
             ps.setString(1, storageRef);
             ps.executeUpdate();
         }
@@ -1324,8 +1576,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
             // A row that records no owner stays deletable, though the read path refuses
             // it: deleting discloses nothing, and refusing would strand personal data.
-            if (owner != null && !owner.equals(requestingConversationId)) {
-                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requestingConversationId));
+            String requester = PostgresText.text(requestingConversationId);
+            if (owner != null && !owner.equals(requester)) {
+                if (rootRef != null) {
+                    // A view is "not found" to anyone but its owner, as on the read path:
+                    // a denial would say that this reference exists.
+                    return false;
+                }
+                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requester));
             }
             // The blob, its lineage (a root's; a derived blob has none of its own) and
             // the grants on it in one transaction: neither outlives the root.
@@ -1391,7 +1649,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private static AttachmentRootDeleted rootDeleted(String rootRef, String scope, String ownerKey, String conversationId, String userId) {
-        return new AttachmentRootDeleted(rootRef, OwnerScope.fromStored(scope), ownerKey != null ? ownerKey : conversationId, userId);
+        return new AttachmentRootDeleted(rootRef, OwnerScope.fromStoredOrNull(scope), ownerKey != null ? ownerKey : conversationId, userId);
     }
 
     /**
@@ -1426,17 +1684,28 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             List<String> refs = new ArrayList<>();
             int held = inTransaction(conn, () -> {
+                // The conversation lock, which reserve and convert take too (reserve even
+                // with the quotas off), for the whole erasure: a reservation committed
+                // before it is seen by the DELETE below, a statement that starts once the
+                // lock is granted, so its write can no longer convert (and deletes its
+                // blob); a convert waiting on it then finds its reservation gone; and a
+                // reservation taken after the commit belongs to a write that began after
+                // the erasure. Every writer takes this lock before it locks an existing
+                // row, so it cannot deadlock with the root locks below.
+                lockAll(conn, List.of(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId)));
                 // The quota this conversation's writes in flight held, before the blobs.
                 // Deleted after them, a blob committed after the blob DELETE's snapshot
-                // could still be converted, and would survive the erasure. Deleted
-                // first, every later convert is refused and its writer deletes the
-                // blob; a convert that already holds the row commits before this
-                // statement returns, and the blob DELETE below, a new statement, sees
-                // its blob.
+                // could still be converted, and would survive the erasure. A convert
+                // that already holds the row committed before the lock above was
+                // granted, and the blob DELETE below sees its blob.
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachment_reservations WHERE conversation_id = ?")) {
                     ps.setString(1, conversationId);
                     ps.executeUpdate();
                 }
+                // PostgreSQL has no TTL index: expired rows (each naming a user) go when a
+                // reserve sweeps, and an erasure sweeps too, so a deployment that rarely
+                // reserves does not keep them indefinitely
+                sweepExpired(conn);
                 // The conversation's roots first, in one order: a promote holds its root
                 // FOR UPDATE and then updates the root's views, so a DELETE that reached a
                 // view first and then waited on its root would deadlock with it. Locked
@@ -1510,7 +1779,43 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 discardAll(located);
             }
         }
+        requireNoPendingBlobs(conversationId);
         return roots.size();
+    }
+
+    /** Sweep batches an erasure runs to reach its own tombstones. */
+    private static final int ERASURE_SWEEP_ROUNDS = 10;
+
+    /**
+     * An erasure is complete only when no object of the owner is left in a blob
+     * backend. The owner's tombstones (a delete that failed, or backed off) are
+     * made due and swept now; any that remain fail the erasure, so its caller
+     * records it as incomplete and retries, instead of reporting a clean erasure
+     * with the bytes still stored. A retry that finds no rows reaches the same
+     * check.
+     */
+    private void requireNoPendingBlobs(String ownerKey) {
+        if (pendingTombstones(ownerKey) == 0) {
+            return;
+        }
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE attachment_blob_tombstones SET not_before = NOW() WHERE owner_key = ? AND not_before > NOW() AND " + UNCLAIMED)) {
+            ps.setString(1, ownerKey);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to make attachment blob tombstones due", e);
+        }
+        for (int round = 0; round < ERASURE_SWEEP_ROUNDS && sweepTombstones(TOMBSTONE_SWEEP_BATCH, ownerKey) >= TOMBSTONE_SWEEP_BATCH; round++) {
+            // The owner's markers only, so those of others cannot use up the batch; until
+            // it comes back short.
+        }
+        long pending = pendingTombstones(ownerKey);
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
     }
 
     /** Work run by {@link #inTransaction}. */
@@ -1730,7 +2035,23 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             String ownerKey = lockRoot(conn, rootRef, from);
             Attachment existing = findByContent(conn, ownerKey, rootRef, sha256);
             if (existing != null) {
+                if (kind == Kind.PDF_SLICE) {
+                    // Reused, so recently used: the slice just handed out is not the
+                    // next eviction's victim.
+                    touch(conn, existing.storageRef());
+                }
                 return existing;
+            }
+            if (derivation.unitId() != null) {
+                // Earlier versions of this view's key: the new one replaces them, so
+                // they count toward no cap or quota. A refusal below rolls this back.
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM attachments WHERE root_ref = ? AND kind = ? AND unit_id = ?")) {
+                    ps.setString(1, rootRef);
+                    ps.setString(2, kind.name());
+                    ps.setString(3, derivation.unitId());
+                    ps.executeUpdate();
+                }
             }
             List<String> evict = DerivedCaps.check(kind, bytes.length, lineageOf(conn, rootRef), derivedLimits());
             if (conversationQuota) {
@@ -1827,7 +2148,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 List<DerivedCaps.Existing> lineage = new ArrayList<>();
                 while (rs.next()) {
                     Timestamp accessed = rs.getTimestamp(4);
-                    lineage.add(new DerivedCaps.Existing(rs.getString(1), Kind.fromStored(rs.getString(2)), rs.getLong(3),
+                    lineage.add(new DerivedCaps.Existing(rs.getString(1), Kind.fromStoredOrNull(rs.getString(2)), rs.getLong(3),
                             accessed != null ? accessed.toInstant() : null));
                 }
                 return lineage;
@@ -2042,9 +2363,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * converted meanwhile is seen either as itself or as its blob. The count is of
      * uploads (roots) only, the bytes are the uploads' plus their media views' —
      * the only derived bytes that count toward an owner's quota. A reservation
-     * counts until it expires by the database's clock. In the conversation's bucket
-     * the bytes of {@link QuotaMode#LARGE_PER_USER} uploads and reservations do not
-     * count — they count in the user's — though their files do.
+     * counts until it expires by the database's clock, read when this statement
+     * starts ({@code statement_timestamp()}): {@code NOW()} is when the transaction
+     * began, before its lock waits, and would still count a reservation that
+     * expired while the caller waited. In the conversation's bucket the bytes of
+     * {@link QuotaMode#LARGE_PER_USER} uploads and reservations do not count — they
+     * count in the user's — though their files do.
      *
      * @param where
      *            {@code conversation_id = ?} or {@code user_id = ?}: the columns
@@ -2062,7 +2386,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         + "), 0) AS bytes FROM attachments WHERE " + where + " AND owner_scope = 'CONVERSATION') a, "
 
                         + "(SELECT COALESCE(SUM(count), 0) AS files, COALESCE(SUM(bytes) FILTER (WHERE TRUE" + largeExempt + "), 0) AS bytes "
-                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > NOW()) r")) {
+                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > statement_timestamp()) r")) {
             ps.setString(1, value);
             ps.setString(2, value);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2498,34 +2822,45 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         QuotaReservation.validateRequest(owner, conversationId, userId, bytes, count, ttl, mode);
         // A large upload's bytes are the user's to carry, not the conversation's.
         long conversationBytes = mode == QuotaMode.LARGE_PER_USER ? 0 : bytes;
+        // The conversation's byte limit is not this upload's to enforce either: a
+        // conversation already over a lowered cap would refuse a large upload that adds
+        // nothing to it. The file count and both user checks still apply.
+        long conversationBytesLimit = mode == QuotaMode.LARGE_PER_USER ? 0 : maxTotalBytesPerConversation;
         ensureSchema();
         boolean conversationQuota = maxPerConversation > 0 || maxTotalBytesPerConversation > 0;
         boolean userQuota = userId != null && (maxPerUser > 0 || maxTotalBytesPerUser > 0);
         String id = UUID.randomUUID().toString();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
+            // In its own commit, before the locked transaction: a refused reservation
+            // rolls back, and would take the sweep with it. Expired rows count for
+            // nothing, so deleting them needs no bucket lock.
+            sweepExpired(conn);
             return inTransaction(conn, () -> {
+                // The conversation lock even with its quota off: it is what orders a
+                // reservation against the conversation's erasure (deleteByConversation)
                 List<Lock> locks = new ArrayList<>();
-                if (conversationQuota) {
-                    locks.add(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId));
-                }
+                locks.add(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId));
                 if (userQuota) {
                     locks.add(new Lock(AttachmentLockOrder.Scope.USER, userId));
                 }
                 lockAll(conn, locks);
-                sweepExpired(conn);
                 if (conversationQuota) {
                     long[] usage = usage(conn, "conversation_id = ?", conversationId);
                     AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_CONVERSATION, usage[0], usage[1], count, conversationBytes,
-                            maxPerConversation, maxTotalBytesPerConversation);
+                            maxPerConversation, conversationBytesLimit);
                 }
                 if (userQuota) {
                     long[] usage = usage(conn, "user_id = ?", userId);
                     AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_USER, usage[0], usage[1], count, bytes, maxPerUser,
                             maxTotalBytesPerUser);
                 }
-                try (PreparedStatement ps = conn.prepareStatement("INSERT INTO attachment_reservations "
-                        + "(id, owner_key, conversation_id, user_id, bytes, count, expires_at, quota_mode) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, NOW() + ? * INTERVAL '1 millisecond', ?) RETURNING expires_at")) {
+                // One clock_timestamp() read stamps both columns: created_at's NOW()
+                // default is the transaction start, before the lock wait, so a
+                // separate default would record a longer lifetime than was granted
+                try (PreparedStatement ps = conn.prepareStatement("WITH clock AS (SELECT clock_timestamp() AS ts) "
+                        + "INSERT INTO attachment_reservations (id, owner_key, conversation_id, user_id, bytes, count, created_at, expires_at, quota_mode) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, (SELECT ts FROM clock), (SELECT ts FROM clock) + ? * INTERVAL '1 millisecond', ?) "
+                        + "RETURNING expires_at")) {
                     ps.setString(1, id);
                     ps.setString(2, owner.ownerKey());
                     ps.setString(3, conversationId);
@@ -2546,16 +2881,17 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Deletes up to {@value #SWEEP_BATCH} expired reservations of any bucket. An
-     * expired row no longer counts, so this only keeps the table from growing:
-     * every reserve sweeps, whether quotas are on or not, so the rows of writers
-     * that crashed are removed by the next writer anywhere. {@code SKIP LOCKED}
-     * leaves rows a concurrent sweep or {@code convert} holds to them, so two
-     * sweeps never wait on each other.
+     * Deletes up to {@value #SWEEP_BATCH} expired reservations of any bucket, in
+     * the caller's transaction or, outside one, in its own commit. An expired row
+     * no longer counts, so this only keeps the table from growing: every reserve
+     * sweeps, whether quotas are on or not, so the rows of writers that crashed are
+     * removed by the next writer anywhere. {@code SKIP LOCKED} leaves rows a
+     * concurrent sweep or {@code convert} holds to them, so two sweeps never wait
+     * on each other.
      */
     private static void sweepExpired(Connection conn) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachment_reservations WHERE id IN "
-                + "(SELECT id FROM attachment_reservations WHERE expires_at <= NOW() LIMIT " + SWEEP_BATCH
+                + "(SELECT id FROM attachment_reservations WHERE expires_at <= statement_timestamp() LIMIT " + SWEEP_BATCH
                 + " FOR UPDATE SKIP LOCKED)")) {
             ps.executeUpdate();
         }
@@ -2609,11 +2945,16 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 // clock_timestamp(), not NOW(): NOW() is when the transaction began, and
                 // the locks above may have been waited on for longer than the
                 // reservation had left.
-                "SELECT bytes FROM attachment_reservations WHERE id = ? AND expires_at > clock_timestamp() FOR UPDATE")) {
+                "SELECT bytes, count FROM attachment_reservations WHERE id = ? AND expires_at > clock_timestamp() FOR UPDATE")) {
             ps.setString(1, reservationId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw reservationGone();
+                }
+                // One reservation becomes one root: a hold of no file never had a file
+                // admitted against the file limit
+                if (rs.getInt(2) < 1) {
+                    throw noFileReserved();
                 }
                 reserved = rs.getLong(1);
             }
@@ -2637,6 +2978,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             ps.setString(1, reservationId);
             ps.executeUpdate();
         }
+    }
+
+    private static AttachmentQuotaExceededException noFileReserved() {
+        return new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
+                "The quota reservation for this upload holds no file, so it cannot cover an upload");
     }
 
     private static AttachmentQuotaExceededException reservationGone() {
@@ -2663,7 +3009,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
-    private static boolean mayRead(ResultSet rs, String requester) throws SQLException {
+    private static boolean mayRead(ResultSet rs, String rawRequester) throws SQLException {
+        // the row holds what the sanitizing data source stored, so compare the same
+        // text
+        String requester = PostgresText.text(rawRequester);
         // Only a conversation-owned root is its conversation's own: a library
         // document is read through a grant, even by the conversation it came from.
         String owner = rs.getString("conversation_id");

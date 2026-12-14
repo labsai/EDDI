@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState.Recommendation;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState.Suspension;
 import ai.labs.eddi.engine.hitl.oversight.samples.AuditSample;
 import ai.labs.eddi.engine.hitl.oversight.samples.IAuditSampleStore;
+import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -53,6 +55,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -197,6 +201,47 @@ class AutonomyServiceTest {
             assertEquals(NOW, applied.evidenceResetAt());
             verify(ledger).write(eq(OversightLedger.PROMOTION), isNull(), eq(AGENT), eq(4), eq("carol"), anyMap());
             verify(metrics).promotionApplied();
+        }
+
+        @Test
+        @DisplayName("moves the agent's descriptor to the version it wrote, which no HTTP filter does for an in-process save")
+        void advancesTheDescriptor() throws Exception {
+            AutonomyState state = open();
+            when(configLookup.currentVersion(AGENT)).thenReturn(3, 4);
+
+            service.apply(AGENT, CATEGORY, state.recommendation().id(), 3, "carol");
+
+            var order = inOrder(restAgentStore);
+            order.verify(restAgentStore).updateAgent(eq(AGENT), eq(3), any(), eq(false));
+            order.verify(restAgentStore).advanceDescriptor(AGENT, 3, 4);
+        }
+
+        @Test
+        @DisplayName("takes the saved version from the save's own answer, not from a second lookup another writer could change")
+        void usesTheVersionTheSaveAnswered() throws Exception {
+            AutonomyState state = open();
+            when(configLookup.currentVersion(AGENT)).thenReturn(3, 5);
+            when(restAgentStore.updateAgent(eq(AGENT), eq(3), any(), eq(false)))
+                    .thenReturn(Response.ok().location(URI.create("http://x/agentstore/agents/" + AGENT + "?version=4")).build());
+
+            AutonomyState applied = service.apply(AGENT, CATEGORY, state.recommendation().id(), 3, "carol");
+
+            verify(restAgentStore).advanceDescriptor(AGENT, 3, 4);
+            assertEquals(4, applied.recommendation().resultingAgentVersion());
+        }
+
+        @Test
+        @DisplayName("a descriptor that cannot be moved fails the apply, and nothing is recorded as applied")
+        void descriptorFailureIsNotRecordedAsApplied() throws Exception {
+            AutonomyState state = open();
+            when(configLookup.currentVersion(AGENT)).thenReturn(3, 4);
+            doThrow(new InternalServerErrorException("descriptor still names version 3")).when(restAgentStore).advanceDescriptor(AGENT, 3, 4);
+
+            var e = assertThrows(WebApplicationException.class, () -> service.apply(AGENT, CATEGORY, state.recommendation().id(), 3, "carol"));
+
+            assertEquals(500, status(e));
+            assertEquals(Recommendation.Status.OPEN, stateStore.read(AGENT, CATEGORY).orElseThrow().recommendation().status());
+            verify(metrics, never()).promotionApplied();
         }
 
         @Test

@@ -26,10 +26,14 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -45,11 +49,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -405,6 +412,59 @@ class AgentDeploymentManagementIdleSweepTest {
             management.manageAgentDeployments();
 
             verify(conversationMemoryStore).setConversationEndReason("conv-1", "idle");
+        }
+
+        @Test
+        @DisplayName("a conversation the sweep did not end (its compare-and-set lost) keeps its sub-agents, and no index is read")
+        @SuppressWarnings("unchecked")
+        void notEndedConversationKeepsItsSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            management.standaloneDynamicAgents = instance;
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            // The CAS loses: nothing was ended, nothing is torn down.
+            when(conversationMemoryStore.compareAndSetState(any(), any(), any())).thenReturn(false);
+
+            management.manageAgentDeployments();
+
+            verify(standalone, never()).cleanupInSweep(anyString(), any());
+            verify(standalone, never()).newOriginIndex();
+        }
+
+        @Test
+        @DisplayName("one origin index, read after every end of the pass, serves each ended conversation's teardown")
+        @SuppressWarnings("unchecked")
+        void oneIndexReadAfterTheEndsServesEveryTeardown() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            // A real index (its constructor is private), from a service whose stores are
+            // never reached: the cleanups are mocked.
+            StandaloneDynamicAgents.OriginIndex index = new StandaloneDynamicAgents(mock(IAgentStore.class), agentFactory, deploymentStore,
+                    conversationMemoryStore, 20, (IConversationLeaseManager) null).newOriginIndex();
+            when(standalone.newOriginIndex()).thenReturn(index);
+            management.standaloneDynamicAgents = instance;
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            var second = new ConversationActivitySummary("conv-2", ConversationState.READY, "agent-1", 1,
+                    Instant.now().minus(90, ChronoUnit.DAYS));
+            when(conversationMemoryStore.loadOpenConversationActivity(eq("agent-1"), eq(1), eq("conv-1"), anyInt())).thenReturn(List.of(second));
+            when(conversationMemoryStore.loadConversationActivity("conv-2")).thenReturn(second);
+
+            management.manageAgentDeployments();
+
+            verify(standalone, times(1)).newOriginIndex();
+            verify(standalone).cleanupInSweep("conv-1", index);
+            verify(standalone).cleanupInSweep("conv-2", index);
+            verify(standalone, never()).cleanup(anyString());
+            // Read after both ends: a sub-agent deployed before either end is in it.
+            InOrder order = inOrder(conversationMemoryStore, standalone);
+            order.verify(conversationMemoryStore).compareAndSetState(eq("conv-1"), any(), eq(ConversationState.ENDED));
+            order.verify(conversationMemoryStore).compareAndSetState(eq("conv-2"), any(), eq(ConversationState.ENDED));
+            order.verify(standalone).newOriginIndex();
+            order.verify(standalone).cleanupInSweep("conv-1", index);
         }
 
         @Test

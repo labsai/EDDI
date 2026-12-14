@@ -103,10 +103,17 @@ public final class PdfLikeStream extends InputStream {
         return n;
     }
 
+    /** Nothing is held: generated on demand. */
+    @Override
+    public void close() {
+    }
+
     /** The SHA-256 of {@code length} bytes of this stream, as lower-case hex. */
     public static String sha256(long seed, long length) {
         try {
-            return sha256(new PdfLikeStream(seed, length));
+            try (PdfLikeStream stream = new PdfLikeStream(seed, length)) {
+                return sha256(stream);
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -130,11 +137,12 @@ public final class PdfLikeStream extends InputStream {
 
     /** {@code count} bytes of the stream from {@code offset}. */
     public static byte[] bytes(long seed, long offset, int count) {
-        PdfLikeStream stream = new PdfLikeStream(seed, offset + count);
-        byte[] out = new byte[count];
-        for (int i = 0; i < count; i++) {
-            out[i] = (byte) stream.byteAt(offset + i);
+        try (PdfLikeStream stream = new PdfLikeStream(seed, offset + count)) {
+            byte[] out = new byte[count];
+            for (int i = 0; i < count; i++) {
+                out[i] = (byte) stream.byteAt(offset + i);
+            }
+            return out;
         }
-        return out;
     }
 }

@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -117,6 +118,61 @@ public interface IAttachmentStore {
      */
     byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException;
 
+    /** The most bytes one Java array can hold, with the VM's header allowance. */
+    long MAX_ARRAY_BYTES = Integer.MAX_VALUE - 8L;
+
+    /**
+     * Loads an attachment's bytes for a caller that has a limit of its own: like
+     * {@link #load}, but a blob above the store's memory guard (a guard lowered
+     * after the blob was stored, say) is read through {@link #open} when it fits
+     * {@code maxBytes}, so a readable attachment never fails only because the guard
+     * moved. At most {@code maxBytes} are ever held.
+     *
+     * @param store
+     *            the store to read from
+     * @param maxBytes
+     *            the caller's own limit
+     * @throws AttachmentTooLargeForMemoryException
+     *             if the blob is larger than {@code maxBytes}
+     * @throws AttachmentStoreException
+     *             as {@link #load}
+     */
+    static byte[] loadUpTo(IAttachmentStore store, String storageRef, String requestingConversationId, long maxBytes)
+            throws AttachmentStoreException {
+        // The authorized size first, so a blob above the caller's limit is never
+        // allocated whole just because it is within the store's own guard.
+        Attachment known = store.getMetadata(storageRef, requestingConversationId);
+        if (known != null && known.sizeBytes() > maxBytes) {
+            throw new AttachmentTooLargeForMemoryException(known.sizeBytes(), maxBytes);
+        }
+        byte[] loaded;
+        try {
+            loaded = store.load(storageRef, requestingConversationId);
+        } catch (AttachmentTooLargeForMemoryException refused) {
+            if (refused.getSizeBytes() > maxBytes) {
+                throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), maxBytes);
+            }
+            if (refused.getSizeBytes() > MAX_ARRAY_BYTES) {
+                // No array holds it: reading a prefix would hand back a truncated blob
+                // as if it were whole.
+                throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), MAX_ARRAY_BYTES);
+            }
+            try (InputStream in = store.open(storageRef, requestingConversationId)) {
+                byte[] bytes = in.readNBytes((int) Math.min(MAX_ARRAY_BYTES, maxBytes) + 1);
+                if (bytes.length > maxBytes) {
+                    throw new AttachmentTooLargeForMemoryException(bytes.length, maxBytes);
+                }
+                return bytes;
+            } catch (IOException e) {
+                throw new AttachmentStoreException("Failed to read the attachment's bytes", e);
+            }
+        }
+        if (loaded.length > maxBytes) {
+            throw new AttachmentTooLargeForMemoryException(loaded.length, maxBytes);
+        }
+        return loaded;
+    }
+
     /**
      * Resolve an attachment's server-validated metadata (MIME, filename, size,
      * owner) without transferring the bytes. Same owner-or-grant authorization as
@@ -157,7 +213,9 @@ public interface IAttachmentStore {
      * Delete a single attachment. Restricted to the owning conversation — a grantee
      * cannot delete another conversation's blob. Deleting a root deletes its whole
      * lineage and its grants, then fires one {@link AttachmentRootDeleted};
-     * deleting a derived blob deletes that blob only and fires nothing.
+     * deleting a derived blob deletes that blob only and fires nothing. Asked for
+     * by anyone but the owner, a derived blob is "not found" ({@code false}), as it
+     * is on the read path: a view's reference is no oracle for whether it exists.
      *
      * @param storageRef
      *            the storage reference
@@ -184,6 +242,15 @@ public interface IAttachmentStore {
      * an erasure during an upload leaves no quota held. A library document that
      * came from this conversation is not deleted: only this conversation's grant on
      * it goes.
+     * <p>
+     * The reservation delete and the scan for the conversation's files run as one
+     * step relative to {@link #reserve} and {@link #convert}: all three take the
+     * conversation's bucket lock (even with the quotas off). A reservation taken
+     * before the erasure is therefore deleted by it, and its write can no longer be
+     * converted (the writer deletes its blob); one taken after it belongs to a
+     * write that began after the erasure, like any upload after it. A blob a
+     * convert already accepted was stored before that convert, and so is found by
+     * the scan.
      *
      * @param conversationId
      *            the conversation ID
@@ -280,9 +347,11 @@ public interface IAttachmentStore {
 
     /**
      * Exact lookup by the {@code (kind, unitId)} key a producer chose — the cache
-     * primitive for manifests, slices and summaries. When the key was written more
-     * than once (bytes that changed between writes), the most recent match wins. A
-     * blob deduplicated under another key is not found here.
+     * primitive for manifests, slices and summaries. A write to a key with a
+     * {@code unitId} that already holds a view (bytes that changed between writes)
+     * replaces it: the older version is deleted and counts toward no cap or quota.
+     * Without a {@code unitId} several views may share the key, and the most recent
+     * match wins. A blob deduplicated under another key is not found here.
      *
      * @throws AttachmentNotFoundException
      *             if the root does not exist or the caller cannot read it
@@ -356,7 +425,11 @@ public interface IAttachmentStore {
      * @param bytes
      *            the bytes to hold (may be zero when {@code count} is not)
      * @param count
-     *            the files to hold (zero for bytes only, e.g. a job's output)
+     *            the files to hold: one for a file, zero for bytes only (e.g. a
+     *            job's output; a hold of no file cannot be {@linkplain #convert
+     *            converted} into a root). At most
+     *            {@link QuotaReservation#MAX_COUNT}: one reservation converts into
+     *            one root
      * @param ttl
      *            how long it counts at most; at most
      *            {@link QuotaReservation#MAX_TTL}
@@ -407,6 +480,10 @@ public interface IAttachmentStore {
      * refuse a concurrent upload but never admits one over the quota. The streaming
      * {@link #store(InputStream, long, String, String, String, String, String, String, QuotaMode)
      * store} writes this way.
+     * <p>
+     * One reservation converts into one root, and the whole hold is given back by
+     * it. The reservation must therefore hold at least one file: a bytes-only hold
+     * never had a file admitted against the file limit, so it cannot become a root.
      *
      * @param reservationId
      *            the reservation
@@ -418,8 +495,8 @@ public interface IAttachmentStore {
      * @throws AttachmentQuotaExceededException
      *             if the reservation expired or was released before the write
      *             completed (the blob was then never covered by quota, and the
-     *             writer must delete it), or the blob is larger than the bytes
-     *             reserved
+     *             writer must delete it), holds no file, or the blob is larger than
+     *             the bytes reserved
      */
     void convert(String reservationId, String storageRef) throws AttachmentStoreException;
 
@@ -507,11 +584,22 @@ public interface IAttachmentStore {
         if (workDir == null) {
             throw new IllegalArgumentException("materialize needs a work directory");
         }
+        Path file = null;
         try (InputStream in = open(storageRef, requestingConversationId)) {
-            return StreamedUpload.copyToNewFile(in, workDir);
+            file = StreamedUpload.copyToNewFile(in, workDir);
         } catch (IOException e) {
+            // The copy may have completed and only the close failed: the caller was never
+            // told the path, so the file is removed here
+            if (file != null) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException deleteFailure) {
+                    e.addSuppressed(deleteFailure);
+                }
+            }
             throw new AttachmentStoreException("Failed to copy the attachment to a file", e);
         }
+        return file;
     }
 
     /**

@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.utils.LogCaptureSupport;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.ReadPreference;
@@ -23,6 +24,7 @@ import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
 import org.bson.BsonArray;
 import org.bson.BsonDocument;
+import org.bson.BsonNull;
 import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.bson.Document;
@@ -40,6 +42,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogCaptureSupport.assertNoForgedRecordBoundary;
 import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
@@ -227,6 +230,33 @@ class MongoScheduleStoreTest {
     }
 
     @Test
+    @DisplayName("readSchedule — reads the PRIMARY, not a lagging replica")
+    void readSchedule_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+
+        // A secondary that has not seen the row yet answers with nothing; the primary
+        // holds the claimed row. A fire resolves its run from this read.
+        FindIterable<Document> stale = mock(FindIterable.class);
+        when(stale.first()).thenReturn(null);
+        FindIterable<Document> current = mock(FindIterable.class);
+        when(current.first()).thenReturn(new Document("_id", "sched-1").append("fireStatus", "CLAIMED"));
+        when(nearestView.find(any(Bson.class))).thenReturn(stale);
+        when(primaryView.find(any(Bson.class))).thenReturn(current);
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(new ScheduleConfiguration());
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertNotNull(replicaSetStore.readSchedule("sched-1"));
+        verify(primaryView).find(any(Bson.class));
+        verify(nearestView, never()).find(any(Bson.class));
+    }
+
+    @Test
     @DisplayName("readSchedule — throws ResourceNotFoundException when not found")
     void readScheduleNotFound() {
         FindIterable<Document> iterable = mock(FindIterable.class);
@@ -238,79 +268,26 @@ class MongoScheduleStoreTest {
 
     // ==================== updateSchedule ====================
 
-    @Test
-    @DisplayName("updateSchedule — updates existing schedule")
-    void updateSchedule() throws Exception {
-        ScheduleConfiguration config = new ScheduleConfiguration();
-
+    /** Stubs the pipeline overload updateSchedule writes through. */
+    private void stubPipelineUpdate(long matched) {
         UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(1L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-
-        assertDoesNotThrow(() -> store.updateSchedule("sched-1", config));
-    }
-
-    @Test
-    @DisplayName("updateSchedule — throws ResourceNotFoundException when no match")
-    void updateScheduleNotFound() throws Exception {
-        ScheduleConfiguration config = new ScheduleConfiguration();
-
-        UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(0L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-
-        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.updateSchedule("missing", config));
+        when(updateResult.getMatchedCount()).thenReturn(matched);
+        when(scheduleCollection.updateOne(any(Bson.class), anyList())).thenReturn(updateResult);
     }
 
     /**
-     * The field list is a {@code $set} of explicit values, so an absent triggerType
-     * has to be written as BSON null. Calling {@code name()} unguarded would throw
-     * an NPE from inside the update builder and fail the whole PUT; PostgreSQL
-     * binds SQL NULL for the same case, and the two backends must agree.
-     * <p>
-     * Asserted on the ENCODED document rather than on {@code Bson.toString()}. The
-     * builder renders as {@code Update{fieldName='triggerType', operator='$set',
-     * value=CRON}}, so a substring check for "triggerType=CRON" is unconditionally
-     * true and a production line that invented CRON for an absent trigger type —
-     * exactly what this test exists to prevent — sailed through it. Both directions
-     * are pinned here: null stays null, and a real value is still written.
+     * The {@code $set} stage of the ONE pipeline update updateSchedule sends,
+     * encoded exactly as the driver encodes it before putting the command on the
+     * wire. Also asserts that it is the only write: the configuration and the due
+     * time must commit together.
      */
-    @Test
-    @DisplayName("updateSchedule — a null triggerType is written as BSON null, never as an invented default")
-    void updateScheduleWithNullTriggerTypeWritesNull() throws Exception {
-        UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(1L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-
-        ScheduleConfiguration config = new ScheduleConfiguration();
-        config.setTriggerType(null);
-        store.updateSchedule("sched-1", config);
-
-        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        BsonDocument set = encodedSet(update.getValue());
-        assertTrue(set.containsKey("triggerType"), "the field must still be $set, so the column is cleared: " + set.toJson());
-        assertTrue(set.get("triggerType").isNull(),
-                "an absent trigger type must be written as BSON null, not as an invented default: " + set.toJson());
-
-        clearInvocations(scheduleCollection);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-        ScheduleConfiguration withType = new ScheduleConfiguration();
-        withType.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
-        store.updateSchedule("sched-1", withType);
-
-        ArgumentCaptor<Bson> typed = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), typed.capture());
-        BsonDocument typedSet = encodedSet(typed.getValue());
-        // Checked before reading the value: getString() on a null (or absent) field
-        // throws BsonInvalidOperationException, and a regression that wrote null for
-        // every trigger type would surface as that crash rather than as a stated
-        // expectation — a test bug to whoever reads the CI mail, not a product bug.
-        assertTrue(typedSet.isString("triggerType"),
-                "a real trigger type must be written as a BSON string, not as null or another type: "
-                        + typedSet.toJson());
-        assertEquals("HEARTBEAT", typedSet.getString("triggerType").getValue(),
-                "a real trigger type must still be written by name");
+    @SuppressWarnings("unchecked")
+    private BsonDocument pipelineSet() {
+        ArgumentCaptor<List<Bson>> pipeline = ArgumentCaptor.forClass(List.class);
+        verify(scheduleCollection).updateOne(any(Bson.class), pipeline.capture());
+        verify(scheduleCollection, never()).updateOne(any(Bson.class), any(Bson.class));
+        assertEquals(1, pipeline.getValue().size(), "a single $set stage");
+        return pipeline.getValue().get(0).toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).getDocument("$set");
     }
 
     /**
@@ -321,120 +298,195 @@ class MongoScheduleStoreTest {
         return update.toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).getDocument("$set");
     }
 
+    /** The value a pipeline field is set to, through its {@code $literal}. */
+    private static BsonValue literalOf(BsonDocument set, String field) {
+        assertTrue(set.isDocument(field) && set.getDocument(field).containsKey("$literal"),
+                field + " must be a $literal - in a pipeline a '$' string is a field path and an object an expression: " + set.toJson());
+        return set.getDocument(field).get("$literal");
+    }
+
+    @Test
+    @DisplayName("updateSchedule — updates existing schedule")
+    void updateSchedule() throws Exception {
+        ScheduleConfiguration config = new ScheduleConfiguration();
+        stubPipelineUpdate(1L);
+
+        assertDoesNotThrow(() -> store.updateSchedule("sched-1", config));
+    }
+
+    @Test
+    @DisplayName("updateSchedule — throws ResourceNotFoundException when no match")
+    void updateScheduleNotFound() throws Exception {
+        ScheduleConfiguration config = new ScheduleConfiguration();
+        stubPipelineUpdate(0L);
+
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.updateSchedule("missing", config));
+    }
+
     /**
-     * updateSchedule was {@code replaceOne(eq(_id), toDocument(schedule))} — a
-     * whole-document replace built from the request body. A normal PUT (the shape
-     * the Manager, curl and MCP all send) omits the read-only fields, so every edit
-     * nulled createdAt/createdBy/lastFired and wiped the claim record
-     * (claimedBy/claimedAt/fireId) of a fire that was still running, re-opening the
-     * CAS claim mid-flight. PostgreSQL never behaved that way, so the two supported
-     * backends disagreed about what an update means.
+     * An absent triggerType has to be written as null: calling {@code name()}
+     * unguarded would throw an NPE from inside the update builder and fail the
+     * whole PUT; PostgreSQL binds SQL NULL for the same case, and the two backends
+     * must agree. Asserted on the ENCODED document, both directions: null stays
+     * null, and a real value is still written by name.
      */
     @Test
-    @DisplayName("updateSchedule — $sets editable fields only, never provenance or claim state")
-    void updateScheduleDoesNotTouchProvenanceOrClaimState() throws Exception {
-        UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(1L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
+    @DisplayName("updateSchedule — a null triggerType is written as null, never as an invented default")
+    void updateScheduleWithNullTriggerTypeWritesNull() throws Exception {
+        stubPipelineUpdate(1L);
+        ScheduleConfiguration config = new ScheduleConfiguration();
+        config.setTriggerType(null);
+        store.updateSchedule("sched-1", config);
 
+        BsonDocument set = pipelineSet();
+        assertTrue(literalOf(set, "triggerType").isNull(),
+                "an absent trigger type must be written as null, not as an invented default: " + set.toJson());
+
+        clearInvocations(scheduleCollection);
+        stubPipelineUpdate(1L);
+        ScheduleConfiguration withType = new ScheduleConfiguration();
+        withType.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+        store.updateSchedule("sched-1", withType);
+
+        BsonValue typed = literalOf(pipelineSet(), "triggerType");
+        assertTrue(typed.isString(), "a real trigger type must be written as a string: " + typed);
+        assertEquals("HEARTBEAT", typed.asString().getValue(), "a real trigger type must still be written by name");
+    }
+
+    /**
+     * updateSchedule was {@code replaceOne(eq(_id), toDocument(schedule))} — a
+     * whole-document replace built from the request body. A normal PUT omits the
+     * read-only fields, so every edit nulled createdAt/createdBy/lastFired and
+     * wiped the claim record of a fire that was still running.
+     */
+    @Test
+    @DisplayName("updateSchedule — sets editable fields only, never provenance or claim state")
+    void updateScheduleDoesNotTouchProvenanceOrClaimState() throws Exception {
+        stubPipelineUpdate(1L);
         ScheduleConfiguration config = new ScheduleConfiguration();
         config.setName("edited");
         store.updateSchedule("sched-1", config);
 
         verify(scheduleCollection, never()).replaceOne(any(Bson.class), any(Document.class));
-
-        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
-        assertTrue(rendered.contains("name"), "the editable fields must still be written");
+        BsonDocument set = pipelineSet();
+        assertEquals("edited", literalOf(set, "name").asString().getValue(), "the editable fields must still be written");
         for (String forbidden : List.of("createdAt", "createdBy", "lastFired", "claimedBy", "claimedAt", "fireId",
                 "persistentConversationId")) {
-            assertFalse(rendered.contains(forbidden), forbidden + " must not be written by an ordinary update");
+            assertFalse(set.containsKey(forbidden), forbidden + " must not be written by an ordinary update");
         }
     }
 
     /**
      * {@code enabled} is a runtime switch owned by {@code setScheduleEnabled}.
      * Writing it from the caller's object let an editor whose copy predated another
-     * operator's disable re-enable the schedule just by saving; left out of the
-     * {@code $set}, the stored value survives inside the same atomic update.
+     * operator's disable re-enable the schedule just by saving.
      */
     @Test
     @DisplayName("updateSchedule — never writes enabled")
     void updateScheduleDoesNotWriteEnabled() throws Exception {
-        UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(1L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-
+        stubPipelineUpdate(1L);
         ScheduleConfiguration config = new ScheduleConfiguration();
         config.setName("edited");
         config.setEnabled(true);
         store.updateSchedule("sched-1", config);
 
-        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
-        assertFalse(rendered.contains("enabled"), "only /enable and /disable may change enabled: " + rendered);
+        BsonDocument set = pipelineSet();
+        assertFalse(set.containsKey("enabled"), "only /enable and /disable may change enabled: " + set.toJson());
     }
 
     /**
-     * A configuration update must not touch the fire lifecycle at all.
-     * <p>
-     * {@code fireStatus} and {@code failCount} used to be written from the caller's
-     * object (defaulting to PENDING when absent), which made every PUT a
-     * read-modify-write over live state: the REST layer read PENDING, the poller
-     * claimed the row, and this update then wrote PENDING back over the fresh
-     * CLAIMED. Because {@code tryClaim} accepts any PENDING row, the next poll
-     * started a duplicate fire into the very same persistent conversation. Carrying
-     * the values over in the REST layer narrowed the window to milliseconds and did
-     * nothing for a non-REST caller; the two fields belong to the claim/completion
-     * methods.
+     * A configuration update must not write the fire lifecycle: {@code fireStatus}
+     * and {@code failCount} written from the caller's object made every PUT a
+     * read-modify-write over live state that could un-claim a running fire.
      */
     @Test
     @DisplayName("updateSchedule — never writes fireStatus or failCount")
     void updateScheduleDoesNotTouchTheFireLifecycle() throws Exception {
-        UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(1L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-
+        stubPipelineUpdate(1L);
         ScheduleConfiguration config = new ScheduleConfiguration();
         config.setName("edited");
         config.setFireStatus(FireStatus.PENDING);
         config.setFailCount(0);
         store.updateSchedule("sched-1", config);
 
-        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
-        assertFalse(rendered.contains("fireStatus"),
-                "writing fireStatus from a PUT un-claims a running fire: " + rendered);
-        assertFalse(rendered.contains("failCount"),
-                "failCount is owned by markFailed/markCompleted, not by an edit: " + rendered);
-        assertTrue(rendered.contains("nextFire"),
-                "nextFire stays: an edited cron or interval legitimately re-arms the schedule");
+        BsonDocument set = pipelineSet();
+        assertFalse(set.containsKey("fireStatus"), "writing fireStatus from a PUT un-claims a running fire: " + set.toJson());
+        assertFalse(set.containsKey("failCount"), "failCount is owned by markFailed/markCompleted, not by an edit: " + set.toJson());
     }
 
     /**
-     * {@code metadata} is now written as a plain {@code Map} through
-     * {@code Updates.set} rather than as a {@code Document} produced by
-     * {@code toDocument}. That only works because the driver's default codec
-     * registry carries a {@code MapCodecProvider} — and a mocked collection never
-     * encodes anything, so no other test in this class can tell.
-     * <p>
-     * Rendering the captured update through
-     * {@code MongoClientSettings.getDefaultCodecRegistry()} is precisely the step
-     * the driver performs before putting the command on the wire, so it fails here
-     * for the same reason it would fail against a real server — and it exercises
-     * the nested map and list shapes that HITL and cadence schedules actually
-     * store.
+     * The configuration and nextFire commit in ONE update. They used to be two
+     * writes: the poller could claim the row in between and fire the new message at
+     * the old time, two concurrent PUTs could each leave half of their edit, and a
+     * failed second write left a partial save. nextFire is a {@code $cond} on the
+     * row's status when the write lands: a CLAIMED, FAILED or DEAD_LETTERED row
+     * keeps the due time that names its run, any other takes the edit's.
+     */
+    @Test
+    @DisplayName("updateSchedule — nextFire is decided in the same update, against the stored fireStatus")
+    void updateScheduleDecidesNextFireInTheSameUpdate() throws Exception {
+        stubPipelineUpdate(1L);
+        ScheduleConfiguration config = new ScheduleConfiguration();
+        config.setName("edited");
+        config.setNextFire(Instant.ofEpochMilli(7_000));
+        store.updateSchedule("sched-1", config);
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection).updateOne(filter.capture(), anyList());
+        BsonDocument condition = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry());
+        // A clean write is conditional on the stored row not being email-tainted; a
+        // miss falls through to an id-only write, which is where a missing row is a
+        // 404.
+        assertEquals(Set.of("$and"), condition.keySet(), condition.toJson());
+        assertEquals(new BsonDocument("_id", new BsonString("sched-1")), condition.getArray("$and").get(0), condition.toJson());
+
+        BsonDocument set = pipelineSet();
+        assertEquals("edited", literalOf(set, "name").asString().getValue(), "the configuration is in the same write");
+        BsonArray cond = set.getDocument("nextFire").getArray("$cond");
+        BsonArray in = cond.get(0).asDocument().getArray("$in");
+        assertEquals(new BsonArray(List.of(new BsonString("$fireStatus"), new BsonNull())),
+                in.get(0).asDocument().getArray("$ifNull"), set.toJson());
+        assertEquals(new BsonArray(List.of(new BsonString("CLAIMED"), new BsonString("FAILED"), new BsonString("DEAD_LETTERED"))), in.get(1),
+                set.toJson());
+        assertEquals(new BsonString("$nextFire"), cond.get(1).asDocument().getArray("$ifNull").get(0), "an unresolved run keeps its due time");
+        assertEquals(7_000L, cond.get(2).asDocument().get("$literal").asInt64().getValue(), "any other row takes the edit's");
+    }
+
+    /**
+     * Every editable value is a {@code $literal}: in a pipeline a string starting
+     * with {@code $} would be read as a field path - a message "$name" would store
+     * the schedule's own name - and an object or array as an expression.
+     */
+    @Test
+    @DisplayName("updateSchedule — a value starting with '$' is stored as it is")
+    void updateScheduleWritesDollarValuesLiterally() throws Exception {
+        stubPipelineUpdate(1L);
+        ScheduleConfiguration config = new ScheduleConfiguration();
+        config.setName("$name");
+        config.setMessage("$concat");
+        store.updateSchedule("sched-1", config);
+
+        BsonDocument set = pipelineSet();
+        assertEquals("$name", literalOf(set, "name").asString().getValue());
+        assertEquals("$concat", literalOf(set, "message").asString().getValue());
+        for (String field : set.keySet()) {
+            if (!"nextFire".equals(field)) {
+                literalOf(set, field);
+            }
+        }
+    }
+
+    /**
+     * {@code metadata} is a plain {@code Map} inside a {@code $literal}. That only
+     * encodes because the driver's default codec registry carries a
+     * {@code MapCodecProvider}, and a mocked collection never encodes anything, so
+     * it is rendered here through the registry the driver uses - with the nested
+     * map and list shapes HITL and cadence schedules actually store.
      */
     @Test
     @DisplayName("updateSchedule — a nested metadata Map encodes with the driver's own codec registry")
     void updateScheduleEncodesTheMetadataMap() throws Exception {
-        UpdateResult updateResult = mock(UpdateResult.class);
-        when(updateResult.getMatchedCount()).thenReturn(1L);
-        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
-
+        stubPipelineUpdate(1L);
         ScheduleConfiguration config = new ScheduleConfiguration();
         config.setName("edited");
         config.setMetadata(Map.of(
@@ -444,17 +496,54 @@ class MongoScheduleStoreTest {
 
         store.updateSchedule("sched-1", config);
 
-        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-
-        BsonDocument encoded = assertDoesNotThrow(
-                () -> update.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()),
+        BsonDocument metadata = assertDoesNotThrow(() -> literalOf(pipelineSet(), "metadata").asDocument(),
                 "the update must encode with the driver's default registry — a plain Map needs MapCodecProvider");
-        BsonDocument metadata = encoded.getDocument("$set").getDocument("metadata");
         assertEquals("hitl_timeout", metadata.getString("hitlType").getValue());
         assertEquals("AUTO_APPROVE", metadata.getDocument("nested").getString("policy").getValue());
         assertEquals(3, metadata.getDocument("nested").getInt32("attempts").getValue());
         assertEquals(2, metadata.getArray("surfaces").size());
+    }
+
+    // ==================== resolutions conditional on the stored timing
+    // ====================
+
+    /**
+     * A resolution that re-arms from the stored timing is conditional on it: the
+     * filter adds the five timing fields, with a CRON expectation also matching a
+     * row that has no trigger type (it reads back as CRON).
+     */
+    @Test
+    @DisplayName("completeIfTimingUnchanged — fenced on the claim and on the timing it was computed from")
+    void completeIfTimingUnchangedFiltersOnTheTiming() throws Exception {
+        UpdateResult matched = mock(UpdateResult.class);
+        when(matched.getMatchedCount()).thenReturn(1L);
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(matched);
+
+        ScheduleConfiguration timing = new ScheduleConfiguration();
+        timing.setTriggerType(ScheduleConfiguration.TriggerType.CRON);
+        timing.setCronExpression("*/5 * * * *");
+        timing.setTimeZone("UTC");
+        assertTrue(store.completeIfTimingUnchanged("sched-1", "sched-1_9", Instant.ofEpochMilli(5_000), null,
+                ScheduleTiming.of(timing)));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection).updateOne(filter.capture(), any(Bson.class));
+        String json = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        for (String expected : List.of("\"fireId\": \"sched-1_9\"", "\"cronExpression\": \"*/5 * * * *\"", "\"timeZone\": \"UTC\"",
+                "\"heartbeatIntervalSeconds\": null", "\"oneTimeAt\": null", "\"triggerType\": \"CRON\"", "\"triggerType\": null")) {
+            assertTrue(json.contains(expected), expected + " missing from " + json);
+        }
+    }
+
+    @Test
+    @DisplayName("completeIfTimingUnchanged — false when the timing changed since it was read")
+    void completeIfTimingUnchangedReportsAMiss() throws Exception {
+        UpdateResult none = mock(UpdateResult.class);
+        when(none.getMatchedCount()).thenReturn(0L);
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(none);
+
+        assertFalse(store.completeIfTimingUnchanged("sched-1", "sched-1_9", Instant.ofEpochMilli(5_000), null,
+                ScheduleTiming.of(new ScheduleConfiguration())));
     }
 
     /**
@@ -660,6 +749,55 @@ class MongoScheduleStoreTest {
 
         assertEquals(1, replicaSetStore.readSchedulesByName("hitl-timeout-conv-1", 100).size());
         verify(primaryView).find(any(Bson.class));
+        verify(nearestView, never()).find(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("countPendingSchedulesByName — reads the PRIMARY: a lagging replica's 0 never hides a row that can still fire")
+    void countPendingSchedulesByName_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+        // A secondary has not applied the enable another node wrote a moment ago.
+        when(nearestView.countDocuments(any(Bson.class))).thenReturn(0L);
+        when(primaryView.countDocuments(any(Bson.class))).thenReturn(1L);
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertEquals(1, replicaSetStore.countPendingSchedulesByName("continuation-conv-1"));
+        verify(nearestView, never()).countDocuments(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("readScheduleFromPrimary — a row a lagging replica has not seen yet is not reported missing")
+    void readScheduleFromPrimary_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+
+        // The secondary has not seen the row another node just enabled; the primary
+        // has.
+        FindIterable<Document> stale = mock(FindIterable.class);
+        FindIterable<Document> current = mock(FindIterable.class);
+        when(stale.first()).thenReturn(null);
+        when(current.first()).thenReturn(new Document("_id", "continuation-row"));
+        when(nearestView.find(any(Bson.class))).thenReturn(stale);
+        when(primaryView.find(any(Bson.class))).thenReturn(current);
+        var decoded = new ScheduleConfiguration();
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(decoded);
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertSame(decoded, replicaSetStore.readScheduleFromPrimary("continuation-row"));
+        verify(nearestView, never()).find(any(Bson.class));
+        // readSchedule reads the primary too: a fire and /enable re-arm from it.
+        assertSame(decoded, replicaSetStore.readSchedule("continuation-row"));
         verify(nearestView, never()).find(any(Bson.class));
     }
 
@@ -1301,6 +1439,8 @@ class MongoScheduleStoreTest {
             String rendered = captured.toString();
             assertTrue(rendered.contains("fireId") && rendered.contains("sched-1_fire-a"),
                     "a late fire must not be able to overwrite a newer claim by schedule id alone: " + rendered);
+            assertTrue(rendered.contains("fireStatus") && rendered.contains("CLAIMED"),
+                    "a claim /enable or /retry released keeps its fireId; only a held claim may be written: " + rendered);
         }
     }
 

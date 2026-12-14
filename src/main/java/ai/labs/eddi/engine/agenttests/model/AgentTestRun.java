@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.agenttests.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * The record of one run of an agent test suite — evidence that a given agent
@@ -188,10 +189,88 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
      *            the state after the turn
      * @param failures
      *            the expectations that did not hold
+     * @param toolCallDetails
+     *            every tool call of the turn with its arguments, redacted and
+     *            bounded; absent when the turn called no tool
+     * @param approvals
+     *            the HITL pauses of the turn and how each was decided; absent when
+     *            the turn did not pause
+     * @param captured
+     *            the values captured from the turn's tool results, as text; absent
+     *            when the turn captured nothing
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record TurnResult(int index, String input, boolean passed, double costUsd, long durationMs, List<String> actions, String output,
-            List<String> toolCalls, String conversationState, List<ExpectationFailure> failures) {
+            List<String> toolCalls, String conversationState, List<ExpectationFailure> failures, List<ToolCallDetail> toolCallDetails,
+            List<ApprovalRecord> approvals, Map<String, String> captured) {
+
+        public TurnResult(int index, String input, boolean passed, double costUsd, long durationMs, List<String> actions, String output,
+                List<String> toolCalls, String conversationState, List<ExpectationFailure> failures) {
+            this(index, input, passed, costUsd, durationMs, actions, output, toolCalls, conversationState, failures, null, null, null);
+        }
+    }
+
+    /**
+     * One tool call of a turn.
+     *
+     * @param tool
+     *            the name it was called by
+     * @param arguments
+     *            its JSON arguments, secret-redacted and cut to a bound; absent
+     *            when it had none, or when the run's budget for recorded arguments
+     *            was spent
+     * @param argumentsTruncated
+     *            {@code true} when the arguments were cut or left out
+     * @param outcome
+     *            {@code MOCKED}, {@code LIVE}, {@code NOT_EXECUTED} or
+     *            {@code BLOCKED}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ToolCallDetail(String tool, String arguments, Boolean argumentsTruncated, String outcome) {
+    }
+
+    /**
+     * One HITL pause of a turn.
+     *
+     * @param pauseType
+     *            {@code TOOL_CALL} or {@code RULE}
+     * @param pauseId
+     *            the pause's id
+     * @param calls
+     *            the gated calls of a tool pause
+     * @param decision
+     *            {@code APPROVED}, {@code REJECTED}, {@code TIMEOUT}; absent when
+     *            the suite named no decision and the pause was left waiting
+     * @param timeoutPolicy
+     *            for a {@code TIMEOUT}: the pause's effective policy, which decided
+     *            it
+     * @param stateAfter
+     *            the conversation state once the decision was applied
+     * @param error
+     *            why the decision could not be applied
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ApprovalRecord(String pauseType, String pauseId, List<GatedCall> calls, String decision, String timeoutPolicy,
+            String stateAfter, String error) {
+    }
+
+    /**
+     * A tool call that waited for approval.
+     *
+     * @param callId
+     *            the call id the model gave it
+     * @param tool
+     *            the tool name
+     * @param arguments
+     *            its arguments as an approver sees them (redacted), bounded
+     * @param argumentsTruncated
+     *            {@code true} when the arguments were cut or left out
+     * @param decision
+     *            {@code APPROVED} or {@code REJECTED} as sent; absent for a timeout
+     *            or when nothing was decided
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record GatedCall(String callId, String tool, String arguments, Boolean argumentsTruncated, String decision) {
     }
 
     /**

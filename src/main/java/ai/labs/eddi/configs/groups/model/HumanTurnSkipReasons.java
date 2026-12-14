@@ -27,7 +27,11 @@ public final class HumanTurnSkipReasons {
     /** The reason for a human member asked for an automated turn. */
     public static final String AUTOMATED_TURN = "Human member does not take automated turns in this context — skipped";
 
-    private static final List<String> PREFIXES = List.of(TIMED_OUT_PREFIX, AUTOMATED_TURN);
+    /**
+     * An unanswered tie-break ({@link HumanTieBreakNotes#noDecision}) is a human's
+     * skipped turn too: only a human member is ever asked to break a tie.
+     */
+    private static final List<String> PREFIXES = List.of(TIMED_OUT_PREFIX, AUTOMATED_TURN, HumanTieBreakNotes.NO_DECISION_PREFIX);
 
     /** What separates the member's name from the window in a timed-out reason. */
     static final String WINDOW_SEPARATOR = " within ";
@@ -67,7 +71,7 @@ public final class HumanTurnSkipReasons {
         return TIMED_OUT_PREFIX + replacement;
     }
 
-    private static boolean isDuration(String window) {
+    static boolean isDuration(String window) {
         if (window.isEmpty() || window.chars().anyMatch(Character::isWhitespace)) {
             return false;
         }

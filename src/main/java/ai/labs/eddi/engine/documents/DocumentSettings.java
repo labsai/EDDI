@@ -10,10 +10,12 @@ import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.jboss.logging.Logger;
 
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 /**
@@ -144,14 +146,37 @@ public class DocumentSettings {
      * return the built-in defaults (no ceiling, 35 days).
      */
     public DocumentSpendLimits spendLimits() {
-        if (bounds != null) {
+        if (explicit) {
             return DocumentSpendLimits.defaults();
         }
-        Config config = ConfigProvider.getConfig();
-        return new DocumentSpendLimits(usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, Double.class)),
-                usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_TEAM_PER_DAY, Double.class)),
-                config.getOptionalValue(DocumentSpendLimits.RETENTION_DAYS, Integer.class).orElse(DocumentSpendLimits.DEFAULT_RETENTION_DAYS));
+        return spendLimits(ConfigProvider.getConfig());
     }
+
+    /**
+     * A malformed ceiling throws: admission fails closed on it, as on an unreadable
+     * counter. A malformed retention does not: it has nothing to do with admitting
+     * work, so it falls back to the default (35 days) and says so once, rather than
+     * refusing every document job with a message about the ceilings.
+     */
+    static DocumentSpendLimits spendLimits(Config config) {
+        return new DocumentSpendLimits(usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, Double.class)),
+                usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_TEAM_PER_DAY, Double.class)), retentionDays(config));
+    }
+
+    private static int retentionDays(Config config) {
+        try {
+            return config.getOptionalValue(DocumentSpendLimits.RETENTION_DAYS, Integer.class).orElse(DocumentSpendLimits.DEFAULT_RETENTION_DAYS);
+        } catch (RuntimeException e) {
+            if (RETENTION_WARNED.compareAndSet(false, true)) {
+                LOGGER.warnf("%s is not a whole number of days; using the default of %d days", DocumentSpendLimits.RETENTION_DAYS,
+                        DocumentSpendLimits.DEFAULT_RETENTION_DAYS);
+            }
+            return DocumentSpendLimits.DEFAULT_RETENTION_DAYS;
+        }
+    }
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentSettings.class);
+    private static final AtomicBoolean RETENTION_WARNED = new AtomicBoolean();
 
     private static OptionalDouble usd(Optional<Double> value) {
         return value.map(OptionalDouble::of).orElse(OptionalDouble.empty());
@@ -173,7 +198,7 @@ public class DocumentSettings {
      * {@link #none}) return the default.
      */
     public long imagesMaxPixels() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_IMAGES_MAX_PIXELS;
         }
         try {

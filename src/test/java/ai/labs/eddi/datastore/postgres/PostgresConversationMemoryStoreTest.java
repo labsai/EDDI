@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -35,6 +36,7 @@ import org.junit.jupiter.api.*;
 import javax.sql.DataSource;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.TreeSet;
@@ -42,6 +44,7 @@ import java.util.Date;
 import java.util.ArrayList;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
@@ -498,6 +501,41 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
         }
 
         @Test
+        @DisplayName("a size-guarded append that would be merged re-checks the merged document against its limit")
+        void mergedAppendIsReCheckedAgainstTheSizeLimit() throws IResourceStore.ResourceStoreException {
+            String id = newConversation();
+            var first = loadForTurn(id);
+            var second = loadForTurn(id);
+            addTurn(first);
+            store.storeConversationMemorySnapshot(first);
+            addTurn(second);
+            // Checked against the history it loaded; the merged document is larger.
+            second.setMaxDocumentBytes(1L);
+
+            var refused = assertThrows(ConversationTooLargeException.class, () -> store.storeConversationMemorySnapshot(second));
+            assertEquals(1L, refused.getLimitBytes());
+            assertEquals(1, store.loadConversationMemorySnapshot(id).getConversationSteps().size(), "not merged");
+
+            var third = loadForTurn(id);
+            var fourth = loadForTurn(id);
+            addTurn(third);
+            store.storeConversationMemorySnapshot(third);
+            addTurn(fourth);
+            fourth.setMaxDocumentBytes(10_000_000L);
+            store.storeConversationMemorySnapshot(fourth);
+            assertEquals(3, store.loadConversationMemorySnapshot(id).getConversationSteps().size(), "within the limit it still merges");
+        }
+
+        @Test
+        @DisplayName("the state read reports the stored fence")
+        void stateAndRevisionReportsTheFence() throws IResourceStore.ResourceStoreException {
+            String id = newConversation();
+            assertNull(store.getStateAndRevision(id).fence());
+            store.raiseFence(id, 6L);
+            assertEquals(6L, store.getStateAndRevision(id).fence());
+        }
+
+        @Test
         @DisplayName("a newer token raises the fence; an unfenced append keeps it")
         void fenceOnlyGrows() throws IResourceStore.ResourceStoreException {
             String id = newConversation();
@@ -938,6 +976,43 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
 
             assertFalse(store.compareAndSetState(id, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS),
                     "a second identical CAS must lose");
+        }
+
+        @Test
+        @DisplayName("getStateAndPauseFromPrimary reports the state and the pause bookmark: absent, cleared and set")
+        void stateAndPause() throws Exception {
+            String plainId = store.storeConversationMemorySnapshot(createSnapshot(null, "agent1", 1, "user1", ConversationState.READY));
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.READY, false), store.getStateAndPauseFromPrimary(plainId));
+
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, true),
+                    store.getStateAndPauseFromPrimary(resumingId), "the bookmark is what endIfStateAndNotPaused refuses on");
+
+            store.clearHitlBookmark(resumingId);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, false),
+                    store.getStateAndPauseFromPrimary(resumingId), "a cleared bookmark no longer counts");
+            assertTrue(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS), "and the write agrees with the read");
+        }
+
+        @Test
+        @DisplayName("endIfStateAndNotPaused ends only from the expected state and only without a pause bookmark")
+        void endIfStateAndNotPaused() throws Exception {
+            var plain = createSnapshot(null, "agent1", 1, "user1", ConversationState.READY);
+            String plainId = store.storeConversationMemorySnapshot(plain);
+            assertFalse(store.endIfStateAndNotPaused(plainId, ConversationState.IN_PROGRESS), "a wrong expected state must miss");
+            assertTrue(store.endIfStateAndNotPaused(plainId, ConversationState.READY));
+            assertEquals(ConversationState.ENDED, store.getConversationState(plainId));
+
+            // A resume in flight: IN_PROGRESS, the approval's bookmark still on the
+            // document.
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertFalse(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS),
+                    "a conversation whose approval is still pending must not be ended");
+            assertEquals(ConversationState.IN_PROGRESS, store.getConversationState(resumingId));
         }
 
         @Test
@@ -1649,6 +1724,44 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
         @DisplayName("no ids, no query")
         void emptyRequest() {
             assertTrue(store.loadListingSummaries(List.of()).isEmpty());
+        }
+    }
+
+    @Nested
+    @DisplayName("existingConversationIds")
+    class ExistingConversationIds {
+
+        @Test
+        @DisplayName("PostgreSQL: stored ids are returned, unknown, deleted and malformed ones are not")
+        void storedIdsOnly() throws Exception {
+            String liveId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.READY));
+            String deletedId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.ENDED));
+            store.deleteConversationMemorySnapshot(deletedId);
+
+            Set<String> existing = store.existingConversationIds(List.of(liveId, deletedId, "00000000-0000-0000-0000-0000000000aa", "not-an-id"));
+
+            assertEquals(Set.of(liveId), existing);
+            assertEquals(store.loadListingSummaries(List.of(liveId, deletedId)).keySet(), existing,
+                    "the same answer as the listing read on a single node");
+        }
+
+        @Test
+        @DisplayName("PostgreSQL: every requested spelling of a stored id is returned, so none is taken for a missing conversation")
+        void everySpellingOfAStoredId() throws Exception {
+            String liveId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.READY));
+            String upper = liveId.toUpperCase();
+
+            assertEquals(new HashSet<>(List.of(liveId, upper)), store.existingConversationIds(List.of(liveId, upper)));
+            assertEquals(Set.of(upper), store.existingConversationIds(List.of(upper)), "a single spelling still works");
+        }
+
+        @Test
+        @DisplayName("no ids, nothing exists")
+        void emptyRequest() {
+            assertTrue(store.existingConversationIds(List.of()).isEmpty());
         }
     }
 

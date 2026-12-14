@@ -138,6 +138,34 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("a non-administrator's edit of what runs drops the administrator booking; a rename and an administrator's own edit keep it")
+        void editByANonAdministratorDropsTheAdministratorBooking() throws Exception {
+            var guard = mock(ResourceAccessGuard.class);
+            setField(sut, "resourceAccessGuard", guard);
+            var stored = makeCronSchedule("s1");
+            stored.setCreatorAdmin(true);
+            when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+
+            when(guard.isAdmin()).thenReturn(false);
+            var rename = makeCronSchedule("s1");
+            rename.setName("renamed");
+            rename.setAgentId(stored.getAgentId());
+            rename.setMessage(stored.getMessage());
+            sut.updateSchedule("s1", rename);
+            assertTrue(rename.isCreatorAdmin(), "a rename does not change what the schedule runs");
+
+            var byEditor = makeCronSchedule("s1");
+            byEditor.setAgentId("another-agent");
+            sut.updateSchedule("s1", byEditor);
+            assertFalse(byEditor.isCreatorAdmin(), "an edit of what runs is not the administrator's approval");
+
+            when(guard.isAdmin()).thenReturn(true);
+            var byAdmin = makeCronSchedule("s1");
+            sut.updateSchedule("s1", byAdmin);
+            assertTrue(byAdmin.isCreatorAdmin(), "the administrator's own edit keeps the booking");
+        }
+
+        @Test
         @DisplayName("should throw NotFoundException when schedule does not exist")
         void notFound() throws Exception {
             when(scheduleStore.readSchedule("missing"))
@@ -468,22 +496,24 @@ class RestScheduleStoreExpandedTest {
         @DisplayName("should dismiss with recomputed nextFire for cron")
         void dismissCron() throws Exception {
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")));
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
             Response response = sut.dismissDeadLetter("s1");
 
             assertEquals(200, response.getStatus());
-            verify(scheduleStore).dismissDeadLetter(eq("s1"), any(Instant.class));
+            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(Instant.class), any(), any());
         }
 
         @Test
         @DisplayName("should dismiss with recomputed nextFire for heartbeat")
         void dismissHeartbeat() throws Exception {
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeHeartbeatSchedule("s1")));
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
             Response response = sut.dismissDeadLetter("s1");
 
             assertEquals(200, response.getStatus());
-            verify(scheduleStore).dismissDeadLetter(eq("s1"), any(Instant.class));
+            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(Instant.class), any(), any());
         }
 
         /**
@@ -502,6 +532,7 @@ class RestScheduleStoreExpandedTest {
 
             assertEquals(409, response.getStatus());
             verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any(), any());
             verify(scheduleStore, never()).markCompleted(anyString(), any());
             verify(scheduleStore, never()).markCompleted(anyString(), any(), any());
         }
@@ -509,12 +540,18 @@ class RestScheduleStoreExpandedTest {
         @Test
         @DisplayName("should 409 when the state changed between the read and the conditional write")
         void racedIsConflict() throws Exception {
-            when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")));
-            doThrow(new IResourceStore.ResourceNotFoundException("not dead-lettered")).when(scheduleStore).dismissDeadLetter(eq("s1"), any());
+            var requeued = makeCronSchedule("s1");
+            requeued.setFireStatus(FireStatus.PENDING);
+            // The ownership guard and the first attempt read it dead-lettered; the
+            // conditional write misses, and the re-read finds it requeued.
+            when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")), deadLettered(makeCronSchedule("s1")),
+                    requeued);
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(false);
 
             Response response = sut.dismissDeadLetter("s1");
 
             assertEquals(409, response.getStatus());
+            verify(scheduleStore, times(1)).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any());
         }
 
         @Test
@@ -530,8 +567,7 @@ class RestScheduleStoreExpandedTest {
         @DisplayName("should throw InternalServerError on general failure")
         void error() throws Exception {
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")));
-            doThrow(new RuntimeException("db error"))
-                    .when(scheduleStore).dismissDeadLetter(eq("s1"), any());
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenThrow(new RuntimeException("db error"));
 
             assertThrows(InternalServerErrorException.class,
                     () -> sut.dismissDeadLetter("s1"));
@@ -547,6 +583,7 @@ class RestScheduleStoreExpandedTest {
 
             assertEquals(403, response.getStatus());
             verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any(), any());
         }
     }
 
@@ -646,12 +683,15 @@ class RestScheduleStoreExpandedTest {
             stored.setMetadata(Map.of("alertType", "alert_maintenance"));
             stored.setFireStatus(FireStatus.DEAD_LETTERED);
             when(scheduleStore.readSchedule("sys")).thenReturn(stored);
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("sys"), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.enableIfTimingUnchanged(eq("sys"), any(), any(), any())).thenReturn(true);
 
             assertEquals(200, sut.retryDeadLetter("sys").getStatus());
             assertEquals(200, sut.dismissDeadLetter("sys").getStatus());
             assertEquals(200, sut.enableSchedule("sys").getStatus());
             verify(scheduleStore).requeueDeadLetter("sys");
-            verify(scheduleStore).dismissDeadLetter(eq("sys"), any());
+            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("sys"), any(), any(), any());
+            verify(scheduleStore).enableIfTimingUnchanged(eq("sys"), any(), any(), any());
         }
 
         @Test

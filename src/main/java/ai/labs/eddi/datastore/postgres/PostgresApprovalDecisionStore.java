@@ -19,7 +19,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -86,18 +85,20 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Inject
     public PostgresApprovalDecisionStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            for (String index : CREATE_INDEXES) {
-                stmt.execute(index);
-            }
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresApprovalDecisionStore", stmt -> {
+                stmt.execute(CREATE_TABLE);
+                for (String index : CREATE_INDEXES) {
+                    stmt.execute(index);
+                }
+            });
             schemaInitialized = true;
             LOGGER.info("PostgresApprovalDecisionStore schema initialized");
         } catch (SQLException e) {
@@ -211,6 +212,21 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
         long changed = update("UPDATE approval_decisions SET user_id = NULL, " + BUMP + " WHERE user_id = ?", List.of(userId));
         changed += update("UPDATE approval_decisions SET decided_by = ?, " + BUMP + " WHERE decided_by = ?", List.of(pseudonym, userId));
         return changed;
+    }
+
+    @Override
+    public List<ApprovalDecision> readByDecider(String decidedBy, int limit) {
+        ensureSchema();
+        return select("SELECT " + COLUMNS + " FROM approval_decisions WHERE decided_by = ? AND " + SETTLED + " LIMIT ?",
+                List.of(decidedBy, Math.max(0, limit)));
+    }
+
+    @Override
+    public long eraseDecider(String decidedBy, String pseudonym) {
+        ensureSchema();
+        // Bumps the settlement version as eraseUser does: a pending row's settlement
+        // read the decider before this write and must not put it back.
+        return update("UPDATE approval_decisions SET decided_by = ?, " + BUMP + " WHERE decided_by = ?", List.of(pseudonym, decidedBy));
     }
 
     @Override
