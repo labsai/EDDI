@@ -297,14 +297,14 @@ Only the selected pages, never the rest of the file:
 | Model | Sent |
 |---|---|
 | Reads PDFs natively (see [LLM Multimodal Support](#llm-multimodal-support)) | A one-line header naming the file, the unit (if any) and the pages, then a **PDF of only those pages** |
-| Does not, or the PDF of those pages is too large | The same header, then **those pages' text**, capped like any extracted PDF text (`eddi.attachments.extraction.max-chars`) |
+| Does not, or the PDF of those pages is too large | The same header, then **those pages' text**, capped like any extracted PDF text (`eddi.attachments.extraction.max-chars`) and to at most `eddi.attachments.extraction.max-pages` pages; a longer range is cut, and the header names the pages read "of the requested" range |
 
 ```
 [Attachment report.pdf — u3, p.12–19 (application/pdf) — only pages 12–19 of the file, sent as a PDF of those pages]
 <PDF of pages 12–19>
 ```
 
-- **The pages' PDF is built from the stored file** by copying those pages into a new document; links to other pages are dropped. Everything the pages use (fonts, images) comes along, so in a file whose pages share large resources the PDF of a few pages can be nearly as large as the file. Building stops as soon as the output passes the per-file limit or what is left of the request's attachment budget, whichever is less, and the pages' text is sent instead, with a note in `attachments:errors`.
+- **The pages' PDF is built from the stored file** by copying those pages into a new document; links to other pages and the tagged structure (accessibility tags) are dropped. Copying is checked against the extraction time limit before each page and before the PDF is saved. Everything the pages use (fonts, images) comes along, so in a file whose pages share large resources the PDF of a few pages can be nearly as large as the file. Building stops as soon as the output passes the per-file limit or what is left of the request's attachment budget, whichever is less, and the pages' text is sent instead, with a note in `attachments:errors`.
 - **Limits.** `eddi.attachments.max-forward-bytes` (10 MB) applies to the pages' PDF, not to the file: a 30 MB file can send a 2 MB chapter. `eddi.attachments.max-forward-aggregate-bytes` (20 MB) is charged the pages' PDF; a part that no longer fits what is left of it is sent as text. The text is not charged.
 - **Kept for reuse.** The pages' PDF is stored as a derived file of the PDF (kind `PDF_SLICE`), so the next request for the same pages reuses it. It is a rebuildable cache: it counts toward no quota, and the per-file slice limits below evict the least recently used one. When the store will not keep it, it is sent anyway.
 - **Failures never widen the part.** A part whose pages cannot be read, a range outside the document or a file that cannot be loaded ends in a note naming the part, not in the whole file.

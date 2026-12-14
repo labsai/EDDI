@@ -663,8 +663,15 @@ public class AttachmentForwarder {
         if (range.to() > pageCount) {
             return partNote(errors, part, "the file has only " + pageCount + " page(s)");
         }
+        // The extractor reads at most its page cap from the start page: the header
+        // names the pages actually read, never more than the model was given.
+        int maxPages = textExtractor.getMaxPages();
+        SelectorResolver.PageRange read = maxPages > 0 && (long) range.to() - range.from() + 1 > maxPages
+                ? new SelectorResolver.PageRange(range.from(), range.from() + maxPages - 1)
+                : range;
+        String shortened = read.equals(range) ? "" : " of the requested " + pagesText(range);
         try {
-            String text = textExtractor.extractPdfText(root, range.from(), range.to(), textExtractor.getDefaultMaxChars());
+            String text = textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars());
             if (text == null || text.isBlank()) {
                 return partNote(errors, part, "those pages have no extractable text");
             }
@@ -675,8 +682,12 @@ public class AttachmentForwarder {
             if (fellBack) {
                 errors.add("Attachment '" + part + "' was sent as text: " + reason + ".");
             }
-            return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(range)
-                    + " only" + (reason != null ? "; " + reason : "") + "]\n" + fenced);
+            if (!shortened.isEmpty()) {
+                errors.add("Attachment '" + part + "' was cut to pages " + pagesText(read) + ": at most " + maxPages
+                        + " pages are read as text.");
+            }
+            return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(read)
+                    + shortened + " only" + (reason != null ? "; " + reason : "") + "]\n" + fenced);
         } catch (AttachmentExtractionException e) {
             return partNote(errors, part, "text extraction failed: " + e.getMessage());
         }

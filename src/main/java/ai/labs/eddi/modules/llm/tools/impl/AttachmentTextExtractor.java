@@ -180,6 +180,13 @@ public class AttachmentTextExtractor {
     }
 
     /**
+     * @return the most pages one extraction reads from its start page
+     */
+    public int getMaxPages() {
+        return maxPages;
+    }
+
+    /**
      * @return the configured default character cap for extraction
      */
     public int getDefaultMaxChars() {
