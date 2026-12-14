@@ -2620,6 +2620,19 @@ jobs:
             # (`-n 1` would walk back to the nearest merge in history).
             MERGE_OPTS="--merges --remerge-diff --no-walk $PUSH_AFTER"
           fi
+          # git emits no --remerge-diff patch for an octopus merge (three or more
+          # parents), so a secret written only there would pass the scan above
+          # unseen. Refuse such a commit instead of accepting an empty scan.
+          OCTO_OPTS="--min-parents=3 ${LOG_OPTS#--no-merges }"
+          if [ "$LOG_OPTS" = "--no-merges -n 1" ]; then
+            OCTO_OPTS="--min-parents=3 --no-walk $PUSH_AFTER"
+          fi
+          # shellcheck disable=SC2086
+          OCTOPUS="$(git rev-list $OCTO_OPTS)"
+          if [ -n "$OCTOPUS" ]; then
+            echo "::error::gitleaks: octopus merge commit(s) cannot be scanned, rewrite them as two-parent merges: $OCTOPUS"
+            exit 1
+          fi
           # gitleaks reports a git error on stderr and still exits 0 having scanned
           # nothing, so the options are tried on git directly first.
           # shellcheck disable=SC2086

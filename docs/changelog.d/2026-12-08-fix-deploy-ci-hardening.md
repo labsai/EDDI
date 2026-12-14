@@ -152,6 +152,8 @@ another trigger.
   range with `--remerge-diff`, which shows only what the merge itself added; a clean merge shows
   nothing, so `main`'s history is not rescanned. gitleaks exits 0 when git rejects a log option,
   so the options are tried on `git log` first and a failure fails the job.
+  git prints no `--remerge-diff` patch for an octopus merge (three or more parents), so the job
+  fails on any such commit in the range instead of accepting an empty scan.
 - **The Red Hat catalog publish checks the release signature.** `redhat-certify.yml` now reads
   the release tag's digest once, runs `cosign verify` on that digest against `ci.yml` on that
   release tag, and pulls, checks and pushes by that digest. The attempt's own
