@@ -264,6 +264,20 @@ class HitlEmailNotifierTest {
         assertEquals(1.0, outbound("failed"));
     }
 
+    @Test
+    @DisplayName("a placeholder is due at once: the first sweep expands it, long before the lease")
+    void placeholderIsDueImmediately() throws Exception {
+        var notifier = notifier(6);
+        var live = conversations.loadConversationMemorySnapshot(CONVERSATION);
+        doThrow(new IResourceStore.ResourceStoreException("failover")).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+        notifier.notifyPause(CONVERSATION, PAUSE, NOW);
+        doReturn(live).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+
+        notifier.sweep(NOW.plusSeconds(1));
+
+        assertEquals(2, sent.size(), "both recipients mailed on the first sweep, long before the lease");
+    }
+
     /**
      * B-d4: the sweep's expansion closed the placeholder even when a recipient's
      * row could not be written, so that recipient was never retried.

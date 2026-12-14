@@ -20,6 +20,7 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,13 @@ public class SlackWebApiClient {
      * Ceiling on a Slack API answer; a {@code chat.postMessage} reply is a few KB.
      */
     static final long MAX_RESPONSE_BYTES = 1024L * 1024;
+
+    /**
+     * How long {@link #workspaceOf} waits for Slack. The webhook calls it before it
+     * answers an event, and Slack wants that answer within three seconds, so a slow
+     * {@code auth.test} becomes a retryable 503 rather than a missed deadline.
+     */
+    static final Duration WORKSPACE_LOOKUP_TIMEOUT = Duration.ofSeconds(2);
 
     private final OutboundHttp http;
     private final ObjectMapper objectMapper;
@@ -214,7 +222,7 @@ public class SlackWebApiClient {
     /**
      * The workspace a bot token belongs to, by {@code auth.test}: Slack's own word,
      * where {@code platformConfig.teamId} is only what the integration's editor
-     * typed.
+     * typed. Bounded by {@link #WORKSPACE_LOOKUP_TIMEOUT}.
      *
      * @return the token's {@code team_id}, or empty when Slack refuses the token
      *         ({@code invalid_auth}, a revoked token) or answers without one
@@ -222,7 +230,7 @@ public class SlackWebApiClient {
      *             on retryable failures (network, HTTP 429/500/502/503/504)
      */
     public Optional<String> workspaceOf(String authToken) {
-        JsonNode response = callSlackApi("auth.test", authToken, Map.of());
+        JsonNode response = callSlackApi("auth.test", authToken, Map.of(), WORKSPACE_LOOKUP_TIMEOUT);
         String teamId = response == null ? "" : response.path("team_id").asText("");
         return teamId.isBlank() ? Optional.empty() : Optional.of(teamId);
     }
@@ -239,6 +247,10 @@ public class SlackWebApiClient {
      *             on retryable failures (network, HTTP 429/500/502/503/504)
      */
     private JsonNode callSlackApi(String endpoint, String authToken, Map<String, Object> body) {
+        return callSlackApi(endpoint, authToken, body, null);
+    }
+
+    private JsonNode callSlackApi(String endpoint, String authToken, Map<String, Object> body, Duration timeout) {
         try {
             String jsonBody = objectMapper.writeValueAsString(body);
 
@@ -249,13 +261,16 @@ public class SlackWebApiClient {
             // name resolves to at call time. No redirect is followed — a 3xx is
             // answered like any other non-200 status, never replayed with the bot
             // token.
-            var request = OutboundRequest.builder(Profile.DEFAULT, URI.create(slackConfig.getApiBaseUrl() + endpoint))
+            var builder = OutboundRequest.builder(Profile.DEFAULT, URI.create(slackConfig.getApiBaseUrl() + endpoint))
                     .ssrf(SsrfPolicy.METADATA_ONLY)
                     .redirects(RedirectPolicy.NEVER)
                     .header("Content-Type", "application/json; charset=utf-8")
                     .header("Authorization", authToken)
-                    .method("POST", new RequestBody.StringBody(jsonBody, StandardCharsets.UTF_8))
-                    .build();
+                    .method("POST", new RequestBody.StringBody(jsonBody, StandardCharsets.UTF_8));
+            if (timeout != null) {
+                builder.timeout(timeout);
+            }
+            var request = builder.build();
 
             OutboundResponse<String> response = http.send(request, BodyMode.string(MAX_RESPONSE_BYTES, BodyMode.OnOverflow.FAIL));
 

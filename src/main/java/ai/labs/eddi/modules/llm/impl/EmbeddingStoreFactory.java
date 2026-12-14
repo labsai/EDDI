@@ -67,7 +67,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -1976,9 +1975,30 @@ public class EmbeddingStoreFactory {
                     + " would authenticate with this server's own identity. Use a user name and password (SCRAM), or have an "
                     + "administrator allow it with eddi.rag.mongodb-atlas.allowed-auth-mechanisms.");
         }
-        if (!operatorAllowed && connectionString.toLowerCase(Locale.ROOT).contains("authmechanismproperties")) {
+        if (!operatorAllowed && hasOption(connectionString, "authmechanismproperties")) {
             throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanismProperties is not supported.");
         }
+    }
+
+    /**
+     * Whether the connection string carries the option, by name: the text after the
+     * first {@code ?}, split on {@code &} and {@code ;}. A match in a password or
+     * in another option's value ({@code appName=authMechanismProperties}) is not
+     * one.
+     */
+    static boolean hasOption(String connectionString, String optionName) {
+        int query = connectionString.indexOf('?');
+        if (query < 0) {
+            return false;
+        }
+        for (String pair : connectionString.substring(query + 1).split("[&;]")) {
+            int eq = pair.indexOf('=');
+            String name = (eq < 0 ? pair : pair.substring(0, eq)).strip();
+            if (name.equalsIgnoreCase(optionName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The 6.5.0 pgvector table name — see {@link KnowledgeBaseStorage}. */

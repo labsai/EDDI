@@ -75,6 +75,9 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         // it again for each would stream the same XML over and over.
         Map<String, int[]> rangeByTablePart = new HashMap<>();
         for (Map.Entry<String, String> sheet : sheets.entrySet()) {
+            // Between worksheets too: readSheet counts its events per sheet, so a workbook
+            // of many small ones would otherwise never meet the deadline.
+            requireBefore(deadline);
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }

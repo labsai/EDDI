@@ -122,8 +122,11 @@ public final class QuoteStripper {
      */
     private static final Pattern FORWARD_SUBJECT = Pattern.compile("^\\s*(fwd?|wg|tr|rv|i|enc|vb)\\s*:", Pattern.CASE_INSENSITIVE);
 
-    /** How many lines after the From label Outlook's Sent/To lines may appear. */
-    private static final int HEADER_BLOCK_WINDOW = 6;
+    /**
+     * How many lines after the From label Outlook's Sent/To lines may appear; wide
+     * enough for a header block with a blank line between every field.
+     */
+    private static final int HEADER_BLOCK_WINDOW = 12;
 
     /** Elements of an HTML document the HTML strip will copy at most. */
     static final int MAX_HTML_ELEMENTS = 100_000;

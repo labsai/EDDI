@@ -292,3 +292,26 @@ is removed from `saveChannel` / `duplicateChannel`. Docs: [security.md → Clien
 | 2026-11-30 | Client `output*` object context is dropped at the client boundary (`ClientContextGuard`), not ignored in `OutputGenerationTask` by `Context.isServerGenerated()` | A client could store text as the agent's reply | Gating on the transient server-generated flag: it is lost on a HITL tool-call resume, so a postResponse reply built before the pause would vanish |
 | 2026-11-30 | Legacy `inputFiles` is refused with 400 and never sent to a model, even from stored turns | Its URLs reached model clients unvalidated; Ollama's fetches inside the JVM | Validating and passing the URL on: the provider client's own fetch follows redirects and re-resolves outside every SSRF check |
 ```
+
+## Review follow-ups: email, Slack, ingestion (2026-12-14)
+
+Repo: EDDI, branch `fix/client-turn-context-safety`. Answers to the eight open review
+threads:
+
+- Email: a failed auth-type lookup in the duplicate-login check now refuses the save with a
+  retryable 503 instead of counting the connection as non-BASIC; `INBOX` compares
+  case-insensitively (other folder names stay case-sensitive); the Outlook header window grew
+  from six to twelve lines so a header block with a blank line between fields is still removed.
+- HITL email: a placeholder row is due at once instead of after the five-minute lease, so a
+  short pause timeout cannot expire before its recipients are expanded.
+- Slack: the uncached `auth.test` of the workspace check is bounded at two seconds, inside
+  Slack's three-second acknowledgment window; past it the webhook answers 503 and Slack
+  redelivers.
+- Ingestion: the extraction deadline is checked between worksheets; an upload whose probe
+  budget is spent refuses the remaining files before reading them.
+- Atlas: `authMechanismProperties` is matched as an option name, not as text anywhere in the
+  connection string.
+
+Tests: `QuoteStripperTest`, `EmailMailboxUniquenessTest`, `HitlEmailNotifierTest`,
+`SlackWebApiClientTest`, `ExcelRepeatedSheetTest`, `IngestedFileServiceTest`,
+`EmbeddingStoreFactoryBranchTest`.

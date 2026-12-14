@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -91,5 +92,25 @@ class EmailMailboxUniquenessTest {
 
         assertDoesNotThrow(() -> support.validateAgainstDeployment(
                 EmailInboundProcessorTest.integration(Map.of("address", "sales@contoso.com", "folder", "Sales")), null));
+    }
+
+    @Test
+    @DisplayName("INBOX is case-insensitive: 'inbox' on the same BASIC login is refused")
+    void inboxCaseVariantRefused() {
+        when(resolver.authTypeOf("${connection:mailbox}")).thenReturn(Optional.of(AuthType.BASIC));
+        var second = EmailInboundProcessorTest.integration(Map.of("address", "someone-else@contoso.com", "folder", "inbox"));
+
+        var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(second, null));
+
+        assertTrue(error.getMessage().contains("already polls this folder"), error.getMessage());
+    }
+
+    @Test
+    @DisplayName("a failed auth-type lookup refuses the save with a retryable error, not as non-BASIC")
+    void failedLookupFailsClosed() {
+        when(resolver.authTypeOf("${connection:mailbox}")).thenThrow(new IllegalStateException("registry down"));
+        var second = EmailInboundProcessorTest.integration(Map.of("address", "someone-else@contoso.com"));
+
+        assertThrows(ServiceUnavailableException.class, () -> support.validateAgainstDeployment(second, null));
     }
 }

@@ -412,6 +412,19 @@ class EmbeddingStoreFactoryBranchTest {
         }
 
         @Test
+        @DisplayName("authMechanismProperties is refused as an option, not as text in a password or another option's value")
+        void authMechanismPropertiesIsMatchedByOptionName() {
+            var factory = guarded(mock(OutboundTargetPolicy.class));
+            String appName = "mongodb://u:p@203.0.113.10:27017/?appName=authMechanismProperties";
+            String password = "mongodb://u:authMechanismProperties@203.0.113.10:27017/";
+            String option = "mongodb://u:p@203.0.113.10:27017/?retryWrites=true&authMechanismProperties=SERVICE_NAME:x";
+
+            assertDoesNotThrow(() -> factory.requirePasswordCredential(new ConnectionString(appName), appName));
+            assertDoesNotThrow(() -> factory.requirePasswordCredential(new ConnectionString(password), password));
+            assertThrows(IllegalArgumentException.class, () -> factory.requirePasswordCredential(new ConnectionString(option), option));
+        }
+
+        @Test
         @DisplayName("a cached Chroma client re-checks its destination before every request (DNS rebinding)")
         void chromaRequestsAreRechecked() throws Exception {
             var requests = new AtomicInteger();

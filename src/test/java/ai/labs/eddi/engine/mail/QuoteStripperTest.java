@@ -138,6 +138,16 @@ class QuoteStripperTest {
         }
 
         @Test
+        @DisplayName("an Outlook header block with a blank line between every field is removed")
+        void outlookBlockSpaced() {
+            var result = QuoteStripper.stripText("Reply.\n\nFrom: Alice <alice@example.org>\n\nSent: Tuesday\n\nTo: Bob <bob@example.org>\n\n"
+                    + "Cc: Carol <carol@example.org>\n\nSubject: Delivery\n\nOld message\n");
+
+            assertTrue(result.removed());
+            assertEquals("Reply.", result.content());
+        }
+
+        @Test
         @DisplayName("an Outlook 'Original Message' separator")
         void originalMessage() {
             var result = QuoteStripper.stripText("Fine.\n\n-----Original Message-----\nFrom: x\nWhatever\n");

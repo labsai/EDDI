@@ -268,10 +268,14 @@ public class HitlEmailNotifier {
     Sleeper sleeper = duration -> Thread.sleep(duration.toMillis());
 
     private void deferExpansion(String conversationId, String pauseId, IllegalStateException cause, Instant now) {
+        // Due at once, not after the lease: nothing else is attempting a placeholder,
+        // and
+        // a finite pause timeout (PT2M) can expire before a five-minute wait is over,
+        // which would complete the row as PAUSE_RESOLVED with nobody notified.
         MailAddress from = mailer.from().orElseThrow();
         LedgerEntry placeholder = new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY,
                 Direction.OUT, MessageIds.generate(from.domain()), conversationId, pauseId,
-                idempotencyKey(conversationId, pauseId, EXPAND_RECIPIENT), EXPAND_RECIPIENT, State.PENDING, 1, now.plus(LEASE),
+                idempotencyKey(conversationId, pauseId, EXPAND_RECIPIENT), EXPAND_RECIPIENT, State.PENDING, 1, now,
                 UUID.randomUUID().toString(), null, "UNREADABLE: " + truncate(cause.getMessage(), 300), now, now, now.plus(retention));
         RuntimeException last = null;
         for (int attempt = 0; attempt <= PLACEHOLDER_INSERT_BACKOFF.size(); attempt++) {

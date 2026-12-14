@@ -84,6 +84,18 @@ class ExcelRepeatedSheetTest {
     }
 
     @Test
+    @DisplayName("the time budget is checked between worksheets, not only inside one")
+    void deadlineIsCheckedBetweenSheets() {
+        // Far below the per-sheet event check: no sheet alone would ever reach it.
+        byte[] file = workbook(3, sheet("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>x</t></is></c></row>"));
+        var limits = ExtractionLimits.defaults().withMaxDuration(Duration.ofNanos(1));
+
+        var refused = assertThrows(UnreadableDocumentException.class, () -> extractor.extract(file, limits));
+
+        assertTrue(refused.getMessage().contains("too long"), refused.getMessage());
+    }
+
+    @Test
     @DisplayName("a hidden sheet name does not use up its part: the first visible name lists it")
     void hiddenNameDoesNotClaimThePart() {
         String rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"

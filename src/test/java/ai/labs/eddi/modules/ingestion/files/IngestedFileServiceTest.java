@@ -149,7 +149,7 @@ class IngestedFileServiceTest {
 
             @Override
             public Instant instant() {
-                return calls.getAndIncrement() < 2 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+                return calls.getAndIncrement() < 3 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
             }
         };
 
@@ -158,6 +158,39 @@ class IngestedFileServiceTest {
         assertEquals(List.of("first.txt"), outcome.accepted().stream().map(IIngestedFileStore.StoredFile::fileName).toList());
         assertEquals(1, outcome.rejected().size());
         assertTrue(outcome.rejected().getFirst().reason().contains("took too long to check"), outcome.rejected().getFirst().reason());
+    }
+
+    @Test
+    @DisplayName("a file after the spent budget is not even read")
+    void spentBudgetFilesAreNotRead() {
+        Instant start = Instant.parse("2026-12-02T10:00:00Z");
+        var calls = new AtomicInteger();
+        service.clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return calls.getAndIncrement() < 1 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+            }
+        };
+        var reads = new AtomicInteger();
+        var unread = new IngestedFileService.IncomingFile("late.txt", 5, () -> {
+            reads.incrementAndGet();
+            return new byte[5];
+        });
+
+        var outcome = service.upload(KB_ID, source(500, 1024L, 1_000_000L), List.of(unread));
+
+        assertEquals(0, reads.get(), "refused before the read");
+        assertEquals(1, outcome.rejected().size());
     }
 
     @Nested

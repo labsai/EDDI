@@ -37,7 +37,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -258,7 +257,10 @@ public class EmailChannelSupport {
         try {
             return connectionResolver.get().authTypeOf("${connection:" + settings.connection() + "}").filter(AuthType.BASIC::equals).isPresent();
         } catch (RuntimeException e) {
-            return false;
+            // Fail closed: an unknown auth type must not pass as non-BASIC, or the
+            // duplicate-login refusal is skipped.
+            LOGGER.warn("Could not look up the email connection's auth type to check mailbox uniqueness", e);
+            throw new ServiceUnavailableException("Could not verify that the mailbox login is unique. Please retry.");
         }
     }
 
@@ -266,7 +268,15 @@ public class EmailChannelSupport {
         // The folder too: two integrations polling different folders of one account
         // never see the same mail.
         return settings.connection() != null && settings.connection().equals(other.connection()) && settings.host() != null
-                && settings.host().equalsIgnoreCase(other.host()) && Objects.equals(settings.folder(), other.folder());
+                && settings.host().equalsIgnoreCase(other.host()) && canonicalFolder(settings.folder()).equals(canonicalFolder(other.folder()));
+    }
+
+    /**
+     * IMAP defines {@code INBOX} as case-insensitive (RFC 9051); other folder names
+     * depend on the server and stay case-sensitive. An absent folder is the INBOX.
+     */
+    private static String canonicalFolder(String folder) {
+        return folder == null || "INBOX".equalsIgnoreCase(folder) ? "INBOX" : folder;
     }
 
     /**

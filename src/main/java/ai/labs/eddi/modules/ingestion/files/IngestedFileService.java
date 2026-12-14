@@ -97,6 +97,13 @@ public class IngestedFileService {
         this.meterRegistry = meterRegistry;
     }
 
+    private static final String PROBE_BUDGET_SPENT = "This upload took too long to check; this file was not read. "
+            + "Send it again in another request.";
+
+    private boolean budgetSpent(Instant probeDeadline) {
+        return !clock.instant().isBefore(probeDeadline);
+    }
+
     /**
      * Stores what it can and reports what it could not, rather than refusing the
      * whole batch.
@@ -136,6 +143,13 @@ public class IngestedFileService {
                 // reading a 60 MB part into memory in order to say it is too big is
                 // the cost the limit exists to avoid.
                 rejected.add(new RejectedFile(fileName, tooLarge(file.declaredSize(), limits)));
+                continue;
+            }
+
+            if (budgetSpent(probeDeadline)) {
+                // Refused before it is read: a spent budget must not keep allocating
+                // file buffers and resolving MIME types for the rest of a large batch.
+                rejected.add(new RejectedFile(fileName, PROBE_BUDGET_SPENT));
                 continue;
             }
 
@@ -180,8 +194,7 @@ public class IngestedFileService {
                 // refused for having nothing but hidden text.
                 Duration left = Duration.between(clock.instant(), probeDeadline);
                 if (left.isNegative() || left.isZero()) {
-                    throw new UnreadableDocumentException("This upload took too long to check; this file was not read. "
-                            + "Send it again in another request.");
+                    throw new UnreadableDocumentException(PROBE_BUDGET_SPENT);
                 }
                 extractors.requireText(content, mimeType,
                         ExtractionLimits.defaults().withMaxDuration(left.compareTo(UPLOAD_PROBE_DURATION) < 0 ? left : UPLOAD_PROBE_DURATION)
