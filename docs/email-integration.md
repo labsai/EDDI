@@ -220,8 +220,10 @@ curl -X POST http://localhost:7070/channelstore/channels \
 
 Saving checks, besides the keys below: the host passes the [mail socket policy](security.md#mail-sockets--safesocketconnector)
 (a DNS name that resolves to public addresses only, on `eddi.email.allowed-hosts` when that is set), the connection
-exists, may log in by `BASIC` or OAuth, is not `PER_USER`, and its allowlist names the IMAP origin; and no other email
-integration of the deployment polls the same address (otherwise every mail would run twice). Saving creates the
+exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
+is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
+same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
@@ -261,7 +263,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `attachments` | `drop` | `drop`: not passed on. `metadata`: name, type, size. `store`: allowed types into the attachment store and the turn |
 | `attachmentMimeTypes` | *(empty)* | Required for `store`: `type/subtype` or `type/*`. Executables are never stored, whatever this says; archives are never expanded |
 | `maxMessageBytes` | `26214400` (25 MB) | Checked from the server's `RFC822.SIZE` before the mail is downloaded, and again while it is; 1 KB – 50 MB |
-| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). Unrecognised text is kept; forwards are never stripped |
+| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). An Outlook plain-text header block counts only with all of From, Sent/Date, To and Subject within a few lines, so a sender's own `From:` / `To:` / `Date:` list is kept. Unrecognised text is kept; forwards are never stripped |
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |

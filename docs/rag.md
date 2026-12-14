@@ -1145,7 +1145,9 @@ layer, a damaged file or one whose name claims a format its content is not (a te
 `.pdf`) is refused with the reason, rather than stored, listed as waiting to be indexed and skipped by
 every run with nothing saying why. A file over `maxFileBytes` is refused on the size the request
 declares, before its bytes are read. The probe runs on the upload request, so it gets 10 seconds per
-file rather than a run's 60; a file that cannot show text in that time is refused. Images are never
+file rather than a run's 60, and 60 seconds for all the files of one request together; a file that cannot
+show text in its time is refused, and once a request's 60 seconds are spent its remaining files are refused
+unread, to be sent again. Images are never
 decoded by it, so a large image does not count against a PDF.
 
 **A replacement that cannot be read retires the version it replaced.** If a file stored before these
@@ -1251,6 +1253,12 @@ into a browser — so extraction is bounded in these ways:
   laid out up to that point, so a dense first page is not mistaken for a scan.
 - **An archive naming the same part twice is refused.** A real Office file never does, and two entries
   under one name means two readers can disagree about the contents.
+- **A workbook's sheets are read once each, within the time budget.** A workbook's sheet index is the
+  file's own claim, so a crafted one can name hundreds of sheets that all point at one worksheet; each
+  worksheet is read once, under the first name that points at it. A sheet is also checked against the
+  deadline while it is parsed (60 seconds in a run, 10 in the upload probe): a sheet of empty rows never
+  reaches the row or character caps, so only time stops it. Word and PowerPoint files have no deadline
+  of their own; the 64 MB decompression budget is what bounds them.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP

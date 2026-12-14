@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -55,6 +56,21 @@ class SlackWebApiClientTest {
         assertFalse(sentBody().path("unfurl_links").asBoolean(true));
         assertFalse(sentBody().path("unfurl_media").asBoolean(true));
         assertTrue(sentBody().has("unfurl_links"), "present and false, not merely absent");
+    }
+
+    @Test
+    void workspaceOf_isBoundedByTheAcknowledgmentBudget() {
+        client.workspaceOf("Bearer xoxb-invalid");
+
+        assertEquals(SlackWebApiClient.WORKSPACE_LOOKUP_TIMEOUT, slack.lastHop().hopTimeout());
+        assertTrue(SlackWebApiClient.WORKSPACE_LOOKUP_TIMEOUT.compareTo(Duration.ofSeconds(3)) < 0);
+    }
+
+    @Test
+    void postMessage_keepsTheDefaultTimeout() {
+        client.postMessage("Bearer xoxb-invalid", "C0123", null, "hi");
+
+        assertNotEquals(SlackWebApiClient.WORKSPACE_LOOKUP_TIMEOUT, slack.lastHop().hopTimeout());
     }
 
     @Test

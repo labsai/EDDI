@@ -1787,7 +1787,11 @@ public class Conversation implements IConversation {
                 // Persisted copy is scrubbed of inline base64 payloads; the live payload
                 // has already been captured into ATTACHMENTS memory for this turn.
                 Context persistedCopy = AttachmentContextExtractor.scrubInlinePayload(key, context.get(key));
-                contextData.add(new Data<>(KEY_CONTEXT + ":" + key, persistedCopy));
+                // No possibleResults: the two-argument constructor repeats the value there
+                // as a one-element list, which nothing reads for a context entry and which
+                // stored every context value twice in the step (and a third time in the
+                // turn's output, the copy clients read).
+                contextData.add(new Data<>(KEY_CONTEXT + ":" + key, persistedCopy, List.of()));
             }
         }
         return contextData;

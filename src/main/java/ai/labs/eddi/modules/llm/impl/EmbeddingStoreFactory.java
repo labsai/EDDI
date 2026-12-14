@@ -34,8 +34,10 @@ import dev.langchain4j.store.embedding.elasticsearch.ElasticsearchEmbeddingStore
 import dev.langchain4j.store.embedding.mongodb.MongoDbEmbeddingStore;
 import dev.langchain4j.store.embedding.pgvector.PgVectorEmbeddingStore;
 import dev.langchain4j.store.embedding.qdrant.QdrantEmbeddingStore;
+import com.mongodb.AuthenticationMechanism;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoCredential;
 import com.mongodb.MongoDriverInformation;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -66,6 +68,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -291,6 +294,20 @@ public class EmbeddingStoreFactory {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Credential mechanisms an operator allows for MongoDB Atlas knowledge bases
+     * besides the password ones
+     * ({@code eddi.rag.mongodb-atlas.allowed-auth-mechanisms}, e.g.
+     * {@code MONGODB-AWS,MONGODB-X509}). Empty by default: those mechanisms let the
+     * driver present the EDDI host's own identity to the server a knowledge base
+     * names, so only a deployment whose every knowledge-base editor is trusted
+     * should list one. Field-injected; empty in tests that construct the factory
+     * directly.
+     */
+    @Inject
+    @ConfigProperty(name = "eddi.rag.mongodb-atlas.allowed-auth-mechanisms")
+    Optional<List<String>> extraAtlasAuthMechanisms = Optional.empty();
 
     /**
      * Where the credentials handed to a store client are recorded for by-value
@@ -1922,6 +1939,7 @@ public class EmbeddingStoreFactory {
         } catch (IllegalArgumentException e) {
             return;
         }
+        requirePasswordCredential(parsed, connectionString);
         for (String hostAndPort : parsed.getHosts()) {
             guardStoreHost(hostAndPort, "mongodb-atlas");
         }
@@ -1932,6 +1950,55 @@ public class EmbeddingStoreFactory {
             Integer proxyPort = parsed.getProxyPort();
             guardStoreHost(proxyPort != null ? proxyHost + ":" + proxyPort : proxyHost, "mongodb-atlas");
         }
+    }
+
+    /**
+     * The credential mechanisms a knowledge base's connection string may name: the
+     * password ones, whose secret is the one written in the string. The others make
+     * the driver present an identity of the EDDI host itself — a cloud workload
+     * token ({@code MONGODB-OIDC} with {@code ENVIRONMENT:azure|gcp|k8s}), a
+     * request signed with the ambient AWS credentials ({@code MONGODB-AWS}), a
+     * Kerberos ticket ({@code GSSAPI}), the JVM's client certificate
+     * ({@code MONGODB-X509}) — to whatever server the editor named
+     * (ssrf-outbound-2).
+     */
+    private static final Set<AuthenticationMechanism> PASSWORD_MECHANISMS = Set.of(AuthenticationMechanism.SCRAM_SHA_1,
+            AuthenticationMechanism.SCRAM_SHA_256, AuthenticationMechanism.PLAIN);
+
+    void requirePasswordCredential(ConnectionString parsed, String connectionString) {
+        MongoCredential credential = parsed.getCredential();
+        AuthenticationMechanism mechanism = credential != null ? credential.getAuthenticationMechanism() : null;
+        boolean operatorAllowed = mechanism != null && extraAtlasAuthMechanisms != null && extraAtlasAuthMechanisms.orElse(List.of()).stream()
+                .map(String::trim).anyMatch(mechanism.getMechanismName()::equalsIgnoreCase);
+        if (mechanism != null && !PASSWORD_MECHANISMS.contains(mechanism) && !operatorAllowed) {
+            throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanism=" + mechanism.getMechanismName()
+                    + " would authenticate with this server's own identity. Use a user name and password (SCRAM), or have an "
+                    + "administrator allow it with eddi.rag.mongodb-atlas.allowed-auth-mechanisms.");
+        }
+        if (!operatorAllowed && hasOption(connectionString, "authmechanismproperties")) {
+            throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanismProperties is not supported.");
+        }
+    }
+
+    /**
+     * Whether the connection string carries the option, by name: the text after the
+     * first {@code ?}, split on {@code &} and {@code ;}. A match in a password or
+     * in another option's value ({@code appName=authMechanismProperties}) is not
+     * one.
+     */
+    static boolean hasOption(String connectionString, String optionName) {
+        int query = connectionString.indexOf('?');
+        if (query < 0) {
+            return false;
+        }
+        for (String pair : connectionString.substring(query + 1).split("[&;]")) {
+            int eq = pair.indexOf('=');
+            String name = (eq < 0 ? pair : pair.substring(0, eq)).strip();
+            if (name.equalsIgnoreCase(optionName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The 6.5.0 pgvector table name — see {@link KnowledgeBaseStorage}. */
