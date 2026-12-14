@@ -36,3 +36,5 @@
 - Slack: a continuation whose thread mapping was replaced by a mention in the meantime continues the current discussion (or says the thread has none) instead of starting a round on the superseded one. The group approval listener drops its card record when Slack rejects the post (null result), so the notifier's own attempt for that pause still runs.
 
 - Review follow-ups: the Slack card retry description matches the code; a save that keeps the embedding model no longer fails on an unresolvable store location (the spaces are compared first); `adoptPreviousIfAbsent` refuses (instead of passing) when a re-embed rebuild mark exists or appears before its conditional write.
+
+- **Slack card record lifecycle, as documented.** `docs/hitl.md` and the `SlackPauseNotifier` Javadoc now say when an approval record outlives its post (a stop between the write and the post's return, or a `ts` that cannot be stored) and that a post returning no `ts` deletes it; the retry sentence names the notifier as the retrying path.

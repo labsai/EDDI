@@ -92,10 +92,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * rest of its run after an approval and has no resume event, so its card is
  * retired as soon as the sweep sees the discussion running; a group resume that
  * then fails restores the pause without a card (resolve it in the Manager, REST
- * or MCP). And the record is written before the card is posted: if the post is
- * interrupted, or Slack accepts it but its {@code ts} cannot be stored, the
- * record still marks the pause as announced until it expires, so the pause gets
- * no second card and the sweep cannot retire the first.
+ * or MCP). And the record is written before the card is posted, so it outlives
+ * its post in two cases: the process stops after the record is written and
+ * before the post returns, or Slack accepts the card but its {@code ts} cannot
+ * be stored. The record then marks the pause as announced until it expires, so
+ * the pause gets no second card and the sweep cannot retire the first. A post
+ * that returns no {@code ts}, an interrupted one included, deletes its record,
+ * so a card Slack accepted anyway can stay visible without a record, untracked.
  * <p>
  * Best-effort throughout: a failure here never affects the pause.
  *
