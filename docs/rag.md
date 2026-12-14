@@ -1434,14 +1434,22 @@ at Google's end.
   returns the first that pass, so a query whose best matches are mostly hidden can return fewer than
   `maxResults`. What it cannot judge, it keeps until the next complete listing settles it:
   - a **path** no run has resolved yet (a folder picked in the Manager is stored by id and applies at
-    once; a newly typed path waits for a run, and a typed root path lifts the root check meanwhile);
+    once; a newly typed path waits for a run, and a typed root path lifts the root check meanwhile).
+    The same happens whenever the resolved paths cannot be read at retrieval time (a state-store error,
+    logged as a warning): retrieval fails open, so only what the configuration names by id applies.
+    Chunks under a folder excluded **by path** can then be returned, and a single included path lifts
+    the include-root restriction for the whole source, folders given by id included, until the read
+    succeeds again;
   - chunks written **before chains were recorded**. The first run after the upgrade stamps them in
     place (title, URL and chain are one citation fingerprint) on stores that can rewrite metadata —
-    in-memory and pgvector; other stores keep them unstamped rather than re-embed the source. Every
+    in-memory and pgvector; on other stores they stay unstamped, and so are always returned whatever
+    the scope, until their file changes and is embedded again (the source is not re-embedded for it). Every
     Google Doc, Sheet and Slides file is exported once on that run, because the chain is part of its
     version token.
-  - A file reached through a **shortcut** carries the chain it was reached by; an exclusion of the
-    target's real parent, added later, hides it at the next complete listing rather than at once.
+  - A file reached through a **shortcut** carries the chain of the target's real ancestors, so an
+    exclusion of any of them applies at once. Only chunks written before that was recorded still carry
+    the chain of the folder holding the shortcut; an exclusion of the target's real parent hides those
+    at the next complete listing.
 
 **Picking folders.** `GET /ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=…`
 lists one level of the saved source's Shared Drive — `{"folders": [{"id", "name"}], "nextPageToken"}`,
@@ -1628,8 +1636,9 @@ explanation.
   little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
   source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
   if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
-  ingested from the part of the scope that was removed leave like any other file that stopped being
-  listed: after `tombstoneAfterMissedRuns` complete runs, and only once such runs happen. A purge
+  ingested from the part of the scope that was removed leave at the next complete listing, as for any
+  scope change (see [Scoping by folder](#scoping-by-folder)), not after `tombstoneAfterMissedRuns`
+  runs; until a run completes its listing they stay stored. A purge
   does not make this faster: purging the source's documents
   (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents?version=N`, refused with a 409 while the
   run still holds the source) forgets the state but removes no vectors. The first run after the purge

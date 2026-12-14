@@ -604,11 +604,27 @@ public class IngestionPipeline {
                 sweptOrphans = sweepOrphans(source, sourceKey, runId, collector);
                 continue;
             }
+            // The row's hash and validators are cleared BEFORE the removal, as
+            // withdrawBlanked does: a removal that succeeds followed by a tombstone
+            // write that fails would otherwise leave a live row whose hash vouches for
+            // vectors that are gone, and the document coming back (its folder included
+            // again) would be reported unchanged and never embedded. Cleared, the row
+            // makes the next run either remove again and tombstone, or embed afresh.
+            try {
+                stateStore.recordContentVersion(sourceKey, document.documentId(), runId, null, null, null);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not clear the content version of a deleted document of source '%s'; it stays live "
+                        + "and the next run tries again", LogSanitizer.sanitize(source.getName()));
+                allRemoved = false;
+                continue;
+            }
             try {
                 store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
                 removedIds.add(document.documentId());
             } catch (UnsupportedFeatureException e) {
+                // Nothing was removed: the row goes back to describing the chunks that stay.
+                collector.restoreContentVersion(document.documentId(), document);
                 // The store cannot delete at all. Tombstone anyway — the state is
                 // honest about what the source contains — and report it.
                 collector.replaceUnsupported = true;
@@ -621,6 +637,7 @@ public class IngestionPipeline {
                 // stored. Live, every run sees the change as pending until they are gone.
                 allRemoved = false;
             } catch (RuntimeException e) {
+                collector.restoreContentVersion(document.documentId(), document);
                 LOGGER.warnf(e, "Could not remove vectors for a deleted document of source '%s'; it stays live "
                         + "and the next run tries again", LogSanitizer.sanitize(source.getName()));
                 allRemoved = false;

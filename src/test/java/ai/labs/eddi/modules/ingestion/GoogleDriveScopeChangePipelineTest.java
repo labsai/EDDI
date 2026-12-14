@@ -65,10 +65,24 @@ class GoogleDriveScopeChangePipelineTest {
     /** Text that makes the embedding model fail, as a throttled provider would. */
     private String failOn;
 
+    /**
+     * Makes the state store refuse the tombstone write, as an unwell database
+     * would.
+     */
+    private boolean failTombstone;
+
     @BeforeEach
     void setUp() {
         drive = new FakeDrive(DRIVE);
-        stateStore = new InMemoryIngestionStateStore();
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+                if (failTombstone) {
+                    throw new IllegalStateException("state store is unwell");
+                }
+                super.markTombstoned(sourceId, documentIds);
+            }
+        };
         embeddingStore = new RecordingEmbeddingStore();
         embeddingStore.searchingEverything();
         storeFactory = mock(EmbeddingStoreFactory.class);
@@ -147,6 +161,31 @@ class GoogleDriveScopeChangePipelineTest {
         assertFalse(live("l1"));
         assertTrue(live("s1") && live("s2"), "the folder that stayed keeps its documents");
         assertTrue(stateStore.lookup(key(), "l1").orElseThrow().tombstoned());
+    }
+
+    @Test
+    @DisplayName("a tombstone write that fails after the vectors went does not leave a hash vouching for them: the folder coming back is embedded again")
+    void aFailedTombstoneWriteDoesNotHideAFolderComingBack() {
+        run(Mode.INGEST);
+
+        config.setFolders(List.of(DriveFolder.ofPath("Sales")));
+        failTombstone = true;
+        try {
+            run(Mode.INGEST);
+        } catch (RuntimeException expected) {
+            // the failed write may surface as a failed run
+        }
+        failTombstone = false;
+        assertFalse(live("l1"), "the vectors were removed before the tombstone write failed");
+        assertFalse(stateStore.lookup(key(), "l1").orElseThrow().tombstoned(), "the tombstone write failed");
+        assertEquals(null, stateStore.lookup(key(), "l1").orElseThrow().contentHash(),
+                "the row no longer claims the removed vectors");
+
+        config.setFolders(List.of(DriveFolder.ofPath("Sales"), DriveFolder.ofPath("Legal")));
+        IngestionReport back = run(Mode.INGEST);
+
+        assertEquals(1, back.documentsIngested(), String.valueOf(back));
+        assertTrue(live("l1"), "the folder that came back is searchable again");
     }
 
     /**
