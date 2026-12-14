@@ -8,7 +8,7 @@ import io.quarkus.security.credential.TokenCredential;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -415,7 +415,7 @@ class CallerIdentityContextTest {
         var securityIdentity = mock(SecurityIdentity.class);
         when(securityIdentity.isAnonymous()).thenReturn(anonymous);
         when(securityIdentity.getPrincipal()).thenReturn(() -> "alice");
-        var headers = HeadersMultiMap.httpHeaders();
+        var headers = HttpHeaders.headers();
         for (String line : credentialLines) {
             headers.add(CallerIdentityContext.CONNECTION_CREDENTIAL_HEADER, line);
         }

@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -106,11 +107,11 @@ class McpConnectionCredentialTest {
         registry = mock(ConnectionRegistry.class);
         secretResolver = mock(SecretResolver.class);
         globalVariableResolver = mock(GlobalVariableResolver.class);
-        accessTokenSupplier = mock(AccessTokenSupplier.class);
+        accessTokenSupplier = mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS);
         resolutionPrincipalContext = new ResolutionPrincipalContext();
 
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
-        lenient().when(secretResolver.resolveValue(anyString()))
+        lenient().when(secretResolver.resolveValue(anyString(), any()))
                 .thenAnswer(i -> i.<String>getArgument(0).replace("${vault:mcp-token}", "live-token"));
 
         connectionResolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secretResolver, globalVariableResolver),

@@ -5,7 +5,6 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import jakarta.enterprise.context.ApplicationScoped;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.multipdf.Splitter;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -156,7 +155,7 @@ public class PdfSliceBuilder {
     private void write(byte[] pdf, int firstPage, int lastPage, long maxBytes, Path file) throws IOException {
         // The source stays open until the slice is saved: the imported pages share its
         // objects (fonts, images, content streams) rather than owning copies.
-        try (PDDocument source = Loader.loadPDF(pdf, "", null, null,
+        try (PDDocument source = BoundedPdfLoader.load(pdf,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (source.isEncrypted()) {
                 throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");

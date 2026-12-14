@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents.spend;
 
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
+import ai.labs.eddi.engine.memory.TenantCostHolds;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
@@ -35,10 +36,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * with the spend so far and the ceiling. Admission fails closed: a budget or
  * bucket that cannot be read refuses.
  * <p>
- * Admission is a pre-flight check, not a reservation: two calls admitted at the
- * same moment can together pass a ceiling by what they then spend. The ceilings
- * bound cumulative spend over a day; the per-document ceiling and the per-user
- * job limits bound what is in flight.
+ * The daily ceilings are a pre-flight check, not a reservation: two calls
+ * admitted at the same moment can together pass a ceiling by what they then
+ * spend. The tenant budget is held instead, when the deployment has cost
+ * reservations on and the caller passes its holds
+ * ({@link #admit(SpendOwner, double, TenantCostHolds)}). An owner with neither
+ * a user nor a team space is refused while any daily ceiling is set. The
+ * ceilings bound cumulative spend over a day; the per-document ceiling and the
+ * per-user job limits bound what is in flight.
  * <p>
  * <b>Recording</b> ({@link #record}) is called by the owner variant of
  * {@link SystemSpendMeter} ({@code charge(SpendOwner, …)}) — callers charge
@@ -60,7 +65,12 @@ public class DocumentSpendGate {
         /** The team space's daily document ceiling would be exceeded. */
         TEAM_DAILY_CEILING,
         /** A budget or counter could not be read; refused for safety. */
-        ACCOUNTING_UNAVAILABLE
+        ACCOUNTING_UNAVAILABLE,
+        /**
+         * A daily ceiling is configured but the owner names neither a user nor a team
+         * space, so no daily counter could bound the work.
+         */
+        NO_ACCOUNTABLE_SUBJECT
     }
 
     /**
@@ -114,19 +124,65 @@ public class DocumentSpendGate {
      * Whether work estimated at {@code estimateUsd} may start for {@code owner}. An
      * unpriced model's estimate is 0: it passes every ceiling not yet reached (no
      * price is invented), and its calls are counted when charged.
+     * <p>
+     * A pre-flight check of the tenant budget: it does not see the holds of the
+     * tenant's hard ceiling. A caller in a deployment with cost reservations on
+     * admits through {@link #admit(SpendOwner, double, TenantCostHolds)} instead.
      *
      * @param estimateUsd
      *            the caller's estimate; a non-finite or negative value counts as 0
      */
     public Admission admit(SpendOwner owner, double estimateUsd) {
+        return admit(owner, estimateUsd, null);
+    }
+
+    /**
+     * {@link #admit(SpendOwner, double)}, holding the estimate against the tenant's
+     * hard ceiling when the deployment has cost reservations on
+     * ({@link TenantQuotaService#costReservationEnabled()}): the hold is taken with
+     * {@link TenantQuotaService#holdForCall} and recorded on {@code holds}, so work
+     * admitted at the same moment on any node cannot together pass the tenant's
+     * limit. A refusal gives back the hold this call took. The caller keeps the
+     * holds until the work's cost is charged
+     * ({@code SystemSpendMeter.charge(SpendOwner, …)}) and then gives them back
+     * with {@link #releaseHolds}.
+     *
+     * @param holds
+     *            where a hold is recorded; {@code null} for the pre-flight check
+     *            only
+     */
+    public Admission admit(SpendOwner owner, double estimateUsd, TenantCostHolds holds) {
         double estimate = Double.isFinite(estimateUsd) && estimateUsd > 0.0 ? estimateUsd : 0.0;
-        Admission tenant = admitTenant(owner, estimate);
+        double heldBefore = holds != null ? holds.heldUsd() : 0.0;
+        Admission tenant = admitTenant(owner, estimate, holds, heldBefore);
         if (tenant != null) {
             return tenant;
         }
-        if (owner == null) {
-            return Admission.granted(estimate);
+        Admission daily = admitDaily(owner, estimate);
+        if (daily != null && !daily.admitted()) {
+            giveBack(owner, holds, heldBefore);
+            return daily;
         }
+        return Admission.granted(estimate);
+    }
+
+    /**
+     * Gives back what {@code holds} holds against the owner's tenant, once the
+     * admitted work has been charged. Never throws.
+     */
+    public void releaseHolds(SpendOwner owner, TenantCostHolds holds) {
+        if (tenantQuotaService == null || holds == null) {
+            return;
+        }
+        try {
+            tenantQuotaService.releaseHolds(tenantOf(owner), holds);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Releasing the document work's cost holds failed; they expire on their own: %s", sanitize(e.getMessage()));
+        }
+    }
+
+    /** The daily ceilings: a refusal, or null when they admit. */
+    private Admission admitDaily(SpendOwner owner, double estimate) {
         DocumentSpendLimits current;
         try {
             current = limits.get();
@@ -137,27 +193,62 @@ public class DocumentSpendGate {
             return Admission.refused(Refusal.ACCOUNTING_UNAVAILABLE, Double.NaN, Double.NaN, estimate,
                     "Document work was not started: the daily document spend ceilings could not be read.");
         }
+        boolean ceilingSet = current.maxPerUserPerDayUsd().isPresent() || current.maxPerTeamPerDayUsd().isPresent();
+        if (owner == null || isBlank(owner.userId()) && isBlank(owner.teamSpaceId())) {
+            // No bucket to count it in: a configured ceiling (0 included) could not bound
+            // it, so it is refused rather than left to the tenant budget alone
+            return ceilingSet
+                    ? Admission.refused(Refusal.NO_ACCOUNTABLE_SUBJECT, Double.NaN, Double.NaN, estimate,
+                            "Document work was not started: a daily document spend ceiling is set, and this work names no user or "
+                                    + "team space to count it against.")
+                    : null;
+        }
         long today = today();
         Admission user = admitDaily(SubjectKind.USER, owner.userId(), current.maxPerUserPerDayUsd(), today, estimate);
         if (user != null) {
             return user;
         }
-        Admission team = admitDaily(SubjectKind.TEAM, owner.teamSpaceId(), current.maxPerTeamPerDayUsd(), today, estimate);
-        if (team != null) {
-            return team;
+        return admitDaily(SubjectKind.TEAM, owner.teamSpaceId(), current.maxPerTeamPerDayUsd(), today, estimate);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private String tenantOf(SpendOwner owner) {
+        return owner != null && owner.tenantId() != null ? owner.tenantId() : tenantQuotaService.getDefaultTenantId();
+    }
+
+    /** Gives back what this admission held beyond {@code heldBefore}. */
+    private void giveBack(SpendOwner owner, TenantCostHolds holds, double heldBefore) {
+        if (tenantQuotaService == null || holds == null || holds.heldUsd() <= heldBefore) {
+            return;
         }
-        return Admission.granted(estimate);
+        try {
+            tenantQuotaService.shrinkHolds(tenantOf(owner), holds, heldBefore);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Giving back a refused document admission's cost hold failed; it expires on its own: %s", sanitize(e.getMessage()));
+        }
     }
 
     /** A refusal by the tenant budget, or null when it admits. */
-    private Admission admitTenant(SpendOwner owner, double estimate) {
+    private Admission admitTenant(SpendOwner owner, double estimate, TenantCostHolds holds, double heldBefore) {
         if (tenantQuotaService == null) {
             return null;
         }
         QuotaCheckResult result;
         try {
-            String tenantId = owner != null && owner.tenantId() != null ? owner.tenantId() : tenantQuotaService.getDefaultTenantId();
-            result = tenantQuotaService.checkCostBudget(tenantId, estimate);
+            String tenantId = tenantOf(owner);
+            if (holds != null && tenantQuotaService.costReservationEnabled()) {
+                result = tenantQuotaService.holdForCall(tenantId, holds, estimate);
+                if (result != null && result.allowed() && holds.heldUsd() <= heldBefore) {
+                    // Nothing needed holding (a zero estimate, no enabled budget): the
+                    // read-only gate is the check, as for a call with reservations off
+                    result = tenantQuotaService.checkCostBudget(tenantId, estimate);
+                }
+            } else {
+                result = tenantQuotaService.checkCostBudget(tenantId, estimate);
+            }
         } catch (RuntimeException e) {
             LOGGER.debugf("Document spend admission failed closed on the tenant budget: %s", sanitize(e.getMessage()));
             return Admission.refused(Refusal.ACCOUNTING_UNAVAILABLE, Double.NaN, Double.NaN, estimate,

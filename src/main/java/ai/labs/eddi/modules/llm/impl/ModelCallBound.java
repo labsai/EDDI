@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
@@ -14,7 +15,10 @@ import dev.langchain4j.data.message.ChatMessage;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * The most one LLM task can cost, for the opt-in tenant cost reservation
@@ -62,6 +66,16 @@ final class ModelCallBound {
      */
     static double phaseMaxUsd(Task task, boolean cascadeActive, boolean toolLoop, List<ChatMessage> messages, Map<String, String> params,
                               String modelType, String modelName, int defaultMaxOutputTokens) {
+        return phaseMaxUsd(task, cascadeActive, toolLoop, messages, params, modelType, modelName, defaultMaxOutputTokens, null);
+    }
+
+    /**
+     * As above, with the resolver a cascade step's own {@code ${vars:...}} model
+     * name is resolved through - the same resolution execution applies - or
+     * {@code null} to leave such a name as written.
+     */
+    static double phaseMaxUsd(Task task, boolean cascadeActive, boolean toolLoop, List<ChatMessage> messages, Map<String, String> params,
+                              String modelType, String modelName, int defaultMaxOutputTokens, UnaryOperator<String> variableResolver) {
         long promptTokens = promptTokens(messages);
         int rounds = 1;
         long toolTokens = 0;
@@ -72,13 +86,62 @@ final class ModelCallBound {
         if (cascadeActive && task.getModelCascade() != null && task.getModelCascade().getSteps() != null) {
             double total = 0.0;
             for (CascadeStep step : task.getModelCascade().getSteps()) {
+                // What the step runs with: the task's parameters with the step's on top,
+                // and the step's type or else the task's - as CascadingModelExecutor
+                // resolves it. Read from the step's own parameters alone, a maxTokens set
+                // on the task was replaced by the default cap, and without a model name
+                // the catalog could not price the step, so it reserved nothing.
+                Map<String, String> stepParams = CascadingModelExecutor.mergeParams(params, step.getParameters());
+                String stepType = step.getType() != null ? step.getType() : modelType;
                 ModelPrices prices = ModelPrices.ofCascadeStep(step, task.getModelCascade());
-                int maxOut = outputCap(step.getParameters(), step.getType(), defaultMaxOutputTokens);
-                total += usd(prices, null, rounds, promptTokens, toolTokens, maxOut);
+                int maxOut = outputCap(stepParams, stepType, defaultMaxOutputTokens);
+                total += usd(prices, pricingModel(stepType, stepModelName(step, stepParams, stepType, modelType, modelName, variableResolver)),
+                        rounds,
+                        promptTokens, toolTokens, maxOut);
             }
             return total;
         }
-        return usd(ModelPrices.ofTask(task), modelName, rounds, promptTokens, toolTokens, outputCap(params, modelType, defaultMaxOutputTokens));
+        return usd(ModelPrices.ofTask(task), pricingModel(modelType, modelName), rounds, promptTokens, toolTokens,
+                outputCap(params, modelType, defaultMaxOutputTokens));
+    }
+
+    /**
+     * The model a cascade step runs: its own model name, or - when it names none
+     * and keeps the task's provider - the task's, as the caller resolved it (a
+     * {@code ${vars:...}} reference included). A step's own reference is resolved
+     * through {@code variableResolver}, as execution does; unresolved, the catalog
+     * finds no entry for it and the step reserves nothing.
+     */
+    private static String stepModelName(CascadeStep step, Map<String, String> stepParams, String stepType, String taskType,
+                                        String taskModelName, UnaryOperator<String> variableResolver) {
+        String own = step.getParameters() == null ? null : LlmTask.resolveModelName(step.getParameters());
+        if ((own == null || own.isBlank()) && Objects.equals(stepType, taskType) && taskModelName != null) {
+            return taskModelName;
+        }
+        String name = LlmTask.resolveModelName(stepParams, stepType);
+        if (variableResolver != null && name != null && GlobalVariableResolver.containsReference(name)) {
+            try {
+                String resolved = variableResolver.apply(name);
+                return resolved != null ? resolved : name;
+            } catch (RuntimeException e) {
+                return name;
+            }
+        }
+        return name;
+    }
+
+    /**
+     * The key the price catalog is looked up by, {@code "<type>/<model>"}, as
+     * metering builds it ({@code UsageNormalizer}). A bare model name matches no
+     * catalog entry, so a model priced only by the catalog bounded to {@code 0} and
+     * its turn reserved nothing against the tenant's ceiling. {@code null} without
+     * a model name.
+     */
+    static String pricingModel(String modelType, String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return null;
+        }
+        return (modelType == null ? "" : modelType) + "/" + modelName;
     }
 
     /**
@@ -91,9 +154,11 @@ final class ModelCallBound {
         int rounds = Math.max(1, ToolLoopRunner.effectiveMaxToolIterations(task) - batch.getIterationIndex() + 1);
         long transcriptTokens = batch.getChatTranscriptJson() == null ? 0 : batch.getChatTranscriptJson().length() / CHARS_PER_TOKEN + 1;
         long toolTokens = toolContextTokens(task);
-        boolean cascadeStep = batch.getCascadeStepIndex() != null;
         ModelPrices prices = ModelPrices.forRun(task, batch.getCascadeStepIndex());
-        return usd(prices, cascadeStep ? null : modelName, rounds, transcriptTokens + toolTokens, toolTokens,
+        // For a paused cascade step the caller already passes that step's templated
+        // parameters, resolved type and resolved model name (LlmTask builds the
+        // resumed model from them), so they are used as they are.
+        return usd(prices, pricingModel(modelType, modelName), rounds, transcriptTokens + toolTokens, toolTokens,
                 outputCap(params, modelType, defaultMaxOutputTokens));
     }
 
@@ -131,8 +196,24 @@ final class ModelCallBound {
      * the provider's documented default), else {@code defaultMaxOutputTokens}.
      */
     static int outputCap(Map<String, String> params, String modelType, int defaultMaxOutputTokens) {
-        Integer configured = FormatRetryRunner.resolveBaseMaxOutputTokens(params, modelType);
+        Integer configured = FormatRetryRunner.resolveBaseMaxOutputTokens(forProvider(params, modelType), modelType);
         return configured != null && configured > 0 ? configured : Math.max(1, defaultMaxOutputTokens);
+    }
+
+    /**
+     * The parameters with only the output-cap key the provider reads left in: a
+     * Gemini model builds its request from {@code maxOutputTokens}, every other one
+     * from {@code maxTokens}; neither reads the other's key. A task on one provider
+     * and a cascade step on the other merge both keys, and the resolver takes
+     * {@code maxTokens} first.
+     */
+    private static Map<String, String> forProvider(Map<String, String> params, String modelType) {
+        if (params == null || !params.containsKey("maxTokens") && !params.containsKey("maxOutputTokens")) {
+            return params;
+        }
+        Map<String, String> own = new HashMap<>(params);
+        own.remove(modelType != null && modelType.toLowerCase(Locale.ROOT).startsWith("gemini") ? "maxTokens" : "maxOutputTokens");
+        return own;
     }
 
     /**

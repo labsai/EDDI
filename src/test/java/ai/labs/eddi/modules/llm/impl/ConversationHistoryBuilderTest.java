@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -854,65 +856,54 @@ class ConversationHistoryBuilderTest {
     // ==================== Multimodal Content Tests ====================
 
     @Nested
-    @DisplayName("convertMessage — multimodal content types")
+    @DisplayName("convertMessage — only text reaches a model")
     class MultimodalConvertTests {
 
-        @Test
-        @DisplayName("pdf content type — creates PdfFileContent")
-        void pdfContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.pdf, "base64data");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
+        /**
+         * Non-text contents of a transcript are legacy client-sent inputFiles URLs.
+         * Turned into media parts, a model client such as Ollama's fetches them from
+         * inside the EDDI JVM, outside every SSRF check — so none is passed on.
+         */
+        @ParameterizedTest(name = "{0} content is dropped")
+        @EnumSource(value = ConversationLog.ConversationPart.ContentType.class, names = {"pdf", "audio", "video", "image"})
+        void mediaContentIsDropped(ConversationLog.ConversationPart.ContentType type) {
+            var media = new ConversationLog.ConversationPart.Content(type, "http://127.0.0.1:11434/api/tags");
+            var question = new ConversationLog.ConversationPart.Content(text, "Look at this");
+            var part = new ConversationLog.ConversationPart("user", List.of(media, question));
 
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
+            UserMessage result = assertInstanceOf(UserMessage.class, builder.convertMessage(part));
+
+            assertEquals(1, result.contents().size());
+            assertInstanceOf(TextContent.class, result.contents().getFirst());
+            assertEquals("Look at this", ((TextContent) result.contents().getFirst()).text());
         }
 
         @Test
-        @DisplayName("audio content type — creates AudioContent")
-        void audioContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.audio, "audiodata");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
+        @DisplayName("a user part made only of files still converts, to an empty text")
+        void onlyFiles() {
+            var media = new ConversationLog.ConversationPart.Content(ConversationLog.ConversationPart.ContentType.image, "file:///etc/passwd");
+            var part = new ConversationLog.ConversationPart("user", List.of(media));
 
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
+            UserMessage result = assertInstanceOf(UserMessage.class, builder.convertMessage(part));
+
+            assertEquals(1, result.contents().size());
+            assertEquals("", ((TextContent) result.contents().getFirst()).text());
         }
 
         @Test
-        @DisplayName("video content type — creates VideoContent")
-        void videoContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.video, "videodata");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
+        @DisplayName("a stored turn with legacy inputFiles reaches the model as text only")
+        void legacyInputFilesNeverReachTheModel() {
+            var output = new ConversationOutput();
+            output.put("input", "what is in it?");
+            output.put("context", Map.of("inputFiles", List.of(Map.of("type", "image", "url", "http://127.0.0.1:7070/secret.png"))));
+            var memory = mock(IConversationMemory.class);
+            when(memory.getConversationOutputs()).thenReturn(new ArrayList<>(List.of(output)));
 
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
-        }
+            List<ChatMessage> messages = builder.buildMessages(memory, null, null, -1, true);
 
-        @Test
-        @DisplayName("image content type — creates ImageContent")
-        void imageContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.image, "https://example.com/img.png");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
-
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
-        }
-
-        @Test
-        @DisplayName("mixed content types in single message")
-        void mixedContentTypes() {
-            var textContent = new ConversationLog.ConversationPart.Content(text, "Look at this");
-            var imageContent = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.image, "https://example.com/img.png");
-            var part = new ConversationLog.ConversationPart("user", List.of(textContent, imageContent));
-
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
-            UserMessage userMsg = (UserMessage) result;
-            assertEquals(2, userMsg.contents().size());
+            var user = (UserMessage) messages.getLast();
+            assertTrue(user.contents().stream().allMatch(TextContent.class::isInstance), user.contents().toString());
+            assertEquals("what is in it?", ((TextContent) user.contents().getLast()).text());
         }
     }
 

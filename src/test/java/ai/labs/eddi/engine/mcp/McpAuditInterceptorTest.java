@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolCallException;
@@ -23,9 +27,11 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -87,7 +93,50 @@ class McpAuditInterceptorTest {
 
         assertEquals("{\"status\":\"deleted\"}", interceptor.audit(context));
 
-        verify(recorder).recordToolCall(eq("erase_things"), eq("user-1"), eq(List.of("group-9", "item-3")), eq("Fixture#erase"), eq(200));
+        verify(recorder).recordToolCall(eq("erase_things"), eq("user-1"), eq(List.of("group-9", "item-3")), eq("Fixture#erase"), eq(200), any(),
+                any());
+    }
+
+    @Test
+    @DisplayName("the call runs with origin MCP and the tool as via, and the binding is gone afterwards")
+    void theCallIsBoundAsAnMcpChange() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        ChangeContext mcp = new ChangeContext("alice", ChangeOrigin.MCP, null, "erase_things", "why", "cs", null, null);
+        when(changes.derive(ChangeOrigin.MCP, "erase_things")).thenReturn(mcp);
+        interceptor.changeContext = changes;
+        var context = context("erase", "group-9", "user-1", "item-3");
+        AtomicReference<ChangeContext> seen = new AtomicReference<>();
+        when(context.proceed()).thenAnswer(invocation -> {
+            seen.set(ConfigChangeContext.bound());
+            return "ok";
+        });
+
+        interceptor.audit(context);
+
+        assertEquals(mcp, seen.get());
+        assertNull(ConfigChangeContext.bound(), "restored in a finally");
+        // The record links to the versions the call wrote and signs their note.
+        verify(recorder).recordToolCall(eq("erase_things"), eq("user-1"), eq(List.of("group-9", "item-3")), eq("Fixture#erase"), eq(200),
+                eq("cs"), eq("why"));
+    }
+
+    @Test
+    @DisplayName("a nested call keeps the outer tool's binding")
+    void aNestedCallKeepsTheOuterBinding() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        interceptor.changeContext = changes;
+        ChangeContext outer = new ChangeContext("bob", ChangeOrigin.MCP, null, "apply_agent_changes", null, "cs", null, null);
+        var context = context("erase", "group-9", "user-1", "item-3");
+        AtomicReference<ChangeContext> seen = new AtomicReference<>();
+        when(context.proceed()).thenAnswer(invocation -> {
+            seen.set(ConfigChangeContext.bound());
+            return "ok";
+        });
+
+        ConfigChangeContext.with(outer, () -> interceptor.audit(context));
+
+        assertEquals(outer, seen.get());
+        verify(changes, never()).derive(any(), any());
     }
 
     @Test
@@ -98,7 +147,7 @@ class McpAuditInterceptorTest {
 
         interceptor.audit(context);
 
-        verify(recorder).recordToolCall(eq("unnamed"), isNull(), eq(List.of()), anyString(), eq(200));
+        verify(recorder).recordToolCall(eq("unnamed"), isNull(), eq(List.of()), anyString(), eq(200), any(), any());
     }
 
     @Test
@@ -109,7 +158,7 @@ class McpAuditInterceptorTest {
 
         assertEquals("ok", interceptor.audit(context));
 
-        verify(recorder, never()).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(200));
+        verify(recorder, never()).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(200), any(), any());
     }
 
     @Test
@@ -125,9 +174,9 @@ class McpAuditInterceptorTest {
         interceptor.audit(context);
         interceptor.audit(context);
 
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(404));
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(409));
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(400));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(404), any(), any());
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(409), any(), any());
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(400), any(), any());
     }
 
     @Test
@@ -138,7 +187,7 @@ class McpAuditInterceptorTest {
 
         interceptor.audit(context);
 
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(403));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(403), any(), any());
     }
 
     @Test
@@ -149,7 +198,7 @@ class McpAuditInterceptorTest {
 
         assertThrows(ToolCallException.class, () -> interceptor.audit(context));
 
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(404));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(404), any(), any());
     }
 
     @Test
@@ -158,7 +207,7 @@ class McpAuditInterceptorTest {
         var plain = context("erase", "g", "u", "i");
         when(plain.proceed()).thenReturn(McpToolUtils.errorJson("userId is required"));
         interceptor.audit(plain);
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(400));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(400), any(), any());
 
         var disabled = context("erase", "g", "u", "i");
         when(disabled.proceed()).thenReturn(McpToolUtils.errorJson("off", "DISABLED", null));
@@ -167,7 +216,7 @@ class McpAuditInterceptorTest {
         var broken = context("erase", "g", "u", "i");
         when(broken.proceed()).thenThrow(new IllegalStateException("boom"));
         assertThrows(IllegalStateException.class, () -> interceptor.audit(broken));
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(500));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(500), any(), any());
     }
 
     @Test
@@ -182,12 +231,12 @@ class McpAuditInterceptorTest {
         when(returned.proceed()).thenReturn(McpToolUtils.errorJson("no", "FORBIDDEN", null));
         interceptor.audit(returned);
 
-        verify(recorder, times(2)).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(403));
+        verify(recorder, times(2)).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(403), any(), any());
 
         var unauthenticated = context("erase", "g", "u", "i");
         when(unauthenticated.proceed()).thenThrow(new UnauthorizedException());
         assertThrows(UnauthorizedException.class, () -> interceptor.audit(unauthenticated));
-        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(401));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(401), any(), any());
     }
 
     /**
@@ -250,7 +299,7 @@ class McpAuditInterceptorTest {
             McpAudited marker = method.getAnnotation(McpAudited.class);
             List<String> targets = Arrays.stream(marker.target()).mapToObj(i -> "arg-" + i).toList();
             verify(recorder).recordToolCall(eq(McpAuditInterceptor.toolName(method)), isNull(), eq(targets),
-                    eq("McpAdminTools#" + method.getName()), eq(403));
+                    eq("McpAdminTools#" + method.getName()), eq(403), any(), any());
         }
     }
 

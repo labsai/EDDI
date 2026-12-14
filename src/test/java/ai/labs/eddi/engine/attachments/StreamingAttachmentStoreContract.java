@@ -178,6 +178,40 @@ public interface StreamingAttachmentStoreContract {
     }
 
     @Test
+    default void anInlineBlobAboveALoweredGuardStaysReadableAsAStreamAndInRanges(@TempDir Path workDir) throws Exception {
+        Attachment inline = streamSmall(CONVERSATION, STREAM_USER, 900_000);
+        setMaxSizeBytes(500_000);
+
+        try (InputStream in = store().open(inline.storageRef(), CONVERSATION)) {
+            assertArrayEquals(PdfLikeStream.bytes(SEED, 0, 900_000), in.readAllBytes());
+        }
+        try (InputStream in = store().openRange(inline.storageRef(), CONVERSATION, 600_000, 70_000)) {
+            assertArrayEquals(PdfLikeStream.bytes(SEED, 600_000, 70_000), in.readAllBytes());
+        }
+        try (InputStream in = store().openRange(inline.storageRef(), CONVERSATION, 899_990, 1_000)) {
+            assertArrayEquals(PdfLikeStream.bytes(SEED, 899_990, 10), in.readAllBytes(), "a range past the end is cut short");
+        }
+        try (InputStream in = store().openRange(inline.storageRef(), CONVERSATION, 2_000_000, 10)) {
+            assertEquals(0, in.readAllBytes().length, "a range past the end is empty");
+        }
+        Path file = store().materialize(inline.storageRef(), CONVERSATION, workDir);
+        assertArrayEquals(PdfLikeStream.bytes(SEED, 0, 900_000), Files.readAllBytes(file));
+    }
+
+    @Test
+    default void loadUpToReadsAboveALoweredGuardWithinTheCallersLimit() throws Exception {
+        Attachment inline = streamSmall(CONVERSATION, STREAM_USER, 900_000);
+        setMaxSizeBytes(500_000);
+
+        assertThrows(AttachmentTooLargeForMemoryException.class, () -> store().load(inline.storageRef(), CONVERSATION));
+        assertArrayEquals(PdfLikeStream.bytes(SEED, 0, 900_000), IAttachmentStore.loadUpTo(store(), inline.storageRef(), CONVERSATION, 1_000_000));
+        AttachmentTooLargeForMemoryException tooLarge = assertThrows(AttachmentTooLargeForMemoryException.class,
+                () -> IAttachmentStore.loadUpTo(store(), inline.storageRef(), CONVERSATION, 800_000));
+        assertEquals(900_000, tooLarge.getSizeBytes());
+        assertEquals(800_000, tooLarge.getLimitBytes(), "the caller's limit, not the store's");
+    }
+
+    @Test
     default void openAndMaterializeAnswerStrangersAsLoadDoes(@TempDir Path workDir) throws Exception {
         Attachment stored = streamLarge(CONVERSATION, STREAM_USER, LARGE);
 
@@ -255,8 +289,11 @@ public interface StreamingAttachmentStoreContract {
         QuotaReservation reservation = store().reserve(new OwnerRef(OwnerScope.CONVERSATION, CONVERSATION, STREAM_USER), CONVERSATION,
                 STREAM_USER, LARGE, 1, Duration.ofMinutes(10), QuotaMode.LARGE_PER_USER);
 
-        Attachment stored = store().store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", CONVERSATION, "default",
-                STREAM_USER, reservation.id(), QuotaMode.LARGE_PER_USER);
+        Attachment stored;
+        try (PdfLikeStream source = new PdfLikeStream(SEED, LARGE)) {
+            stored = store().store(source, LARGE, "application/pdf", "large.pdf", CONVERSATION, "default", STREAM_USER, reservation.id(),
+                    QuotaMode.LARGE_PER_USER);
+        }
 
         assertEquals(0, reservationRows(), "converted, not left behind");
         assertEquals(LARGE, store().getMetadata(stored.storageRef(), CONVERSATION).sizeBytes());
@@ -373,12 +410,15 @@ public interface StreamingAttachmentStoreContract {
         streamLarge(OTHER_CONVERSATION, STREAM_USER, LARGE);
         blobBackend().failDeletes(true);
 
-        assertEquals(2, store().deleteByConversation(CONVERSATION));
+        // An erasure that leaves bytes in a backend is incomplete, and says so.
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> store().deleteByConversation(CONVERSATION));
+        assertTrue(incomplete.getMessage().contains("retry"));
 
         assertEquals(2, store().pendingTombstones(CONVERSATION));
         blobBackend().failDeletes(false);
-        makeTombstonesDue();
-        assertEquals(2, store().sweepTombstones(10));
+        // The retry (no rows left) reaches its own tombstones and clears them.
+        assertEquals(0, store().deleteByConversation(CONVERSATION));
+        assertEquals(0, store().pendingTombstones(CONVERSATION));
         assertEquals(1, blobBackend().keyCount(), "the other conversation's object stays");
         assertEquals(1, store().listByConversation(OTHER_CONVERSATION).size());
     }
@@ -397,13 +437,14 @@ public interface StreamingAttachmentStoreContract {
     @Test
     default void anUploadInFlightIsNotSwept() throws Exception {
         List<String> seen = new ArrayList<>();
-        PdfLikeStream source = new PdfLikeStream(SEED, LARGE, LARGE / 2, () -> {
+        Attachment stored;
+        try (PdfLikeStream source = new PdfLikeStream(SEED, LARGE, LARGE / 2, () -> {
             seen.add("pending=" + store().pendingTombstones(CONVERSATION));
             seen.add("swept=" + store().sweepTombstones(10));
-        });
-
-        Attachment stored = store().store(source, LARGE, "application/pdf", "large.pdf", CONVERSATION, "default", STREAM_USER, null,
-                QuotaMode.LARGE_PER_USER);
+        })) {
+            stored = store().store(source, LARGE, "application/pdf", "large.pdf", CONVERSATION, "default", STREAM_USER, null,
+                    QuotaMode.LARGE_PER_USER);
+        }
 
         assertEquals(List.of("pending=1", "swept=0"), seen, "the intent is recorded, and not due while the upload can complete");
         assertEquals(0, store().pendingTombstones(null), "and removed when it does");
@@ -419,7 +460,9 @@ public interface StreamingAttachmentStoreContract {
         // What a writer that died after recording its blob, or before, leaves behind.
         seedDueTombstone(referenced, CONVERSATION);
         String orphan = "0123456789abcdef0123456789abcdef";
-        blobBackend().put(orphan, new PdfLikeStream(SEED, 1_000), 1_000, 1_000);
+        try (PdfLikeStream bytes = new PdfLikeStream(SEED, 1_000)) {
+            blobBackend().put(orphan, bytes, 1_000, 1_000);
+        }
         seedDueTombstone(orphan, CONVERSATION);
 
         assertEquals(2, store().sweepTombstones(10));
@@ -435,7 +478,9 @@ public interface StreamingAttachmentStoreContract {
     @Test
     default void aFailedSweepKeepsTheTombstoneForLater() throws Exception {
         String orphan = "0123456789abcdef0123456789abcdee";
-        blobBackend().put(orphan, new PdfLikeStream(SEED, 1_000), 1_000, 1_000);
+        try (PdfLikeStream bytes = new PdfLikeStream(SEED, 1_000)) {
+            blobBackend().put(orphan, bytes, 1_000, 1_000);
+        }
         seedDueTombstone(orphan, CONVERSATION);
         blobBackend().failDeletes(true);
 

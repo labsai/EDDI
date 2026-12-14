@@ -530,6 +530,24 @@ class PostgresAuditStoreUnitTest {
         verify(preparedStatement).setString(1, "anon-123");
     }
 
+    /**
+     * The rows hold a NUL as U+FFFD, and so did the id the ledger signed: the keyed
+     * pseudonym must come from that form, or a v5 row stops verifying.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void pseudonymizeByUserId_derivesTheKeyedPseudonymFromTheStoredId() throws Exception {
+        AuditKeyring keyring = AuditKeyring.fromMasterKey("master-key-1234567890");
+        Instance<AuditKeyring> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(keyring);
+        var keyed = new PostgresAuditStore(dataSourceInstance, jsonSerialization, instance);
+
+        keyed.pseudonymizeByUserId("us" + (char) 0 + "er", "anon-123");
+
+        verify(preparedStatement).setString(1, AuditHmac.keyedPseudonymFor("us\uFFFDer", keyring.signingKey().pseudonymKey()));
+    }
+
     // ─── GDPR: redactEntry ───
 
     @Test

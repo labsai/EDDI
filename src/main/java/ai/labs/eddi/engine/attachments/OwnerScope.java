@@ -37,4 +37,17 @@ public enum OwnerScope {
         }
         return OwnerScope.valueOf(stored.strip().toUpperCase(Locale.ROOT));
     }
+
+    /**
+     * {@link #fromStored}, but {@code null} for a value this release does not know
+     * (one a later release wrote): for paths that must not fail on it, such as a
+     * delete and the event it fires.
+     */
+    public static OwnerScope fromStoredOrNull(String stored) {
+        try {
+            return fromStored(stored);
+        } catch (IllegalArgumentException unknown) {
+            return null;
+        }
+    }
 }

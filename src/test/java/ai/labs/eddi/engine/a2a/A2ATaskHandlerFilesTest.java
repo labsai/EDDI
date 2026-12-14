@@ -11,16 +11,19 @@ import ai.labs.eddi.engine.a2a.A2AModels.FilePart;
 import ai.labs.eddi.engine.a2a.A2AModels.InboundFileMode;
 import ai.labs.eddi.engine.a2a.A2AModels.InvalidA2ARequestException;
 import ai.labs.eddi.engine.a2a.A2AModels.TaskState;
+import ai.labs.eddi.engine.a2a.A2ATaskHandler.FinalEvent;
 import ai.labs.eddi.engine.a2a.A2ATaskHandler.StreamEvent;
 import ai.labs.eddi.engine.a2a.A2AWireFormat.SendRequest;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.httpclient.outbound.ScriptedEngine;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
+import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -162,7 +165,7 @@ class A2ATaskHandlerFilesTest {
         assertEquals(TaskState.completed, task.state());
         assertEquals(1, turns.size());
         InputData input = turns.getFirst();
-        assertEquals("", input.getInput());
+        assertEquals("(1 file attached, no message text)", input.getInput(), "a blank input would give the files no user message");
         String ref = refOf(input, "attachment_0");
         assertEquals("conv1", store.blobs.get(ref).conversationId());
         assertEquals(PEER, store.blobs.get(ref).userId());
@@ -328,6 +331,84 @@ class A2ATaskHandlerFilesTest {
 
         assertEquals(TaskState.input_required, second.state());
         assertTrue(store.blobs.isEmpty(), "no file stays behind for a message that was not taken");
+    }
+
+    @Test
+    @DisplayName("a message whose turn is skipped (busy) or refused before it starts leaves no file behind")
+    void filesOfATurnNotAdmittedAreDiscarded() throws Exception {
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+        doAnswer(invocation -> {
+            ConversationResponseHandler responseHandler = invocation.getArgument(8);
+            var busy = new SimpleConversationMemorySnapshot();
+            busy.setConversationState(ConversationState.IN_PROGRESS);
+            responseHandler.onSkipped(busy);
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        A2ATask skipped = handler.send(AGENT, withFiles("look", null, null, List.of(pdf("report.pdf"))));
+
+        assertEquals(TaskState.rejected, skipped.state());
+        assertTrue(store.blobs.isEmpty(), "no turn will read it, and each retry would store another copy");
+
+        doThrow(new IllegalStateException("turn capacity")).when(conversationService).say(any(), anyString(), anyString(), any(), any(),
+                any(), any(), anyBoolean(), any());
+
+        A2ATask failed = handler.send(AGENT, withFiles("again", null, null, List.of(pdf("report.pdf"))));
+
+        assertEquals(TaskState.failed, failed.state());
+        assertTrue(store.blobs.isEmpty(), "a turn refused before it starts keeps nothing either");
+    }
+
+    @Test
+    @DisplayName("a streamed message whose turn is skipped, refused before it starts or refused when its turn comes up leaves no file behind")
+    void filesOfAStreamedTurnNotAdmittedAreDiscarded() throws Exception {
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+        doAnswer(invocation -> {
+            StreamingResponseHandler streaming = invocation.getArgument(7);
+            var busy = new SimpleConversationMemorySnapshot();
+            busy.setConversationState(ConversationState.IN_PROGRESS);
+            streaming.onSkipped(busy);
+            return null;
+        }).when(conversationService).sayStreaming(any(), anyString(), anyString(), any(), any(), any(), any(), any());
+
+        assertEquals(TaskState.rejected, streamed(handler, "look"));
+        assertTrue(store.blobs.isEmpty(), "no turn will read it, and each retry would store another copy");
+
+        doThrow(new IllegalStateException("turn capacity")).when(conversationService).sayStreaming(any(), anyString(), anyString(), any(), any(),
+                any(), any(), any());
+
+        assertEquals(TaskState.failed, streamed(handler, "again"));
+        assertTrue(store.blobs.isEmpty(), "a turn refused before it starts keeps nothing either");
+
+        doAnswer(invocation -> {
+            StreamingResponseHandler streaming = invocation.getArgument(7);
+            streaming.onError(new IConversation.ConversationNotReadyException("Conversation is currently IN_PROGRESS!"));
+            return null;
+        }).when(conversationService).sayStreaming(any(), anyString(), anyString(), any(), any(), any(), any(), any());
+
+        assertEquals(TaskState.failed, streamed(handler, "once more"));
+        assertTrue(store.blobs.isEmpty(), "nor does a turn refused when it came up, which reaches a stream as an error");
+    }
+
+    @Test
+    @DisplayName("a streamed turn that ran and then failed keeps its files")
+    void filesOfAStreamedTurnThatRanAreKept() throws Exception {
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+        doAnswer(invocation -> {
+            StreamingResponseHandler streaming = invocation.getArgument(7);
+            streaming.onError(new IllegalStateException("the pipeline failed"));
+            return null;
+        }).when(conversationService).sayStreaming(any(), anyString(), anyString(), any(), any(), any(), any(), any());
+
+        assertEquals(TaskState.failed, streamed(handler, "look"));
+        assertEquals(1, store.blobs.size(), "the turn's step may name the file, or another node runs the turn again");
+    }
+
+    /** Streams a message with one file and returns the state it settled in. */
+    private static TaskState streamed(A2ATaskHandler handler, String text) throws Exception {
+        List<StreamEvent> events = new ArrayList<>();
+        handler.stream(AGENT, withFiles(text, null, null, List.of(pdf("report.pdf"))), events::add);
+        return ((FinalEvent) events.getLast()).task().state();
     }
 
     @Test

@@ -78,6 +78,11 @@ public final class FaultInjectingBlobBackend implements BlobBackend {
     }
 
     @Override
+    public void put(String key, InputStream in, long declaredLength, long maxBytes, WriteFence fence) throws IOException {
+        delegate.put(key, in, declaredLength, maxBytes, fence);
+    }
+
+    @Override
     public InputStream get(String key) throws IOException {
         if (failReads) {
             throw new IOException("injected: backend unreachable");

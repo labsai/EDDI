@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -59,6 +61,31 @@ public interface BlobBackend {
      *             on overrun or failure, after the partial object was removed
      */
     void put(String key, InputStream in, long declaredLength, long maxBytes) throws IOException;
+
+    /**
+     * Decides, inside the database transaction that commits one chunk, whether a
+     * write may go on: the interlock of an upload with the tombstone sweep (a sweep
+     * that has taken the upload's tombstone must not be followed by a chunk it will
+     * never see).
+     */
+    @FunctionalInterface
+    interface WriteFence {
+        /**
+         * @return {@code false} to refuse this chunk, and so the whole write
+         */
+        boolean holds(Connection conn) throws SQLException;
+    }
+
+    /**
+     * As {@link #put(String, InputStream, long, long)}, for a store that keeps its
+     * object in database transactions of their own (a backend that commits in
+     * steps): each step commits only while {@code fence} holds, and a refused step
+     * fails the write with an {@link IOException}, removing what it wrote. A
+     * backend whose object appears or goes in one step ignores the fence.
+     */
+    default void put(String key, InputStream in, long declaredLength, long maxBytes, WriteFence fence) throws IOException {
+        put(key, in, declaredLength, maxBytes);
+    }
 
     /**
      * Opens the object for reading; the caller closes the stream.

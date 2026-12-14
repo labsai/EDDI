@@ -9,13 +9,13 @@ import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter.Section;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -176,6 +176,14 @@ public class PdfStructureExtractor {
      */
     static final int MAX_PAGES = 250_000;
 
+    /**
+     * {@code /Kids} entries of any type the page-tree walk examines at most — the
+     * entries PDFBox's page iterator will visit too. A genuine tree has about one
+     * per page plus one per branch; numbers, names and strings in a {@code /Kids}
+     * array count no page but still cost a step (and a PDFBox WARN) each.
+     */
+    static final long MAX_PAGE_TREE_ENTRIES = 4L * MAX_PAGES;
+
     /** How many objects a walk visits between deadline checks. */
     private static final int OBJECTS_PER_DEADLINE_CHECK = 64;
 
@@ -192,6 +200,13 @@ public class PdfStructureExtractor {
 
     /** Pages a warning lists by number at most. */
     private static final int MAX_PAGES_NAMED = 20;
+
+    /**
+     * Rows of body text that must stand above a unit's heading before its first
+     * page is said to begin with the part before: one row is a running header or a
+     * page number.
+     */
+    static final int MIN_ROWS_ABOVE = 2;
 
     /**
      * Glyphs one page may lay out beyond the characters still wanted, as in
@@ -556,7 +571,10 @@ public class PdfStructureExtractor {
     }
 
     private static <T> T open(byte[] pdf, ExtractionLimits limits, Instant deadline, DocumentWork<T> work) {
-        try (PDDocument document = Loader.loadPDF(pdf, "", null, null,
+        // Through the bounded loader, as the text and attachment extractors open a
+        // PDF: a file of a few hundred bytes may declare billions of cross-reference
+        // entries, and PDFBox would store every one of them.
+        try (PDDocument document = BoundedPdfLoader.load(pdf,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (document.isEncrypted()) {
                 throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
@@ -570,6 +588,8 @@ public class PdfStructureExtractor {
             // The periodic checks stop work early; this one stops a read the deadline
             // (or an interrupt) overtook in its last step from returning a result.
             requireBefore(deadline);
+            // PDFBox swallows a refusal raised inside a few of its own catch-alls.
+            BoundedPdfLoader.requireWithinCap(document);
             return result;
         } catch (InvalidPasswordException e) {
             throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.", e);
@@ -720,6 +740,13 @@ public class PdfStructureExtractor {
             if (++steps % OBJECTS_PER_DEADLINE_CHECK == 0) {
                 requireBefore(deadline);
             }
+            // Every entry costs PDFBox's iterator the same step (and a WARN for one that
+            // is no dictionary), outside any deadline; a /Kids array shared by many
+            // branches multiplies them beyond the file's size.
+            if (steps > MAX_PAGE_TREE_ENTRIES) {
+                throw new UnreadableDocumentException("This PDF's page tree has more than " + MAX_PAGE_TREE_ENTRIES
+                        + " entries, which is more than one document may have.");
+            }
             COSBase kid = position.kids.getObject(position.next++);
             if (kid instanceof COSDictionary dictionary && isBranch(dictionary)) {
                 if (dictionary.containsKey(COSName.KIDS) && !entered.add(dictionary)) {
@@ -832,8 +859,9 @@ public class PdfStructureExtractor {
                 columnPages.add(page);
             }
             List<Line> candidates = findHeadings ? PageLayout.readingOrder(lines) : List.of();
+            Set<Line> standing = PageLayout.headings(candidates, bodySize);
             for (Line line : candidates) {
-                if (headingsTruncated || !PageLayout.isHeading(line, bodySize)) {
+                if (headingsTruncated || !standing.contains(line)) {
                     continue;
                 }
                 String title = cleanTitle(line.text());
@@ -910,16 +938,68 @@ public class PdfStructureExtractor {
             return null;
         }
         List<Entry> chapters = new ArrayList<>();
+        String firstOnPage = null;
+        // Whether the last chapter stands for several that start on one page, and the
+        // first part of it on each page: the parts of such a chapter are joined the
+        // same way, or placing would keep one of a page and drop the others.
+        boolean severalChapters = false;
+        Map<Integer, String> firstPartOnPage = new HashMap<>();
         for (int i = 0; i < headings.size(); i++) {
             Heading heading = headings.get(i);
             int level = levelOf[i];
-            if (level == chapterLevel) {
+            if (level == chapterLevel && !chapters.isEmpty() && chapters.getLast().page == heading.page()) {
+                // Chapters starting on one page are one unit, titled as the budget
+                // fitter joins titles (the first and the last, "A – C"), with the parts
+                // of all: placing keeps one entry per page and would drop the later
+                // ones with their parts.
+                Entry merged = new Entry(mergedTitle(firstOnPage, heading.title()), heading.page());
+                for (Entry part : chapters.getLast().children) {
+                    addPart(merged.children, part, firstPartOnPage, true);
+                }
+                chapters.set(chapters.size() - 1, merged);
+                severalChapters = true;
+            } else if (level == chapterLevel) {
                 chapters.add(new Entry(heading.title(), heading.page()));
+                firstOnPage = heading.title();
+                severalChapters = false;
+                firstPartOnPage.clear();
             } else if (level == chapterLevel + 1 && !chapters.isEmpty()) {
-                chapters.getLast().children.add(new Entry(heading.title(), heading.page()));
+                addPart(chapters.getLast().children, new Entry(heading.title(), heading.page()), firstPartOnPage, severalChapters);
             }
         }
         return OutlineReader.place(chapters, 1, pageCount, true);
+    }
+
+    /**
+     * Adds a part to its chapter. In a chapter that stands for several
+     * ({@code join}), a part starting on the page the one before it starts on is
+     * joined with it into one entry, titled like the chapters themselves
+     * ({@link #mergedTitle}); parts on different pages stay separate.
+     */
+    private static void addPart(List<Entry> parts, Entry part, Map<Integer, String> firstPartOnPage, boolean join) {
+        String first = firstPartOnPage.putIfAbsent(part.page, part.title);
+        if (join && first != null && !parts.isEmpty() && parts.getLast().page == part.page) {
+            parts.set(parts.size() - 1, new Entry(mergedTitle(first, part.title), part.page));
+        } else {
+            parts.add(part);
+        }
+    }
+
+    /** Longest title of a unit merged from several chapters, in code points. */
+    static final int MAX_MERGED_TITLE_CODE_POINTS = 200;
+
+    /**
+     * The title of the chapters that start on one page: the first joined with the
+     * last, however many stand between them, and no more than
+     * {@value #MAX_MERGED_TITLE_CODE_POINTS} code points, the last an ellipsis when
+     * it was cut — the length {@link UnitBudgetFitter} shows.
+     */
+    static String mergedTitle(String first, String last) {
+        String title = first.equals(last) ? first : first + " – " + last;
+        if (title.codePointCount(0, title.length()) <= MAX_MERGED_TITLE_CODE_POINTS) {
+            return title;
+        }
+        return title.substring(0, title.offsetByCodePoints(0, MAX_MERGED_TITLE_CODE_POINTS - 1)) + "…";
     }
 
     private static int levelOf(Heading heading, List<Float> levels) {
@@ -1014,9 +1094,9 @@ public class PdfStructureExtractor {
             // starts where its chapter starts, above its own heading, and this read
             // cannot see the chapter's title to say so.
             String noteTitle = page == unit.firstPage() && unit.parentId() == null ? unit.title() : null;
-            List<TextBlock> pageBlocks = pageBlocks(page, lines, noteTitle);
-            for (TextBlock block : pageBlocks) {
-                characters += block.text().length();
+            List<Block> pageBlocks = pageBlocks(page, lines, noteTitle);
+            for (Block block : pageBlocks) {
+                characters += textLength(block);
             }
             blocks.addAll(pageBlocks);
             read = page;
@@ -1043,13 +1123,33 @@ public class PdfStructureExtractor {
         }
     }
 
+    /**
+     * One unit's blocks read from one open document: the whole read in one window.
+     */
+    static List<Block> readBlocks(PDDocument document, int pageCount, DocumentUnit unit, ExtractionLimits limits,
+                                  Instant deadline)
+            throws IOException {
+        var read = new BlockRead(unit, pageCount, limits);
+        read.pages(document, unit.firstPage(), read.last(), deadline);
+        return read.finish();
+    }
+
     /** A note after every block read, on the last page read. */
-    private static TextBlock endNote(List<Block> blocks, int page, String text) {
+    private static NoteBlock endNote(List<Block> blocks, int page, String text) {
         if (blocks.isEmpty() || blocks.getLast().page() != page) {
-            return new TextBlock(page, 0f, 0, text, false);
+            return new NoteBlock(page, 0f, 0, text);
         }
         Block last = blocks.getLast();
-        return new TextBlock(page, last.y(), last.order() + 1, text, false);
+        return new NoteBlock(page, last.y(), last.order() + 1, text);
+    }
+
+    /** The characters a block counts toward the character cap. */
+    private static int textLength(Block block) {
+        return switch (block) {
+            case TextBlock text -> text.text().length();
+            case NoteBlock note -> note.text().length();
+            default -> 0;
+        };
     }
 
     /**
@@ -1058,76 +1158,120 @@ public class PdfStructureExtractor {
      * ({@code unitTitle} set), a note goes first when the unit's heading stands
      * below other text.
      */
-    private static List<TextBlock> pageBlocks(int page, List<Line> lines, String unitTitle) {
+    private static List<Block> pageBlocks(int page, List<Line> lines, String unitTitle) {
         float bodySize = PageLayout.bodySize(lines);
         List<TextBlock> blocks = new ArrayList<>();
+        // Per block, how many rows of the page it covers: readingOrder gives the lines
+        // of one row the same top.
+        List<Integer> rows = new ArrayList<>();
         StringBuilder paragraph = null;
         float paragraphTop = 0f;
+        int paragraphRows = 0;
         Line previous = null;
-        for (Line line : PageLayout.readingOrder(lines)) {
+        List<Line> ordered = PageLayout.readingOrder(lines);
+        Set<Line> headings = PageLayout.headings(ordered, bodySize);
+        for (Line line : ordered) {
             String text = line.text().strip();
             if (text.isEmpty()) {
                 continue;
             }
-            if (PageLayout.isHeading(line, bodySize)) {
+            if (headings.contains(line)) {
                 if (paragraph != null) {
                     blocks.add(new TextBlock(page, paragraphTop, blocks.size(), paragraph.toString(), false));
+                    rows.add(paragraphRows);
                     paragraph = null;
                 }
                 blocks.add(new TextBlock(page, line.top(), blocks.size(), text, true));
+                rows.add(1);
                 previous = null;
                 continue;
             }
             if (paragraph != null && previous != null
                     && line.top() - previous.top() <= PARAGRAPH_LEADING * Math.max(previous.fontSize(), line.fontSize())) {
                 paragraph.append('\n').append(text);
+                if (line.top() != previous.top()) {
+                    paragraphRows++;
+                }
             } else {
                 if (paragraph != null) {
                     blocks.add(new TextBlock(page, paragraphTop, blocks.size(), paragraph.toString(), false));
+                    rows.add(paragraphRows);
                 }
                 paragraph = new StringBuilder(text);
                 paragraphTop = line.top();
+                paragraphRows = 1;
             }
             previous = line;
         }
         if (paragraph != null) {
             blocks.add(new TextBlock(page, paragraphTop, blocks.size(), paragraph.toString(), false));
+            rows.add(paragraphRows);
         }
+        List<Block> result = new ArrayList<>(blocks);
+        if (blocks.isEmpty()) {
+            return result;
+        }
+        // Notes go before the page's first block, the column note first.
+        TextBlock first = blocks.getFirst();
         // Page 1 has no part before it: text above the first heading there is the
         // unit's own.
-        TextBlock note = unitTitle == null || page == 1 ? null : midPageNote(page, blocks, unitTitle);
-        if (note != null) {
-            blocks.addFirst(note);
+        String midPage = unitTitle == null || page == 1 ? null : midPageNote(page, blocks, rows, unitTitle);
+        boolean columns = PageLayout.multiColumn(lines, bodySize);
+        if (midPage != null) {
+            result.addFirst(new NoteBlock(page, first.y(), first.order() - 1, midPage));
         }
-        return blocks;
+        if (columns) {
+            result.addFirst(new NoteBlock(page, first.y(), first.order() - (midPage != null ? 2 : 1), "[Page " + page
+                    + " has text in columns; it is read top to bottom across them, so their lines alternate.]"));
+        }
+        return result;
     }
 
     /**
-     * The note for a unit that starts below other text on its first page, or null:
-     * which heading the unit starts at, and which heading on that page — if any —
-     * the text above belongs to.
+     * The text of the note for a unit that starts below other text on its first
+     * page, or null: which heading the unit starts at, and which heading on that
+     * page — if any — the text above belongs to. Only body text of at least
+     * {@value #MIN_ROWS_ABOVE} rows above the heading counts: a running header, a
+     * page number or a larger heading of an enclosing level is not the end of the
+     * part before.
      */
-    private static TextBlock midPageNote(int page, List<TextBlock> blocks, String unitTitle) {
+    private static String midPageNote(int page, List<TextBlock> blocks, List<Integer> rows, String unitTitle) {
         // The first heading that names the unit is where it starts, block 0 included:
         // a later one of the same name is not its start.
+        int bodyRows = 0;
         for (int i = 0; i < blocks.size(); i++) {
             TextBlock block = blocks.get(i);
-            if (block.heading() && namesUnit(block.text(), unitTitle)) {
-                if (i == 0) {
-                    return null;
-                }
-                String before = null;
-                for (int j = i - 1; j >= 0 && before == null; j--) {
-                    before = blocks.get(j).heading() ? blocks.get(j).text() : null;
-                }
-                String text = "[Page " + page + " begins with the end of the part before"
-                        + (before == null ? "" : " (under the heading \"" + before + "\")")
-                        + "; this part starts at the heading \"" + block.text() + "\".]";
-                TextBlock first = blocks.getFirst();
-                return new TextBlock(page, first.y(), first.order() - 1, text, false);
+            if (!block.heading()) {
+                bodyRows += rows.get(i);
+                continue;
             }
+            if (!namesUnit(block.text(), unitTitle)) {
+                continue;
+            }
+            if (i == 0 || bodyRows < MIN_ROWS_ABOVE) {
+                return null;
+            }
+            String before = null;
+            for (int j = i - 1; j >= 0 && before == null; j--) {
+                before = blocks.get(j).heading() ? blocks.get(j).text() : null;
+            }
+            return "[Page " + page + " begins with the end of the part before"
+                    + (before == null ? "" : " (under the heading \"" + quotable(before) + "\")")
+                    + "; this part starts at the heading \"" + quotable(block.text()) + "\".]";
         }
         return null;
+    }
+
+    /**
+     * A heading as a note quotes it: cleaned like a title, its quotes and brackets
+     * replaced, so the document's text cannot close the note's quote or bracket.
+     */
+    static String quotable(String heading) {
+        String cleaned = cleanTitle(heading);
+        if (cleaned == null) {
+            return "";
+        }
+        return cleaned.replace('"', '\'').replace('[', '(').replace(']', ')');
     }
 
     /**
@@ -1285,38 +1429,44 @@ public class PdfStructureExtractor {
         }
 
         /**
-         * The outline as a tree of entries, depth first, each item once. An item seen
-         * before — a {@code /Next} or {@code /First} pointing back — ends that branch.
+         * The outline as a tree of entries, level by level, each item once: every
+         * top-level entry, then every entry one level below, and so on. The
+         * {@link #MAX_OUTLINE_ITEMS} cap is therefore spent on the levels that become
+         * units first — read depth first, a deeply nested outline used it up inside its
+         * first chapters, and the last chapter read ran to the end of the document. An
+         * item seen before — a {@code /Next} or {@code /First} pointing back — ends
+         * that list of siblings.
          */
         private List<Entry> read(COSDictionary outlines) {
-            record Visit(COSDictionary item, Entry parent) {
+            record Siblings(COSDictionary first, Entry parent) {
             }
             var root = new Entry(null, 0);
             Set<COSDictionary> seen = Collections.newSetFromMap(new IdentityHashMap<>());
             seen.add(outlines);
-            Deque<Visit> pending = new ArrayDeque<>();
-            pending.push(new Visit(outlines.getCOSDictionary(COSName.FIRST), root));
+            Deque<Siblings> pending = new ArrayDeque<>();
+            pending.add(new Siblings(outlines.getCOSDictionary(COSName.FIRST), root));
             int items = 0;
             while (!pending.isEmpty()) {
-                Visit visit = pending.pop();
-                if (visit.item() == null) {
-                    continue;
+                Siblings siblings = pending.poll();
+                for (COSDictionary item = siblings.first(); item != null; item = item.getCOSDictionary(COSName.NEXT)) {
+                    if (!seen.add(item)) {
+                        warnings.add(WARNING_OUTLINE_LOOP);
+                        break;
+                    }
+                    if (++items > MAX_OUTLINE_ITEMS) {
+                        warnings.add(WARNING_OUTLINE_TRUNCATED);
+                        return root.children;
+                    }
+                    if (items % OBJECTS_PER_DEADLINE_CHECK == 0) {
+                        requireBefore(deadline);
+                    }
+                    var entry = new Entry(cleanTitle(item.getString(COSName.TITLE)), pageOf(item));
+                    siblings.parent().children.add(entry);
+                    COSDictionary firstChild = item.getCOSDictionary(COSName.FIRST);
+                    if (firstChild != null) {
+                        pending.add(new Siblings(firstChild, entry));
+                    }
                 }
-                if (!seen.add(visit.item())) {
-                    warnings.add(WARNING_OUTLINE_LOOP);
-                    continue;
-                }
-                if (++items > MAX_OUTLINE_ITEMS) {
-                    warnings.add(WARNING_OUTLINE_TRUNCATED);
-                    break;
-                }
-                if (items % OBJECTS_PER_DEADLINE_CHECK == 0) {
-                    requireBefore(deadline);
-                }
-                var entry = new Entry(cleanTitle(visit.item().getString(COSName.TITLE)), pageOf(visit.item()));
-                visit.parent().children.add(entry);
-                pending.push(new Visit(visit.item().getCOSDictionary(COSName.NEXT), visit.parent()));
-                pending.push(new Visit(visit.item().getCOSDictionary(COSName.FIRST), entry));
             }
             return root.children;
         }

@@ -44,6 +44,16 @@ public interface DiscoveryContext {
     Optional<KnownVersion> knownVersion(String documentId);
 
     /**
+     * Whether an earlier run stored this document and it is not tombstoned. Unlike
+     * {@link #knownVersion}, the answer survives a rebuild: a connector uses it to
+     * tell that an unreadable page was part of the source, not to ask for changes
+     * only.
+     */
+    default boolean storedByEarlierRun(String documentId) {
+        return knownVersion(documentId).isPresent();
+    }
+
+    /**
      * Hands one discovered document to the framework. In this version the framework
      * processes it — fetch, convert, embed, record — before returning, so a
      * connector sees its effects (and its exceptions) at once.
@@ -60,6 +70,20 @@ public interface DiscoveryContext {
      *            where it happened, for the log (a URL, a path); may be null
      */
     void reportFailure(String documentId, String location, SourceError error);
+
+    /**
+     * Reports a document discovery found and deliberately did not hand over — a
+     * format nothing can read, a name the source excludes, a file over the size
+     * limit. Counted as skipped, not as failed: a drive full of images is not a
+     * drive full of errors. The document is not recorded as seen, so one that was
+     * ingested before and is now skipped is reconciled like any other absence.
+     *
+     * @param reason
+     *            for the log; never a credential
+     */
+    default void reportSkipped(String documentId, String reason) {
+        // A framework that does not count skips loses nothing but the number.
+    }
 
     /**
      * Whether the framework wants discovery to stop: the run was cancelled or

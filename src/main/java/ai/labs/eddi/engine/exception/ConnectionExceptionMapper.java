@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.exception;
 
 import ai.labs.eddi.connections.ConnectionException;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
@@ -25,6 +26,7 @@ import jakarta.ws.rs.ext.Provider;
  * end user who has to act on them and deliberately never quote a credential.
  */
 @Provider
+@OrgNeutral("maps an exception to an HTTP response; reads no org data")
 public class ConnectionExceptionMapper implements ExceptionMapper<ConnectionException> {
 
     @Override
@@ -55,7 +57,10 @@ public class ConnectionExceptionMapper implements ExceptionMapper<ConnectionExce
             case INVALID_CONFIGURATION, UNSUPPORTED_PLACEMENT, TARGET_NOT_ALLOWED, NO_CALLER_CREDENTIAL -> Response.Status.BAD_REQUEST;
             case NOT_FOUND -> Response.Status.NOT_FOUND;
             case NOT_CONNECTED, NO_VERIFIED_PRINCIPAL, GRANT_UNUSABLE -> Response.Status.CONFLICT;
-            case TOKEN_ENDPOINT_UNAVAILABLE -> Response.Status.SERVICE_UNAVAILABLE;
+            case TOKEN_ENDPOINT_UNAVAILABLE, SECRET_CHANGING -> Response.Status.SERVICE_UNAVAILABLE;
+            // A vault grant that leaves the agent out: fixed by an admin widening the
+            // grant, not by retrying or by the caller sending something else.
+            case SECRET_NOT_GRANTED -> Response.Status.FORBIDDEN;
         };
     }
 }

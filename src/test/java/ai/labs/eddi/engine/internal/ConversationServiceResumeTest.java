@@ -54,8 +54,10 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.TurnCostMeter;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.security.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -709,6 +711,61 @@ class ConversationServiceResumeTest {
             ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
             callableCaptor.getValue().call();
+        }
+
+        /** A resume whose turn ends the conversation (STOP_CONVERSATION). */
+        private StandaloneDynamicAgents resumeThatEnds(boolean writeLands) throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            @SuppressWarnings("unchecked")
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            conversationService.standaloneDynamicAgents = instance;
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            lenient().when(conversationMemoryStore.storeConversationMemorySnapshotIfState(any(), any())).thenReturn(writeLands);
+            var snapshot = createResumeSnapshot();
+            snapshot.setConversationState(ConversationState.IN_PROGRESS);
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            var memoryRef = new AtomicReference<IConversationMemory>();
+            doAnswer(inv -> {
+                memoryRef.set(inv.getArgument(0));
+                return conversation;
+            }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            doAnswer(inv -> {
+                memoryRef.get().setConversationState(ConversationState.ENDED);
+                return null;
+            }).when(conversation).resume(any(HitlDecision.class));
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
+            callableCaptor.getValue().call();
+            return standalone;
+        }
+
+        @Test
+        @DisplayName("a resumed turn that ends the conversation tears down its standalone sub-agents once ENDED is stored")
+        void committedEndingResumeTearsDownSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = resumeThatEnds(true);
+
+            verify(standalone).cleanup(eq(CONVERSATION_ID), any(IConversationMemory.class));
+            verify(standalone).cleanup(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("a resumed end whose write is refused (a concurrent writer won) tears nothing down")
+        void refusedEndingResumeTearsNothingDown() throws Exception {
+            StandaloneDynamicAgents standalone = resumeThatEnds(false);
+
+            verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
+            verify(standalone, never()).cleanup(anyString());
         }
 
         @Test

@@ -43,6 +43,18 @@ describe("sparklineGeometry", () => {
     expect(g.markers[0]!.x).toBeGreaterThan(3);
   });
 
+  it("draws a day with data between two gaps as a dot, not an invisible move", () => {
+    const g = sparklineGeometry([pt("2026-11-01", 1), pt("2026-11-02", null), pt("2026-11-03", 2)]);
+    expect(g.filled).toBe(2);
+    // Two isolated days: no line to draw, so each is a dot (the sparkline strokes it with a round cap).
+    expect(g.path).toBe("");
+    expect(g.dots).toHaveLength(2);
+    // A connected run stays a line, with no dot.
+    const run = sparklineGeometry([pt("2026-11-01", 1), pt("2026-11-02", 2)]);
+    expect(run.path).toMatch(/^M[\d.]+ [\d.]+L[\d.]+ [\d.]+$/);
+    expect(run.dots).toHaveLength(0);
+  });
+
   it("copes with a flat series", () => {
     const g = sparklineGeometry([pt("2026-11-01", 5), pt("2026-11-02", 5)]);
     expect(g.path).not.toContain("NaN");

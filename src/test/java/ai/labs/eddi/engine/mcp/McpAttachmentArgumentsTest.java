@@ -146,6 +146,33 @@ class McpAttachmentArgumentsTest {
         }
 
         @Test
+        void dataThatIsNotStandardBase64IsRefused() {
+            // Line-wrapped `base64` output, a data: URL prefix, the URL-safe alphabet.
+            for (String data : List.of("JVBERi0x\\nLjQK", "data:application/pdf;base64,JVBERi0xLjQK", "JVBERi0x_-QK")) {
+                var parsed = oneToOne("[{\"data\":\"" + data + "\",\"mimeType\":\"application/pdf\"}]");
+                assertTrue(parsed.isRefused(), data);
+                assertTrue(parsed.error().contains("attachments[0].data") && parsed.error().contains("base64"), parsed.error());
+            }
+        }
+
+        @Test
+        void aGroupFileWhoseContentDoesNotMatchItsTypeIsRefused() {
+            // "ABCD" declared a PDF: the group's store would refuse it, and the binder
+            // drop it with a log line only.
+            var parsed = McpAttachmentArguments.parse("[{\"data\":\"QUJDRA==\",\"mimeType\":\"application/pdf\"}]", false, MAX);
+            assertTrue(parsed.isRefused());
+            assertTrue(parsed.error().contains("does not match its mimeType"), parsed.error());
+            assertFalse(McpAttachmentArguments.parse("[{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\"}]", false, MAX)
+                    .isRefused());
+        }
+
+        @Test
+        void aStorageRefIsUuidOrHexShaped() {
+            assertTrue(oneToOne("[{\"storageRef\":\"x\\n2026-12-01 ERROR forged\"}]").isRefused());
+            assertFalse(oneToOne("[{\"storageRef\":\"8d4f6f1e-0b1c-4b7a-9f00-1234567890ab\"}]").isRefused());
+        }
+
+        @Test
         void nullAndBlankFieldsCountAsAbsent() {
             var parsed = oneToOne("[{\"storageRef\":\"abc\",\"url\":null,\"data\":\"  \",\"fileName\":\"a.pdf\"}]");
             assertFalse(parsed.isRefused(), parsed.error());
@@ -179,10 +206,10 @@ class McpAttachmentArgumentsTest {
 
         @Test
         void refsCarryTheRestRequestFields() {
-            var parsed = McpAttachmentArguments.parse("[{\"data\":\"AAAA\",\"mimeType\":\"application/pdf\",\"fileName\":\"c.pdf\"},"
+            var parsed = McpAttachmentArguments.parse("[{\"data\":\"JVBERi0xLjQK\",\"mimeType\":\"application/pdf\",\"fileName\":\"c.pdf\"},"
                     + "{\"url\":\"https://example.com/b.png\",\"mimeType\":\"image/png\"}]", false, MAX);
 
-            assertEquals(List.of(new AttachmentRef("application/pdf", "AAAA", null, "c.pdf"),
+            assertEquals(List.of(new AttachmentRef("application/pdf", "JVBERi0xLjQK", null, "c.pdf"),
                     new AttachmentRef("image/png", null, "https://example.com/b.png", null)), McpAttachmentArguments.toRefs(parsed.entries()));
         }
     }

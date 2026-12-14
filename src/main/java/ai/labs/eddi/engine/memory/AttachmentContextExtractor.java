@@ -130,13 +130,13 @@ public final class AttachmentContextExtractor {
             }
 
             try {
-                Attachment attachment = parseAttachment(entry.getKey(), ctx);
+                Attachment attachment = parseAttachment(ctx);
                 if (attachment != null) {
                     attachments.add(attachment);
                 }
             } catch (Exception e) {
-                LOGGER.warnv("Failed to parse attachment from context key '{0}': {1}",
-                        entry.getKey(), e.getMessage());
+                LOGGER.warnv("Failed to parse an attachment context entry: {0}",
+                        e.getClass().getSimpleName());
             }
         }
 
@@ -144,11 +144,11 @@ public final class AttachmentContextExtractor {
     }
 
     @SuppressWarnings("unchecked")
-    private static Attachment parseAttachment(String contextKey, Context ctx) {
+    private static Attachment parseAttachment(Context ctx) {
         Object value = ctx.getValue();
 
         if (!(value instanceof Map<?, ?> map)) {
-            LOGGER.debugv("Attachment context '{0}' value is not a Map, skipping", contextKey);
+            LOGGER.debug("Attachment context value is not a Map, skipping");
             return null;
         }
 
@@ -174,7 +174,7 @@ public final class AttachmentContextExtractor {
 
         String mimeType = getStringField(attachMap, "mimeType");
         if (mimeType == null || mimeType.isBlank()) {
-            LOGGER.warnv("Attachment context '{0}' missing required 'mimeType' field", contextKey);
+            LOGGER.warn("Attachment context is missing the required 'mimeType' field");
             return null;
         }
 
@@ -198,7 +198,7 @@ public final class AttachmentContextExtractor {
             return attachment;
         }
 
-        LOGGER.warnv("Attachment context '{0}' has no 'url' or 'data' field", contextKey);
+        LOGGER.warn("Attachment context has no 'url' or 'data' field");
         return null;
     }
 
@@ -208,11 +208,22 @@ public final class AttachmentContextExtractor {
     }
 
     private static void copyPartField(Map<String, Object> map, String field, Attachment attachment, String metadataKey) {
-        String value = getStringField(map, field);
-        if (value == null || value.isBlank()) {
+        Object raw = map.get(field);
+        String stripped;
+        if (raw == null) {
             return;
+        } else if (raw instanceof String value) {
+            if (value.isBlank()) {
+                return;
+            }
+            stripped = value.strip();
+        } else {
+            // A part was asked for, but not as a string (e.g. "pages": 4). Kept and
+            // marked like an overlong value so it can never parse: the part is refused,
+            // never widened to the whole file by being ignored.
+            String shown = String.valueOf(raw).strip();
+            stripped = shown.substring(0, Math.min(shown.length(), MAX_PART_FIELD_CHARS - 1)) + "…";
         }
-        String stripped = value.strip();
         if (stripped.length() > MAX_PART_FIELD_CHARS) {
             // Too long to be a page range, unit or split. Kept, cut and marked so it can
             // never parse, so the part is refused rather than silently widened to the
@@ -295,7 +306,8 @@ public final class AttachmentContextExtractor {
      * document is reported in {@link ExtractionResult#errors()} and the attachment
      * is dropped; it never falls back to the whole file. Without a resolver, any
      * part is dropped the same way. A part counts as one attachment against
-     * {@code maxPerTurn}, like any other.
+     * {@code maxPerTurn} whether or not it resolves: resolving one may load and
+     * parse the whole file, so a refused part uses its slot too.
      *
      * @param partResolver
      *            resolves parts; {@code null} refuses every part
@@ -305,11 +317,19 @@ public final class AttachmentContextExtractor {
         List<Attachment> out = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         int cap = maxPerTurn > 0 ? maxPerTurn : Integer.MAX_VALUE;
+        // Slots used: every attachment passed on, and every part that was tried and
+        // refused. Resolving a part can load and parse the whole file, so a refused
+        // part must cost a slot too, or one request naming the same broken file fifty
+        // thousand times would parse it fifty thousand times.
+        int used = 0;
+        int skipped = 0;
 
         for (Attachment att : parsed) {
-            if (out.size() >= cap) {
-                errors.add("Attachment '" + displayName(att) + "' skipped: per-turn limit of "
-                        + maxPerTurn + " attachment(s) reached.");
+            if (used >= cap) {
+                if (skipped++ < MAX_SKIP_NOTES) {
+                    errors.add("Attachment '" + displayName(att) + "' skipped: per-turn limit of "
+                            + maxPerTurn + " attachment(s) reached.");
+                }
                 continue;
             }
             if (att.getContentSource() == Attachment.ContentSource.STORED) {
@@ -328,12 +348,14 @@ public final class AttachmentContextExtractor {
                     if (hasPart(att)) {
                         String refusal = resolvePart(att, conversationId, partResolver);
                         if (refusal != null) {
+                            used++;
                             errors.add("Stored attachment '" + att.getStorageRef() + "': the requested part was not sent: "
                                     + refusal + ".");
                             continue;
                         }
                     }
                     out.add(att);
+                    used++;
                 } catch (IAttachmentStore.AttachmentStoreException e) {
                     // One fixed reason, never the store's own: its messages tell "not
                     // found" from "belongs to another conversation", and this note is
@@ -342,10 +364,20 @@ public final class AttachmentContextExtractor {
                 }
             } else {
                 out.add(att);
+                used++;
             }
+        }
+        if (skipped > MAX_SKIP_NOTES) {
+            errors.add((skipped - MAX_SKIP_NOTES) + " more attachment(s) skipped: per-turn limit of " + maxPerTurn
+                    + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
     }
+
+    /**
+     * Skipped attachments named one by one before the rest are counted in one note.
+     */
+    private static final int MAX_SKIP_NOTES = 20;
 
     /**
      * Replaces the part fields of {@code att} with the resolved selector's.
@@ -442,11 +474,25 @@ public final class AttachmentContextExtractor {
     }
 
     /**
-     * The storage references of the files of earlier turns an input guardrail
-     * refused ({@link ConversationLogGenerator#isInputWithheld}) — what the
-     * {@code readAttachment} tool must not serve, although the attachment store
-     * still holds them for the conversation. A file that was also attached on a
-     * turn that was not refused stays readable.
+     * The storage references the forwarder and the tools of this turn must not
+     * send, serve or share, although the attachment store still holds them for the
+     * conversation: the files of earlier turns an input guardrail withheld
+     * ({@link ConversationLogGenerator#isInputWithheld}), and the files of the
+     * current step when its input was withheld within the turn
+     * ({@link ConversationLogGenerator#isInputWithheldWithinTurn}) — a later LLM
+     * task of the same step can still run tools after an earlier one refused the
+     * input. A current step whose input was only rewritten withholds nothing: the
+     * model was given its files this turn.
+     * <p>
+     * The turns are read oldest first, and the first turn a file appears on
+     * decides: a file the model was given on an accepted turn stays readable when
+     * it is attached again on a refused one, and a file withheld on its first turn
+     * stays withheld however it is named again later — as the whole file, as a part
+     * or as a page range. The current step never releases a file; it can only add
+     * its own.
+     * <p>
+     * One rule for forwarding a part, for reading ({@code readAttachment}) and for
+     * sharing with a delegate, so they can never disagree about a file.
      * <p>
      * Decided on roots: a recorded view of a file
      * ({@link AttachmentSelector#META_ROOT}) counts for its root, so a child of a
@@ -454,56 +500,81 @@ public final class AttachmentContextExtractor {
      * reference where it differs.
      */
     public static Set<String> withheldStorageRefs(IConversationMemory memory) {
-        return withheldStorageRefs(memory, false);
-    }
-
-    /**
-     * {@link #withheldStorageRefs(IConversationMemory)}, plus the files of the
-     * current step when an input guardrail refused it — for a tool that can run
-     * later in the same turn than the refusal, such as sharing a file with a
-     * delegate. A file accepted on an earlier turn stays shareable.
-     */
-    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
-        return withheldStorageRefs(memory, true);
-    }
-
-    private static Set<String> withheldStorageRefs(IConversationMemory memory, boolean includeCurrentStep) {
         if (memory == null) {
             return Set.of();
         }
-        List<IConversationMemory.IConversationStep> steps = new ArrayList<>();
-        IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
-        if (previousSteps != null) {
-            for (int i = 0; i < previousSteps.size(); i++) {
-                steps.add(previousSteps.get(i));
-            }
-        }
-        if (includeCurrentStep && memory.getCurrentStep() != null) {
-            steps.add(memory.getCurrentStep());
-        }
         Set<String> withheld = new HashSet<>();
         Set<String> accepted = new HashSet<>();
-        for (IConversationMemory.IConversationStep step : steps) {
-            IData<List<?>> data = step.getData(MemoryKeys.ATTACHMENTS);
-            if (data == null || data.getResult() == null) {
-                continue;
-            }
-            Set<String> target = ConversationLogGenerator.isInputWithheld(step) ? withheld : accepted;
-            for (Object value : data.getResult()) {
-                Attachment attachment = asAttachment(value);
-                if (attachment != null && attachment.getStorageRef() != null) {
-                    target.add(attachment.getStorageRef());
-                    // A recorded view only ever withholds its root, never releases it: the
-                    // root itself must be attached on an accepted turn for that.
-                    String root = rootRefOf(attachment);
-                    if (root != null && target == withheld) {
-                        target.add(root);
-                    }
+        IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
+        if (previousSteps != null) {
+            // Index 0 is the most recent step: from the last index down is oldest first.
+            for (int i = previousSteps.size() - 1; i >= 0; i--) {
+                IConversationMemory.IConversationStep step = previousSteps.get(i);
+                if (ConversationLogGenerator.isInputWithheld(step)) {
+                    withhold(step, withheld, accepted);
+                } else {
+                    accept(step, withheld, accepted);
                 }
             }
         }
-        withheld.removeAll(accepted);
+        IConversationMemory.IConversationStep current = memory.getCurrentStep();
+        if (ConversationLogGenerator.isInputWithheldWithinTurn(current)) {
+            withhold(current, withheld, accepted);
+        }
         return withheld;
+    }
+
+    /**
+     * {@link #withheldStorageRefs(IConversationMemory)}, which covers the current
+     * step itself.
+     *
+     * @deprecated use {@link #withheldStorageRefs(IConversationMemory)}
+     */
+    @Deprecated
+    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
+        return withheldStorageRefs(memory);
+    }
+
+    /** The files of a refused step, unless an earlier turn accepted them. */
+    private static void withhold(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted) {
+        for (Attachment attachment : storedAttachmentsOf(step)) {
+            if (!accepted.contains(attachment.getStorageRef())) {
+                withheld.add(attachment.getStorageRef());
+            }
+            String root = rootRefOf(attachment);
+            if (root != null && !accepted.contains(root)) {
+                withheld.add(root);
+            }
+        }
+    }
+
+    /**
+     * The files of an accepted step, unless an earlier turn withheld them or their
+     * root. A recorded view accepts itself only, never its root: the root itself
+     * must have been attached on an accepted turn for that.
+     */
+    private static void accept(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted) {
+        for (Attachment attachment : storedAttachmentsOf(step)) {
+            String root = rootRefOf(attachment);
+            if (!withheld.contains(attachment.getStorageRef()) && (root == null || !withheld.contains(root))) {
+                accepted.add(attachment.getStorageRef());
+            }
+        }
+    }
+
+    private static List<Attachment> storedAttachmentsOf(IConversationMemory.IConversationStep step) {
+        IData<List<?>> data = step.getData(MemoryKeys.ATTACHMENTS);
+        if (data == null || data.getResult() == null) {
+            return List.of();
+        }
+        List<Attachment> stored = new ArrayList<>();
+        for (Object value : data.getResult()) {
+            Attachment attachment = asAttachment(value);
+            if (attachment != null && attachment.getStorageRef() != null) {
+                stored.add(attachment);
+            }
+        }
+        return stored;
     }
 
     /**

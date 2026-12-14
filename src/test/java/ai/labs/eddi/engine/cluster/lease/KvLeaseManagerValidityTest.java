@@ -43,6 +43,13 @@ import static org.junit.jupiter.api.Assertions.*;
 @DisplayName("KvLeaseManager — lease validity")
 class KvLeaseManagerValidityTest {
 
+    /**
+     * How long a renewal pass whose outcome the test asserts may take: a loaded
+     * runner can stall the I/O executor past the one-heartbeat budget of the real
+     * tick.
+     */
+    private static final Duration RENEWALS_DONE = Duration.ofSeconds(10);
+
     private ScheduledExecutorService scheduler;
     private ExecutorService io;
     private InMemorySharedKv kv;
@@ -197,9 +204,9 @@ class KvLeaseManagerValidityTest {
             lease.onLost(() -> fired.set(true));
 
             lossy.loseNextUpdate.set(true);
-            a.heartbeatAll(); // applied on the server, the reply "timed out"
+            a.heartbeatAll(RENEWALS_DONE); // applied on the server, the reply "timed out"
             long afterLostReply = kv.get("c.conv1").orElseThrow().revision();
-            a.heartbeatAll(); // compare-and-set at the old revision conflicts
+            a.heartbeatAll(RENEWALS_DONE); // compare-and-set at the old revision conflicts
 
             assertFalse(fired.get(), "a healthy turn must not be cancelled");
             assertFalse(lease.isLost());
@@ -253,7 +260,7 @@ class KvLeaseManagerValidityTest {
             LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
             kv.delete("c.conv1");
             kv.create("c.conv1", "{\"node\":\"a\",\"boot\":\"a1\",\"since\":1,\"lid\":\"another\"}".getBytes(StandardCharsets.UTF_8));
-            a.heartbeatAll();
+            a.heartbeatAll(RENEWALS_DONE);
             assertTrue(lease.isLost(), "same node and boot but another lease id: not this lease");
             assertEquals(1, counter("eddi.cluster.lease.lost", "reason", "taken_over"));
         }
@@ -324,7 +331,7 @@ class KvLeaseManagerValidityTest {
         };
         KvLeaseManager a = manager(counting, "a", "a1");
         LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertTrue(updates.get() >= 1);
         a.release(lease);
         assertTrue(kv.get("c.conv1").isEmpty());
