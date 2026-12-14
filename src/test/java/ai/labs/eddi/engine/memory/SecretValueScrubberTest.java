@@ -122,6 +122,7 @@ class SecretValueScrubberTest {
     public static class Holder {
         public String header;
         public List<String> args;
+        public Map<String, Object> data;
     }
 
     @Test
@@ -165,6 +166,19 @@ class SecretValueScrubberTest {
         assertEquals("fp-1", cleanedCall.getRequestFingerprint(), "requestFingerprint must survive");
         assertEquals("http.post:*", cleaned.getEffectiveRule().getMatch(), "effectiveRule must survive");
         assertEquals("transferFunds with " + MARK, cleanedCall.getToolName(), "values are still scrubbed");
+    }
+
+    @Test
+    @DisplayName("scrubTyped redacts a secret held only in a nested map key, and still keeps field names")
+    void typedScrubsDataKeys() {
+        var holder = new Holder();
+        holder.header = "clean";
+        holder.data = Map.of("outer", Map.of(SECRET, "v"));
+
+        Holder cleaned = SecretValueScrubber.scrubTyped(holder, Holder.class, List.of(SECRET, "header"), MARK);
+
+        assertEquals(Map.of("outer", Map.of(MARK, "v")), cleaned.data);
+        assertEquals("clean", cleaned.header, "a secret equal to a field name does not rename the field");
     }
 
     @Test

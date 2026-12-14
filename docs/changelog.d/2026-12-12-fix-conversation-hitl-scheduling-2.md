@@ -54,3 +54,8 @@ fix has a unit test that fails without it.
 
 - `IDocumentDescriptorStore.advanceDescriptor` carried the owner, visibility and grants it had read into the next descriptor version, while a sharing change is written in place on the version it read and does not move the version guard. A revoke committed between the read and the write ended on the superseded version only, and the revoked grant came back. After the move lands, the superseded version's sharing is read again and, when it differs from what the move carried, applied to the new version. A revoke landing after that read targets a version that is no longer current, which `ResourceSharingService` already reports as not applied.
 - The sharing-preservation rollback test now stubs the version-4 descriptor read and asserts the final `ROLLBACK` update ran with the current sharing.
+
+## Descriptor reconciliation merges instead of overwriting; scrubTyped renames data keys (2026-12-14)
+
+- `IDocumentDescriptorStore.advanceDescriptor` now applies only what changed on the superseded version since the read (grants revoked, added or re-levelled; owner, space and visibility only while the new version still holds what the move wrote), so a revoke made on the new version is never undone. Regression test in `DocumentDescriptorAdvanceTest`.
+- `SecretValueScrubber.scrubTyped` now scrubs the keys of maps held as data (a property map, an `Object` value) while still keeping the type's own field names, so a secret held only in a nested key of a checkpoint property is redacted. Regression test in `SecretValueScrubberTest`.

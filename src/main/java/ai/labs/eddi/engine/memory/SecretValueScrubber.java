@@ -8,8 +8,10 @@ import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.model.Context;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
 import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
@@ -219,8 +221,63 @@ public final class SecretValueScrubber {
         if (value == null || sorted.isEmpty()) {
             return null;
         }
-        Object cleaned = scrubSorted(TREE_MAPPER.convertValue(value, Object.class), sorted, placeholder, true, match);
+        Object tree = TREE_MAPPER.convertValue(value, Object.class);
+        Object cleaned = scrubSorted(tree, sorted, placeholder, true, match);
+        if (match == Match.SUBSTRING_VALUES) {
+            // The type's own field names stay; the keys of a map held as data (a property
+            // map, an API response) are data and are scrubbed like any other value.
+            Object renamed = renameDataKeys(cleaned != null ? cleaned : tree, TREE_MAPPER.constructType(type), sorted, placeholder);
+            if (renamed != null) {
+                cleaned = renamed;
+            }
+        }
         return cleaned == null ? null : TREE_MAPPER.convertValue(cleaned, type);
+    }
+
+    /**
+     * Replaces the plaintexts in the keys of every map that is data rather than a
+     * field set of the typed value: the keys of a {@link Map}-typed or untyped
+     * ({@code Object}) value. A bean's own property names are never touched.
+     *
+     * @return the copy, or {@code null} when no key changed
+     */
+    private static Object renameDataKeys(Object node, JavaType type, List<String> plaintexts, String placeholder) {
+        if (node instanceof List<?> list) {
+            JavaType content = type != null && type.getContentType() != null ? type.getContentType() : null;
+            List<Object> copy = new ArrayList<>(list);
+            boolean changed = false;
+            for (int i = 0; i < copy.size(); i++) {
+                Object renamed = renameDataKeys(copy.get(i), content, plaintexts, placeholder);
+                if (renamed != null) {
+                    copy.set(i, renamed);
+                    changed = true;
+                }
+            }
+            return changed ? copy : null;
+        }
+        if (!(node instanceof Map<?, ?> map)) {
+            return null;
+        }
+        boolean data = type == null || type.isJavaLangObject() || type.isMapLikeType();
+        Map<String, BeanPropertyDefinition> fields = new LinkedHashMap<>();
+        if (!data && !type.isContainerType() && !type.isEnumType() && !type.isPrimitive()) {
+            for (BeanPropertyDefinition property : TREE_MAPPER.getSerializationConfig().introspect(type).findProperties()) {
+                fields.put(property.getName(), property);
+            }
+        }
+        JavaType valueType = type != null && type.isMapLikeType() ? type.getContentType() : null;
+        Map<String, Object> copy = new LinkedHashMap<>();
+        boolean changed = false;
+        for (var entry : map.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            String newKey = data ? replaceAll(key, plaintexts, placeholder, false) : key;
+            BeanPropertyDefinition field = fields.get(key);
+            JavaType childType = data ? valueType : field != null ? field.getPrimaryType() : null;
+            Object renamed = renameDataKeys(entry.getValue(), childType, plaintexts, placeholder);
+            copy.put(newKey, renamed != null ? renamed : entry.getValue());
+            changed |= renamed != null || !newKey.equals(key);
+        }
+        return changed ? copy : null;
     }
 
     /**

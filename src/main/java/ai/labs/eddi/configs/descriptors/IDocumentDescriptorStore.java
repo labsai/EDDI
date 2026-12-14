@@ -14,8 +14,14 @@ import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.utils.RestUtilities;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * Persistence store for document descriptors — display name, ownership, sharing
@@ -146,7 +152,7 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
                 }
                 return false;
             }
-            String sharingRead = sharingSignature(descriptor);
+            DocumentDescriptor sharingRead = sharingSnapshot(descriptor);
             descriptor.setResource(newResource);
             descriptor.setLastModifiedOn(new Date());
             // Carrying the descriptor forward carries its ownership; rebuilding lets one
@@ -172,27 +178,81 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
      * the version alone, so a revoke committed between the read and the write ended
      * up on the superseded version only, while the new one carried the grants read
      * earlier: the revoked grant came back. Once the move has landed, the
-     * superseded version is read again; when its sharing is no longer what the move
-     * carried, that sharing is applied to the new version. A change landing after
-     * this read is written against a version that is no longer current, which the
-     * sharing writer detects and reports as not applied.
+     * superseded version is read again and what changed on it since the read
+     * (grants revoked, added or re-levelled, and owner, space or visibility) is
+     * applied to the new version. Only the change is applied, never the superseded
+     * version's whole sharing: the new version is current and may have been changed
+     * again since, and a revoke made there must not come back. Owner, space and
+     * visibility are carried only while the new version still holds what the move
+     * wrote. A change landing after this read is written against a version that is
+     * no longer current, which the sharing writer detects and reports as not
+     * applied.
      */
-    private void keepSharingChangedMeanwhile(String resourceId, int supersededVersion, String sharingRead)
+    private void keepSharingChangedMeanwhile(String resourceId, int supersededVersion, DocumentDescriptor sharingRead)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         DocumentDescriptor superseded = readDescriptorWithHistory(resourceId, supersededVersion);
-        if (superseded == null || sharingSignature(superseded).equals(sharingRead)) {
+        if (superseded == null || sharingSignature(superseded).equals(sharingSignature(sharingRead))) {
             return;
         }
         DocumentDescriptor moved = readDescriptor(resourceId, supersededVersion + 1);
         if (moved == null) {
             return;
         }
-        moved.setOwnerId(superseded.getOwnerId());
-        moved.setSpaceId(superseded.getSpaceId());
-        moved.setVisibility(superseded.getVisibility());
-        moved.setGrants(superseded.getGrants());
+        String before = sharingSignature(moved);
+        if (Objects.equals(moved.getOwnerId(), sharingRead.getOwnerId()) && Objects.equals(moved.getSpaceId(), sharingRead.getSpaceId())
+                && Objects.equals(moved.getVisibility(), sharingRead.getVisibility())) {
+            moved.setOwnerId(superseded.getOwnerId());
+            moved.setSpaceId(superseded.getSpaceId());
+            moved.setVisibility(superseded.getVisibility());
+        }
+        Map<String, String> readLevels = grantLevels(sharingRead);
+        Map<String, ResourceGrant> nowOnOld = new LinkedHashMap<>();
+        if (superseded.getGrants() != null) {
+            superseded.getGrants().forEach(grant -> nowOnOld.put(grant.getSubject(), grant));
+        }
+        List<ResourceGrant> merged = new ArrayList<>();
+        Set<String> present = new HashSet<>();
+        if (moved.getGrants() != null) {
+            for (ResourceGrant grant : moved.getGrants()) {
+                String subject = grant.getSubject();
+                if (readLevels.containsKey(subject) && !nowOnOld.containsKey(subject)) {
+                    continue; // revoked on the superseded version since the read
+                }
+                ResourceGrant onOld = nowOnOld.get(subject);
+                boolean relevelled = onOld != null && readLevels.containsKey(subject) && !Objects.equals(readLevels.get(subject), onOld.getLevel())
+                        && Objects.equals(readLevels.get(subject), grant.getLevel());
+                merged.add(relevelled ? onOld : grant);
+                present.add(subject);
+            }
+        }
+        nowOnOld.forEach((subject, grant) -> {
+            if (!readLevels.containsKey(subject) && present.add(subject)) {
+                merged.add(grant); // granted on the superseded version since the read
+            }
+        });
+        moved.setGrants(merged);
+        if (sharingSignature(moved).equals(before)) {
+            return;
+        }
         DescriptorAccess.rebuildIndex(moved);
         setDescriptor(resourceId, supersededVersion + 1, moved, ChangeKind.SHARING);
+    }
+
+    private static Map<String, String> grantLevels(DocumentDescriptor descriptor) {
+        Map<String, String> levels = new LinkedHashMap<>();
+        if (descriptor.getGrants() != null) {
+            descriptor.getGrants().forEach(grant -> levels.put(grant.getSubject(), String.valueOf(grant.getLevel())));
+        }
+        return levels;
+    }
+
+    private static DocumentDescriptor sharingSnapshot(DocumentDescriptor descriptor) {
+        DocumentDescriptor snapshot = new DocumentDescriptor();
+        snapshot.setOwnerId(descriptor.getOwnerId());
+        snapshot.setSpaceId(descriptor.getSpaceId());
+        snapshot.setVisibility(descriptor.getVisibility());
+        snapshot.setGrants(descriptor.getGrants() == null ? null : new ArrayList<>(descriptor.getGrants()));
+        return snapshot;
     }
 
     /** Owner, space, visibility and grants of {@code descriptor}, as one string. */

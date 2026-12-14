@@ -168,6 +168,38 @@ class DocumentDescriptorAdvanceTest {
         assertEquals("private", fixed.getValue().getVisibility());
     }
 
+    /**
+     * Alice is revoked on the superseded version while the move runs, and Bob is
+     * revoked on the new version: neither revoke may come back.
+     */
+    @Test
+    void aRevokeOnTheNewVersionIsNotUndoneByAReconciliation() throws Exception {
+        DocumentDescriptor read = new DocumentDescriptor();
+        read.setOwnerId("owner-1");
+        read.setVisibility("private");
+        read.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:alice", "VIEW", "owner-1", new Date()),
+                new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
+        read.setResource(URI.create(TYPE + ID + "?version=2"));
+        doReturn(read).when(store).readDescriptor(ID, 4);
+
+        DocumentDescriptor old = new DocumentDescriptor();
+        old.setOwnerId("owner-1");
+        old.setVisibility("private");
+        old.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
+        doReturn(old).when(store).readDescriptorWithHistory(ID, 4);
+        DocumentDescriptor stored = new DocumentDescriptor();
+        stored.setOwnerId("owner-1");
+        stored.setVisibility("private");
+        stored.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:alice", "VIEW", "owner-1", new Date()))));
+        doReturn(stored).when(store).readDescriptor(ID, 5);
+
+        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
+
+        ArgumentCaptor<DocumentDescriptor> fixed = ArgumentCaptor.forClass(DocumentDescriptor.class);
+        verify(store).setDescriptor(eq(ID), eq(5), fixed.capture(), eq(ChangeKind.SHARING));
+        assertTrue(fixed.getValue().getGrants().isEmpty(), "neither revoked grant may be back");
+    }
+
     @Test
     void sharingUnchangedDuringTheMoveWritesNothingMore() throws Exception {
         currentDescriptorNames(2);
