@@ -46,13 +46,21 @@ export function OwnerReportPage() {
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
+    // A read that finishes after its effect was cleaned up (a newer token, a retry,
+    // unmounting) must not overwrite the current state, aborted or not.
+    let ignore = false;
     setResult(null);
     fetchOwnerReport(token, controller.signal)
-      .then(setResult)
+      .then((r) => {
+        if (!ignore) setResult(r);
+      })
       .catch(() => {
         // Aborted by a newer token or by unmounting: nothing to show.
       });
-    return () => controller.abort();
+    return () => {
+      ignore = true;
+      controller.abort();
+    };
   }, [token, attempt]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
@@ -242,6 +250,11 @@ function Report({ report, t, locale }: { report: OwnerReport; t: TFunction; loca
                 )}
                 <span>{check.label}</span>
                 <span className="text-muted-foreground">· {checkState(check.state, t)}</span>
+                {check.stale ? (
+                  <span className="text-warn-600 dark:text-warn-400" data-testid={`owner-report-check-stale-${check.id}`}>
+                    · {t("health.check.stale", "stale")}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>

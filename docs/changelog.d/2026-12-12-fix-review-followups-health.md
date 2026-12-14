@@ -138,3 +138,6 @@ contains the earlier behaviour.
   window, never on the caller: two callers who may view the same agents share
   one entry, and nobody reads an entry for agents they may not view. It is
   bounded by weight (rows), the way `BrandingService` bounds its asset cache.
+- An outcome watermark that cannot be read is reported as unknown ("Outcome
+  evaluation progress could not be read"), not as caught up. The owner report
+  ignores completions of cancelled reads and marks a stale check result.

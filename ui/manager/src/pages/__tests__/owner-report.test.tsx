@@ -146,6 +146,7 @@ describe("OwnerReportPage", () => {
     expect(screen.getByTestId("owner-report-section-adoption")).toBeInTheDocument();
     expect(screen.queryByTestId("owner-report-section-effectiveness")).toBeNull();
     expect(screen.getByTestId("owner-report-check-goldenSuite")).toBeInTheDocument();
+    expect(screen.queryByTestId("owner-report-check-stale-goldenSuite")).toBeNull();
     expect(screen.getByTestId("owner-report-expires")).toBeInTheDocument();
     expect(screen.getByRole("img")).toHaveAttribute("src", "/branding/logo");
     // One read: no polling, no second fetch from a re-render.

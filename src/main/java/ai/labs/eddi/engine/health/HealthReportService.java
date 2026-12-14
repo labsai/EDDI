@@ -473,12 +473,15 @@ public class HealthReportService {
         return counts == null ? null : OutcomeStats.of(counts, settings.minOutcomeCoverage()).withPending(outcomesPendingHint(window));
     }
 
+    static final String OUTCOMES_PROGRESS_UNREADABLE = "Outcome evaluation progress could not be read";
+
     /**
      * The hint the outcome-based measures carry while the outcome evaluation has
      * not reached the window's end — after an upgrade it backfills the turn-row
      * retention a batch per pass — or {@code null} when it has (within an hour and
      * two rollup intervals, which a held-back failure or a pass in progress can
-     * take).
+     * take). When the watermark cannot be read, the hint says so rather than
+     * reporting the evaluation as caught up.
      */
     public String outcomesPendingHint(Window window) {
         if (outcomeStore == null) {
@@ -488,7 +491,8 @@ public class HealthReportService {
         try {
             watermark = cache.get(List.of("outcomeWatermark"), () -> outcomeStore.watermark().orElse(Instant.EPOCH));
         } catch (RuntimeException e) {
-            return null;
+            // An unreadable watermark is not "caught up": the outcome measures say so.
+            return OUTCOMES_PROGRESS_UNREADABLE;
         }
         Instant now = clock.instant();
         Instant end = window.to().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
