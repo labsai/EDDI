@@ -268,6 +268,21 @@ class SlackThreadParticipationTest {
     }
 
     @Test
+    @DisplayName("a continuation whose mapping was replaced by a mention meanwhile continues the current discussion, not its predecessor")
+    void supersededMapping_continuesTheCurrentDiscussion() throws Exception {
+        var cache = caches.computeIfAbsent(SlackEventHandler.THREAD_DISCUSSIONS_CACHE, k -> new FakeCache<>());
+        var key = SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "950.1");
+        cache.put(key, "gc-old");
+        cache.afterNextGet = () -> cache.put(key, "gc-successor");
+        when(router.resolveThreadTarget("slack", CHANNEL, "950.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+
+        handler.handleEventAsync(id(), threadReply("950.1", "950.5", "status?"), BOT, origin());
+
+        verify(groupService, timeout(2000)).continueDiscussion(eq("gc-successor"), eq("status?"), any());
+        verify(groupService, never()).continueDiscussion(eq("gc-old"), anyString(), any());
+    }
+
+    @Test
     @DisplayName("a threaded direct message that mentions the bot starts a new discussion; one that does not continues the remembered one")
     void directMessageMention_startsANewDiscussion() throws Exception {
         var started = new GroupConversation();
@@ -820,6 +835,22 @@ class SlackThreadParticipationTest {
 
     private static final class FakeCache<K, V> extends ConcurrentHashMap<K, V> implements ICache<K, V> {
         private static final long serialVersionUID = 1L;
+
+        /**
+         * Runs once, right after the next {@code get}: a write that lands in between.
+         */
+        volatile Runnable afterNextGet;
+
+        @Override
+        public V get(Object key) {
+            V value = super.get(key);
+            Runnable hook = afterNextGet;
+            if (hook != null) {
+                afterNextGet = null;
+                hook.run();
+            }
+            return value;
+        }
 
         @Override
         public String getCacheName() {

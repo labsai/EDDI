@@ -42,6 +42,9 @@ class SlackGroupDiscussionListenerTest {
     @BeforeEach
     void setUp() {
         slackApi = mock(SlackWebApiClient.class);
+        // A delivered card: a null ts means Slack rejected the post.
+        when(slackApi.postBlocksMessage(any(), any(), any(), anyList(), anyString())).thenReturn("1.1");
+        when(slackApi.postBlocksMessage(any(), any(), any(), anyList(), anyString(), anyBoolean())).thenReturn("1.1");
         listener = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD);
     }
 
@@ -490,6 +493,23 @@ class SlackGroupDiscussionListenerTest {
                 Instant.ofEpochMilli(42_000L)));
 
         assertEquals(0, records.size(), "an undelivered card must not block a retry, nor be decidable");
+    }
+
+    @Test
+    void onHitlPause_rejectedPost_dropsTheRecord() {
+        // A null ts is a non-retryable API error: the card never reached Slack.
+        var records = new InMemorySlackApprovalRecordStore();
+        when(slackApi.postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString())).thenReturn(null);
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", null, "acme-int", records);
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+        Instant pausedAt = Instant.ofEpochMilli(42_000L);
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase", pausedAt));
+
+        assertEquals(0, records.size(), "a card Slack rejected must not hold the slot");
+        assertTrue(records.tryRecord("acme-int", SlackHitlSupport.GROUP_VALUE_PREFIX + "gc1", ISlackApprovalRecordStore.pauseEpochOf(pausedAt),
+                ISlackApprovalRecordStore.newCardId(), "C_APPROVAL"), "the notifier's own attempt still runs");
     }
 
     @Test

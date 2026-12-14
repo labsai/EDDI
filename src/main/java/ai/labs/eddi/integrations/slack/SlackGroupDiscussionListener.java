@@ -516,12 +516,19 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
             boolean contextShown = SlackApprovalContextBlocks.insertBeforeActions(blocks, event.approvalContext(), showApprovalContext);
             String fallback = "Group discussion " + groupConversationId + " is awaiting human approval.";
             try {
+                String postedTs;
                 if (contextShown) {
                     // Conversation text on the card: no link or media preview of anything a member
                     // wrote.
-                    slackApi.postBlocksMessage(authToken, hitlApprovalChannel, null, blocks, fallback, false);
+                    postedTs = slackApi.postBlocksMessage(authToken, hitlApprovalChannel, null, blocks, fallback, false);
                 } else {
-                    slackApi.postBlocksMessage(authToken, hitlApprovalChannel, null, blocks, fallback);
+                    postedTs = slackApi.postBlocksMessage(authToken, hitlApprovalChannel, null, blocks, fallback);
+                }
+                if (postedTs == null && recorded) {
+                    // A non-retryable API error: the card never reached Slack, so the slot must
+                    // not stay taken, or the notifier's own attempt for this pause is skipped.
+                    LOGGER.warnf("Slack rejected the group HITL approval notification for %s", LogSanitizer.sanitize(groupConversationId));
+                    forgetRecord(subject, pauseEpoch);
                 }
             } catch (SlackDeliveryException e) {
                 LOGGER.warnf("Failed to post group HITL approval notification for %s: %s",

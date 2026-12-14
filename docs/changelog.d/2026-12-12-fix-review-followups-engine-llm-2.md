@@ -33,3 +33,4 @@
 - A write whose vector-space record or winning record cannot be read now fails (`unreadable`) instead of going ahead.
 - A continued Slack group discussion runs on the admitted event worker and keeps its concurrency slot until it finishes.
 - A location that cannot be resolved before the write fails the update (it no longer compares as "different" and skips recording the previous space); the warning after the write stays best effort. The Slack slot test seeds the discussion mapping directly instead of waiting on a timer.
+- Slack: a continuation whose thread mapping was replaced by a mention in the meantime continues the current discussion (or says the thread has none) instead of starting a round on the superseded one. The group approval listener drops its card record when Slack rejects the post (null result), so the notifier's own attempt for that pause still runs.

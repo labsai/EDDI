@@ -1718,7 +1718,22 @@ public class SlackEventHandler {
         // mapping still holds this discussion: a mention that started a newer one in
         // the
         // meantime must not be overwritten by this older work.
-        threadDiscussions.replace(threadKey, groupConversationId, groupConversationId);
+        if (!threadDiscussions.replace(threadKey, groupConversationId, groupConversationId)) {
+            // The mapping no longer holds this discussion: a mention stored a successor
+            // (or the record ended) since the reply was routed. Continuing the
+            // predecessor would start a round on a discussion the thread has left.
+            String current = threadDiscussions.get(threadKey);
+            if (current != null && !current.equals(groupConversationId)) {
+                LOGGER.infof("Group discussion %s was superseded in channel %s by %s; continuing the current one",
+                        sanitize(groupConversationId), sanitize(channelId), sanitize(current));
+                continueThreadDiscussion(current, threadKey, resolved, channelId, threadTs, question, botToken, listener);
+            } else {
+                LOGGER.infof("Group discussion %s of a thread in channel %s is no longer the thread's discussion",
+                        sanitize(groupConversationId), sanitize(channelId));
+                postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
+            }
+            return;
+        }
         LOGGER.infof("Continuing group discussion %s in channel %s (question_len=%d)", sanitize(groupConversationId),
                 sanitize(channelId), question.length());
         try {
