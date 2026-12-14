@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
@@ -32,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
@@ -177,6 +179,34 @@ class AttachmentForwarderTest {
             UserMessage enhanced = (UserMessage) messages.get(0);
             assertEquals(2, enhanced.contents().size(), "the image must ride the message again, not a note");
             assertInstanceOf(ImageContent.class, enhanced.contents().get(1));
+        }
+
+        @Test
+        void earlierTurnImage_aboveALoweredMemoryGuard_isStreamedNotSkipped() throws Exception {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            when(store.load(eq("img-1"), any())).thenThrow(new AttachmentTooLargeForMemoryException(8, 4));
+            when(store.open(eq("img-1"), any())).thenReturn(new ByteArrayInputStream("pngbytes".getBytes()));
+            mockPreviousTurnAttachments(storedImage("img-1", "screenshot.png"));
+            List<ChatMessage> messages = messages(UserMessage.from("what does the image say?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertInstanceOf(ImageContent.class, enhanced.contents().get(1), "readable through the stream, so it rides the message");
+        }
+
+        @Test
+        void earlierTurnImage_aboveTheForwardLimit_isSkippedWithoutReadingIt() throws Exception {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            when(store.load(eq("img-1"), any())).thenThrow(new AttachmentTooLargeForMemoryException(50_000_000L, 4));
+            mockPreviousTurnAttachments(storedImage("img-1", "screenshot.png"));
+            List<ChatMessage> messages = messages(UserMessage.from("what does the image say?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            verify(store, never()).open(any(), any());
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertFalse(enhanced.contents().stream().anyMatch(ImageContent.class::isInstance));
         }
 
         @Test

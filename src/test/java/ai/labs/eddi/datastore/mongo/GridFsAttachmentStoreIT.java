@@ -18,7 +18,12 @@ import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.PdfLikeStream;
+import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservationContract;
+import ai.labs.eddi.engine.attachments.StreamingAttachmentStoreContract;
+import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
+import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
@@ -50,7 +55,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * stored before {@code storageRef} existed.
  */
 @DisplayName("Attachment store (MongoDB GridFS)")
-class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreContract, QuotaReservationContract {
+class GridFsAttachmentStoreIT extends MongoTestBase
+        implements
+            AttachmentStoreContract,
+            QuotaReservationContract,
+            StreamingAttachmentStoreContract {
 
     private GridFsAttachmentStore store;
 
@@ -58,6 +67,7 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     void setUp() {
         dropCollections("attachments.files", "attachments.chunks", GridFsAttachmentStore.LOCKS_COLLECTION,
                 GridFsAttachmentStore.GRANTS_COLLECTION, GridFsAttachmentStore.BACKFILL_COLLECTION, GridFsAttachmentStore.RESERVATIONS_COLLECTION,
+                GridFsAttachmentStore.TOMBSTONES_COLLECTION, GridFsBlobBackend.BUCKET_NAME + ".files", GridFsBlobBackend.BUCKET_NAME + ".chunks",
                 "migrationlog",
                 "groupconversations");
         store = new GridFsAttachmentStore(getDatabase());
@@ -67,6 +77,10 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
         store.rootDeletedEvent = rootDeleted;
         store.ensureIndexes();
         store.ensureLineageIndexes();
+        // The real GridFS backend, with 255 KiB chunks so a large test file spans
+        // several.
+        blobBackend = new FaultInjectingBlobBackend(new GridFsBlobBackend(getDatabase(), 255 * 1024));
+        store.blobBackends = BlobBackendSelector.of(blobBackend);
         // Production reads MigrationLog through its POJO codec; the bare test client
         // has none.
         migrationLog = new MigrationLogStore(getDatabase().withCodecRegistry(CodecRegistries.fromRegistries(getDatabase().getCodecRegistry(),
@@ -75,6 +89,40 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     }
 
     private MigrationLogStore migrationLog;
+    private FaultInjectingBlobBackend blobBackend;
+
+    @Override
+    public FaultInjectingBlobBackend blobBackend() {
+        return blobBackend;
+    }
+
+    @Override
+    public void setMaxSizeBytes(long maxSizeBytes) {
+        store.maxSizeBytes = maxSizeBytes;
+    }
+
+    @Override
+    public void makeTombstonesDue() {
+        tombstones().updateMany(new Document(), List.of(new Document("$set",
+                new Document(GridFsAttachmentStore.TOMBSTONE_NOT_BEFORE, new Document("$subtract", List.of("$$NOW", 1000L))))));
+    }
+
+    @Override
+    public void seedDueTombstone(String key, String ownerKey) {
+        tombstones().insertOne(new Document("_id", GridFsBlobBackend.NAME + "/" + key).append(GridFsAttachmentStore.TOMBSTONE_BACKEND,
+                GridFsBlobBackend.NAME).append(GridFsAttachmentStore.TOMBSTONE_KEY, key).append(GridFsAttachmentStore.TOMBSTONE_OWNER_KEY, ownerKey)
+                .append(GridFsAttachmentStore.TOMBSTONE_ATTEMPTS, 0).append(GridFsAttachmentStore.TOMBSTONE_NOT_BEFORE, new Date(0)));
+    }
+
+    @Override
+    public List<String> heapProbeArgs() {
+        return List.of("mongodb", MONGO.getConnectionString(), getDatabase().getName());
+    }
+
+    private static MongoCollection<Document> tombstones() {
+        return getDatabase().getCollection(GridFsAttachmentStore.TOMBSTONES_COLLECTION);
+    }
+
     private GroupConversationStore groupConversations;
     private RecordingEvent<AttachmentRootDeleted> rootDeleted;
 
@@ -483,6 +531,45 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
         assertTrue(e.getMessage().contains("records no owner"), e.getMessage());
         assertEquals(0, lineageRows(root));
         assertEquals(0, getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).countDocuments());
+    }
+
+    @Test
+    @DisplayName("a retirement mark outlives the sweep while its file exists, and finds the bytes once the file is gone")
+    void aRetirementMarkStaysUntilTheFileIsGoneAndTheBytesAreDeleted() throws Exception {
+        store.store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", StreamingAttachmentStoreContract.CONVERSATION, "default",
+                STREAM_USER, null,
+                QuotaMode.LARGE_PER_USER);
+        String key = blobBackend.onlyKey();
+        // What a deleter writes before it removes the file, due now: the sweep comes
+        // in between the mark and the removal.
+        seedDueTombstone(key, StreamingAttachmentStoreContract.CONVERSATION);
+        tombstones().updateOne(Filters.eq("_id", GridFsBlobBackend.NAME + "/" + key),
+                Updates.set(GridFsAttachmentStore.TOMBSTONE_KIND, GridFsAttachmentStore.KIND_RETIREMENT));
+
+        assertEquals(0, store.sweepTombstones(10), "the file still references the object");
+        assertEquals(1, store.pendingTombstones(null), "the mark is kept");
+        assertEquals(1, blobBackend.keyCount(), "and the bytes");
+
+        // The deleter removed the file and its node stopped before it discarded.
+        files().deleteMany(Filters.eq("metadata." + GridFsAttachmentStore.META_BLOB_KEY, key));
+        assertEquals(0, store.sweepTombstones(10), "deferred again: not due yet");
+        makeTombstonesDue();
+        assertEquals(1, store.sweepTombstones(10));
+        assertEquals(0, blobBackend.keyCount(), "the bytes are found and deleted");
+        assertEquals(0, store.pendingTombstones(null));
+    }
+
+    @Test
+    @DisplayName("an upload's intent mark is still dropped once a file references its object")
+    void anIntentMarkIsDroppedWhenAFileReferencesTheObject() throws Exception {
+        store.store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", StreamingAttachmentStoreContract.CONVERSATION, "default",
+                STREAM_USER, null,
+                QuotaMode.LARGE_PER_USER);
+        seedDueTombstone(blobBackend.onlyKey(), StreamingAttachmentStoreContract.CONVERSATION);
+
+        assertEquals(1, store.sweepTombstones(10));
+        assertEquals(1, blobBackend.keyCount());
+        assertEquals(0, store.pendingTombstones(null));
     }
 
     @Override
