@@ -59,3 +59,5 @@ fix has a unit test that fails without it.
 
 - `IDocumentDescriptorStore.advanceDescriptor` now applies only what changed on the superseded version since the read (grants revoked, added or re-levelled; owner, space and visibility only while the new version still holds what the move wrote), so a revoke made on the new version is never undone. Regression test in `DocumentDescriptorAdvanceTest`.
 - `SecretValueScrubber.scrubTyped` now scrubs the keys of maps held as data (a property map, an `Object` value) while still keeping the type's own field names, so a secret held only in a nested key of a checkpoint property is redacted. Regression test in `SecretValueScrubberTest`.
+
+- **Embedded JSON keys in typed scrubs.** A typed scrub (`scrubTyped`, used for persisted pending tool calls) now also scrubs the keys of JSON held inside a string value, such as a paused tool call's raw arguments; only the typed bean's own field names are kept.

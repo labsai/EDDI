@@ -182,6 +182,17 @@ class SecretValueScrubberTest {
     }
 
     @Test
+    @DisplayName("scrubTyped scrubs the keys of JSON embedded in a string value, as a raw-arguments string needs")
+    void typedScrubsKeysOfEmbeddedJson() {
+        var holder = new Holder();
+        holder.header = "{\"headers\":{\"X-Key-" + SECRET + "\":\"1\"},\"note\":\"" + SECRET + "\"}";
+
+        Holder cleaned = SecretValueScrubber.scrubTyped(holder, Holder.class, List.of(SECRET), MARK);
+
+        assertEquals("{\"headers\":{\"X-Key-" + MARK + "\":\"1\"},\"note\":\"" + MARK + "\"}", cleaned.header);
+    }
+
+    @Test
     @DisplayName("null and empty plaintexts are ignored instead of expanding every string")
     void emptyPlaintexts() {
         assertNull(SecretValueScrubber.scrubValue("abc", "", MARK));

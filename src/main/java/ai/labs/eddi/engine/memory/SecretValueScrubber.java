@@ -417,7 +417,10 @@ public final class SecretValueScrubber {
         } catch (JsonProcessingException e) {
             return null;
         }
-        Object cleaned = scrubSorted(tree, plaintexts, placeholder, false, match);
+        // Inside a string the JSON is data, not the type's field set: its keys are
+        // scrubbed along with its values when the typed walk would otherwise keep keys.
+        Match inner = match == Match.SUBSTRING_VALUES ? Match.SUBSTRING : match;
+        Object cleaned = scrubSorted(tree, plaintexts, placeholder, false, inner);
         if (cleaned == null) {
             return null;
         }
