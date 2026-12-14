@@ -113,6 +113,10 @@ function GrantEditor({
   const [baseline, setBaseline] = useState<string[]>(() => secret.allowedAgents);
   /* The grant as it is stored now, after a save was refused for being stale. */
   const [conflict, setConflict] = useState<string[] | null>(null);
+  /* True when the refused grant write came after the host list was already
+   * written (the backend writes the hosts first), so the conflict message must
+   * not claim that nothing was saved. */
+  const [conflictHostsSaved, setConflictHostsSaved] = useState(false);
 
   /* The two halves of one decision: the wildcard, or a specific list. Kept as
    * separate state rather than as `["*"]` inside the list so that switching to
@@ -324,9 +328,18 @@ function GrantEditor({
         onError: (err) => {
           const stale = grantConflictOf(err);
           if (stale) {
-            // Nothing was written. Show what the grant is now and let the
+            // The grant was not written. Show what it is now and let the
             // operator decide again from there, rather than retrying blindly.
+            // When the host list was part of the request it may already be
+            // committed (the backend writes it first); adopt it as the stored
+            // list so a retry compares against what is really there.
             setConflict(stale.allowedAgents);
+            setConflictHostsSaved(hostsChanged);
+            if (hostsChanged) {
+              setStoredHosts(finalHosts);
+              setHosts(finalHosts);
+              setPendingHost("");
+            }
             void queryClient.invalidateQueries({ queryKey: secretKeys.list(secret.tenantId) });
             return;
           }
@@ -353,6 +366,7 @@ function GrantEditor({
     setAllAgents(grantsAllAgents(conflict));
     setAgents(grantsAllAgents(conflict) ? [] : conflict.filter((agent) => agent !== ALL_AGENTS));
     setConflict(null);
+    setConflictHostsSaved(false);
   }, [conflict]);
 
   return (
@@ -710,12 +724,13 @@ function GrantEditor({
           data-testid="grant-conflict"
         >
           <p>
-            {t("secrets.grantConflict", {
+            {t(conflictHostsSaved ? "secrets.grantConflictHostsSaved" : "secrets.grantConflict", {
               agents: grantsAllAgents(conflict)
                 ? t("secrets.grantConflictAllAgents", "every agent")
                 : conflict.map(label).join(", "),
-              defaultValue:
-                "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
+              defaultValue: conflictHostsSaved
+                ? "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}."
+                : "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
             })}
           </p>
           <Button variant="outline" size="sm" onClick={startFromCurrent} data-testid="grant-conflict-reload">

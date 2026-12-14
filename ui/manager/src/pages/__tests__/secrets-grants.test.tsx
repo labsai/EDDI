@@ -999,4 +999,40 @@ describe("SecretsPage — a grant changed while the editor was open", () => {
     expect(writes[1]).toMatchObject({ allowedAgents: ["agent5"], expectedAllowedAgents: ["agent5"] });
     await waitFor(() => expect(screen.queryByTestId("edit-grant-dialog")).not.toBeInTheDocument());
   });
+
+  it("says the host list was saved when the grant write is refused after it", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.put("*/secretstore/secrets/:tenantId/:keyName/grant", async ({ request, params }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        const dryRun = new URL(request.url).searchParams.get("dryRun") === "true";
+        if (!dryRun) {
+          // A concurrent grant edit landed after the backend wrote the hosts.
+          return HttpResponse.json(
+            { error: "The grant was changed since it was loaded", allowedAgents: ["agent5"] },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({
+          reference: "${vault:google-gemini-key}",
+          tenantId: params.tenantId,
+          keyName: params.keyName,
+          dryRun,
+          allowedAgents: body.allowedAgents,
+          previousAllowedAgents: body.allowedAgents,
+          grantsAllAgents: false,
+          agentsLosingAccess: [],
+        });
+      }),
+    );
+
+    renderSecrets();
+    await openEditor(user, "google-gemini-key");
+    await user.type(screen.getByTestId("grant-hosts-input-input"), "other.example{Enter}");
+    await user.click(screen.getByTestId("grant-save"));
+
+    const conflict = await screen.findByTestId("grant-conflict");
+    expect(conflict).toHaveTextContent(/host list was saved, but the grant was not/);
+    expect(conflict).not.toHaveTextContent(/nothing was saved/);
+  });
 });

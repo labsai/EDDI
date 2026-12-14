@@ -2146,6 +2146,7 @@
     "rotateKeepsGrantAll": "모든 에이전트가 지금처럼 접근 권한을 유지합니다.",
     "rotateKeepsGrant": "접근은 계속 다음으로 제한됩니다: {{agents}}",
     "grantConflict": "이 키를 연 뒤 다른 사람이 이 키를 사용할 수 있는 대상을 변경했기 때문에 아무것도 저장되지 않았습니다. 현재 허용 대상: {{agents}}.",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
     "grantConflictAllAgents": "모든 에이전트",
     "grantConflictReload": "현재 허용 상태에서 다시 시작",
     "grantHostsConflict": "이 키를 연 이후 누군가 키를 보낼 수 있는 곳을 변경하여 아무것도 저장되지 않았습니다. 이제 보낼 수 있는 곳: {{hosts}}.",

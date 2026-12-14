@@ -2174,6 +2174,7 @@
     "rotateKeepsGrantAll": "Tous les agents gardent l'accès, comme maintenant.",
     "rotateKeepsGrant": "L'accès reste limité à : {{agents}}",
     "grantConflict": "Quelqu'un a modifié qui peut utiliser cette clé depuis que vous l'avez ouverte : rien n'a été enregistré. Elle est maintenant accordée à : {{agents}}.",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
     "grantConflictAllAgents": "tous les agents",
     "grantConflictReload": "Repartir de l'accès actuel",
     "grantHostsConflict": "Quelqu'un a modifié les destinations autorisées de cette clé depuis que vous l'avez ouverte, rien n'a donc été enregistré. Elle peut désormais être envoyée à : {{hosts}}.",

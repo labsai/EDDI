@@ -2146,6 +2146,7 @@
     "rotateKeepsGrantAll": "हर एजेंट की पहुँच अभी की तरह बनी रहती है।",
     "rotateKeepsGrant": "पहुँच इन तक सीमित रहती है: {{agents}}",
     "grantConflict": "आपके खोलने के बाद किसी ने बदल दिया कि यह कुंजी कौन उपयोग कर सकता है, इसलिए कुछ भी सहेजा नहीं गया। अब यह इन्हें दी गई है: {{agents}}।",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
     "grantConflictAllAgents": "हर एजेंट",
     "grantConflictReload": "मौजूदा अनुमति से फिर से शुरू करें",
     "grantHostsConflict": "आपके खोलने के बाद किसी ने बदल दिया कि यह कुंजी कहाँ भेजी जा सकती है, इसलिए कुछ भी सहेजा नहीं गया। अब इसे यहाँ भेजा जा सकता है: {{hosts}}।",

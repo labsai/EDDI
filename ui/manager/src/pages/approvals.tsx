@@ -168,7 +168,10 @@ function ApprovalQueueRow({
   // Approve. The status endpoint returns the same GroupConversation to an
   // approver while the discussion awaits approval, and to its owner and admins.
   const groupConversation = useQuery({
-    queryKey: ["groupConversations", item.groupId, item.conversationId, "approval-review"],
+    // Keyed by the pause (`pausedAt`), not only the conversation: a discussion
+    // that pauses again keeps its conversation id, and a cache entry shared
+    // across pauses would show the earlier phase under the later pause's verdict.
+    queryKey: ["groupConversations", item.groupId, item.conversationId, item.pausedAt, "approval-review"],
     queryFn: () => getGroupApprovalStatus(item.groupId!, item.conversationId, "full"),
     enabled: expanded && isGroupDecision,
   });

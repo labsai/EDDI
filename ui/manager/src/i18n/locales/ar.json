@@ -2258,6 +2258,7 @@
     "rotateKeepsGrantAll": "يحتفظ كل الوكلاء بالوصول كما هو الآن.",
     "rotateKeepsGrant": "يبقى الوصول مقتصرًا على: {{agents}}",
     "grantConflict": "غيّر شخص ما مَن يمكنه استخدام هذا المفتاح منذ أن فتحته، لذلك لم يُحفظ شيء. وهو الآن ممنوح لـ: {{agents}}.",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
     "grantConflictAllAgents": "كل الوكلاء",
     "grantConflictReload": "ابدأ من جديد من الصلاحية الحالية",
     "grantHostsConflict": "غيّر أحدهم الوجهات التي يُسمح بإرسال هذا المفتاح إليها منذ أن فتحته، لذا لم يُحفظ شيء. يمكن إرساله الآن إلى: {{hosts}}.",

@@ -2146,6 +2146,7 @@
     "rotateKeepsGrantAll": "เอเจนต์ทุกตัวยังเข้าถึงได้เหมือนเดิม",
     "rotateKeepsGrant": "การเข้าถึงยังจำกัดเฉพาะ: {{agents}}",
     "grantConflict": "มีคนเปลี่ยนผู้ที่ใช้คีย์นี้ได้หลังจากที่คุณเปิดไว้ จึงไม่มีการบันทึกใด ๆ ขณะนี้คีย์นี้ให้สิทธิ์แก่: {{agents}}",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
     "grantConflictAllAgents": "เอเจนต์ทุกตัว",
     "grantConflictReload": "เริ่มใหม่จากสิทธิ์ปัจจุบัน",
     "grantHostsConflict": "มีผู้เปลี่ยนปลายทางที่คีย์นี้ส่งไปได้ตั้งแต่คุณเปิด จึงไม่ได้บันทึกอะไร ตอนนี้ส่งไปได้ที่: {{hosts}}",

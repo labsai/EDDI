@@ -101,6 +101,14 @@ answer the way the backend does where the shared mock API is more lenient.
   Ctrl/Cmd+S commits the focused field first and then saves through the layout's
   own Save.
 
+### Review follow-ups
+
+- The approvals inbox keys a group pause's review by the pause (`pausedAt`) as well
+  as the conversation, so a discussion that pauses a second time no longer shows the
+  earlier pause's phase under the later pause's verdict.
+- The grant editor's conflict notice says the host list was saved, and the grant was
+  not, when the refused grant write came after a host change in the same request.
+
 ### Known limitations
 
 - The allowed-hosts check in the grant editor compares before it saves, not as part
