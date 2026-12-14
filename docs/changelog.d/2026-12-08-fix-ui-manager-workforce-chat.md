@@ -54,6 +54,12 @@ answer the way the backend does where the shared mock API is more lenient.
 
 **Follow-ups to merged pull requests**
 
+- **Review follow-ups.** Cancel in the secret grant editor now also abandons a save that is
+  still waiting on the host check, so nothing is written after the operator cancelled. The
+  Studio editor stays locked while the shown document is the previous version's placeholder
+  (after "Switch to latest"), so an edit is never saved against a newer version's precondition.
+  The infinite resource list keeps its previous page only for a search within the same type,
+  never under another type's links and actions.
 - **#1462, role gating.** `/manage` sends a role that cannot open the dashboard to
   its own home instead of the no-access page; the command palette offers Create
   Agent and Open Chat only to roles that can open them and queries the agent store

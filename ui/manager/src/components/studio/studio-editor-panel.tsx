@@ -156,7 +156,7 @@ export function StudioEditorPanel({
   }, [resourceVersion]);
 
   // Fetch resource data
-  const { data, isLoading, isError, error, refetch } = useResource(
+  const { data, isLoading, isError, error, refetch, isPlaceholderData } = useResource(
     slug,
     resourceId,
     currentVersion,
@@ -308,7 +308,11 @@ export function StudioEditorPanel({
   // save then reports the conflict, and discarding unlocks the way to the latest.
   // Until the version list is in, whether the step's version is the latest is
   // not known: an edit typed meanwhile on an older pin would only meet a 409.
-  const editLocked = readOnly || ((viewingOlderVersion || versionsLoading) && !draftDirty);
+  // The document shown is also a placeholder (the previous version's) while the
+  // selected version loads, e.g. right after "Switch to latest": editing it would
+  // be saved against the newer version's precondition.
+  const editLocked =
+    readOnly || ((viewingOlderVersion || versionsLoading || isPlaceholderData) && !draftDirty);
   useEffect(() => {
     registerSaver?.(panelId, async () => {
       const { data: draft, dirty, blockedBy } = draftRef.current;

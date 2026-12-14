@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getResourceDescriptors,
   getResource,
@@ -57,7 +57,10 @@ export function useInfiniteResourceDescriptors(slug: string, filter = "") {
     queryKey: [...resourceKeys(slug), "descriptors-infinite", { filter }],
     queryFn: ({ pageParam = 0 }) => getResourceDescriptors(rt!, RESOURCE_LIST_PAGE_SIZE, pageParam, filter),
     enabled: !!rt,
-    placeholderData: keepPreviousData,
+    // Only for a search within the SAME type: switching types must not show the
+    // previous type's rows under the new type's links and actions.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === slug ? previous : undefined,
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) =>
       lastPage.length === RESOURCE_LIST_PAGE_SIZE ? allPages.length : undefined,

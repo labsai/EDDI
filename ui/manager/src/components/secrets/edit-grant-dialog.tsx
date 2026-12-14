@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertTriangle, Bot, Globe, Info, Loader2, Server, X } from "lucide-react";
@@ -136,6 +136,15 @@ function GrantEditor({
    * them changed since the edit started (see `handleSave`). */
   const [hostConflict, setHostConflict] = useState<string[] | null>(null);
   const [checkingHosts, setCheckingHosts] = useState(false);
+  /* Set once the operator cancels or the dialog unmounts, so a save still waiting
+   * on the host check (below) does not write after the edit was abandoned. */
+  const abandonedRef = useRef(false);
+  useEffect(() => {
+    abandonedRef.current = false;
+    return () => {
+      abandonedRef.current = true;
+    };
+  }, []);
   const [pendingHost, setPendingHost] = useState("");
   const [hostProblem, setHostProblem] = useState<AllowedHostProblem | null>(null);
   const hostErrorId = useId();
@@ -278,6 +287,8 @@ function GrantEditor({
       } finally {
         setCheckingHosts(false);
       }
+      // Cancelled (or closed) while the check was running: write nothing.
+      if (abandonedRef.current) return;
       const currentHosts = current?.allowedHosts ?? [];
       if (current && !sameHosts(currentHosts, storedHosts)) {
         setHostConflict(currentHosts);
@@ -733,7 +744,14 @@ function GrantEditor({
       )}
 
       <div className="flex justify-end gap-2 pt-1">
-        <Button variant="ghost" onClick={onClose} data-testid="grant-cancel">
+        <Button
+          variant="ghost"
+          onClick={() => {
+            abandonedRef.current = true;
+            onClose();
+          }}
+          data-testid="grant-cancel"
+        >
           {t("common.cancel", "Cancel")}
         </Button>
         <Button

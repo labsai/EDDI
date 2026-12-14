@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
 import { type ReactNode } from "react";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import {
   useResourceDescriptors,
@@ -63,6 +63,48 @@ describe("useResourceDescriptors", () => {
       { wrapper: createWrapper() }
     );
     await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+describe("useInfiniteResourceDescriptors", () => {
+  it("does not show the previous type's rows while another type loads", async () => {
+    let calls = 0;
+    server.use(
+      http.get("*/descriptors", async () => {
+        calls += 1;
+        if (calls > 1) await delay("infinite");
+        return HttpResponse.json([]);
+      })
+    );
+    const { result, rerender } = renderHook(
+      ({ slug }: { slug: string }) => useInfiniteResourceDescriptors(slug),
+      { wrapper: createWrapper(), initialProps: { slug: "rules" } }
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    rerender({ slug: "llm" });
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.isPlaceholderData).toBe(false);
+  });
+
+  it("keeps the previous page while a search within the same type loads", async () => {
+    let calls = 0;
+    server.use(
+      http.get("*/descriptors", async () => {
+        calls += 1;
+        if (calls > 1) await delay("infinite");
+        return HttpResponse.json([]);
+      })
+    );
+    const { result, rerender } = renderHook(
+      ({ filter }: { filter: string }) => useInfiniteResourceDescriptors("rules", filter),
+      { wrapper: createWrapper(), initialProps: { filter: "" } }
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    rerender({ filter: "abc" });
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+    expect(result.current.isPlaceholderData).toBe(true);
+    expect(result.current.data).toBeDefined();
   });
 });
 
