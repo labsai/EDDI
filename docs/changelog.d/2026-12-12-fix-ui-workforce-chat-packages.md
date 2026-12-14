@@ -140,3 +140,5 @@ because they test `@eddi/app-kit` code the Manager renders.
   enriching only the cards on screen is left for later.
 
 - **Secret picker paste detection.** `SecretKeyPicker` trims a pasted reference from the input's paste event instead of comparing value lengths, so a replacement paste one character longer no longer reaches the parent with a trailing newline; typing is unchanged (spaces inside key names survive). Regression test in `secret-key-picker.test.tsx`.
+
+- **Review follow-ups (conversation controller, agent editor).** A stopped turn is confirmed as discarded only when the step before it is known, so an unverifiable stop no longer offers a discard-only retry that could resend a stored turn. Dropping a stopped turn that superseded an earlier stopped turn restores the earlier one, so undo no longer reaches the server for it. The Workforce agent editor refreshes an untouched prompt when a newer agent version lands, instead of writing the stale prompt back on save.

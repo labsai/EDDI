@@ -2433,10 +2433,13 @@ export class AgentConversation {
       // Not stopped as far as anyone can tell: its step may yet be stored.
       this.setTurnDiscarded(turn, false);
       this.dispatch({ type: "ADD_MESSAGE", message: makeNotice(this.t("conversation.stop.stillRunning")) });
-    } else {
+    } else if (baseline !== null) {
       // The cancel was accepted and no read shows the turn alive or stored.
       this.confirmTurnDiscarded(turn);
     }
+    // Without the step before the turn no read proves anything about the turn: it
+    // stays unverified (no discard confirmation, so no discard-only retry or undo,
+    // which could send a turn the server stored a second time).
   }
 
   /* ─── A turn the server discarded ───────────── */
@@ -2509,6 +2512,12 @@ export class AgentConversation {
     const record = this.discarded;
     if (!record || !this.discardedTurn) return false;
     this.discarded = null;
+    // The turn that supersedes an earlier stopped turn is gone: that one ends the transcript again.
+    const superseded = this.supersededDiscard;
+    if (superseded?.turnId === record.userMessageId) {
+      this.supersededDiscard = null;
+      this.discarded = superseded.record;
+    }
     this.dispatch({ type: "REPLACE_MESSAGES", messages: this.withoutDiscarded(record, false) });
     return true;
   }

@@ -102,6 +102,10 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   // Prompt state
   const [systemPrompt, setSystemPrompt] = useState("");
   const [promptSynced, setPromptSynced] = useState(false);
+  // The prompt the textarea was last filled from: while the textarea still equals it, a newer
+  // version's prompt replaces it, so an untouched field never becomes a stale "edit" that a
+  // save would write over the other writer's prompt.
+  const syncedPromptRef = useRef<string | null>(null);
 
   // Capability inline-add form
   const [addingCapability, setAddingCapability] = useState(false);
@@ -147,6 +151,7 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   // agent you edited.
   useEffect(() => {
     setPromptSynced(false);
+    syncedPromptRef.current = null;
     // The previous agent's prompt must not stand in for one this agent may not have.
     setSystemPrompt("");
     setDiscardOpen(false);
@@ -168,11 +173,14 @@ function AgentEditorSheet({ agentId, onClose }: AgentEditorSheetProps) {
   // empty prompt.
   // Sync prompt from fetched data
   useEffect(() => {
-    if (promptData && !promptSynced) {
+    if (!promptData) return;
+    const untouched = systemPrompt === syncedPromptRef.current;
+    if (!promptSynced || (untouched && promptData.systemMessage !== syncedPromptRef.current)) {
+      syncedPromptRef.current = promptData.systemMessage;
       setSystemPrompt(promptData.systemMessage);
       setPromptSynced(true);
     }
-  }, [promptData, promptSynced]);
+  }, [promptData, promptSynced, systemPrompt]);
 
   // ── Dirty tracking ──────────────────────────────────────────
 

@@ -999,6 +999,27 @@ describe("pause, cancel, stop", () => {
         expect(c.dropDiscardedTurn()).toBe(true);
         expect(texts(c)).not.toContain("second");
         expect(texts(c)).toContain("long");
+        // The earlier stopped turn ends the transcript again: still discarded, so undo must not reach the server.
+        expect(c.discardedTurn).not.toBeNull();
+        expect(c.dropDiscardedTurn()).toBe(true);
+        expect(texts(c)).not.toContain("long");
+        expect(transport.undo).not.toHaveBeenCalled();
+      });
+
+      it("does not confirm a discard when the step before the turn is unknown", async () => {
+        const transport = stoppable();
+        const c = await opened(transport, { stopVerifyDelaysMs: [0, 0] });
+        let n = 0;
+        transport.read.mockReset().mockImplementation(async () => {
+          if (n++ === 0) throw new TypeError("offline"); // the baseline
+          return previousStep("EXECUTION_INTERRUPTED");
+        });
+        const turn = c.send("long");
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        await c.stop();
+        await turn;
+        expect(c.discardedTurn).toBeNull();
+        expect(notices(c).some((t) => t.includes("were not saved"))).toBe(false);
       });
 
       it("a turn that finished on the server after all is a step: nothing stays marked, and retry reruns it", async () => {
