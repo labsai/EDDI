@@ -1018,6 +1018,6 @@ class SharedTaskListTest {
     void aTaskWithoutFileParts_hasAnEmptyList_neverNull() {
         assertEquals(List.of(), new TaskItem("s", "d", 0).attachments());
         assertEquals(List.of(), new TaskItem("id", "s", "d", SharedTaskList.TaskStatus.PENDING, null, null, List.of(), null, null, false, 0,
-                Instant.now(), null, null, null, null).attachments());
+                Instant.now(), null, null, null, (List<AttachmentSelector>) null).attachments());
     }
 }
