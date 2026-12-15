@@ -408,7 +408,7 @@ class ContextualToolsProvider implements ToolSourceProvider {
             return;
         }
         var tool = new ReadAttachmentTool(attachmentStore, attachmentTextExtractor, memory.getConversationId(),
-                AttachmentContextExtractor.withheldStorageRefs(memory));
+                AttachmentContextExtractor.withheldStorageRefs(memory, attachmentStore));
         tools.add(tool);
         LOGGER.debugf(
                 "[ATTACHMENTS] ReadAttachmentTool enabled for conversation='%s' (%d this turn, %d from earlier turns)",

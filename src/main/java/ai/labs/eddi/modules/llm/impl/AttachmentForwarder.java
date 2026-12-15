@@ -55,6 +55,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -263,9 +264,9 @@ public class AttachmentForwarder {
         int added = 0;
         // Read only when a stored file is present, whole or in part: only those can
         // name a file an input guardrail withheld on an earlier turn.
-        Set<String> withheld = attachments.stream().anyMatch(a -> a.getStorageRef() != null && !a.getStorageRef().isBlank())
-                ? AttachmentContextExtractor.withheldStorageRefs(memory)
-                : Set.of();
+        Withheld withheld = new Withheld(attachments.stream().anyMatch(a -> a.getStorageRef() != null && !a.getStorageRef().isBlank())
+                ? AttachmentContextExtractor.withheldStorageRefs(memory, attachmentStore)
+                : Set.of());
 
         for (Attachment att : attachments) {
             List<Content> produced = process(att, memory.getConversationId(), provider, model, aggregate, extracts, errors,
@@ -327,8 +328,8 @@ public class AttachmentForwarder {
         // turn attached it again: that turn's step still lists it, so without this
         // it would be re-inlined or named here. A file accepted before the refused
         // turn is not in the set and stays eligible.
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
-        if (!withheld.isEmpty()) {
+        Withheld withheld = new Withheld(AttachmentContextExtractor.withheldStorageRefs(memory, attachmentStore));
+        if (!withheld.refs.isEmpty()) {
             earlier = earlier.stream().filter(att -> !isWithheld(att, withheld, memory.getConversationId())).toList();
             if (earlier.isEmpty()) {
                 return;
@@ -432,7 +433,7 @@ public class AttachmentForwarder {
                                   ModelCapabilityService.Support visionOverride,
                                   ModelCapabilityService.Support documentsOverride,
                                   ModelCapabilityService.Support audioOverride,
-                                  Set<String> withheld, EffectiveDocumentsConfig documents) {
+                                  Withheld withheld, EffectiveDocumentsConfig documents) {
         String mime = att.getMimeType() == null ? "" : att.getMimeType().toLowerCase(Locale.ROOT);
         String name = safeName(att.getFileName());
 
@@ -538,7 +539,7 @@ public class AttachmentForwarder {
      */
     private List<Content> processPart(Attachment att, AttachmentSelector selector, String name, String conversationId,
                                       DocumentForwardPlanner.Capabilities capabilities, long[] aggregate,
-                                      List<String> extracts, List<String> errors, Set<String> withheld,
+                                      List<String> extracts, List<String> errors, Withheld withheld,
                                       EffectiveDocumentsConfig documents) {
         String ref = att.getStorageRef();
         if (isWithheld(att, withheld, conversationId)) {
@@ -752,17 +753,23 @@ public class AttachmentForwarder {
      * root. Asked only when the conversation withholds something. A store that
      * cannot say is taken as withheld: the file is not sent on a guess.
      */
-    private boolean isWithheld(Attachment att, Set<String> withheld, String conversationId) {
+    private boolean isWithheld(Attachment att, Withheld withheld, String conversationId) {
         String ref = att.getStorageRef();
-        if (ref == null || ref.isBlank() || withheld.isEmpty()) {
+        if (ref == null || ref.isBlank() || withheld.refs.isEmpty()) {
             return false;
         }
-        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+        if (withheld.refs.contains(ref) || withheld.refs.contains(rootRefOf(att))) {
             return true;
         }
         if (attachmentStore == null) {
             return false;
         }
+        // Once per reference in one forwarding call: the pages of one file, and an
+        // image filtered and then re-inlined, ask the store once.
+        return withheld.byStoreRoot.computeIfAbsent(ref, r -> storeRootIsWithheld(r, withheld.refs, conversationId));
+    }
+
+    private boolean storeRootIsWithheld(String ref, Set<String> withheld, String conversationId) {
         try {
             String root = attachmentStore.rootOf(ref, conversationId);
             return root != null && withheld.contains(root);
@@ -773,6 +780,19 @@ public class AttachmentForwarder {
             LOGGER.warnf("Could not establish the root of an attachment of conversation '%s' while files are withheld; "
                     + "it is not sent (%s)", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return true;
+        }
+    }
+
+    /**
+     * The references one forwarding call must not send, and what the store said
+     * about the root of each reference asked so far.
+     */
+    private static final class Withheld {
+        final Set<String> refs;
+        final Map<String, Boolean> byStoreRoot = new HashMap<>();
+
+        Withheld(Set<String> refs) {
+            this.refs = refs;
         }
     }
 

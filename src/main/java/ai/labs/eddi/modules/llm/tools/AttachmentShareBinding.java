@@ -158,7 +158,7 @@ public final class AttachmentShareBinding {
         }
         String source = memory.getConversationId();
         ConversationListing listing = ConversationListing.of(source, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory),
+                AttachmentContextExtractor.withheldStorageRefs(memory, store),
                 List.of());
         Resolution resolution = service.resolveNames(listing, requested);
         ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), targetAgentId, null);

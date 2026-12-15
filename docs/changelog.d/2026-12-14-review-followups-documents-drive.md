@@ -93,3 +93,19 @@ had not reached `main`, re-implemented on its current code.
   discussion and save it without `attachmentSelectors`. A later resume then rebuilds from the owner listing, which is
   what every resume did before this change. The older worker is released code; fencing the two entry points is a
   separate decision.
+
+### Fourth review round (2026-12-15)
+
+- `AttachmentContextExtractor.withheldStorageRefs(memory, store)` resolves every recorded reference through the
+  attachment store when a turn of the conversation was refused: a refused derived blob named by its bare reference
+  withholds its root (and so its sibling views), and a refused spelling of a reference withholds the store's spelling
+  too. The oldest-first rule is unchanged: a root accepted before stays readable, and an accepted view never releases
+  its root. The forwarder, `readAttachment` and attachment sharing all use it. Without a refused turn the store is
+  not asked.
+- `AttachmentForwarder` asks the store for a reference's root once per forwarding call.
+- `GoogleDriveSourceConnector`: a shortcut target the run read as present when it met the shortcut, and that answers
+  404 or is in the trash when it is listed, makes the listing partial. It was deleted or its access was lost in
+  between, and only the next run, which no longer finds it, can tell. A target that was already gone or trashed when
+  the shortcut was met keeps full coverage, as before.
+- Not changed: a group resume whose attachment store fails twice for a file runs the leg without it. A member
+  starting in that leg does not receive the file later; the ERROR line names the incomplete restore.
