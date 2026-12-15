@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -60,6 +61,9 @@ final class DriveApi {
 
     private static final int MAX_RETRIES = 3;
     private static final Duration MAX_BACKOFF = Duration.ofSeconds(30);
+
+    /** The longest cooldown shared with other runs, whatever Drive's hint says. */
+    private static final Duration MAX_SHARED_COOLDOWN = Duration.ofHours(24);
     private static final int MAX_REASON_LENGTH = 300;
 
     private static final String LIST_FIELDS = "nextPageToken,incompleteSearch,files(id,name,mimeType,size,"
@@ -125,16 +129,29 @@ final class DriveApi {
     private final Sleeper sleeper;
     private final Supplier<Instant> clock;
     private final Cooldown cooldown;
+    /** Drive's quota in units, and its shared cooldown — see {@link DriveQuota}. */
+    private final DriveQuota quota;
     private int requests;
 
     DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
             Supplier<Instant> clock) {
-        this(transport, context, deadline, sleeper, clock, Cooldown.NONE);
+        this(transport, context, deadline, sleeper, clock, Cooldown.NONE, DriveQuota.unlimited());
     }
 
     DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
             Supplier<Instant> clock, Cooldown cooldown) {
+        this(transport, context, deadline, sleeper, clock, cooldown, DriveQuota.unlimited());
+    }
+
+    DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
+            Supplier<Instant> clock, DriveQuota quota) {
+        this(transport, context, deadline, sleeper, clock, Cooldown.NONE, quota);
+    }
+
+    DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
+            Supplier<Instant> clock, Cooldown cooldown, DriveQuota quota) {
         this.cooldown = cooldown == null ? Cooldown.NONE : cooldown;
+        this.quota = quota == null ? DriveQuota.unlimited() : quota;
         this.transport = transport;
         this.context = context;
         GoogleDriveSource drive = context.source().getGoogleDrive();
@@ -151,7 +168,8 @@ final class DriveApi {
 
     /** {@code drives.get}: the drive exists and this credential is a member. */
     JsonNode getDrive(String driveId) throws SourceException {
-        JsonNode drive = json(call(BASE + "/drives/" + driveId + "?fields=" + encode("id,name"), MAX_JSON_BYTES));
+        JsonNode drive = json(call(BASE + "/drives/" + driveId + "?fields=" + encode("id,name"), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
         JsonNode id = drive.path("id");
         if (!id.isTextual() || !driveId.equals(id.asText())) {
             // An answer that does not name this drive (an empty object) proves nothing
@@ -168,7 +186,8 @@ final class DriveApi {
      */
     JsonNode getFile(String fileId) throws SourceException {
         JsonNode file = json(call(BASE + "/files/" + fileId + "?supportsAllDrives=true&fields="
-                + encode("id,name,mimeType,driveId,trashed,parents,capabilities(canListChildren)"), MAX_JSON_BYTES));
+                + encode("id,name,mimeType,driveId,trashed,parents,capabilities(canListChildren)"), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
         JsonNode id = file.path("id");
         if (!id.isTextual() || !fileId.equals(id.asText())) {
             // Metadata of another file proves nothing about this one: an empty listing
@@ -203,7 +222,8 @@ final class DriveApi {
         if (pageToken != null) {
             query.put("pageToken", pageToken);
         }
-        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES));
+        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
         JsonNode listed = page.path("files");
         if (!listed.isMissingNode() && !listed.isArray()) {
             throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose files "
@@ -262,7 +282,8 @@ final class DriveApi {
         if (pageToken != null) {
             query.put("pageToken", pageToken);
         }
-        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES));
+        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
         JsonNode listed = page.path("files");
         if (!listed.isMissingNode() && !listed.isArray()) {
             // An object or a null iterates as nothing, and an empty page can end up as
@@ -340,12 +361,14 @@ final class DriveApi {
 
     /** {@code files.export}: a Google-native file in another format. */
     DriveResponse export(String fileId, String mimeType, long maxBytes) throws SourceException {
-        return call(BASE + "/files/" + fileId + "/export?mimeType=" + encode(mimeType), maxBytes);
+        return call(BASE + "/files/" + fileId + "/export?mimeType=" + encode(mimeType), maxBytes,
+                DriveQuota.DOWNLOAD_UNITS);
     }
 
     /** {@code files.get?alt=media}: a stored file's bytes. */
     DriveResponse download(String fileId, long maxBytes) throws SourceException {
-        return call(BASE + "/files/" + fileId + "?alt=media&supportsAllDrives=true", maxBytes);
+        return call(BASE + "/files/" + fileId + "?alt=media&supportsAllDrives=true", maxBytes,
+                DriveQuota.DOWNLOAD_UNITS);
     }
 
     /**
@@ -355,7 +378,7 @@ final class DriveApi {
      * @throws DriveApiException
      *             every other answer, classified
      */
-    private DriveResponse call(String url, long maxBytes) throws SourceException {
+    private DriveResponse call(String url, long maxBytes, int units) throws SourceException {
         URI uri = URI.create(url);
         if (!clock.get().isBefore(deadline)) {
             // No budget left to start a request in: a run past its deadline only
@@ -365,6 +388,7 @@ final class DriveApi {
         }
         awaitCooldown();
         for (int attempt = 0;; attempt++) {
+            pace(units);
             SourceException failure;
             try {
                 // Resolved per request: the allowlist is checked against this URL, and
@@ -389,6 +413,15 @@ final class DriveApi {
             // Retry-After counts from the answer, not from after the waiting it caused.
             Instant arrived = clock.get();
             SourceError error = failure.error();
+            if (error.kind() == SourceError.Kind.THROTTLED) {
+                // Shared at once, whether this call then waits or gives up: every other
+                // run on this connection, on any node, stops asking until then.
+                // Capped: a hint too large to add to the clock would throw.
+                Duration shared = error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero())
+                        .orElse(DriveQuota.DEFAULT_COOLDOWN);
+                quota.recordThrottle(connection,
+                        clock.get().plus(shared.compareTo(MAX_SHARED_COOLDOWN) > 0 ? MAX_SHARED_COOLDOWN : shared));
+            }
             boolean retryable = error.kind() == SourceError.Kind.THROTTLED
                     || error.kind() == SourceError.Kind.TRANSIENT;
             if (!retryable || attempt >= MAX_RETRIES) {
@@ -472,6 +505,42 @@ final class DriveApi {
             });
         }
         return failure;
+    }
+
+    /**
+     * Waits until a call costing {@code units} may go: past any shared cooldown of
+     * this connection, and until the unit budget can pay for it. A wait that would
+     * outlive the run is not started; the call fails as throttled instead, which
+     * the drain defers rather than counting as a failure.
+     */
+    private void pace(int units) throws SourceException {
+        Optional<Instant> cooling = quota.cooldownUntil(connection);
+        if (cooling.isPresent()) {
+            waitWithinDeadline(Duration.between(clock.get(), cooling.get()),
+                    "Google Drive is refusing this connection's calls until " + cooling.get());
+        }
+        for (;;) {
+            Duration wait = quota.reserve(connection, units, clock.get());
+            if (wait.isZero() || wait.isNegative()) {
+                return;
+            }
+            waitWithinDeadline(wait, "this connection's Google Drive quota units are spent for the minute");
+        }
+    }
+
+    private void waitWithinDeadline(Duration wait, String reason) throws SourceException {
+        if (wait.isNegative() || wait.isZero()) {
+            return;
+        }
+        if (clock.get().plus(wait).isAfter(deadline)) {
+            throw new SourceException(new SourceError.Throttled(reason, wait));
+        }
+        try {
+            sleeper.sleep(wait);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SourceException(new SourceError.Throttled(reason, wait));
+        }
     }
 
     private static Duration backoff(SourceError error, int attempt) {
