@@ -325,15 +325,15 @@
     "runOnNoCodes": "Uma lista \"Executar nos códigos\" vazia não corresponde a nenhum código de status, então esta instrução nunca é executada.",
     "useDefaultCodes": "Usar padrões",
     "httpCodeFilterDefaults": "Campos vazios usam os códigos padrão exibidos neles.",
-    "scopeSecretUnsupported": "(não guardado no cofre aqui)",
-    "scopeSecretWarning": "O escopo \"secret\" não é guardado no cofre nesta instrução: o valor é armazenado em texto simples. Escolha outro escopo e mantenha as credenciais no cofre de segredos.",
     "skipNone": "nenhum — nenhum código é ignorado",
     "runSkipConflict": "{{codes}} também está na lista de ignorados, então esta instrução nunca é executada com ele.",
     "httpCodeFilterSkipSet": "Um \"Executar nos códigos\" vazio usa 200, 201; um \"Ignorar nos códigos\" vazio não ignora nada.",
     "useDefaultSkipCodes": "Usar lista de ignorados padrão",
     "scope": "Escopo",
     "retryIdempotency": "{{method}} não é idempotente: uma requisição repetida pode já ter sido processada (pedido, cobrança ou mensagem duplicados). Ative novas tentativas apenas se o endpoint ignorar repetições, por exemplo com uma chave de idempotência.",
-    "bodyEscapeHelp": "Os valores são inseridos como estão, a menos que o servidor esteja configurado para escapá-los; assim, um valor com aspas pode sair de uma string JSON. Para escapar você mesmo, envolva-o em json:serialize sem aspas ao redor, por exemplo {json:serialize(memory.current.input)}."
+    "bodyEscapeHelp": "Os valores são inseridos como estão, a menos que o servidor esteja configurado para escapá-los; assim, um valor com aspas pode sair de uma string JSON. Para escapar você mesmo, envolva-o em json:serialize sem aspas ao redor, por exemplo {json:serialize(memory.current.input)}.",
+    "scopeSecretHint": "No cofre: a propriedade guarda uma referência ${vault:…}, nunca o próprio valor. Só um valor de texto pode ir para o cofre, e a vez falha se o cofre não estiver configurado.",
+    "scopeSecretToObjectPath": "Um valor guardado no cofre não pode também ser escrito num caminho: limpe \"Para o caminho de objeto\", ou a vez falha."
   },
   "llmEditor": {
     "unknownType": "{{type}} (personalizado)"
@@ -486,7 +486,6 @@
     "cost": "Custo",
     "copy": "Copiar Prompt",
     "copied": "Copiado!",
-    "replay": "Repetir Este Turno",
     "toolCalls": "Chamadas de ferramenta",
     "step": "Passo",
     "roleSystem": "Prompt de Sistema",
@@ -495,7 +494,9 @@
     "roleTool": "Resultado da Ferramenta",
     "collapse": "Recolher",
     "showMore": "Mostrar mais",
-    "temperature": "Temp"
+    "temperature": "Temp",
+    "rerunLast": "Executar de novo a última vez",
+    "rerunOnlyLast": "Só a última vez pode ser executada de novo."
   },
   "groups": {
     "closeConfirmDescription": "Encerrar termina permanentemente todas as conversas dos membros e limpa quaisquer agentes efêmeros. Não são possíveis mais acompanhamentos ou continuações. Não pode ser desfeito.",

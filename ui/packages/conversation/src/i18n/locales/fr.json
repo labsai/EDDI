@@ -130,5 +130,6 @@
   "conversation.send.notStoredTooLarge": "⚠️ L’agent a exécuté ce tour, mais sa réponse n’a pas pu être enregistrée : la conversation est pleine. Votre message reste affiché. Commencez une nouvelle conversation pour continuer.",
   "conversation.send.notStoredRejected": "⚠️ L’agent a exécuté ce tour, mais sa réponse n’a pas pu être enregistrée, car la conversation n’a pas accepté ses données. Renvoyer le message n’y changera rien.",
   "conversation.send.notStoredConflict": "⚠️ L’agent a exécuté ce tour, mais sa réponse n’a pas pu être enregistrée, car la conversation a changé entre-temps. Rechargez la conversation, puis renvoyez votre message.",
-  "conversation.send.conversationFull": "⚠️ Votre message n’a pas été envoyé — cette conversation est pleine. Commencez une nouvelle conversation pour continuer."
+  "conversation.send.conversationFull": "⚠️ Votre message n’a pas été envoyé — cette conversation est pleine. Commencez une nouvelle conversation pour continuer.",
+  "conversation.stop.discarded": "Ce message et la partie de la réponse déjà reçue n'ont pas été enregistrés : le tour a été arrêté avant la fin. Renvoyez-le ou modifiez-le pour continuer."
 }
