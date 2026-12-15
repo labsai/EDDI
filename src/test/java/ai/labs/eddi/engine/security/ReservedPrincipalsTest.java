@@ -152,7 +152,8 @@ class ReservedPrincipalsTest {
             Map.entry("failed:", "inbound mail refusal reason"),
             Map.entry("recovered:", "inbound ledger note of the stranded-turn sweep"),
             Map.entry("delete:", "per-request de-duplication key of a resource delete (ConfigChangeRecorder), never a principal"),
-            Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"));
+            Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"),
+            Map.entry("drive-scope:", "hash of what a Google Drive source reads (DriveScope.signature), a change marker, never a principal"));
 
     @Test
     @DisplayName("every principal-shaped prefix in src/main is either reserved or known not to be a principal")

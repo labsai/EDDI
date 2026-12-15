@@ -188,7 +188,8 @@
       "toolsAllBuiltIn": "모든 기본 제공 도구",
       "toolsMemory": "메모리",
       "toolsShowMore": "{{hidden}}개 더 보기",
-      "toolsShowFewer": "간단히 보기"
+      "toolsShowFewer": "간단히 보기",
+      "noPromptStep": "이 에이전트의 첫 번째 워크플로에는 LLM 단계가 없어 여기에서 편집할 시스템 프롬프트가 없습니다."
     },
     "settings": {
       "hitlApprovalPointsNote": "이 설정은 승인 동작 방식을 제어합니다. 토론의 어느 지점에서 승인이 필요한지는 Manager에서 단계별로 구성합니다.",

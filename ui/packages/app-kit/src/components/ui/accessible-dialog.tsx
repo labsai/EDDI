@@ -40,7 +40,8 @@ interface AccessibleDialogProps {
  * - Focus trapping (Tab cycles within dialog)
  * - Escape key to close
  * - Return focus to trigger element on close
- * - Backdrop click to close
+ * - Backdrop click to close, until a field in it was edited: a click beside a
+ *   half-filled form must not throw the input away (Escape and Close still close)
  */
 export function AccessibleDialog({
   open,
@@ -62,8 +63,11 @@ export function AccessibleDialog({
   // "returning" focus to it after close sends it to <body>.
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  /** A field inside was edited since the dialog opened: an outside click no longer closes it. */
+  const editedRef = useRef(false);
   if (open && !wasOpenRef.current) {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    editedRef.current = false;
   }
   wasOpenRef.current = open;
 
@@ -129,8 +133,13 @@ export function AccessibleDialog({
   // A click on the area around the panel closes the dialog like the backdrop
   // under it — but only a click that also STARTED there: a text selection
   // dragged out of a field ends its click on this container, and must not
-  // close the dialog and lose what was typed.
+  // close the dialog and lose what was typed. Nor does any outside click once a
+  // field was edited: a half-filled form is closed on purpose (Escape, Close,
+  // Cancel), not by a click that missed the panel.
   const pressStartedOutsideRef = useRef(false);
+  const markEdited = useCallback(() => {
+    editedRef.current = true;
+  }, []);
 
   // Focus trap
   const handleKeyDown = useCallback(
@@ -167,7 +176,9 @@ export function AccessibleDialog({
       {/* Backdrop */}
       <div
         className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
-        onClick={onClose}
+        onClick={() => {
+          if (!editedRef.current) onCloseRef.current();
+        }}
         aria-hidden="true"
       />
 
@@ -180,7 +191,7 @@ export function AccessibleDialog({
         onClick={(e) => {
           const outside = e.target === e.currentTarget && pressStartedOutsideRef.current;
           pressStartedOutsideRef.current = false;
-          if (outside) onCloseRef.current();
+          if (outside && !editedRef.current) onCloseRef.current();
         }}
         data-testid={testId ? `${testId}-overlay` : undefined}
       >
@@ -198,6 +209,8 @@ export function AccessibleDialog({
           className={`flex max-h-[calc(100dvh-2rem)] w-full ${maxWidth} flex-col rounded-xl border bg-card shadow-2xl`}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleKeyDown}
+          onInput={markEdited}
+          onChange={markEdited}
           data-testid={testId}
         >
           {/* Header */}

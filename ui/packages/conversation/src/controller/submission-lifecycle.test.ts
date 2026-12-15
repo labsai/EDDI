@@ -299,6 +299,29 @@ describe("a 409 on a retry whose first attempt still runs (S2, non-streaming too
   });
 });
 
+describe("a 409 on a retry whose first attempt was only refused", () => {
+  it("is an ordinary refusal: the message is withdrawn, not reported as 'may still be working'", async () => {
+    let state = "AWAITING_HUMAN";
+    const say = vi.fn(async () => {
+      throw new ApiError(409, "busy", "t");
+    });
+    const { transport } = setup([], {
+      stream: undefined,
+      say,
+      read: vi.fn(async () => ({ conversationState: state, conversationOutputs: [] }) as unknown as ConversationSnapshot),
+    });
+    const c = await opened(transport, { streaming: false });
+    await c.send("status?");
+    // Refused at the pause; the reviewer then approves and the resumed turn runs.
+    expect(c.getSnapshot().restoreDraft).toBe("status?");
+    state = "IN_PROGRESS";
+    await c.send("status?");
+    expect(texts(c)).not.toContain("status?");
+    expect(c.getSnapshot().restoreDraft).toBe("status?");
+    expect(texts(c).join("|")).not.toContain("No answer has arrived yet");
+  });
+});
+
 describe("the turn ran but was not saved (S3)", () => {
   it("maps the stream code, in the one table", () => {
     expect(STREAM_CODE_CLASSES.turn_not_stored).toBe("notStored");
