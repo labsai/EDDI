@@ -30,6 +30,14 @@ export type HeaderSource = Record<string, string> | (() => Record<string, string
  */
 export const BEARER_MIN_HEALTHY_UPTIME_MS = 30_000;
 
+/**
+ * Two byte arrivals at least this far apart prove a quiet connection healthy
+ * before the minimum uptime: two heartbeats of a stream that a proxy then cuts
+ * between its 15 s heartbeat and BEARER_MIN_HEALTHY_UPTIME_MS. One arrival is no
+ * proof, as a server that sends one heartbeat and drops shows.
+ */
+export const BEARER_HEALTHY_BYTE_GAP_MS = 10_000;
+
 export class BearerEventSource {
   private abortController: AbortController | null = null;
   private inactivityTimer: ReturnType<typeof setTimeout> | null = null;
@@ -139,13 +147,17 @@ export class BearerEventSource {
       let refilled = false;
       /** Any byte arrived — a heartbeat comment counts; a 200 with a silent body does not. */
       let receivedBytes = false;
+      /** When the first bytes arrived, for the two-arrival rule (BEARER_HEALTHY_BYTE_GAP_MS). */
+      let firstBytesAt: number | null = null;
       // Refill the retry budget once the connection has proven itself: a real event
       // (not a comment — a server that sends one heartbeat and drops would
       // otherwise reset the budget on every attempt and be retried every five
       // seconds for good), or an uptime of BEARER_MIN_HEALTHY_UPTIME_MS with
-      // bytes on the wire. Uptime alone is not proof: a body that never sends a
-      // byte is aborted by the inactivity timer after 45 s, past that uptime, and
-      // would reset the budget on every attempt and never report exhaustion.
+      // bytes on the wire, or two byte arrivals BEARER_HEALTHY_BYTE_GAP_MS apart
+      // (an idle stream cut before that uptime). Uptime alone is not proof: a
+      // body that never sends a byte is aborted by the inactivity timer after
+      // 45 s, past that uptime, and would reset the budget on every attempt and
+      // never report exhaustion.
       const refill = () => {
         if (refilled) return;
         refilled = true;
@@ -177,7 +189,12 @@ export class BearerEventSource {
             break;
           }
 
-          if (value && value.length > 0) receivedBytes = true;
+          if (value && value.length > 0) {
+            receivedBytes = true;
+            const now = Date.now();
+            if (firstBytesAt === null) firstBytesAt = now;
+            else if (now - firstBytesAt >= BEARER_HEALTHY_BYTE_GAP_MS) refill();
+          }
           const chunk = decoder.decode(value, { stream: true });
           buffer += chunk;
 

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getAgent, parseResourceUri } from "@eddi/app-kit/lib/api/agents";
 import { getWorkflow } from "@eddi/app-kit/lib/api/workflows";
 import { getResource, getResourceType } from "@eddi/app-kit/lib/api/resources";
+import { getResourceSlugForExtension } from "@eddi/app-kit/lib/api/extensions";
 import {
   cascadePartialResult,
   cascadeSaveResource,
@@ -27,7 +28,6 @@ export interface AgentPromptData {
 // ─── Resolver ────────────────────────────────────────────────────
 
 const LLM_RT = getResourceType("llm")!;
-const LLM_EXTENSION = "ai.labs.llm";
 
 /**
  * Resolves the system prompt for an agent by traversing:
@@ -49,8 +49,12 @@ async function resolveAgentPrompt(
 
   // 2. Fetch workflow → find LLM extension step
   const workflow = await getWorkflow(workflowId, workflowVersion);
+  // Stored step types carry the scheme (`eddi://ai.labs.llm`), and older
+  // workflows the pre-v6 name (`eddi://ai.labs.langchain`). Comparing with the
+  // bare `ai.labs.llm` matched none of them, so no agent had a prompt here and
+  // an edit to it was dropped on save.
   const llmStep = workflow.workflowSteps.find(
-    (step) => step.type === LLM_EXTENSION
+    (step) => typeof step.type === "string" && getResourceSlugForExtension(step.type) === "llm"
   );
   if (!llmStep) return null;
 

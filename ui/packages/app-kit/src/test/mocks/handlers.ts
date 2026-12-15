@@ -3056,6 +3056,23 @@ export const handlers = [
     ]);
   }),
 
+  // The source's work table by state, and the retry of its failed documents.
+  http.get("*/ragstore/rags/:id/sources/:sourceId/work", ({ params }) => {
+    return HttpResponse.json({
+      sourceId: params.sourceId,
+      queued: 0,
+      deferred: 0,
+      inFlight: 0,
+      done: 42,
+      failed: 0,
+      nextAttemptAt: null,
+    });
+  }),
+
+  http.post("*/ragstore/rags/:id/sources/:sourceId/retry-failed", ({ params }) => {
+    return HttpResponse.json({ sourceId: params.sourceId, requeued: 0 });
+  }),
+
   http.post("*/ragstore/rags/:id/sources/:sourceId/run", () => {
     return HttpResponse.json({ status: "started", sourceId: "src-1" }, { status: 202 });
   }),

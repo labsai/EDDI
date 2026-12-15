@@ -142,6 +142,13 @@ export interface ChatMessage {
    * messages are counted from the nearest one that has it (`rating-steps.ts` in @eddi/core).
    */
   stepIndex?: number;
+  /**
+   * The turn this message belongs to was stopped, and the server stored nothing
+   * of it. It stays on screen but is no conversation step: Edit, Regenerate and
+   * Undo must not send `/undo` or `/rerun` for it, which act on the turn before
+   * it (`chatConversation.discardedTurn`).
+   */
+  discarded?: boolean;
 }
 
 /**

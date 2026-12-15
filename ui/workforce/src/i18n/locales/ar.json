@@ -188,7 +188,8 @@
       "toolsAllBuiltIn": "جميع الأدوات المدمجة",
       "toolsMemory": "الذاكرة",
       "toolsShowMore": "عرض {{hidden}} إضافية",
-      "toolsShowFewer": "عرض أقل"
+      "toolsShowFewer": "عرض أقل",
+      "noPromptStep": "لا يحتوي هذا الوكيل على خطوة LLM في سير عمله الأول، لذا لا توجد تعليمات نظام لتحريرها هنا."
     },
     "settings": {
       "hitlApprovalPointsNote": "تتحكم هذه الإعدادات في كيفية عمل الموافقة. أما نقاط المناقشة التي تتطلب موافقة فيتم تكوينها لكل مرحلة في الـ Manager.",

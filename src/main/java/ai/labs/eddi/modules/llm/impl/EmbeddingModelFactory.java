@@ -28,9 +28,11 @@ import dev.langchain4j.model.mistralai.MistralAiEmbeddingModel;
 import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.model.vertexai.VertexAiEmbeddingModel;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import software.amazon.awssdk.regions.Region;
 
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -151,6 +154,46 @@ public class EmbeddingModelFactory {
     public void useResolvedCredentials(ResolvedCredentials resolvedCredentials) {
         this.resolvedCredentials = resolvedCredentials;
     }
+
+    /**
+     * Times the waits {@link ThrottledEmbeddingModel} sits out. Field-injected for
+     * the same reason as {@link #vaultHostAllowlist}; null in tests that construct
+     * the factory directly, which then records nothing.
+     */
+    @Inject
+    MeterRegistry meterRegistry;
+
+    /**
+     * The longest an ingestion call with no deadline of its own waits on a
+     * provider's rate limit, in total. Short by default: such a caller may be a
+     * request thread. A background caller binds its own deadline instead
+     * ({@link ThrottledEmbeddingModel#boundTo}). Field-injected with its default
+     * for tests that construct the factory directly.
+     */
+    @ConfigProperty(name = "eddi.ingestion.throttle.unbound-max-wait", defaultValue = "10s")
+    Duration unboundMaxWait = ThrottledEmbeddingModel.DEFAULT_UNBOUND_MAX_WAIT;
+
+    /**
+     * The most segments one ingestion call sends to the provider. Each batch is
+     * throttled on its own, so a retry repeats only the batch the provider refused.
+     */
+    @ConfigProperty(name = "eddi.ingestion.embed-batch-size", defaultValue = "100")
+    int embedBatchSize = ThrottledEmbeddingModel.DEFAULT_BATCH_SIZE;
+
+    /**
+     * The providers whose client is langchain4j's own HTTP client, so a 429 reaches
+     * {@link ThrottledEmbeddingModel} as a {@code RateLimitException} carrying the
+     * response body. For these the provider's retries are switched off on the
+     * ingestion side and the decorator does the retrying, because langchain4j's
+     * retry ignores the provider's {@code retryDelay}: the defect behind 49 of 68
+     * documents failing on a free-tier quota.
+     * <p>
+     * Not Azure, Vertex, Bedrock or Cohere: their SDKs retry in their own way (the
+     * Azure SDK honours {@code Retry-After}, which langchain4j's client cannot see)
+     * and do not all surface a throttle the decorator can read. They keep their
+     * retries; the decorator still waits out a throttle it recognises after them.
+     */
+    private static final Set<String> RETRIES_OWNED_BY_DECORATOR = Set.of("openai", "ollama", "mistral", "gemini");
 
     @Inject
     public EmbeddingModelFactory(GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -295,6 +338,13 @@ public class EmbeddingModelFactory {
         }
         LOGGER.infof("Building embedding model for provider: %s", provider);
 
+        boolean ingestion = inputType == EmbeddingInputType.DOCUMENT;
+        int ingestionRetries = ingestion ? ingestionMaxRetries(params) : 0;
+        // From the resolved parameters, so two references to one key share a quota;
+        // the key itself is only ever hashed into it.
+        String throttleKey = ingestion ? ProviderThrottleKey.of(provider, params) : null;
+        params = providerParameters(provider, params, inputType);
+
         EmbeddingModel model = switch (provider) {
             case "openai" -> buildOpenAi(params);
             case "azure-openai" -> buildAzureOpenAi(params);
@@ -328,10 +378,59 @@ public class EmbeddingModelFactory {
                 resolvedCredentials.recordHeld(returned, heldOnly);
             }
         }
-        if (space != null) {
-            spaces.put(returned, space);
+        // Outside the role decorator, and for ingestion only: a query answers a user
+        // who is waiting, so retrieval never sleeps on a throttle.
+        // The cooldown is shared across runs and nodes: the first throttle any of
+        // them meets stops the others asking (IProviderCooldownStore).
+        EmbeddingModel result = returned;
+        if (ingestion) {
+            result = ThrottledEmbeddingModel.wrap(returned, provider, ingestionRetries,
+                    RETRIES_OWNED_BY_DECORATOR.contains(provider), meterRegistry, unboundMaxWait, embedBatchSize)
+                    .sharingCooldown(providerCooldowns, throttleKey);
+            if (resolvedCredentials != null) {
+                resolvedCredentials.record(result, captured);
+                resolvedCredentials.recordHeld(result, heldOnly);
+            }
         }
-        return returned;
+        if (space != null) {
+            spaces.put(result, space);
+        }
+        return result;
+    }
+
+    /**
+     * The shared provider cooldowns. Field-injected like {@link #meterRegistry};
+     * null in tests that construct the factory directly, which then share nothing.
+     */
+    @Inject
+    ProviderCooldowns providerCooldowns;
+
+    /**
+     * The retries {@link ThrottledEmbeddingModel} allows one ingestion call: the
+     * configured {@code maxRetries}, or
+     * {@link ThrottledEmbeddingModel#DEFAULT_MAX_RETRIES}.
+     */
+    private int ingestionMaxRetries(Map<String, String> params) {
+        return Math.max(0, parseIntParam(params, "maxRetries", ThrottledEmbeddingModel.DEFAULT_MAX_RETRIES));
+    }
+
+    /**
+     * The parameters the provider's builder is given for a role. For ingestion on a
+     * provider whose retries the decorator takes over, {@code maxRetries} is
+     * {@code 0}: langchain4j would otherwise spend the quota on retries half a
+     * second apart before the decorator could wait for the delay the provider asked
+     * for. The query role gets the configuration unchanged.
+     * <p>
+     * Package-private and static so it is graded without building a client.
+     */
+    static Map<String, String> providerParameters(String provider, Map<String, String> params,
+                                                  EmbeddingInputType inputType) {
+        if (inputType != EmbeddingInputType.DOCUMENT || !RETRIES_OWNED_BY_DECORATOR.contains(provider)) {
+            return params;
+        }
+        Map<String, String> withoutRetries = new HashMap<>(params);
+        withoutRetries.put("maxRetries", "0");
+        return withoutRetries;
     }
 
     /**
