@@ -11,6 +11,7 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.FailOutcome;
+import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkClaim;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkRequest;
@@ -2130,6 +2131,12 @@ public class IngestionPipeline {
             }
         }
 
+        /** What the work table compares: see {@link WorkPayloads#storedToken}. */
+        private String queueToken(WorkItem item) {
+            return WorkPayloads.storedToken(item, GoogleDriveSourceConnector.HINT_VERSION,
+                    source.settings().maxSegmentsPerRunOrDefault());
+        }
+
         /**
          * Queues a listed document in the work table instead of fetching it now.
          *
@@ -2150,7 +2157,7 @@ public class IngestionPipeline {
             if (payload == null) {
                 return false;
             }
-            pendingWork.add(new WorkRequest(item.documentId(), item.versionToken(), payload));
+            pendingWork.add(new WorkRequest(item.documentId(), queueToken(item), payload));
             if (pendingWork.size() >= IngestionWorkQueue.MAX_ENQUEUE_BATCH) {
                 flushQueue();
             }
@@ -2169,20 +2176,34 @@ public class IngestionPipeline {
             }
             List<WorkRequest> page = new ArrayList<>(pendingWork);
             pendingWork.clear();
-            for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
-                if (outcome != EnqueueOutcome.FENCED) {
-                    queued++;
+            try {
+                for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
+                    if (outcome != EnqueueOutcome.FENCED) {
+                        queued++;
+                    }
                 }
+            } catch (RuntimeException e) {
+                // The page is not one transaction: rows already re-armed stay due. Wake the
+                // drain before failing the run, or a source without a cron leaves them
+                // waiting for a manual run. A drain that finds nothing queued ends at once.
+                armSafetyNet();
+                throw e;
             }
-            if (!safetyNetArmed && queued > 0 && continuations != null) {
+            if (queued > 0) {
                 // At the first page queued, not only at the drain's first claim: should
                 // the node die while it is still listing, this wakes the drain once the
                 // dead run has been reaped. The end of the run re-arms or withdraws it.
+                armSafetyNet();
+            }
+            reportProgress(false);
+        }
+
+        private void armSafetyNet() {
+            if (!safetyNetArmed && continuations != null) {
                 safetyNetArmed = true;
                 continuations.arm(ragConfigId, source.effectiveId(),
                         clock.get().plus(staleRunThreshold(source)).plus(CONTINUATION_DELAY));
             }
-            reportProgress(false);
         }
 
         /**

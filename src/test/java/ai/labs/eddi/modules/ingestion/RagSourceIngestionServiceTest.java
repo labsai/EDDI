@@ -1567,6 +1567,32 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a transient knowledge-base read failure arms the next fire, so a source without a cron is not stranded")
+        void transientReadFailureIsArmedAgain() throws Exception {
+            knowledgeBase(true);
+            when(ragStore.read(KB_ID, 3)).thenThrow(new IResourceStore.ResourceStoreException("db down"));
+
+            IngestionReport report = service.processContinuationFire(KB_ID, SOURCE_ID, r -> {
+            });
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            assertEquals(1, armed.size());
+        }
+
+        @Test
+        @DisplayName("a knowledge base that is gone arms nothing")
+        void goneKnowledgeBaseArmsNothing() throws Exception {
+            knowledgeBase(true);
+            when(ragStore.read(KB_ID, 3)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+            IngestionReport report = service.processContinuationFire(KB_ID, SOURCE_ID, r -> {
+            });
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            assertTrue(armed.isEmpty());
+        }
+
+        @Test
         @DisplayName("skips a disabled source")
         void disabledSourceIsSkipped() throws Exception {
             knowledgeBase(false);

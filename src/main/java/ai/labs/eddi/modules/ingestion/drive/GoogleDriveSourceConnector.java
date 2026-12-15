@@ -123,7 +123,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     static final String HINT_LINK = "webViewLink";
     static final String HINT_MODIFIED = "modifiedTime";
     static final String HINT_AUTHOR = "author";
-    static final String HINT_VERSION = "version";
+    public static final String HINT_VERSION = "version";
     static final String HINT_PARENT = "parentId";
     static final String HINT_FOLDERS = "folderIds";
 

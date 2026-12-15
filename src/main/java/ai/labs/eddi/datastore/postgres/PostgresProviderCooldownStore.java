@@ -16,7 +16,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -77,7 +76,7 @@ public class PostgresProviderCooldownStore implements IProviderCooldownStore {
                 if (!resultSet.next()) {
                     return Optional.empty();
                 }
-                return Optional.of(new Cooldown(throttleKey, resultSet.getTimestamp(1).toInstant(),
+                return Optional.of(new Cooldown(throttleKey, PostgresTimestamps.getUtc(resultSet, "until"),
                         resultSet.getBoolean(2)));
             }
         } catch (SQLException e) {
@@ -100,9 +99,9 @@ public class PostgresProviderCooldownStore implements IProviderCooldownStore {
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, throttleKey);
-            statement.setTimestamp(2, Timestamp.from(until));
+            PostgresTimestamps.setUtc(statement, 2, until);
             statement.setBoolean(3, daily);
-            statement.setTimestamp(4, Timestamp.from(Instant.now()));
+            PostgresTimestamps.setUtc(statement, 4, Instant.now());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to record a provider cooldown", e);
@@ -112,7 +111,7 @@ public class PostgresProviderCooldownStore implements IProviderCooldownStore {
         try (Connection connection = connection();
                 PreparedStatement statement = connection.prepareStatement(
                         "DELETE FROM provider_cooldowns WHERE until < ?")) {
-            statement.setTimestamp(1, Timestamp.from(Instant.now().minus(STALE_AFTER)));
+            PostgresTimestamps.setUtc(statement, 1, Instant.now().minus(STALE_AFTER));
             statement.executeUpdate();
         } catch (SQLException e) {
             // Housekeeping only.

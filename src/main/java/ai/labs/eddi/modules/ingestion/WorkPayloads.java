@@ -98,8 +98,40 @@ final class WorkPayloads {
         WorkItem.Citation citation = title == null && url == null && folders == null
                 ? null
                 : new WorkItem.Citation(title, url, folders);
-        return new WorkItem(claim.documentId(), claim.versionToken(), WorkItem.Action.UPSERT, partitionId, hints,
+        return new WorkItem(claim.documentId(), itemToken(claim.versionToken()), WorkItem.Action.UPSERT, partitionId,
+                hints,
                 null, citation);
+    }
+
+    /** Separates the parts of a stored work token. */
+    private static final char SEPARATOR = '\u001f';
+
+    /**
+     * The token the work table stores for an item: its own version token, then the
+     * source's validator (a Google-native file has no token, only a validator) and
+     * the segment limit it was queued under. Two requests are the same work only
+     * when all three match, so an edited native file, or a document settled as too
+     * large for a limit that was since raised, is queued again.
+     */
+    static String storedToken(WorkItem item, String validatorHint, int segmentLimit) {
+        String validator = item.hints() == null ? null : item.hints().get(validatorHint);
+        return (item.versionToken() == null ? "" : item.versionToken()) + SEPARATOR + (validator == null ? "" : validator)
+                + SEPARATOR + segmentLimit;
+    }
+
+    /**
+     * The item's own version token out of a stored one; rows from before the parts
+     * were added hold it whole.
+     */
+    static String itemToken(String stored) {
+        if (stored == null) {
+            return null;
+        }
+        int separator = stored.indexOf(SEPARATOR);
+        if (separator < 0) {
+            return stored;
+        }
+        return separator == 0 ? null : stored.substring(0, separator);
     }
 
     private static void putIfPresent(Map<String, Object> payload, String key, String value) {

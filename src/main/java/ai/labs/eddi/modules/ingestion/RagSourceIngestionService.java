@@ -992,8 +992,16 @@ public class RagSourceIngestionService {
         try {
             Integer version = ragStore.getCurrentResourceId(ragConfigId).getVersion();
             knowledgeBase = ragStore.read(ragConfigId, version);
-        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+        } catch (IResourceStore.ResourceNotFoundException e) {
             return IngestionReport.skipped(sourceId, "Knowledge base " + ragConfigId + " is gone; nothing to drain");
+        } catch (IResourceStore.ResourceStoreException e) {
+            // A transient read failure: this one-shot is consumed by the skip, and a source
+            // without a cron has no other wake-up, so arm the next one.
+            if (continuations != null) {
+                continuations.arm(ragConfigId, sourceId, Instant.now().plus(IngestionPipeline.CONTINUATION_DELAY));
+            }
+            return IngestionReport.skipped(sourceId, "Knowledge base " + ragConfigId
+                    + " could not be read; the drain is retried");
         }
         IngestionSource source = knowledgeBase.findSource(sourceId);
         if (source == null || !source.isEnabled()) {

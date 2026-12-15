@@ -123,6 +123,8 @@ class IngestionWorkTableTest {
         /** Thrown by fetch for these ids. */
         final Map<String, Error> crashes = new LinkedHashMap<>();
         final Set<String> transientFailures = new HashSet<>();
+        /** Documents listed with no version token, only the source's own validator. */
+        final Map<String, String> validators = new LinkedHashMap<>();
 
         @Override
         public String type() {
@@ -139,6 +141,9 @@ class IngestionWorkTableTest {
             discoveries++;
             versions.forEach((id, version) -> context.accept(WorkItem.upsert(id, version, context.partition(),
                     Map.of("name", id + ".txt"), new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
+            validators.forEach((id, validator) -> context.accept(WorkItem.upsert(id, null, context.partition(),
+                    Map.of("name", id + ".txt", "version", validator),
+                    new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
             return new DiscoveryResult(coverage == Coverage.PARTIAL ? StopReason.TIME_LIMIT : StopReason.COMPLETED,
                     coverage, null, coverage == Coverage.PARTIAL ? "stopped early" : null, null);
         }
@@ -394,6 +399,19 @@ class IngestionWorkTableTest {
     }
 
     @Test
+    @DisplayName("a document with no version token is queued under its validator, so an edit is new work")
+    void aNativeDocumentIsQueuedUnderItsValidator() {
+        drive.validators.put("native", "rev-1");
+        run();
+        drive.validators.put("native", "rev-2");
+        run();
+
+        List<String> tokens = stateStore.enqueued.stream().map(IngestionWorkQueue.WorkRequest::versionToken).toList();
+        assertTrue(tokens.stream().anyMatch(t -> t.contains("rev-1"))
+                && tokens.stream().anyMatch(t -> t.contains("rev-2")), String.valueOf(tokens));
+    }
+
+    @Test
     @DisplayName("a preview queues nothing")
     void previewQueuesNothing() {
         list("v1", "a", "b");
@@ -413,6 +431,19 @@ class IngestionWorkTableTest {
         assertNotNull(armed.get(0), "armed at the first queued document, before any claim");
         assertTrue(armed.get(0).isAfter(clock.plus(Duration.ofMinutes(10))), "for after the claim lease");
         assertNull(armed.get(armed.size() - 1), "withdrawn: the drain finished everything");
+    }
+
+    @Test
+    @DisplayName("continuations: a page that fails to queue still arms the wake-up before the run fails")
+    void aFailedPageStillArmsTheContinuation() {
+        recordContinuations();
+        list("v1", "a", "b");
+        stateStore.enqueueFailure = new IllegalStateException("page failed");
+
+        assertEquals(IngestionReport.Outcome.FAILED, run().outcome());
+
+        assertFalse(armed.isEmpty(), "rows an earlier batch of the page re-armed must have a wake-up");
+        assertNotNull(armed.get(armed.size() - 1), "and nothing withdrew it afterwards");
     }
 
     @Test

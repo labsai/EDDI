@@ -13,6 +13,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.util.List;
 
 /**
  * The one-shot schedules that wake a source's drain when its work table still
@@ -27,9 +28,10 @@ import java.time.Instant;
  * of its own, and a source without a cron still finishes what "Run now" queued.
  *
  * <p>
- * Arming replaces: it deletes the source's continuation by name and writes the
- * new one, so there is never more than one. Best effort both ways — a failure
- * is logged, never thrown into the run: the next listing finds the work again.
+ * Arming replaces: it writes the new continuation, then retires the earlier
+ * ones by id, so a failed write leaves the old wake-up in place. Best effort
+ * both ways — a failure is logged, never thrown into the run: the next listing
+ * finds the work again.
  */
 @ApplicationScoped
 public class RagIngestionContinuations {
@@ -38,6 +40,9 @@ public class RagIngestionContinuations {
 
     /** Owner of every continuation, as of the cron schedules. */
     private static final String SCHEDULE_USER_ID = "system:scheduler";
+
+    /** How many pending continuations of one name are looked up for replacement. */
+    private static final int PREVIOUS_SCAN_LIMIT = 20;
 
     private final IScheduleStore scheduleStore;
 
@@ -50,7 +55,10 @@ public class RagIngestionContinuations {
     public void arm(String ragConfigId, String sourceId, Instant at) {
         String name = RagIngestionSchedules.continuationName(ragConfigId, sourceId);
         try {
-            scheduleStore.deleteSchedulesByName(name);
+            // Write the replacement before retiring the old one: a source without a cron
+            // has
+            // no other wake-up, so a failed write must leave the old continuation in place.
+            List<ScheduleConfiguration> previous = previousOf(name);
             var schedule = new ScheduleConfiguration();
             schedule.setName(name);
             schedule.setUserId(SCHEDULE_USER_ID);
@@ -59,11 +67,40 @@ public class RagIngestionContinuations {
             schedule.setEnabled(true);
             schedule.setCreatedAt(Instant.now());
             schedule.setMetadata(RagIngestionSchedules.continuationMetadata(ragConfigId, sourceId));
-            scheduleStore.createSchedule(schedule);
+            String newId = scheduleStore.createSchedule(schedule);
+            for (ScheduleConfiguration old : previous) {
+                if (old.getId() != null && !old.getId().equals(newId)) {
+                    retire(old.getId(), name);
+                }
+            }
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             LOGGER.warnf(e, "Could not arm the continuation of ingestion source %s of knowledge base %s; its "
                     + "queued documents wait for its next run", LogSanitizer.sanitize(sourceId),
                     LogSanitizer.sanitize(ragConfigId));
+        }
+    }
+
+    /**
+     * Deletes one superseded continuation; a leftover only fires a harmless extra
+     * drain.
+     */
+    /**
+     * The pending continuations of a name; unreadable counts as none, since a
+     * wake-up beats a duplicate.
+     */
+    private List<ScheduleConfiguration> previousOf(String name) {
+        try {
+            return scheduleStore.readSchedulesByName(name, PREVIOUS_SCAN_LIMIT);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private void retire(String scheduleId, String name) {
+        try {
+            scheduleStore.deleteSchedule(scheduleId);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.debugf(e, "Could not retire a superseded continuation of %s", LogSanitizer.sanitize(name));
         }
     }
 

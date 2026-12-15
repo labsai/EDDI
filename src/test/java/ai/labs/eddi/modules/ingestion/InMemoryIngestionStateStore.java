@@ -493,12 +493,22 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         return row == null ? null : row.lastError;
     }
 
+    /** Every request ever written to the work table, for tests. */
+    public final List<WorkRequest> enqueued = new ArrayList<>();
+
+    /** When set, the next page written to the work table fails with it. */
+    public volatile RuntimeException enqueueFailure;
+
     @Override
     public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
                                                          Instant now) {
+        if (enqueueFailure != null) {
+            throw enqueueFailure;
+        }
         if (requests.size() > MAX_ENQUEUE_BATCH) {
             throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
         }
+        enqueued.addAll(requests);
         List<EnqueueOutcome> outcomes = new ArrayList<>();
         for (WorkRequest request : requests) {
             outcomes.add(enqueueOne(sourceId, runId, request, now));

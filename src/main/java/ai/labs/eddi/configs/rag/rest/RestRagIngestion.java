@@ -513,6 +513,23 @@ public class RestRagIngestion implements IRestRagIngestion {
         if (resolved.error() != null) {
             return resolved.error();
         }
+        // The requeued documents are read later by a continuation that carries no
+        // caller,
+        // so the connection check happens here, as on run.
+        requireMayUseConnection(resolved.source());
+        // The drain reads under the CURRENT version, which need not be the one asked
+        // for.
+        try {
+            IResourceStore.IResourceId current = restRagStore.getCurrentResourceId(ragConfigId);
+            if (current != null && current.getVersion() != null && !current.getVersion().equals(version)) {
+                var effective = resolveSource(ragConfigId, sourceId, current.getVersion());
+                if (effective.error() == null) {
+                    requireMayUseConnection(effective.source());
+                }
+            }
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Knowledge base not found")).build();
+        }
         int rearmed = sourceIngestionService.retryFailed(ragConfigId, resolved.source());
         return Response.ok(Map.of("sourceId", sourceId, "requeued", rearmed)).build();
     }

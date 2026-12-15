@@ -125,3 +125,12 @@ CI follow-up: `provider_cooldowns` joins `StoreParameterChecks.EDDI_TABLES`, the
 (`eddi_ingestion_throttled_total`, `eddi_provider_throttle_wait_seconds`) get panels in the Full Metrics
 dashboard, the cooldown test fixture key is reworded (plus a gitleaks fingerprint for its first commit), and the
 operator lineage and OpenAPI operation snapshot are refreshed.
+
+Review fixes: "Retry failed" requires USE on the source's connection in the requested and in the current version
+(the drain reads the current one); firing a continuation by hand checks the connection of the knowledge base's
+current version; a transient knowledge-base read failure in a continuation fire arms the next fire instead of
+consuming the only wake-up of a source without a cron; arming a continuation writes the new one before retiring the
+old, so a failed write leaves the old wake-up; a work-table page that fails to queue arms the wake-up before the run
+fails; a Google-native file (no version token) is queued under its Drive validator, and the segment limit is part of
+the queued work, so a document settled empty or too large is queued again once it is edited or the limit is raised;
+`provider_cooldowns` times are bound and read as UTC, so nodes in different JVM zones agree on a cooldown's end.
