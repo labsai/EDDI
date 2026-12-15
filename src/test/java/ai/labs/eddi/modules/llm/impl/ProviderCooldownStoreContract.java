@@ -22,7 +22,7 @@ public interface ProviderCooldownStoreContract {
     /** A store with no rows. */
     IProviderCooldownStore cooldownStore();
 
-    String KEY = "gemini|default|gemini-embedding-2|key:0123456789abcdef";
+    String KEY = "gemini|default|gemini-embedding-2|key:test-fingerprint";
 
     @Test
     @DisplayName("an unknown quota has no cooldown")

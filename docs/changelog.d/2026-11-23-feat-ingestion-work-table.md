@@ -120,3 +120,8 @@ temp-disk quota; run records aggregating their slices. From §3.3: the optional 
 multi-tenancy). From §12: a slice IT with two schedulers on one database and 5,000 files, and the
 pipeline scenarios on real databases (they run on the in-memory double; the store contract runs on
 both databases).
+
+CI follow-up: `provider_cooldowns` joins `StoreParameterChecks.EDDI_TABLES`, the throttle meters
+(`eddi_ingestion_throttled_total`, `eddi_provider_throttle_wait_seconds`) get panels in the Full Metrics
+dashboard, the cooldown test fixture key is reworded (plus a gitleaks fingerprint for its first commit), and the
+operator lineage and OpenAPI operation snapshot are refreshed.

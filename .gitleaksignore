@@ -276,3 +276,7 @@ cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/
 # rule, but gitleaks scans every commit of the range and reads this file from the base branch,
 # so the commit that introduced it is named here.
 9f9c44a15fbcaa48fceb826c78b0eceeb8acff1e:src/main/java/ai/labs/eddi/engine/mail/DkimVerifier.java:generic-api-key:487
+
+# Test fixture: a provider-cooldown map key built from a synthetic key fingerprint, not a credential. The
+# fixture was reworded afterwards; gitleaks scans every commit of the range, so the commit is named here.
+adfcd6e10e262c14a45ec173c5a4744313713289:src/test/java/ai/labs/eddi/modules/llm/impl/ProviderCooldownStoreContract.java:generic-api-key:25
