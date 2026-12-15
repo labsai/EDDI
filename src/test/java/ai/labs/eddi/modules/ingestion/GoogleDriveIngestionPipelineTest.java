@@ -386,7 +386,10 @@ class GoogleDriveIngestionPipelineTest {
 
         IngestionReport report = run(Mode.INGEST);
 
-        assertTrue(report.tombstoningSkipped(), String.valueOf(report));
+        // The listing queued the document in the work table, which stamps it as seen in
+        // the same write as the queueing, so a lost seen-mark cannot make it look
+        // missing; the failed embedding is retried from the table.
+        assertEquals(1, report.documentsFailed(), String.valueOf(report));
         assertEquals(0, report.documentsTombstoned());
         assertEquals(leaveChunks, embeddingStore.segmentsOf("d1").size(), "Drive still lists it");
     }

@@ -2397,6 +2397,9 @@ public class IngestionPipeline {
          * pending or still holds the old fingerprint).
          */
         private void onCitationPending(String documentId) {
+            // Settled for this run, not retried by the work table's backoff: the row's
+            // version is untouched, so the next listing queues the document again.
+            workOutcome = WorkOutcome.DONE_OUTCOME;
             failed++;
             inconclusive++;
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
@@ -2720,7 +2723,10 @@ public class IngestionPipeline {
                 // document would only pollute retrieval.
                 workOutcome = WorkOutcome.DONE_OUTCOME;
                 skipped++;
-                withdrawBlanked(documentId);
+                // A queued document was stamped as seen when the listing queued it, so
+                // reconciliation will never count it missing: what it left behind is
+                // withdrawn here, as for an unreadable file.
+                withdrawBlanked(documentId, draining);
                 return;
             }
 
@@ -2844,11 +2850,13 @@ public class IngestionPipeline {
          * withdraw the document again or embed its text afresh.
          * <p>
          * Only under {@code visibleTextOnly}, the setting that withholds text on
-         * purpose. Otherwise an empty conversion — an error page, a page whose content
-         * script draws — keeps the grace period of {@code tombstoneAfterMissedRuns}.
+         * purpose, or for a document the work table drains ({@code always}), which
+         * reconciliation cannot count as missing. Otherwise an empty conversion — an
+         * error page, a page whose content script draws — keeps the grace period of
+         * {@code tombstoneAfterMissedRuns}.
          */
-        private void withdrawBlanked(String documentId) {
-            if (mode != Mode.INGEST || !source.settings().visibleTextOnlyOrDefault(source.isUpload())) {
+        private void withdrawBlanked(String documentId, boolean always) {
+            if (mode != Mode.INGEST || (!always && !source.settings().visibleTextOnlyOrDefault(source.isUpload()))) {
                 return;
             }
             var existing = stateStore.lookup(sourceKey, documentId);

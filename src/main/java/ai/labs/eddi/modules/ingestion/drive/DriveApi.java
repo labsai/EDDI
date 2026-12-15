@@ -61,6 +61,9 @@ final class DriveApi {
 
     private static final int MAX_RETRIES = 3;
     private static final Duration MAX_BACKOFF = Duration.ofSeconds(30);
+
+    /** The longest cooldown shared with other runs, whatever Drive's hint says. */
+    private static final Duration MAX_SHARED_COOLDOWN = Duration.ofHours(24);
     private static final int MAX_REASON_LENGTH = 300;
 
     private static final String LIST_FIELDS = "nextPageToken,incompleteSearch,files(id,name,mimeType,size,"
@@ -413,9 +416,11 @@ final class DriveApi {
             if (error.kind() == SourceError.Kind.THROTTLED) {
                 // Shared at once, whether this call then waits or gives up: every other
                 // run on this connection, on any node, stops asking until then.
-                quota.recordThrottle(connection, clock.get().plus(error.retryAfter()
-                        .filter(hint -> !hint.isNegative() && !hint.isZero())
-                        .orElse(DriveQuota.DEFAULT_COOLDOWN)));
+                // Capped: a hint too large to add to the clock would throw.
+                Duration shared = error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero())
+                        .orElse(DriveQuota.DEFAULT_COOLDOWN);
+                quota.recordThrottle(connection,
+                        clock.get().plus(shared.compareTo(MAX_SHARED_COOLDOWN) > 0 ? MAX_SHARED_COOLDOWN : shared));
             }
             boolean retryable = error.kind() == SourceError.Kind.THROTTLED
                     || error.kind() == SourceError.Kind.TRANSIENT;
