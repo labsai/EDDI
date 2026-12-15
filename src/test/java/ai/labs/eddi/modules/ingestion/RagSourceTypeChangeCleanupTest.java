@@ -65,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -106,6 +107,11 @@ class RagSourceTypeChangeCleanupTest {
         embeddingStore = new HookedStore(chunks);
         var storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        // The removals address the store with the parameters they pinned (a binding);
+        // unstubbed, that overload returned null, the save's removal failed and was
+        // owed,
+        // and the owed removal then refused the new type's run.
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         var modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
@@ -267,11 +273,6 @@ class RagSourceTypeChangeCleanupTest {
 
         chunkWrittenBy(oldRun, "https://example.com/late");
         stateStore.recordIngested(key(), "https://example.com/late", "h1", null, null, oldRun);
-        // The old run ends here, as the claim-fenced removals require: until it has
-        // stopped it holds the source, and the new type's run is refused. Its late
-        // rows and chunks outlive it, which is what the cleanup after it must handle.
-        stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
-                0, 0, 0, 0, 0, 0, 0.0, null));
         return oldRun;
     }
 
