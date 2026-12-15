@@ -36,3 +36,4 @@ WP-3.2 (`documentSplit`: one task per chapter, assignment, pre-flight estimate) 
 - A task attachment that is itself a part handed down by a parent keeps those pages when the child names no part, and a child's explicit pages or unit must lie inside them (`TaskAttachmentResolver`).
 - A GROUP member given a task's file parts now fails the task, before the nested group runs, when the nested group could not take every part (`GroupConversationService.requireEveryPartDelivered`); the nested group no longer runs on a subset.
 - Stored task selectors are rechecked against the current `eddi.attachments.max-per-turn` before delivery: a task with more parts than the cap now allows is delivered none and fails.
+- A discussion whose tasks name files by position is now failed before it runs when a submitted attachment could not be stored, instead of shifting every later file one position earlier (`GroupConversationService.requireSubmittedFilesStored`).

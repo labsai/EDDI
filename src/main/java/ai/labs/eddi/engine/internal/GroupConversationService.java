@@ -686,6 +686,7 @@ public class GroupConversationService implements IGroupConversationService, User
 
         GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
+        requireSubmittedFilesStored(config, gc, attachments);
         requireEveryPartDelivered(gc, attachments);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
         gc.setInheritedMaxTurns(inheritedMaxTurns);
@@ -786,6 +787,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // Create the conversation synchronously so we can return its ID
         GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
         materializeAttachments(gc, attachments, null);
+        requireSubmittedFilesStored(config, gc, attachments);
 
         // Register the control token BEFORE submitting: the caller already has the
         // conversation ID, so a cancel can arrive before the executor thread runs —
@@ -953,6 +955,28 @@ public class GroupConversationService implements IGroupConversationService, User
         if (selected > countParts(gc.getAttachments())) {
             failConversation(gc);
             throw new GroupDiscussionException("A selected file part could not be delivered to the nested group");
+        }
+    }
+
+    /**
+     * A task names a file by its position among the discussion's attachments. The
+     * binder drops an attachment it cannot store, which would shift every later
+     * file one position earlier and run the task against another file with no
+     * error. When any task selects files, a discussion that did not keep every
+     * submitted attachment is therefore failed before it runs.
+     */
+    void requireSubmittedFilesStored(AgentGroupConfiguration config, GroupConversation gc, List<Attachment> submitted)
+            throws GroupDiscussionException {
+        if (submitted == null || config == null || config.getTasks() == null
+                || config.getTasks().stream().noneMatch(t -> t != null && !t.attachments().isEmpty())) {
+            return;
+        }
+        long sent = submitted.stream().filter(a -> a != null).count();
+        long kept = gc.getAttachments() == null ? 0 : gc.getAttachments().size();
+        if (kept < sent) {
+            failConversation(gc);
+            throw new GroupDiscussionException(
+                    "A submitted attachment could not be stored, so the file positions the group's tasks name would shift");
         }
     }
 

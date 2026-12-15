@@ -278,6 +278,35 @@ class GroupConversationServiceSettlementTest {
         assertDoesNotThrow(() -> service.requireEveryPartDelivered(child, handed));
     }
 
+    private static AgentGroupConfiguration withFileTask() {
+        var config = new AgentGroupConfiguration();
+        var task = new AgentGroupConfiguration.TaskDefinition("s", "d", "ALL", List.of(), 0, null,
+                List.of(new AgentGroupConfiguration.TaskAttachmentRef(0, null, null)), null);
+        config.setTasks(List.of(task));
+        return config;
+    }
+
+    @Test
+    void aDroppedUpload_failsADiscussionWhoseTaskNamesFilesByPosition() {
+        var gc = running();
+        // [A, B] were submitted, A could not be stored: B would now be index 0.
+        gc.setAttachments(List.of(new Attachment("application/pdf", "b.pdf", 10, "ref-b")));
+        var submitted = List.of(new Attachment("application/pdf", "a.pdf", 10, "ref-a"), new Attachment("application/pdf", "b.pdf", 10, "ref-b"));
+
+        assertThrows(GroupDiscussionException.class, () -> service.requireSubmittedFilesStored(withFileTask(), gc, submitted));
+    }
+
+    @Test
+    void everySubmittedFileStored_orNoTaskSelectingFiles_runs() {
+        var gc = running();
+        gc.setAttachments(List.of(new Attachment("application/pdf", "b.pdf", 10, "ref-b")));
+        var submitted = List.of(new Attachment("application/pdf", "a.pdf", 10, "ref-a"), new Attachment("application/pdf", "b.pdf", 10, "ref-b"));
+
+        assertDoesNotThrow(() -> service.requireSubmittedFilesStored(new AgentGroupConfiguration(), gc, submitted));
+        gc.setAttachments(submitted);
+        assertDoesNotThrow(() -> service.requireSubmittedFilesStored(withFileTask(), gc, submitted));
+    }
+
     @Test
     void aTaskWithMorePartsThanTheCurrentCap_deliversNone() {
         service.attachmentsMaxPerTurn = 1;
