@@ -458,6 +458,23 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a shortcut target an empty-listing confirmation read as present, and gone at the next one, is not believed")
+        void shortcutTargetConfirmedThenGoneIsPartial() throws SourceException {
+            // files.get for the target: refused when the shortcut is met (no chain is
+            // read), answered by the first confirmation of its empty listing, and 404
+            // at the second one.
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s0", "lost", DRIVE, "flost", FakeDrive.FOLDER);
+            String live = "{\"id\":\"flost\",\"name\":\"Lost\",\"mimeType\":\"" + FakeDrive.FOLDER + "\",\"driveId\":\"" + DRIVE
+                    + "\",\"trashed\":false,\"parents\":[\"" + DRIVE + "\"],\"capabilities\":{\"canListChildren\":true}}";
+            fake.script("/files/flost?", FakeDrive.error(400, "badRequest", "Invalid field selection"),
+                    new DriveTransport.DriveResponse(200, Map.of(), utf8(live), false));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
         @DisplayName("an empty folder listed in the drive whose files.get answers 404 is not believed")
         void directFolderNotFoundIsPartial() throws SourceException {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Vanished", DRIVE);

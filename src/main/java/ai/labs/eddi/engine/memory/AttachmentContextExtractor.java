@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -549,18 +550,28 @@ public final class AttachmentContextExtractor {
     }
 
     private static Optional<StoredIdentity> lookUp(IAttachmentStore store, String ref, String conversationId) {
-        try {
-            String root = store.rootOf(ref, conversationId);
-            if (root == null || root.isBlank()) {
+        // Asked a second time when the store did not answer: a reference left as
+        // recorded withholds less than it should, if it is a view of a file.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String root = store.rootOf(ref, conversationId);
+                if (root == null || root.isBlank()) {
+                    return Optional.empty();
+                }
+                Optional<?> derivation = store.getDerivation(ref, conversationId);
+                return Optional.of(new StoredIdentity(root, derivation != null && derivation.isPresent()));
+            } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+                // Gone, or not readable by this conversation: nothing to resolve, and
+                // nothing of it left to send.
                 return Optional.empty();
+            } catch (Exception e) {
+                if (attempt == 1) {
+                    LOGGER.warnf("Could not resolve a withheld-history attachment of conversation '%s' through the store (%s); "
+                            + "it counts as recorded", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+                }
             }
-            Optional<?> derivation = store.getDerivation(ref, conversationId);
-            return Optional.of(new StoredIdentity(root, derivation != null && derivation.isPresent()));
-        } catch (Exception e) {
-            // Gone, not readable by this conversation, or the store did not answer:
-            // the reference counts as it was recorded.
-            return Optional.empty();
         }
+        return Optional.empty();
     }
 
     private static Set<String> withheldStorageRefs(IConversationMemory memory, Function<String, StoredIdentity> store) {

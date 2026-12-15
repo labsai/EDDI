@@ -52,7 +52,8 @@ public class AttachmentTextExtractor {
      */
     public static final int DEFAULT_MAX_CHARS = 50_000;
 
-    private static final String TRUNCATION_SUFFIX_FMT = "\n\n[Content truncated - showing first %d characters]";
+    private static final String TRUNCATION_MARK = "\n\n[Content truncated - showing first ";
+    private static final String TRUNCATION_SUFFIX_FMT = TRUNCATION_MARK + "%d characters]";
 
     /** Fallback page cap when configuration yields a non-positive value. */
     public static final int DEFAULT_MAX_PAGES = 500;
@@ -182,6 +183,15 @@ public class AttachmentTextExtractor {
     /**
      * @return the most pages one extraction reads from its start page
      */
+    /**
+     * Whether {@code text}, as an extraction of this class returned it, was cut at
+     * the character cap. The pages it was read from are then not all in it: the cut
+     * can fall anywhere in the range, on its first page included.
+     */
+    public static boolean wasCut(String text) {
+        return text != null && text.contains(TRUNCATION_MARK);
+    }
+
     public int getMaxPages() {
         return maxPages;
     }

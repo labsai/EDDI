@@ -248,6 +248,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         Set<String> visited = new HashSet<>();
         // Shortcut targets whose empty listing was dismissed as out of the drive.
         Set<String> outOfScope = new HashSet<>();
+        // Folders an empty-listing confirmation read as present during this run.
+        Set<String> confirmedPresent = new HashSet<>();
         for (DriveScope.Root root : scope.roots()) {
             if (visited.add(root.id())) {
                 queue.add(new Folder(root.id(), "", true, true, false, realChain(scope, root.id())));
@@ -306,7 +308,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // The listing made after the confirmation ended empty too, on a later
                     // page: access is checked once more rather than the listing restarted
                     // again, which a Drive that keeps answering this shape never ends.
-                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope, !scope.sawUntrashed(folder.id()));
+                    String unconfirmed = confirmEmpty(api, drive, folder, outOfScope, scope, confirmedPresent);
                     if (unconfirmed != null) {
                         complete = false;
                         incompleteReason = unconfirmed;
@@ -317,7 +319,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // indexed from the folder. So access is confirmed, the folder listed
                     // again, and a second empty answer confirmed once more: only an
                     // empty listing made between two confirmations counts.
-                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope, !scope.sawUntrashed(folder.id()));
+                    String unconfirmed = confirmEmpty(api, drive, folder, outOfScope, scope, confirmedPresent);
                     if (unconfirmed == null) {
                         if (context.isCancelled()) {
                             stopReason = StopReason.CANCELLED;
@@ -350,7 +352,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         if (unconfirmed == null && page.files().isEmpty() && page.nextPageToken() == null) {
                             // Empty again: access lost after the confirmation would list
                             // this way too, and is still lost now if so.
-                            unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope, !scope.sawUntrashed(folder.id()));
+                            unconfirmed = confirmEmpty(api, drive, folder, outOfScope, scope, confirmedPresent);
                         }
                     }
                     if (unconfirmed != null) {
@@ -994,6 +996,24 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * so a well-formed answer without one is a target in someone's My Drive. A
      * folder listed directly in the drive must carry the drive's id.
      */
+    /**
+     * {@link #unconfirmedEmpty} for a folder that has listed nothing so far. A
+     * shortcut's target may be dismissed as absent only when this run never read it
+     * as present: not when the shortcut was met, and not in an earlier confirmation
+     * of the same listing. Read once and gone afterwards, it was deleted or its
+     * access was lost during the run.
+     */
+    private static String confirmEmpty(DriveApi api, GoogleDriveSource drive, Folder folder, Set<String> outOfScope,
+                                       DriveScope scope, Set<String> confirmedPresent)
+            throws SourceException {
+        boolean mayBeAbsent = !scope.sawUntrashed(folder.id()) && !confirmedPresent.contains(folder.id());
+        String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope, mayBeAbsent);
+        if (unconfirmed == null && !outOfScope.contains(folder.id())) {
+            confirmedPresent.add(folder.id());
+        }
+        return unconfirmed;
+    }
+
     private static String unconfirmedEmpty(DriveApi api, GoogleDriveSource drive, Folder folder,
                                            Set<String> outOfScope, boolean mayBeAbsent)
             throws SourceException {

@@ -373,6 +373,21 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void textCutAtTheCharacterLimitIsNotLabelledAsTheWholeRange() {
+            var small = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()),
+                    new AttachmentTextExtractor(20, 100, AttachmentTextExtractor.DEFAULT_MAX_STREAM_BYTES),
+                    mock(OutboundHttp.class), sliceBuilder, workDir, new SimpleMeterRegistry(), 10 * MB, 20 * MB);
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            small.forward(messages, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            String text = ((TextContent) contents(messages).get(1)).text();
+            assertTrue(text.contains("text of pages 3–5 only, cut at the character limit before their end"), text);
+            assertTrue(errors().stream().anyMatch(e -> e.contains("cut at the character limit")), errors().toString());
+        }
+
+        @Test
         void aPartOfAnythingButAPdfSendsNothingOfTheFile() throws Exception {
             Attachment att = new Attachment("text/plain", "notes.txt", 10, REF);
             att.getMetadata().putAll(new AttachmentSelector(REF, "1-1", null, null).toMetadata());

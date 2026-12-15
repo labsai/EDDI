@@ -705,8 +705,16 @@ public class AttachmentForwarder {
                 errors.add("Attachment '" + part + "' was cut to pages " + pagesText(read) + ": at most " + maxPages
                         + " pages are read as text.");
             }
+            // The character cap can end the text anywhere in those pages, on the first
+            // one included: the header must not name pages the text never reached.
+            boolean cut = AttachmentTextExtractor.wasCut(text);
+            if (cut) {
+                errors.add("Attachment '" + part + "' was cut at the character limit before the end of pages "
+                        + pagesText(read) + ".");
+            }
             return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(read)
-                    + shortened + " only" + (reason != null ? "; " + reason : "") + "]\n" + fenced);
+                    + shortened + " only" + (cut ? ", cut at the character limit before their end" : "")
+                    + (reason != null ? "; " + reason : "") + "]\n" + fenced);
         } catch (AttachmentExtractionException e) {
             return partNote(errors, part, "text extraction failed: " + e.getMessage());
         }

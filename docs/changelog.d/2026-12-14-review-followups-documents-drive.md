@@ -109,3 +109,18 @@ had not reached `main`, re-implemented on its current code.
   the shortcut was met keeps full coverage, as before.
 - Not changed: a group resume whose attachment store fails twice for a file runs the leg without it. A member
   starting in that leg does not receive the file later; the ERROR line names the incomplete restore.
+
+### Fifth review round (2026-12-15)
+
+- `EgressGate.clear` uses the store-resolved withheld set as well, so a refused bare view or spelling does not leave
+  its root shareable with an A2A peer.
+- The store lookup behind that set is asked a second time when the store does not answer.
+- `GoogleDriveSourceConnector`: a shortcut target that an empty-listing confirmation read as present, and that is
+  gone at the next confirmation of the same listing, makes the listing partial too.
+- `AttachmentForwarder`: page text cut at the character limit says so in its header and in the recorded errors; the
+  header no longer reads as the text of the whole range.
+- Not changed: (1) after a refused turn, each recorded reference costs up to two store reads per consumer and turn;
+  recording the verified lineage with the attachment would remove them. (2) A refused view that the store no longer
+  holds cannot name its root any more, so that root is not withheld; the same recording would close it. (3) With
+  `excludeFolders`, a shortcut to a missing folder is counted with the skipped shortcuts in the listing summary, as
+  the folder-scoping change wrote it.
