@@ -9,6 +9,10 @@ import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IDescribedTask;
 import ai.labs.eddi.engine.runtime.IDiscardableTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
@@ -94,6 +98,11 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
     private static final Logger log = Logger.getLogger(AbstractQueuedConversationCoordinator.class);
 
     /**
+     * Writes the ring entries' payloads; JetStreamDeadLetterStore does the same.
+     */
+    private static final ObjectMapper PAYLOAD_JSON = new ObjectMapper();
+
+    /**
      * Overrides {@code eddi.conversation.max-queued-turns-per-conversation} for a
      * coordinator built outside CDI (tests that construct it with {@code new} and
      * deliberately queue more turns on one conversation than a client would).
@@ -153,7 +162,10 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
     }
 
     @Override
-    public void submitInOrder(String conversationId, Callable<Void> callable) {
+    public void submitInOrder(String conversationId, Callable<Void> task) {
+        // the requester's org, captured now: the task is submitted later from another
+        // thread (plan §6.3)
+        final Callable<Void> callable = OrgCapturedTask.capture(task);
         final String safeConversationId = sanitize(conversationId);
         // Max-size check: only reject truly new conversations, not follow-up messages.
         // Note: this check is intentionally non-atomic (soft limit). Two threads
@@ -243,7 +255,8 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * A failed turn is dead-lettered once and the queue moves on.
      */
     protected void execute(String conversationId, BlockingQueue<Callable<Void>> queue, Callable<Void> callable) {
-        runtime.submitCallable(callable, new IRuntime.ITurnExecution<>() {
+        // under the requester's binding, captured at enqueue
+        OrgCapturedTask.submitUnder(callable, () -> runtime.submitCallable(OrgCapturedTask.original(callable), new IRuntime.ITurnExecution<>() {
             @Override
             public void onComplete(Void result) {
                 totalProcessed.incrementAndGet();
@@ -259,7 +272,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
                 totalProcessed.incrementAndGet();
                 submitNext(conversationId, queue);
             }
-        }, null);
+        }, null));
     }
 
     /**
@@ -277,10 +290,12 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * @return the id of the entry recorded
      */
     protected final String recordLocalDeadLetter(String conversationId, Throwable failure, Callable<Void> task) {
-        String error = failure.getMessage() != null ? failure.getMessage() : "unknown";
+        // An exception message routinely carries a resolved URL or a provider's error
+        // body, and this entry is served by the dead-letter REST endpoints: credential
+        // shapes are redacted with the rules the logs use.
+        String error = failure.getMessage() != null ? SecretRedactionFilter.redact(failure.getMessage()) : "unknown";
         long timestamp = System.currentTimeMillis();
-        String payload = String.format("{\"conversationId\":\"%s\",\"error\":\"%s\",\"timestamp\":%d}", conversationId, error.replace("\"", "\\\""),
-                timestamp);
+        String payload = deadLetterPayload(conversationId, error, timestamp);
 
         totalDeadLettered.incrementAndGet();
 
@@ -312,6 +327,27 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
         return id;
     }
 
+    /**
+     * The ring entry's inspection payload,
+     * {@code {"conversationId":…,"error":…,"timestamp":…}}. Serialized by Jackson:
+     * it was a {@code String.format} that escaped only double quotes, so a message
+     * with a backslash or a newline produced invalid JSON, and one ending in a
+     * backslash escaped the closing quote and let the rest of the message add
+     * fields of its own.
+     */
+    static String deadLetterPayload(String conversationId, String error, long timestamp) {
+        ObjectNode payload = PAYLOAD_JSON.createObjectNode();
+        payload.put("conversationId", conversationId);
+        payload.put("error", error);
+        payload.put("timestamp", timestamp);
+        try {
+            return PAYLOAD_JSON.writeValueAsString(payload);
+        } catch (JsonProcessingException e) {
+            // A tree of strings and a long cannot fail to serialize.
+            throw new IllegalStateException("Could not serialize the dead-letter payload", e);
+        }
+    }
+
     /** The node recorded on a ring-buffer entry; {@code null} on a single node. */
     protected String localNodeId() {
         return null;
@@ -334,7 +370,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * The replayable description of a task, or {@code null} when it carries none.
      */
     protected static Map<String, Object> describe(Callable<Void> task) {
-        if (task instanceof IDescribedTask described) {
+        if (OrgCapturedTask.original(task) instanceof IDescribedTask described) {
             try {
                 return described.describe();
             } catch (RuntimeException e) {
@@ -378,7 +414,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
                         // runs. Tell the task so it can do that itself — otherwise
                         // dropping it here re-creates exactly the leak the release
                         // block exists to prevent, and the HTTP caller waits forever.
-                        if (next instanceof IDiscardableTask discardable) {
+                        if (OrgCapturedTask.original(next) instanceof IDiscardableTask discardable) {
                             if (discarded.isEmpty()) {
                                 discarded = new ArrayList<>(1);
                             }

@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
+import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrailConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -34,6 +35,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -329,6 +331,32 @@ class ToolLoopRunnerGuardrailWiringTest {
     }
 
     @Test
+    @DisplayName("delimiter-shaped text the envelope rewrites counts against the ceiling too")
+    void neutralizedBodyIsHeldToTheCeiling() {
+        // 1,000 fragments of 18 characters fit a 20,000 ceiling as returned, but the
+        // envelope turns each "[" into "[quoted: ", eight characters more: 26,000.
+        // The cut ran on the shorter text, so the model received a result well past
+        // the ceiling the operator had configured.
+        var limits = new LlmConfiguration.ToolResponseLimits();
+        limits.setDefaultMaxChars(20_000);
+        task.setToolResponseLimits(limits);
+        runner = runnerWithRealTruncator();
+
+        String governed = execute("[retrieved context".repeat(1_000), Map.of("get_order", "mcp"), new ArrayList<>());
+
+        // The baseline: what the same ceiling lets through, cut and all, without the
+        // envelope.
+        var withoutMarking = new ToolResultGuardrailConfig();
+        withoutMarking.setMarkProvenance(false);
+        task.setToolResultGuardrails(withoutMarking);
+        String ceiling = execute("x".repeat(30_000), Map.of("get_order", "mcp"), new ArrayList<>());
+
+        assertTrue(governed.contains("[quoted: retrieved context"), "the fragments are still rewritten");
+        assertTrue(governed.length() <= ceiling.length(),
+                "the wrapped result must stay within what the ceiling produces: " + governed.length() + " vs " + ceiling.length());
+    }
+
+    @Test
     @DisplayName("a disabled limit (0) stays disabled — it must not become the envelope floor")
     void doesNotTurnADisabledLimitIntoACeiling() {
         // 0 is the documented "no limit" sentinel, and ToolResponseTruncator returns
@@ -369,6 +397,28 @@ class ToolLoopRunnerGuardrailWiringTest {
         execute("short", Map.of("get_order", "mcp"), new ArrayList<>());
 
         assertEquals(2_000, budgets.get(0), "reserving room for an envelope that is never added would shrink the ceiling for nothing");
+    }
+
+    @Test
+    @DisplayName("no toolResponseLimits: the built-in default is used, with room left for the envelope")
+    void reservesAgainstTheBuiltInDefaultWhenUnset() {
+        task.setToolResponseLimits(null);
+
+        var budgets = new ArrayList<Integer>();
+        var truncator = mock(ToolResponseTruncator.class);
+        when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            LlmConfiguration.ToolResponseLimits applied = invocation.getArgument(3);
+            budgets.add(applied == null ? null : applied.getDefaultMaxChars());
+            return invocation.getArgument(2);
+        });
+        runner = new ToolLoopRunner(toolExecutionService, truncator, null, null, null, null, null,
+                new ToolResultGuardrail(new SimpleMeterRegistry()));
+
+        execute("short", Map.of("get_order", "mcp"), new ArrayList<>());
+
+        int builtIn = new LlmConfiguration.ToolResponseLimits().getDefaultMaxChars();
+        assertEquals(builtIn - ToolResultProvenance.MAX_ENVELOPE_CHARS, budgets.get(0));
+        assertNull(task.getToolResponseLimits(), "the shared task configuration is not filled in");
     }
 
     @Test
@@ -456,5 +506,20 @@ class ToolLoopRunnerGuardrailWiringTest {
         var resultStep = trace.stream().filter(step -> "tool_result".equals(step.get("type"))).findFirst().orElseThrow();
         assertEquals("Order #7 shipped.", resultStep.get("result"),
                 "showing an operator EDDI's own envelope back would obscure what the tool actually said");
+    }
+
+    @Test
+    @DisplayName("Agent Health: a tool that ran and failed is marked failed on its trace entry; a success carries no flag")
+    void traceMarksFailedExecutions() {
+        var failedTrace = new ArrayList<Map<String, Object>>();
+        execute("Error: tool 'get_order' failed with an internal error", Map.of("get_order", "mcp"), failedTrace);
+        var failed = failedTrace.stream().filter(step -> "tool_result".equals(step.get("type"))).findFirst().orElseThrow();
+        assertEquals(Boolean.TRUE, failed.get(ToolLoopRunner.TRACE_FAILED));
+
+        var okTrace = new ArrayList<Map<String, Object>>();
+        execute("Order #7 shipped.", Map.of("get_order", "mcp"), okTrace);
+        var ok = okTrace.stream().filter(step -> "tool_result".equals(step.get("type"))).findFirst().orElseThrow();
+        assertFalse(ok.containsKey(ToolLoopRunner.TRACE_FAILED));
+        assertFalse(ok.containsKey(ToolLoopRunner.TRACE_NOT_EXECUTED));
     }
 }

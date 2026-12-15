@@ -275,12 +275,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified) {
-        translating("record a document as seen",
-                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+        recordSeen(sourceId, documentId, runId);
+        // The validators only while the row still records what was embedded: once
+        // invalidateContent has cleared the hash, a run that read the row before that
+        // must not put back validators that would let the next request come back 304
+        // for a document whose chunks are gone. Conditional in the same update that
+        // writes them.
+        translating("record a document's validators",
+                () -> documents.updateOne(
+                        Filters.and(ownedDocument(sourceId, documentId, runId), Filters.ne(FIELD_CONTENT_HASH, null)),
                         Updates.combine(
-                                Updates.set(FIELD_LAST_RUN_ID, runId),
-                                Updates.set(FIELD_MISSED_RUNS, 0),
-                                Updates.set(FIELD_TOMBSTONED, false),
                                 Updates.set(FIELD_ETAG, etag),
                                 Updates.set(FIELD_LAST_MODIFIED, lastModified)),
                         new UpdateOptions().upsert(false)));
@@ -329,6 +333,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         translating("tombstone documents", () -> documents.updateMany(
                 Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.in(FIELD_DOCUMENT_ID, documentIds)),
                 Updates.set(FIELD_TOMBSTONED, true)));
+    }
+
+    @Override
+    public void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                                     String lastModified) {
+        translating("record a document's content version",
+                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+                        Updates.combine(
+                                Updates.set(FIELD_CONTENT_HASH, contentHash),
+                                Updates.set(FIELD_ETAG, etag),
+                                Updates.set(FIELD_LAST_MODIFIED, lastModified)),
+                        new UpdateOptions().upsert(false)));
     }
 
     @Override
@@ -393,6 +409,30 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(field, value),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
+        return translating("record a source's store fingerprint if none is recorded", () -> {
+            try {
+                // Matches the row only while it holds no fingerprint (a null filter value also
+                // matches a missing field); a row that holds one does not match, the upsert
+                // tries to insert, and the unique sourceId index rejects it.
+                var result = sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.eq(FIELD_STORE_FINGERPRINT, null), Filters.eq(FIELD_STORE_FINGERPRINT, ""))),
+                        Updates.combine(
+                                Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                                Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                        new UpdateOptions().upsert(true));
+                return result.getMatchedCount() > 0 || result.getUpsertedId() != null;
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    return false;
+                }
+                throw e;
+            }
+        });
     }
 
     @Override

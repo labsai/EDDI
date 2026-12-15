@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.utils.RuntimeUtilities;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
@@ -40,6 +41,7 @@ public class UserConversationStore implements IUserConversationStore {
     private static final String INTENT_FIELD = "intent";
     private static final String USER_ID_FIELD = "userId";
     private static final String CONVERSATION_ID_FIELD = "conversationId";
+    private static final String SILENT_OBSERVER_FIELD = "silentObserver";
     private final MongoCollection<Document> collection;
     private final IDocumentBuilder documentBuilder;
     private final IJsonSerialization jsonSerialization;
@@ -65,7 +67,15 @@ public class UserConversationStore implements IUserConversationStore {
         RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
         RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
 
-        return userConversationStore.readUserConversation(intent, userId);
+        return userConversationStore.readUserConversation(collection, intent, userId);
+    }
+
+    @Override
+    public UserConversation readUserConversationFromPrimary(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
+        RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
+
+        return userConversationStore.readUserConversation(collection.withReadPreference(ReadPreference.primary()), intent, userId);
     }
 
     @Override
@@ -119,6 +129,20 @@ public class UserConversationStore implements IUserConversationStore {
     }
 
     @Override
+    public boolean confirmThreadParticipation(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
+        RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
+        try {
+            return collection.updateOne(new Document(INTENT_FIELD, intent)
+                    .append(USER_ID_FIELD, userId)
+                    .append(SILENT_OBSERVER_FIELD, true),
+                    new Document("$unset", new Document(SILENT_OBSERVER_FIELD, ""))).getModifiedCount() > 0;
+        } catch (RuntimeException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        }
+    }
+
+    @Override
     public long deleteAllForUser(String userId) {
         return collection.deleteMany(new Document(USER_ID_FIELD, userId)).getDeletedCount();
     }
@@ -142,14 +166,15 @@ public class UserConversationStore implements IUserConversationStore {
     }
 
     private class UserConversationResourceStore {
-        UserConversation readUserConversation(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        UserConversation readUserConversation(MongoCollection<Document> source, String intent, String userId)
+                throws IResourceStore.ResourceStoreException {
 
             Document filter = new Document();
             filter.put(INTENT_FIELD, intent);
             filter.put(USER_ID_FIELD, userId);
 
             try {
-                Document document = collection.find(filter).first();
+                Document document = source.find(filter).first();
                 if (document == null) {
                     return null;
                 }

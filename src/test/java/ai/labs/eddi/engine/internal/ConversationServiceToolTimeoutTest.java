@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.SuspendedGate;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
@@ -131,6 +132,12 @@ class ConversationServiceToolTimeoutTest {
      * no-rules/legacy-batch path.
      */
     private ToolApprovalsConfig.ApprovalRule batchEffectiveRule;
+
+    /**
+     * The gate reason the helper records on the batch's call: the matched pattern,
+     * or {@code suspended:<pattern>} for a call gated by an autonomy suspension.
+     */
+    private String batchGateReason = "mcp:*";
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -613,6 +620,88 @@ class ConversationServiceToolTimeoutTest {
     }
 
     // =========================================================================
+    // A call of a suspended category never auto-approves on a timeout
+    // =========================================================================
+
+    @Nested
+    @DisplayName("a call of a suspended category waits for a human, whatever rule governs it")
+    class SuspendedCategory {
+
+        private AgentConfiguration.HitlConfig autoApprovingRule() {
+            // The rule a promotion left behind: addressed by tool name, so the
+            // suspension overlay does not recognise it as overlapping the suspended
+            // endpoint pattern, and more specific than the overlay's own waiting rule.
+            var hitl = new AgentConfiguration.HitlConfig();
+            var toolApprovals = new ToolApprovalsConfig();
+            hitl.setToolApprovals(toolApprovals);
+            batchEffectiveToolApprovals = toolApprovals;
+            var rule = new ToolApprovalsConfig.ApprovalRule();
+            rule.setMatch("add_crm_note");
+            rule.setTimeoutPolicy(HitlTimeoutPolicy.AUTO_APPROVE);
+            rule.setApprovalTimeout("PT1M");
+            batchEffectiveRule = rule;
+            return hitl;
+        }
+
+        @Test
+        @DisplayName("a more specific AUTO_APPROVE rule does not put a timer on it")
+        void shadowingAutoApproveRule() throws Exception {
+            var hitl = autoApprovingRule();
+            batchGateReason = SuspendedGate.REASON_PREFIX + "http.post:/crm/*";
+
+            resumeWithToolRePause(hitl, FINGERPRINT, null);
+
+            verify(scheduleStore, never()).createSchedule(any());
+        }
+
+        @Test
+        @DisplayName("the same rule on a call that is not suspended still auto-approves")
+        void sameRuleWithoutSuspension() throws Exception {
+            var hitl = autoApprovingRule();
+
+            resumeWithToolRePause(hitl, FINGERPRINT, null);
+
+            ArgumentCaptor<ScheduleConfiguration> cap = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            verify(scheduleStore).createSchedule(cap.capture());
+            assertEquals("AUTO_APPROVE", cap.getValue().getMetadata().get("policy"));
+        }
+
+        @Test
+        @DisplayName("a rule without a policy under an explicit scalar AUTO_APPROVE does not put a timer on it either")
+        void policyLessRuleUnderScalarAutoApprove() throws Exception {
+            var hitl = new AgentConfiguration.HitlConfig();
+            var toolApprovals = new ToolApprovalsConfig();
+            toolApprovals.setTimeoutPolicy(HitlTimeoutPolicy.AUTO_APPROVE);
+            toolApprovals.setApprovalTimeout("PT1M");
+            hitl.setToolApprovals(toolApprovals);
+            batchEffectiveToolApprovals = toolApprovals;
+            var rule = new ToolApprovalsConfig.ApprovalRule();
+            rule.setMatch("http.post:/crm/notes");
+            rule.setPauseReason("a note is about to be written");
+            batchEffectiveRule = rule;
+            batchGateReason = SuspendedGate.REASON_PREFIX + "http.post:/crm/*";
+
+            resumeWithToolRePause(hitl, FINGERPRINT, null);
+
+            verify(scheduleStore, never()).createSchedule(any());
+        }
+
+        @Test
+        @DisplayName("a rule that rejects on timeout keeps its timer: only auto-approval is ruled out")
+        void autoRejectStays() throws Exception {
+            var hitl = autoApprovingRule();
+            batchEffectiveRule.setTimeoutPolicy(HitlTimeoutPolicy.AUTO_REJECT);
+            batchGateReason = SuspendedGate.REASON_PREFIX + "http.post:/crm/*";
+
+            resumeWithToolRePause(hitl, FINGERPRINT, null);
+
+            ArgumentCaptor<ScheduleConfiguration> cap = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            verify(scheduleStore).createSchedule(cap.capture());
+            assertEquals("AUTO_REJECT", cap.getValue().getMetadata().get("policy"));
+        }
+    }
+
+    // =========================================================================
     // Fix #1 — backward compatibility: a legacy batch (null effective config),
     // a RULE pause, or a null batch must behave EXACTLY as before.
     // =========================================================================
@@ -818,7 +907,7 @@ class ConversationServiceToolTimeoutTest {
         call.setArgumentsRaw("{\"amount\":50}");
         call.setArgumentsRedacted("{\"amount\":50}");
         call.setArgsTruncated(truncated);
-        call.setGateReason("mcp:*");
+        call.setGateReason(batchGateReason);
         // As the gate records it: a call the governing rule matched names that rule.
         call.setMatchedRule(batchEffectiveRule != null ? batchEffectiveRule.getMatch() : null);
         return call;

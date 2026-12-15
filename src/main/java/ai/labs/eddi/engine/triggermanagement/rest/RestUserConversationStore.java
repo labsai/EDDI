@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.triggermanagement.rest;
 
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.triggermanagement.IRestUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -25,6 +26,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
  */
 
 @ApplicationScoped
+@OrgBound
 public class RestUserConversationStore implements IRestUserConversationStore {
     private static final String CACHE_NAME = "userConversations";
     private final IUserConversationStore userConversationStore;
@@ -93,6 +95,12 @@ public class RestUserConversationStore implements IRestUserConversationStore {
         // A body that omits them inherits the authorised path values.
         userConversation.setUserId(userId);
         userConversation.setIntent(intent);
+        // Only a channel adapter records which app's credentials started a
+        // conversation; a mapping written over REST names none, so it can never
+        // steer a later post to another app's bot token.
+        userConversation.setChannelSigner(null);
+        // Nor is a REST mapping an observer's: the marker is the Slack adapter's own.
+        userConversation.setSilentObserver(null);
         try {
             userConversationStore.createUserConversation(userConversation);
             userConversationCache.put(calculateCacheKey(intent, userId), userConversation);

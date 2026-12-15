@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.agents.AgentSigningService;
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
@@ -20,6 +21,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LifecyclePolicy
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.internal.groups.MemberTurnExecutor;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.HitlPauseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
@@ -99,6 +101,7 @@ class GroupConversationServiceHitlCoverage2Test {
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
+        AgentStorePrimaryReads.fromStubs(agentStore);
         service = new GroupConversationService(
                 groupStore, conversationStore, conversationService,
                 agentFactory, templatingEngine, jsonSerialization,
@@ -318,8 +321,11 @@ class GroupConversationServiceHitlCoverage2Test {
 
         assertNotNull(result);
         var entry = (TranscriptEntry) result;
-        assertNotNull(entry.content(), "ERROR + empty output yields a placeholder content string");
-        assertTrue(entry.content().contains("ERROR"), entry.content());
+        // K1: ERROR + empty output is a FAILED turn — no placeholder text a peer or the
+        // synthesis could take for an answer
+        assertNull(entry.content());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
+        assertEquals(MemberTurnExecutor.REASON_ERROR_STATE, entry.errorReason());
     }
 
     // =================================================================
@@ -533,6 +539,13 @@ class GroupConversationServiceHitlCoverage2Test {
         var gc = pausedPhaseGc("gc-clean-retained");
         gc.getCreatedAgentIds().add("eph-3");
         gc.getRetainedAgentIds().add("eph-3");
+        // No retain flag on the agent (created before it existed): the list decides.
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(agentStore.getCurrentResourceId("eph-3")).thenReturn(current);
+        var agentConfig = new AgentConfiguration();
+        agentConfig.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("parent", "member-conv", "gc-clean-retained", "user"));
+        when(agentStore.read("eph-3", 1)).thenReturn(agentConfig);
         var config = buildConfig(List.of(phase(PhaseType.OPINION)));
         var dyn = new AgentGroupConfiguration.DynamicAgentConfig();
         dyn.setLifecyclePolicy(LifecyclePolicy.AGENT_DECIDES);

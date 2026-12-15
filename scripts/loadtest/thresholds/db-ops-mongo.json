@@ -14,7 +14,7 @@
   "lower_hint": 1.0,
   "max_ops_per_turn": {
     "insert": 3.5,
-    "update": 2.3,
+    "update": 3.5,
     "delete": 0.3,
     "query": 22.7
   },
@@ -34,6 +34,9 @@
     },
     "usermemories": {
       "queries": 1.5
+    },
+    "healthturns": {
+      "update": 1.4
     }
   },
   "measured": {
@@ -41,7 +44,7 @@
       "command": 1.27,
       "insert": 3.2,
       "query": 17.62,
-      "update": 2.0,
+      "update": 3.2,
       "total": 24.09
     },
     "per_collection": {
@@ -60,6 +63,9 @@
         "queries": 6.1,
         "insert": 0.1,
         "update": 1.0
+      },
+      "healthturns": {
+        "update": 1.1
       }
     },
     "commit": "4b83ffb8b18c2589009953f0984b75477d940280",

@@ -7,9 +7,13 @@ package ai.labs.eddi.engine.memory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import com.mongodb.ReadPreference;
 import com.mongodb.MongoClientSettings;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.result.DeleteResult;
@@ -24,6 +28,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,6 +47,7 @@ class ConversationMemoryStoreTest {
     @BeforeEach
     void setUp() {
         MongoDatabase database = mock(MongoDatabase.class);
+        when(database.withReadPreference(ReadPreference.primary())).thenReturn(database);
         documentCollection = mock(MongoCollection.class);
         objectCollection = mock(MongoCollection.class);
 
@@ -49,6 +55,21 @@ class ConversationMemoryStoreTest {
         when(database.getCollection("conversationmemories", ConversationMemorySnapshot.class)).thenReturn(objectCollection);
 
         store = new ConversationMemoryStore(database);
+    }
+
+    @Test
+    @DisplayName("reads the conversations from the primary, not from whichever member is nearest")
+    void readsFromThePrimary() {
+        MongoDatabase nearest = mock(MongoDatabase.class);
+        MongoDatabase primary = mock(MongoDatabase.class);
+        when(nearest.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.getCollection("conversationmemories", Document.class)).thenReturn(documentCollection);
+        when(primary.getCollection("conversationmemories", ConversationMemorySnapshot.class)).thenReturn(objectCollection);
+
+        new ConversationMemoryStore(nearest);
+
+        verify(nearest, never()).getCollection(anyString(), any());
+        verify(primary).getCollection("conversationmemories", ConversationMemorySnapshot.class);
     }
 
     // ==================== storeConversationMemorySnapshot ====================
@@ -399,5 +420,63 @@ class ConversationMemoryStoreTest {
                 () -> store.update(VALID_ID, 0, snapshot));
         assertTrue(exception.getMessage().contains(VALID_ID),
                 "the failure must name the conversation whose turn was lost, got: " + exception.getMessage());
+    }
+
+    // ==================== existingConversationIds ====================
+
+    @Test
+    @DisplayName("existingConversationIds — one _id-only $in read on the primary with the default read concern")
+    void existingConversationIdsReadsThePrimary() {
+        String otherId = "112233445566aabbccddeeff";
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        when(documentCollection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.withReadConcern(ReadConcern.DEFAULT)).thenReturn(primary);
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(primary.find(any(Bson.class))).thenReturn(iterable);
+        when(iterable.projection(any(Bson.class))).thenReturn(iterable);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(cursor.hasNext()).thenReturn(true, false);
+        when(cursor.next()).thenReturn(new Document("_id", new ObjectId(VALID_ID)));
+        when(iterable.iterator()).thenReturn(cursor);
+
+        assertEquals(Set.of(VALID_ID), store.existingConversationIds(List.of(VALID_ID, otherId, "not-an-id")));
+
+        verify(documentCollection).withReadPreference(ReadPreference.primary());
+        verify(primary).withReadConcern(ReadConcern.DEFAULT);
+        verify(documentCollection, never()).find(any(Bson.class));
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(primary).find(filter.capture());
+        String rendered = render(filter.getValue());
+        assertTrue(rendered.contains(VALID_ID) && rendered.contains(otherId) && !rendered.contains("not-an-id"),
+                "a malformed id cannot be stored and is not asked for, got: " + rendered);
+        ArgumentCaptor<Bson> projection = ArgumentCaptor.forClass(Bson.class);
+        verify(iterable).projection(projection.capture());
+        assertEquals("{\"_id\": 1}", render(projection.getValue()));
+    }
+
+    @Test
+    @DisplayName("existingConversationIds — every requested spelling of an existing id is returned, so none is taken for a missing one")
+    void existingConversationIdsKeepsEverySpelling() {
+        String lower = "aabbccddeeff001122334455";
+        String upper = lower.toUpperCase();
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        when(documentCollection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.withReadConcern(ReadConcern.DEFAULT)).thenReturn(primary);
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(primary.find(any(Bson.class))).thenReturn(iterable);
+        when(iterable.projection(any(Bson.class))).thenReturn(iterable);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(cursor.hasNext()).thenReturn(true, false);
+        when(cursor.next()).thenReturn(new Document("_id", new ObjectId(lower)));
+        when(iterable.iterator()).thenReturn(cursor);
+
+        assertEquals(Set.of(lower, upper), store.existingConversationIds(List.of(lower, upper)));
+    }
+
+    @Test
+    @DisplayName("existingConversationIds — no storable id, no query")
+    void existingConversationIdsWithoutStorableIds() {
+        assertTrue(store.existingConversationIds(List.of("not-an-id")).isEmpty());
+        verify(documentCollection, never()).withReadPreference(any());
     }
 }

@@ -191,7 +191,7 @@ Zero-infrastructure RAG: execute a named httpCall and inject its response as `##
 
 #### Context Injection
 
-Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM **system message** under a `## Relevant Context:` heading. `RagContextProvider` returns one formatted block covering every matched knowledge base, and `LlmTask` appends it. There is no per-knowledge-base or per-task switch for the injection point or for the formatting. By default the block is wrapped in a `[retrieved context - source ...]` provenance envelope (about 200 extra characters on top of `maxRagContextChars`); `markRagProvenance: false` on the LLM task turns that off, see [langchain.md](langchain.md). The `## Search Results:` block of `httpCallRag` is wrapped the same way.
+Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM **system message** under a `## Relevant Context:` heading. `RagContextProvider` returns one formatted block covering every matched knowledge base, and `LlmTask` appends it. There is no per-knowledge-base or per-task switch for the injection point or for the formatting. By default the block is wrapped in a `[retrieved context <id> - source ...]` provenance envelope (about 300 extra characters on top of `maxRagContextChars`) whose `<id>` is random for every block and repeated on its closing line, so a document that contains a closing line of its own cannot end the block; `markRagProvenance: false` on the LLM task turns that off, see [langchain.md](langchain.md). The `## Search Results:` block of `httpCallRag` is wrapped the same way.
 
 > **Note for existing configurations:** older `langchain.json` documents may still carry `injectionStrategy` (on `knowledgeBases[]` or `ragDefaults`) or `contextTemplate` (on `knowledgeBases[]`). Neither key was ever read by the engine — context has always gone to the system message — and both were removed from `LlmConfiguration`. Stored configurations remain valid: the leftover keys are ignored on load and dropped the next time the configuration is saved. No migration is required.
 
@@ -223,6 +223,8 @@ Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM
 | `POST` | `/ragstore/rags/{id}/ingest?version=N&documentName=...` | Ingest a text document (returns 202 + ingestion ID). Add `replace=true` to supersede an earlier version of the same document (see below). `kbId` is deprecated — see below |
 | `DELETE` | `/ragstore/rags/{id}/documents?version=N&documentName=...` | Remove a document ingested through `/ingest` (see [Deleting a document](#deleting-a-document)) |
 | `GET` | `/ragstore/rags/{id}/ingestion/{ingestionId}/status` | Poll ingestion status |
+| `GET` | `/ragstore/rags/{id}/vector-space?version=N` | Which embedding model the vector store holds and which one the configuration names (see [Changing the embedding model](#changing-the-embedding-model)) |
+| `POST` | `/ragstore/rags/{id}/reembed?version=N` | Remove the vectors and embed every source again, in the model the configuration names now (202) |
 
 > **Documents always go into the knowledge base in the path.** `kbId` no longer selects a store. Up
 > to 6.5.0 it did: an editor of one knowledge base could pass another's name as `?kbId=` and write
@@ -280,6 +282,25 @@ replacing that would delete all of them. On a vector store that cannot delete by
 ingestion still completes and the status response carries a `warning` saying the previous version is
 still retrievable. The Manager's drop zone offers the same thing as a checkbox.
 
+A replacement holds the document's **lease** from before it embeds until the previous version is
+removed, so two replacements of one name do not interleave — and neither does a replacement and a
+delete of that name — as far as a lease can guarantee it (best-effort; see the end of this paragraph). In a cluster the lease is cluster-wide (a `rag.<hash>` key in the `LEASES`
+bucket, see [clustering](clustering.md)), so this holds when several instances share one vector
+store: a replacement that arrives while another instance is replacing or deleting the same name waits
+for it (up to 30 minutes, then fails with `failed: Document '…' is being replaced or deleted on
+another instance`). The lease is renewed for as long as embedding takes. A vector store cannot check a
+fencing token, so a replacement checks that it still holds the lease before it stores and before it
+removes the previous version: an instance cut off from NATS stops there with `failed: This instance
+lost the lease …` instead of overwriting what another instance did meanwhile — if it had already
+stored the new version, the status also carries the both-versions-may-remain `warning`. The checks narrow
+the window but cannot close it — this is exclusion with checks, not a fence: a write already issued when
+the lease expires still lands, and so does one from a holder that paused (a long GC pause, a stalled
+thread) after its check and resumed after another instance took the document over, as with any vector
+store that cannot check a token. While NATS is
+unreachable, leases follow `eddi.cluster.degraded.turns`: `local` (the default) replaces and deletes under
+the instance-local lock only — a node cut off from NATS does not wait for an operation on a connected one —
+and `reject` fails the replacement and answers a delete `409`. Appending (`replace=false`) takes no lease.
+
 #### Deleting a document
 
 ```bash
@@ -296,14 +317,14 @@ EDIT on the knowledge base, like ingesting, and it is synchronous.
 | `200` `{"status": "deleted", ...}` | The document's chunks are gone. A name nothing was ingested under is also `200`: there is nothing left to remove |
 | `200` with `warning` | The vector store cannot delete by metadata, so nothing was removed and the text is still retrievable (`status: "not_deleted"`) |
 | `400` | `documentName` is missing, blank or `unnamed` — every document ingested without a name shares `unnamed`, and deleting that would delete all of them |
-| `409` | An [ingestion source](#ingestion-sources) of this knowledge base holds a document by that name (an uploaded file's name or id, or a page a crawl has ingested), or a replacement of the same name is still embedding after 30 seconds |
+| `409` | An [ingestion source](#ingestion-sources) of this knowledge base holds a document by that name (an uploaded file's name or id, or a page a crawl has ingested), or a replacement or delete of the same name — on this or another instance — still holds the document after 30 seconds (about 1.25 seconds more at most: the cluster lease is always given one second plus scheduling slack, so a free one can still be granted), or its cluster lease cannot be taken (see above); nothing was removed, retry |
 | `503` | The vector store (or the ingestion state, while checking the sources) failed. Nothing may have been removed; retry |
 
-**A delete and a replacement of one name never interleave.** Both take the same per-document lock, so
+**A delete and a replacement of one name do not interleave, as far as the lease can guarantee it.** Both take the same per-document lease, so
 a delete waits for a replacement in flight and then removes its chunks too, rather than landing
-between the replacement's store and its cleanup. As with replacements, the lock is per instance. An
-ingestion *without* `replace` takes no lock, so one still in flight when the delete answers can store
-its chunks afterwards.
+between the replacement's store and its cleanup. As with replacements, the lock is the document's cluster lease (see above), so this holds between
+instances sharing one vector store. An ingestion *without* `replace` takes no lease, so one still in
+flight when the delete answers can store its chunks afterwards.
 
 **What a source ingested is removed through the source.** Its chunks carry `sourceName` and a
 `sourceKey`, never the `source` key this endpoint matches on, so a delete could not touch them — and
@@ -316,6 +337,298 @@ until that file is gone.
 For documents that change over time, an [upload source](#uploaded-files-type-upload) is usually the
 better fit — it replaces by file name automatically and keeps the files, so a re-embed never needs
 the originals again.
+
+### Changing the embedding model
+
+Vectors made by one embedding model mean nothing next to vectors of another: a search over a mixture
+ranks by meaningless scores and still answers. So a knowledge base on an external vector store
+(`pgvector`, `mongodb-atlas`, `elasticsearch`, `qdrant`, `chroma`) **knows which embedding space its
+store holds** and refuses to work in any other.
+
+> **Upgrading to the version with this check.** Nothing has to be done.
+>
+> - Older configurations keep importing, syncing and upgrading: values an interactive save now refuses
+>   (an unknown store type, a host with a port, a blank name, `minScore` outside 0..1, `maxResults` below 1)
+>   are brought into range or kept, with a WARN naming the knowledge base and the field. Only
+>   `POST`/`PUT /ragstore/rags` refuse them.
+> - Every existing knowledge base **adopts the space it is configured for on its first use** after the
+>   upgrade (logged once). That cannot be checked against the vectors already stored: one whose model was
+>   changed before the upgrade stays as wrong as it was, and the next change is caught — also when it is
+>   saved before that first use, since the save then records the previous model.
+> - Two knowledge bases that **share a table or collection** each get their own record, so they may hold
+>   different models of the same size. A pgvector table keeps one vector size: a model of another size is
+>   refused for the knowledge base that tries it, with the real column size named, and re-embedding it
+>   is refused (`SHARED_TABLE_SIZE`, naming the others) until it has a table of its own. Two same-named
+>   knowledge bases in the 6.5.0 name layout share their chunks outright, so neither can be re-embedded
+>   (`SHARED_CHUNKS`) until they are given separate tables.
+
+**What is recorded — two things, because two different things are true.**
+
+- *Which model made a knowledge base's vectors*: the embedding provider, the model (or Azure
+  `deploymentName`) and Gemini's `taskType`. An omitted model is recorded as the provider's default
+  (`text-embedding-3-small` for OpenAI, and so on), so writing the default out later is not a model change;
+  a record from before the default was filled in reads the same way. That is a fact about the
+  **knowledge base**. Deletion is filtered by the chunk tag in both layouts, but retrieval only in the id
+  layout: two id-layout knowledge bases that share one table can hold different models without touching
+  each other. A 6.5.0 name-layout knowledge base is not filtered at retrieval, so it must not share a table
+  with a knowledge base that uses another model. The record is keyed by the store *location* (store type, server,
+  database, table or collection) **and the chunk tag** — the knowledge base's id, or in the 6.5.0 name
+  layout its name, so two same-named knowledge bases there share one record, by definition.
+- *The vector size*: configured through `dimensions`/`outputDimensionality`, or measured from the first
+  embedding an ingestion makes. That is a fact about the **table**: its column has one size. It is
+  recorded per location, and for pgvector checked against the table's real column (`atttypmod`), which
+  nothing can contradict — a legacy `vector(1536)` table with `dimension: 3072` configured is refused with
+  the real size named.
+
+Credentials and endpoints are not part of either: moving a model to another host does not change a
+vector. Both live in EDDI's own database (next to the ingestion state), under a digest. It is the same
+mechanism for every store type; a pgvector-only metadata table was rejected because no other store has an
+equivalent place, and a record kept two ways has to be kept in step. The cost: a vector store wiped or
+restored behind EDDI's back keeps its record until the knowledge base is re-embedded, which resets it.
+
+**What is refused.** When the configured space differs from the recorded one, search, `/ingest`, and
+every source run answer with a message that names both spaces and the way out. The REST answer is
+`409` with `"code": "VECTOR_SPACE_MISMATCH"`; at retrieval time the agent gets no context from that
+knowledge base (a `rag:trace:*` entry says why) rather than context from the wrong space. An ingestion
+status polls as `failed: <the same message>`. The vector size is checked too, before anything is
+written: the first embedding of a run is compared with the record and, for pgvector, with
+`storeParameters.dimension` (default `1536`), so a model of another size is refused with the parameter
+to change instead of a driver error from the first `INSERT`. A run also **stops** at the first
+rejected credential, unknown model or space mismatch instead of trying every remaining document.
+
+**A knowledge base from before this check** has no record. It adopts the configured space on its first
+use, under its own key (logged once) — so one knowledge base's adoption never tells another to
+re-embed. That cannot be verified — nothing says what the existing vectors were made with — so a
+knowledge base whose model was changed before the upgrade is as wrong as it was; it keeps working, and
+the next change is caught. Nothing is adopted, judged or reset while a `${vars:…}` reference in the
+embedding settings cannot be resolved: the call is refused (retryable) instead, so a record never holds
+the reference's text.
+
+**Visibility.** A refusal repeats on every turn of every agent that uses the knowledge base. It is
+counted in `eddi_rag_vector_space_refused_total{reason}` (see [metrics](metrics.md)), written to the log
+once a minute per knowledge base without a stack trace, and put into `rag:trace:*` as the same
+client-safe sentence the REST answers carry — never the raw exception text.
+
+**Saving a changed model.** `PUT /ragstore/rags/{id}` still saves, because the save is how a wrong
+model is fixed and a knowledge base that holds nothing yet loses nothing by it. When the new version
+changes the embedding space while keeping the store location, the `200` carries a body
+`{"warnings": [...], "code": "EMBEDDING_SPACE_CHANGED"}` next to the usual `Location` header, naming
+the old and the new model. The refusal above is what then makes the change safe. Moving the vectors
+elsewhere (another table, collection or server) starts empty and warns about nothing.
+
+A node that still holds a store for a table another node dropped reads it as empty rather than failing
+with "relation does not exist", and rebuilds it on the next write. How long another node can be behind is
+under **In a cluster** below.
+
+**Re-embedding.** `GET /ragstore/rags/{id}/vector-space?version=N` shows the recorded and the
+configured space and whether they match. `POST /ragstore/rags/{id}/reembed?version=N` (EDIT) then:
+
+0. refuses, with `409` and nothing changed, what cannot be done safely:
+   - another re-embed of this knowledge base is in flight, on this or another node (`REEMBED_IN_PROGRESS`).
+     Every re-embed first takes the knowledge base's **re-embed claim** in the shared state store and holds it
+     until it answers; a second one is refused, not queued. The claim expires after 30 minutes, so a node
+     that dies holding it blocks re-embedding for at most that long. It is what excludes two re-embeds of a
+     knowledge base without sources (which has no source to claim), and what stops the first of two
+     re-embeds from clearing the "rebuilding" mark while the second is still removing vectors. A re-embed
+     still working when its claim has expired and been taken over does not reset the record: it answers
+     `503` `REEMBED_INCOMPLETE` and leaves the mark to the re-embed that holds the claim;
+   - the version asked for is not the latest (`NOT_LATEST_VERSION`, because agents use the latest and the
+     record would describe the wrong model);
+   - an embedding setting or a store parameter names a variable that cannot be resolved now
+     (`EMBEDDING_SETTINGS_UNRESOLVED`, retryable);
+   - another knowledge base keeps its chunks under the same tag in the same store (`SHARED_CHUNKS`, the
+     6.5.0 name layout: same name, same table — deleting by the tag would take its chunks too; give them
+     separate tables and re-embed each). The message names no knowledge base; `knowledgeBases` lists those
+     the caller may view;
+   - the **embedding probe** fails (`EMBEDDING_PROBE_FAILED`): one embedding call is made with the new
+     settings before anything is touched. It proves the credentials and the model work — a re-embed that
+     cannot embed must not delete — and measures the size the new vectors will have, which every check
+     below uses;
+   - the new size does not fit where the vectors go, **per store type**:
+     - *pgvector*: the table must be an EDDI pgvector table (`NOT_A_PGVECTOR_TABLE`);
+       `storeParameters.dimension` must be the new size, because the table is recreated from it
+       (`DIMENSION_SETTING_MISMATCH` names the value to set); and a table whose column has another size is
+       dropped and recreated, which is refused while other knowledge bases keep rows in it
+       (`SHARED_TABLE_SIZE`);
+     - *Qdrant, Chroma, Elasticsearch, MongoDB Atlas*: a collection keeps its vector size and EDDI cannot
+       recreate it. If a size is recorded for it and differs, the re-embed is refused with
+       `SHARED_TABLE_SIZE` while other knowledge bases keep vectors there. When this one is alone, the
+       collection is first searched once with the probe vector: the record cannot know that the collection
+       was recreated at the new size since, so a collection that accepts the probe is taken at its word and
+       the re-embed goes ahead (that is the recovery `STORE_CANNOT_CHANGE_SIZE` asks for). Only a collection
+       that still rejects the probe is refused with `STORE_CANNOT_CHANGE_SIZE`, which says to recreate the
+       collection with the new size (or point `collectionName`/`indexName` at a new one) and re-embed. Most collections have no recorded size
+       (nothing records one for vectors written before sizes were tracked), so EDDI then **searches the
+       collection once with the probe vector**: a collection of another size rejects it, and the re-embed is
+       refused (`STORE_PROBE_FAILED`) before anything is deleted. The same answer comes when the collection
+       does not exist yet (run the sources instead) or the store cannot be reached (retry); the log has the
+       store's own words;
+     - *in-memory*: nothing to decide, the store is replaced;
+   - the other knowledge bases cannot all be checked (`503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE`): one could not
+     be read, or its store parameters could not be resolved, so it cannot be ruled out that it shares the
+     store. The log names it. Only a knowledge base that can be read can be classified, so one unreadable
+     document anywhere blocks re-embedding until it is fixed — deliberately: a sharer that is not seen is
+     the one whose data is lost;
+1. claims every source, so nothing runs while the vectors go — a run in flight anywhere answers `409`
+   and changes nothing;
+2. **marks the knowledge base "rebuilding"**, durably and for every node: from here search, `/ingest` and
+   every source run are refused (`409` `VECTOR_SPACE_MISMATCH`, "being re-embedded, or a re-embed of it did
+   not finish") until step 5 replaces the mark. A write anywhere in the cluster sees the mark at once (it
+   reads the record from the database, not from the node's cache); a search on another node within 30
+   seconds. A re-embed that dies or fails part-way **leaves the mark**: the knowledge base is refused, not
+   answered from half its vectors, until it is re-embedded again. A refusal before anything was removed
+   takes the mark back;
+3. **forgets every source's content hashes**, so that after a crash at any later point the next run —
+   scheduled or manual — embeds everything again instead of reporting "unchanged" over an empty store;
+4. removes every vector of this knowledge base:
+   - *pgvector, same vector size*: its rows are deleted by its chunk tag; a table that is then empty is
+     dropped under an exclusive lock (and recreated by the next write); one that is busy or still holds
+     other knowledge bases' rows is left as it is, which is fine — its size is already the new one;
+   - *pgvector, another vector size*: the **whole table is dropped in one transaction**, under an exclusive
+     lock, and only while every row in it carries this knowledge base's tag; the next write recreates it
+     for the new size. It waits up to 5 seconds for searches and writes in flight. If the table stays busy
+     (`409` `TABLE_BUSY`) or rows of another knowledge base appeared (`409` `SHARED_TABLE_SIZE`), **nothing is
+     removed** and the record is as it was; re-embed again later;
+   - *another store*: the chunks are deleted by tag; the collection stays. A store that cannot delete by
+     metadata answers `501` and nothing is removed, and a retry answers the same. To change the model there,
+     give the knowledge base a new, empty collection: the model is recorded per location, so the new one
+     starts without a record and takes the configured model on its first write. Run its sources, then drop
+     the old collection by hand once nothing else uses it;
+   - *in-memory*: the store is dropped.
+
+   A table that is not an EDDI pgvector table is never touched. The answer's `tableRecreated` is `true`
+   when the pgvector table was dropped (or did not exist), `false` when only this knowledge base's rows
+   were deleted;
+5. records the configured space as this knowledge base's (which clears the mark), and forgets the
+   location's vector size when nothing else keeps vectors there;
+6. forgets each source's ingestion state and starts an ordinary run of every enabled source.
+
+The whole contract, for a client (the RAG screens of the Manager read this table):
+
+| Status and `code` | When | What is left |
+| --- | --- | --- |
+| `202` | Vectors removed, runs started. Body below | Record = the configured space; runs filling it |
+| `409` `REEMBED_IN_PROGRESS` | Another re-embed of this knowledge base holds its claim, on any node (expires after 30 minutes) | Unchanged |
+| `409` `NOT_LATEST_VERSION` | `version` is not the latest. `latestVersion` says which is | Unchanged |
+| `409` `EMBEDDING_SETTINGS_UNRESOLVED` | An embedding setting or a store parameter names a variable that cannot be resolved now; retry | Unchanged |
+| `409` `SHARED_CHUNKS` | Another knowledge base keeps its chunks under the same tag in the same store (6.5.0 name layout). `knowledgeBases` lists those the caller may view | Unchanged |
+| `409` `EMBEDDING_PROBE_FAILED` | The embedding call with the new settings failed. The error says why (credentials, model, rate limit) | Unchanged |
+| `409` `NOT_A_PGVECTOR_TABLE` | `storeParameters.table` names a table that is not an EDDI pgvector table | Unchanged |
+| `409` `DIMENSION_SETTING_MISMATCH` | pgvector: `storeParameters.dimension` is not the size the new model returns | Unchanged |
+| `409` `SHARED_TABLE_SIZE` | The vector size would change in a table or collection other knowledge bases keep vectors in. `knowledgeBases` lists those the caller may view, where known | Unchanged (when found under the lock, the content hashes are already forgotten) |
+| `409` `STORE_CANNOT_CHANGE_SIZE` | A collection with a recorded size of another size, used by this knowledge base alone; the error says what to do | Unchanged |
+| `409` `STORE_PROBE_FAILED` | The collection rejected a search with a vector of the new size, does not exist, or could not be reached | Unchanged |
+| `409` `TABLE_BUSY` | pgvector, size change: the table stayed in use past the lock timeout | Vectors and record unchanged; content hashes forgotten |
+| `409` (no `code`, `sourceId`) | A run is in flight for that source | Unchanged |
+| `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
+| `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
+| `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |
+| `503` `REEMBED_INCOMPLETE` | The removal failed part-way, or the re-embed outlived its claim and another took it over | Some vectors may be gone and content hashes are forgotten. The knowledge base is marked "rebuilding" (refused everywhere), unless another re-embed took over its claim during the removal: then it may be unmarked (see the known limits below). Either way, treat it as possibly incomplete and re-embed again |
+
+The `202` body: `{"status": "started", "kbId", "sources": [{"sourceId", "runId" or null, "note" or null}],
+"notReEmbedded": [text], "tableRecreated": true | false | null (not pgvector), "warnings": []}` — `warnings` is
+always present and today always empty: a situation that would need one is refused instead. The `409` and
+`503` bodies are `{"error": text, "code": …}`; a refused search, ingest or run uses `code: VECTOR_SPACE_MISMATCH`.
+`GET …/vector-space` answers `rebuilding: true` while the mark is set.
+
+**What counts as "the same place".** Two knowledge bases share a store when their locations are equal after
+global variables are resolved the way the store factory resolves them (`${vars:host}` and the host it stands
+for are one place); unresolvable variables refuse the operation instead of guessing. Aliases the comparison
+cannot see are **not** recognised: `localhost` and `127.0.0.1`, two DNS names of one server, a vault
+reference and the secret it holds, a connection string written two ways. Where such aliases exist, give each
+knowledge base a table or collection of its own — which is the safe setup anyway.
+
+**In a cluster.** The records and the "rebuilding" mark live in EDDI's shared database. Each node caches a
+record for up to 30 seconds for **searches** — so for that long after a model change or a re-embed on another
+node a search there may still be answered under the old record (and, during a re-embed, from a store being
+emptied and refilled), or refused under it. **Writes never use the cache**: a source run reads the record
+from the database once when it starts, and `POST /ingest` reads it before the store is built and again just
+before the vectors are written, and at both points also reads the knowledge base's re-embed claim: while a
+re-embed holds it, on any node, the ingest is refused (`VECTOR_SPACE_MISMATCH`, "being re-embedded"). The claim
+is taken before the re-embed probes the model, scans the other knowledge bases and marks the record, so a
+re-embed that has started but not marked yet is seen too. A source run holds its source's claim, which a
+re-embed on any node must take first. A direct `POST /ingest` holds no claim of its own, so one window is
+left: a re-embed that takes its claim **after** the ingest's last read and has begun removing vectors
+**before** the ingest's write lands. A delete does not see rows that are not committed yet, so such a write
+can outlive the removal. So `POST /ingest` runs the same two reads **again after the write**: a re-embed
+marks the record and holds its claim before it removes anything, so a write its removal missed meets the
+mark, the claim, or (once it finished) the record it reset. Unless that record is the model the ingest
+embedded with, the ingest takes its own chunks out again (by its ingestion id) and fails with
+`VECTOR_SPACE_MISMATCH`; they are not left as old-model vectors in a rebuilt knowledge base. What remains: a
+store that cannot delete by metadata cannot take them out (the failure is logged at `ERROR`, and the
+knowledge base needs a re-embed), and between the write and that removal a search may briefly see them. A
+re-embed removes every direct ingest anyway (`notReEmbedded` says so): do not ingest directly into a
+knowledge base while it is being re-embedded. The
+column size read from a pgvector table is remembered for up to a minute (or until the store is rebuilt or
+its table dropped); a stale value there is fail-safe, because PostgreSQL itself refuses a vector of the wrong
+size. Sources and the knowledge base itself are claimed in the shared state store, so concurrent runs and a
+concurrent second re-embed (on any node, with or without sources) are refused with `409` and change nothing.
+
+**A re-embed that outlives its claim.** The knowledge-base claim expires after 30 minutes and has no
+heartbeat, so a re-embed that stalls (a long GC pause, a store that hangs) can find it taken over by
+another. It checks that it still holds the claim right before every step that acts on the knowledge base:
+before it marks the record, before it removes the vectors (and, for a pgvector table it drops, once more
+under the table's exclusive lock, right before the `DROP`), before it resets the record, and before it
+purges or runs each source. A re-embed that loses its claim **while** removing — the removal may have
+landed after its successor had rebuilt, taking the new vectors — marks the knowledge base as being rebuilt
+again, so it is refused until the next re-embed instead of being answered from what is left. The residual is
+a stall between one of these checks and the store call right after it; closing that would need the vector
+store to check a fencing token, which none of them can. At worst the knowledge base is refused when it did
+not need to be: re-embed it.
+
+**A configuration saved during a re-embed.** A re-embed works from the version it was given (the latest,
+when it started); saving the knowledge base meanwhile is not blocked. If the save changed the embedding
+model, the re-embed records the model it ran with, and the next search or write under the saved one is
+refused with `VECTOR_SPACE_MISMATCH` until it is re-embedded again — loud, never mixed vectors. A source the
+save added is not run by that re-embed; run it, as any newly added source.
+
+**Known limits of a re-embed.** All but one of these are ways for a knowledge base to end up with fewer
+vectors than its status suggests, and running the sources, or re-embedding again, puts them right. The
+exception is *a write whose failure was not one*: it can leave vectors of the old model under the new
+record, next to the new ones. Running the sources does not take those out; only another re-embed does.
+
+- **A late removal that does not come back.** The re-mark after a lost claim runs only when the removal
+  returns. A removal that stalls past the lease, then deletes by tag after the successor rebuilt, and then
+  reports an error leaves the successor's record in place over the vectors it deleted: the caller sees
+  `REEMBED_INCOMPLETE`, and the knowledge base is not marked. If the process dies instead, before it checks
+  the claim, the request gets no answer at all (a dropped connection or a gateway timeout). After either
+  outcome — an error, or no answer — treat the knowledge base as possibly incomplete: re-embed it again (a
+  second re-embed answers `409` while the first one's claim is still live, up to its 30-minute lease).
+- **Source state and the source's own claim.** Each source is purged while the re-embed still holds the
+  knowledge-base claim, but the purge deletes the source's state by its key and does not check the source's
+  maintenance claim, which has a deadline of its own. If that claim went stale and a new run of the source
+  started after the record was reset, the purge removes that run's state too, its run record included. A
+  purge conditioned on the claim would need the three deletes of a purge to check it in one step; they do not. A source whose purge fails gets its maintenance claim finished (by the
+  claim's own id; a run that replaced it is left alone), so it is not blocked until the claim goes stale.
+- **Interrupted between the reset and the runs.** The record is reset before the sources are run. A
+  re-embed interrupted in between (the process dies) leaves a compatible, unmarked knowledge base whose
+  sources' content is invalidated but not run: the next run of each, scheduled or manual, embeds it all,
+  and a source with no schedule stays empty until someone runs it. The `202` response lists the runs it
+  started; a source missing from it was not run.
+- **A write whose failure was not one.** `POST /ingest` reconciles after a write that returned. If
+  `addAll` throws although the store committed the rows (an acknowledgement lost on the way back), the
+  ingestion reports failure without taking them out; a re-embed that started meanwhile can then leave them
+  as old-model vectors under the new record. Re-embed after a failed direct ingest during a re-embed.
+- **The second scan for sharers.** The other knowledge bases are read again right before the record is
+  marked, and a re-embed that finds one now sharing its chunk tag stops there (`SHARED_CHUNKS`, nothing
+  changed). A knowledge base repointed at the store between that scan and the removal is still missed; a
+  pgvector table drop re-checks the table's rows under its lock, a removal by tag does not.
+
+**Cost per call.** Steady state, the check adds no query to a search or a document: per knowledge base and
+node, two state-store reads every 30 seconds (the model and the size record), and for pgvector three catalogue
+queries a minute (table, layout, column size). A write adds one state-store read per source run, and four per
+`POST /ingest` call (the record and the re-embed claim, each read twice). A search of a pgvector knowledge base whose table does not exist yet costs one catalogue
+query (the table is not created by a read). A re-embed reads every knowledge base's current configuration twice
+(to find the ones sharing its store, before the probe and before it marks the record) and, for pgvector, scans the table once for other knowledge bases' rows.
+
+The `202` answer has, per source, the `runId` to follow in
+`GET /ragstore/rags/{id}/sources/{sourceId}/runs`, and a list `notReEmbedded`. **Documents sent
+through `POST /ingest` cannot be rebuilt**: EDDI embeds them and keeps no copy, so they are removed
+with the old vectors and have to be sent again. Uploaded files are kept and web pages are fetched
+again, so those sources come back by themselves — which is also why an upload source is the better home
+for text that must survive a model change. An in-memory knowledge base is not tracked: its store is
+replaced when its embedding configuration changes, as described under
+[Vector Stores](#vector-stores).
 
 ### Knowledge base isolation
 
@@ -364,7 +677,9 @@ Rules enforced when a knowledge base is saved:
   for Elasticsearch) may not start with `eddi_kb` — that prefix is where EDDI's own default locations
   live; a schema-qualified `public.eddi_kb_x` or a differently-cased spelling counts too — and may name a
   location another knowledge base already uses only if you may edit that knowledge base too (`public.t`
-  and `t` are the same pgvector table). A pgvector `table` must be a plain identifier, optionally
+  and `t` are the same pgvector table — under PostgreSQL's default `search_path`. With a `search_path` that
+  starts with another schema, schema-qualify every `table`: the comparison does not ask the server where a
+  bare name resolves, so a bare name and a qualified one are compared as `public`). A pgvector `table` must be a plain identifier, optionally
   qualified with a schema (letters, digits, `_`, `$`; no quotes, spaces or punctuation), because the
   store puts it into SQL as it is. An Elasticsearch `indexName` must name one index (lower-case letters,
   digits, `_`, `-`, `.`, not starting with `-`/`_`/`+`): Elasticsearch reads it as an index expression, so
@@ -382,6 +697,59 @@ Rules enforced when a knowledge base is saved:
 > share), declare `metadata.kbId` as a `filter` field in the collection's vector index, or retrieval
 > fails with an index error (reported in the `rag:trace` entry). On the default `eddi_kbid_<id>`
 > collection nothing is filtered, because nothing else can be in it.
+
+### Document index
+
+A **document index** is a RAG configuration that holds the chunks of *users' and conversations'
+documents* — the PDFs the documents feature works with — and never an agent's knowledge base. An agent's
+knowledge base answers every user of the agent; a document belongs to one user, team or conversation.
+So the two are kept apart by a flag, and the flag is enforced in every direction, whichever configuration
+is edited first.
+
+```json
+{
+  "name": "Document index",
+  "embeddingProvider": "openai",
+  "embeddingParameters": { "model": "text-embedding-3-small", "apiKey": "${vault:openai-key}" },
+  "storeType": "pgvector",
+  "storeParameters": { "host": "db", "database": "eddi", "user": "eddi", "password": "${vault:pg-password}" },
+  "documentIndex": true
+}
+```
+
+`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). In this
+version nothing writes document chunks yet and no LLM task can name an index (`documents.index.rag` is not
+available yet, see [langchain.md](langchain.md#documents-documents)); the flag, its refusals and the
+storage rules are in place first, so an index created now is already separated when indexing ships.
+
+**Eligible.** A configuration flagged `documentIndex` must also:
+
+- use `storeNamespace: "id"` (every knowledge base created from 6.6 on does),
+- use a vector store that filters and deletes by metadata: `pgvector`, `elasticsearch`, `qdrant`,
+  `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
+  `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
+  `metadata.documentId` as filter fields — an Atlas default collection is refused,
+- have no ingestion `sources`: an index holds document chunks only.
+
+**Refused, in every direction:**
+
+| When | What is refused |
+| --- | --- |
+| A RAG configuration is created, duplicated or imported | `documentIndex: true` on a configuration that is not eligible (`400`, with the reason); a document index whose server parameters (`host`, `port`, `database`, `serverUrl`, `baseUrl`, `connectionString`, …) hold a `${vars:…}` reference — a global variable changed later would move the index to another server with no change to the configuration. Literal values and `${vault:…}` references are accepted |
+| A RAG configuration is updated | switching `documentIndex` off once it is on; moving a document index's storage (store type, server, layout or location); changing a document index's embedding configuration (provider, model, deployment, endpoint or dimensions — its chunks are not re-embedded; a rotated credential is not a change); making it ineligible (adding `sources`, say); turning `documentIndex` on while its server parameters hold a `${vars:…}` reference, or while the current version of any workflow uses the configuration as a RAG step, in any form the workflow save check accepts — with or without a version, a negative version, extra query parameters — since both read the step with the same parser (the workflows you may view are named, the others counted; if the workflows cannot all be listed and read, the change is refused). An update whose current version cannot be read is refused, and an update is judged against, and written over, one version: `?version=0` is resolved once, so a promotion in between makes the write a `409`, not an overwrite. Turning `documentIndex` on is also refused while an earlier version of the configuration, in the 6.5.0 name layout, addresses the same explicit location: that version reads it without the knowledge-base filter, and a search or evaluation may name it (create a new RAG configuration for the index instead). To retire a document index, delete it rather than switching it off — but deleting it removes its chunks only from an in-memory store; in pgvector, Qdrant, Chroma, Elasticsearch or Atlas they stay where they are, and the location is free for another configuration to claim, so remove them from the store yourself before reusing it |
+| A RAG configuration is deleted | the configuration (or the version) `eddi.documents.index.default-rag` names (`400`): change the property first, since a node refuses to start while it names a configuration that does not exist |
+| A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
+| A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
+| An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
+| EDDI starts | an `eddi.documents.index.default-rag` ([configuration-reference.md](configuration-reference.md#documents)) that names a missing or ineligible configuration: startup fails with the reason |
+| At runtime | retrieval skips a workflow RAG step whose configuration is a document index — at the version the step pins or at its current version (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); a step whose configuration's current version cannot be determined is not searched (a `rag:trace` error entry). Every write of document chunks re-checks eligibility first, and a write into an in-memory index that holds vectors of another embedding configuration (a `${vars:…}` model that changed, say) is refused rather than replacing the store and its other documents |
+
+**How the chunks are kept apart.** A document chunk is written into the index's own store under three
+tags that server code sets and no caller can choose: `kbId = doclib:<ragConfigId>` (never the
+`kbId=<id>` an ordinary knowledge base filters on, so its retrieval, `/ingest` and source runs never see or
+delete one), `sourceKey = doclib|<ownerKey>` (whose document it is) and `documentId` = the stored
+attachment's reference. pgvector's `(documentId, sourceKey)` index serves the owner filter. A document's
+chunks are deleted by `documentId`, whatever their owner, so a change of owner leaves nothing behind.
 
 ## Ingestion Sources
 
@@ -464,7 +832,7 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | Field | Default | What it does |
 | --- | --- | --- |
 | `startUrl` | required | Where the crawl begins |
-| `sameSiteOnly` | `true` | Stay on the seed's site. Turning it off lets links take the crawl anywhere the other limits allow |
+| `sameSiteOnly` | `true` | Stay on the seed's site: its host, scheme and port. One exception: an `http://` seed on port 80 may follow its own host's `https://` on port 443, where nearly every site redirects. Otherwise scheme and port must both match the seed's — an `http://…:8080` seed does not follow a redirect to `https://` on 443, an `https://` seed never requests `http://` (a same-site `http://` link or sitemap entry on port 80 is fetched as `https://` on 443 instead), and an `https://…:8443` seed follows links on `:8443` and nothing else. Turning it off lets links take the crawl anywhere the other limits allow. The path every scope, `excludePatterns` and robots.txt decision reads is the one the server serves: encoded dot segments (`%2e%2e`, `..;`) are resolved first, adjacent slashes count as one, a path with `;` parameters is judged both as written and with them dropped (as Tomcat serves it: in scope only if both are, excluded if either is), and a path with an encoded `/` or `\` (`%2F`, `%5C`) is out of scope. A page's redirect is held to the same scope before it is followed, not only checked after the fetch. The fetches of robots.txt and sitemaps are not: their redirects are bounded only by the outbound SSRF policy, so one may leave the crawl's scope where that policy permits it (what they return is still scope-checked before any page is queued) |
 | `includeSubdomains` | `false` | Treat `docs.example.com` as the same site as `example.com` |
 | `pathPrefix` | `/` | Only paths under this prefix are ingested |
 | `maxDepth` | `3` | How many links from the seed |
@@ -481,7 +849,8 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | Field | Default | What it does |
 | --- | --- | --- |
 | `maxContentLength` | `100000` | Characters kept per document after conversion to Markdown. A longer page is truncated, never split across documents |
-| `maxBytesPerPage` | `5242880` | Cap on one response body. Must be positive — a non-positive value would read as "no cap" |
+| `visibleTextOnly` | upload: `true`, crawl: `false` | Leave out text the document hides from a reader — see [Hidden text](#hidden-text) |
+| `maxBytesPerPage` | `5242880` | Cap on one response body. Must be between 1 and 52428800 (50 MB) — a non-positive value would read as "no cap", and the page is held in memory up to the cap. Saving a larger value is refused; importing one (an archive from an earlier release) lowers it to the ceiling with a warning, and a source stored with one before the ceiling existed still runs, clamped to it |
 | `maxSegmentsPerRun` | `20000` | Hard ceiling on embedded chunks per run: the cost control. Checked before a document is embedded: a document that would cross it waits for the next run, and one that alone needs more chunks than the ceiling is reported as failed rather than embedded in part |
 | `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
@@ -499,7 +868,11 @@ text — is kept. It then compares a content hash
 against the last successful ingest, and re-embeds only what changed — replacing that document's chunks
 rather than adding to them. Pages that disappear from the source lose their vectors after
 `tombstoneAfterMissedRuns` consecutive *complete* runs miss them; a run that stopped at a limit
-concludes nothing.
+concludes nothing. A page cut at `maxBytesPerPage` whose links the crawl follows counts as one: its
+links past the cut were never read, so the run is not complete. A page cut at `maxDepth`, whose links
+are not followed anyway, does not; but a cut page keeps no ETag or Last-Modified, so the next run
+requests it again without conditional headers rather than keeping the fragment on a 304. That
+request is still capped at `maxBytesPerPage`: a page that is still too large is cut again.
 
 **Conditional requests are made only where a 304 hides nothing.** ETag and Last-Modified from the
 previous run are sent back for a page at `maxDepth`, whose links the crawl would not follow anyway, so
@@ -580,6 +953,15 @@ a 403, or one whose response could not be parsed, does not count as missing: the
 looked and learned nothing. Without that, the tail of a rate-limited site is deleted after
 `tombstoneAfterMissedRuns` runs while every run reports success.
 
+**A stored page that links to others and could not be read makes the run incomplete.** Such a page
+adds no links, so the pages reachable only through it are never looked for. A run in which that
+happens to a page an earlier run stored, at a depth whose links the crawl follows, reconciles no
+deletions at all and logs which page it was: counting the pages behind it as missed would remove
+them after `tombstoneAfterMissedRuns` runs although they still exist. A page that has never been
+stored (a login link that always answers 403) does not have this effect, and neither does a 404 or
+410, which says the page is gone. If a stored section page stays unreadable for good, deletions are
+not reconciled until it answers again, is excluded with `excludePatterns`, or the source is purged.
+
 **A crawl that learns nothing definitive concludes nothing.** If a run produces no usable document and
 every failure was of the kind above — a site behind a JavaScript challenge or a maintenance page, which
 answers 200 for everything — the run reports `tombstoningSkipped` and removes nothing.
@@ -614,7 +996,21 @@ chunks tagged with the old run's id — everything under the source's key only w
 the newest in the history, which means the save's own removal failed and is being retried. When no
 other run is listed, the state goes too; when one is — the new type's first run is writing, or has
 finished — the state is left to it, with every document's content forgotten so that nothing the old run
-wrote can be called "unchanged". The new run's chunks, state and run row are never touched.
+wrote can be called "unchanged". The new run's chunks, state and run row are never touched. A Google
+Drive source that keeps its id and type but changes its **scope** while a run is in flight
+(`connection`, `sharedDriveId`, `folderIds`, `includeSubfolders`, `mimeTypes` or
+`excludeNamePatterns`; not `maxFiles`, `maxFileBytes`, the name or the cron) is not stopped by the
+save: the run keeps listing the scope it started with until it ends. Once it has, every document's
+content hash is forgotten and then the chunks tagged with **that run's** id are removed, so what the
+run published under the old scope does not stay retrievable, and the next run embeds what the new
+scope lists — the whole source, once. Only that run's chunks go: chunks that **earlier** runs wrote
+for files the new scope no longer lists stay retrievable until reconciliation removes them (see
+*Known limits* under Google Drive). The cleanup can also fail. If the content hashes cannot be
+forgotten, the run's chunks are deliberately kept, since removing them under rows that still call
+their documents unchanged would leave files the new scope lists out of the store. If the delete
+itself fails, the run's chunks stay retrievable. Either failure is logged as an error naming the run.
+In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
+those chunks keep the old scope's citation until they are embedded again or reconciled away.
 
 **A rename that leaves the content alone updates the citation, not the vectors.** A Drive file renamed
 without a byte change keeps its checksum, and a Google Doc whose `version` moved only for a rename
@@ -626,7 +1022,23 @@ known: an upload source and a Drive stored file from the listing (so the file is
 Doc and a crawled page whose `<title>` changed from the fetched content. On a vector store that cannot
 update metadata in place (see [Store support](#store-support-for-replacement)) the renamed document is
 embedded again instead, once. Rows written before the fingerprint existed adopt the current one on the
-next run rather than counting as renamed, so an upgrade rewrites nothing.
+next run rather than counting as renamed, so an upgrade rewrites nothing. That adoption trusts the source's current citation: a document renamed at its source
+before its first run after the upgrade keeps its old title in retrieval until its content or citation changes again, or the
+knowledge base is re-embedded. The rewrite is a
+compare-and-set: every chunk carries the fingerprint it was written or last re-cited with
+(`citationHash` in its metadata), and only chunks that still carry the one the run read are rewritten.
+A run superseded between its ownership check and the write therefore changes nothing while the chunks
+carry a different fingerprint from the one it read — after a newer run re-cited them under another title.
+A title that returns to the one the older run read brings that fingerprint back, and the older rewrite
+can then match (see the known limits under
+[Google Shared Drive](#google-shared-drive-type-googledrive)). Chunks written before the key existed
+match no rewrite and are embedded again on their next rename, once. While a rewrite is in flight the document's state marks its citation pending; a
+rewrite that fails, or whose outcome the store does not confirm, leaves it pending, and the next run embeds
+the document again rather than guess which title its chunks carry. A pending document is fetched in full
+on that run: a crawled page gets no `If-None-Match`/`If-Modified-Since`, and a Google Doc is exported
+whatever its `version`, so a page back at the validators it was stored with cannot answer `304` and keep
+the failed update's title. A preview counts a pending document as a re-embedding. The document's content
+version is not touched, so a cleanup that invalidates the source meanwhile still takes effect.
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
@@ -655,11 +1067,32 @@ the knowledge base's name while ingestion state is keyed by its id, so a rename 
 new, empty store. A knowledge base in the `id` layout (every new one) is unaffected by a rename; see [Knowledge base isolation](#knowledge-base-isolation). Clearing the state makes the next run repopulate it. The chunks under the old name
 are left where they are.
 
+**Pointing a knowledge base at another server, database or tenant clears it too, in either layout.**
+Changing `host`, `port` or `database` (pgvector), `connectionString` or `databaseName` (MongoDB
+Atlas), `serverUrl` (Elasticsearch), `host` or `port` (Qdrant), or `baseUrl`, `tenantName` or
+`databaseName` (Chroma) sends retrieval to a store that may hold nothing, so the next run of each
+source ingests every document again instead of reporting it unchanged. A document that is already in
+the new store (after a dump and restore) is replaced, not duplicated, where the store can delete by
+metadata; one that cannot is reported by the run. The parameters are compared as written, so
+`localhost` for `127.0.0.1`, or an added query option, also counts as a move and re-embeds every
+document. A changed user or password,
+inside a connection string as well, is not a move and keeps the state. Documents pushed through
+`/ingest` belong to no source and are not ingested again: push them to the new store yourself.
+
 **Removing a source takes what the knowledge base learned from it.** Dropping a source from
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
 run, so its chunks stayed retrievable with nothing left to list or delete them.
+
+**A source is recognised by its `id`, and failing that by its `name` and `type`.** The `id` is
+generated by the server, so a body written by hand, or the documented one above, carries none, and
+one copied from another instance carries an id this knowledge base does not have. On an update such
+a source is the stored source with the same name and type, and keeps that source's id, state,
+schedule and uploaded files. Only a stored source that no source of the body matches, by id or by
+name and type, counts as removed. Two consequences: to rename a source, send its `id`; and to replace
+a source by a fresh one of the same name and type, remove it in one save and add the new one in the
+next. Sources that share a name are matched in the order they are listed.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on
@@ -692,8 +1125,9 @@ source** is what extracts its text and embeds it — the same verb every other s
 | `maxTotalBytes` | `500 MB` | Size of everything the source holds |
 
 **The files are kept, not just their embeddings.** That is what makes this a source rather than a
-one-way import: changing the embedding model or the chunk size and re-running re-ingests from what is
-stored, a purge is recoverable, and deleting a file removes its vectors through the same reconciliation
+one-way import: changing the chunk size and re-running re-ingests from what is stored, changing the
+embedding model and calling [`/reembed`](#changing-the-embedding-model) rebuilds every vector from the
+files, a purge is recoverable, and deleting a file removes its vectors through the same reconciliation
 a crawl uses. Embedding on upload and keeping nothing would make each of those "ask the operator to
 upload two hundred files again".
 
@@ -712,7 +1146,9 @@ layer, a damaged file or one whose name claims a format its content is not (a te
 `.pdf`) is refused with the reason, rather than stored, listed as waiting to be indexed and skipped by
 every run with nothing saying why. A file over `maxFileBytes` is refused on the size the request
 declares, before its bytes are read. The probe runs on the upload request, so it gets 10 seconds per
-file rather than a run's 60; a file that cannot show text in that time is refused. Images are never
+file rather than a run's 60, and 60 seconds for all the files of one request together; a file that cannot
+show text in its time is refused, and once a request's 60 seconds are spent its remaining files are refused
+unread, to be sent again. Images are never
 decoded by it, so a large image does not count against a PDF.
 
 **A replacement that cannot be read retires the version it replaced.** If a file stored before these
@@ -742,6 +1178,46 @@ Older `.doc`, `.xls` and `.ppt` files are **not** supported — the message says
 modern format. Images and scanned pages carry no text layer and there is no OCR; a PDF of scans
 produces an empty document.
 
+#### Hidden text
+
+Retrieved text is prompt input, and text a person never sees is the classic way to put instructions in
+front of a model: a document that looks clean to whoever uploads it would otherwise carry them into
+every prompt that retrieves it. So an **uploaded** file is read the way a person sees it
+(`settings.visibleTextOnly`, default `true` for an upload):
+
+| Format | Left out |
+| --- | --- |
+| Word | runs marked hidden (`w:vanish` or `w:webHidden`, unless switched off; `w:specVanish` alone hides nothing, as in Word) and runs set at one point or smaller (`w:sz` 2 or less). A paragraph whose *mark* is hidden keeps its text |
+| Excel | sheets marked `hidden` or `veryHidden`, rows and columns hidden by hand (columns are kept as empty cells, so the others stay aligned). **Kept:** a hidden row that lies inside the sheet's `autoFilter` range (a filter can be the reason), and rows or columns collapsed by grouping (`outlineLevel`) — also when they are explicitly hidden as well, because a collapsed group is not the author hiding text. **Dropped:** a row or column hidden by hand that is neither grouped nor inside a filter's range; a row without a row number (`r`) is the one after the previous row, and a cell without a reference (`r`) the one after the previous cell. A workbook whose every sheet is hidden is refused at upload with a message saying so ("only hidden sheets"), not "unreadable" |
+| PowerPoint | slides marked "hide slide" (`show="0"`) and any shape marked hidden — text boxes, pictures, groups (with everything in them), connectors and any other shape kind; a hidden shape ends where it ends and never takes the next one's text with it |
+| HTML | elements the markup hides outright — the `hidden` attribute, `display:none`, zero `opacity`, off-screen or zero-size elements — on top of what the page converter always drops (comments, one-pixel text, transparent text, text the same colour as an explicitly set background) |
+
+**Not covered, and why.** White-on-white and tiny-but-not-one-point text in Word cannot be told from
+legitimate styling without rendering the page (white text on a dark table cell is everywhere), and
+character styles that carry `vanish` are not resolved (only the run's own properties are read), and a row hidden by a filter is dropped like a hand-hidden one if the sheet's `autoFilter` element lies beyond the rows that are read (the row limit). **A PDF is not filtered**: its invisible text
+(render mode 3) is also the only text layer of an OCR'd scan, so dropping it would empty every
+searchable scan; a PDF is therefore only as trustworthy as whoever made it. HTML stylesheet rules
+(`<style>` blocks) are not read for an upload, as they are for an e-mail body.
+
+**For a crawl the default is `false`**, because a page hides accordions, tab panels and "read more"
+sections that script reveals and that a knowledge base wants — the crawler keeps those on purpose. Set
+`visibleTextOnly: true` on a web source whose content you do not control to remove the elements the
+markup hides outright as well; set it to `false` on an upload whose hidden sheets are data you do want.
+This is a behaviour change for existing knowledge bases: hidden text in an **uploaded** file is no longer
+extracted. The source's next run re-extracts and re-embeds every one of its documents once, unchanged
+files included, because the policy they were extracted under is recorded per source and a source with
+no record counts as extracted with `visibleTextOnly: false`. Each document's hidden text leaves retrieval
+once that run has processed the document: a run that stops at `settings.timeBudgetMinutes` leaves the rest
+for the next run. And only what the filters above recognise leaves — a PDF's invisible text, the rows and
+styles listed above as not recognised, and anything else the table does not name stay. Changing
+`visibleTextOnly` on any source later does the same on its next run. A document whose text is now hidden
+entirely converts to nothing: with `visibleTextOnly` on, that run removes its earlier chunks and tombstones
+it, rather than waiting `tombstoneAfterMissedRuns` runs. An uploaded file that converts to nothing is removed
+the same way with the setting off, because the file is the whole of its evidence. With the setting off, a
+crawled page that converts to nothing (an error page, say) keeps its chunks until reconciliation removes it.
+So does a page cut at `maxBytesPerPage` before any visible text, with the setting on: its text may lie past
+the cut.
+
 #### Limits, and why each one is there
 
 An uploaded file is not the operator's own data in any useful sense — it is whatever somebody dragged
@@ -752,7 +1228,11 @@ into a browser — so extraction is bounded in these ways:
   and silently embedding the first third of a manual as though it were the whole thing is the failure
   worth naming.
 - **500 pages, slides or sheets**, and **5,000 rows × 64 columns** per sheet. A sheet can declare cells
-  out at column XFD whether or not anything was ever typed there.
+  out at column XFD whether or not anything was ever typed there. The row limit counts every non-empty row
+  read, hidden ones included: whether a filter hid a row is only known once the sheet's `autoFilter` has
+  been read, after the rows, so a hidden row is kept until then. Rows hidden by hand that are dropped at
+  the end have still used up the limit, and a sheet with 5,000 of them before its visible rows loses the
+  visible rows past the limit.
 - **64 MB decompressed per archive** — counted across *every* entry the reader walks over, not only the
   ones it keeps. Moving to the next ZIP entry decompresses the rest of the current one, so an entry
   nobody wants is otherwise the cheapest place to hide a bomb: the work happens either way and nothing
@@ -774,6 +1254,12 @@ into a browser — so extraction is bounded in these ways:
   laid out up to that point, so a dense first page is not mistaken for a scan.
 - **An archive naming the same part twice is refused.** A real Office file never does, and two entries
   under one name means two readers can disagree about the contents.
+- **A workbook's sheets are read once each, within the time budget.** A workbook's sheet index is the
+  file's own claim, so a crafted one can name hundreds of sheets that all point at one worksheet; each
+  worksheet is read once, under the first name that points at it. A sheet is also checked against the
+  deadline while it is parsed (60 seconds in a run, 10 in the upload probe): a sheet of empty rows never
+  reaches the row or character caps, so only time stops it. Word and PowerPoint files have no deadline
+  of their own; the 64 MB decompression budget is what bounds them.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP
@@ -879,6 +1365,30 @@ Drive's listing query; the connection name is held to the connections framework'
 > retrieve what this source ingested, **whatever each file's sharing says**. Scope the source to the
 > folders meant for that audience. The Manager says so on the source.
 
+**Who may name a connection.** EDIT on the knowledge base is not enough: the source copies whatever
+the connection's account can read into it, so naming a connection is using it, and the caller needs
+**USE on the connection** — the rule a connection-backed channel integration applies to its
+`platformConfig.connection`. It is checked when the knowledge base is created, updated or imported
+(`400`, or `403` on import), when an upgrade or sync creates it (that resource fails, the rest of the
+run goes on), when it is duplicated (`400`), and again when a caller runs or previews the source,
+re-embeds the knowledge base, or fires its schedule by hand (`403`), for the version that run would use. A merge that updates an existing
+knowledge base also needs USE on the connections its current version names, since rolling a failed
+import back writes that version again. A connection that does not exist gets the same answer as one the
+caller may not use. Administrators, and every caller where workspaces are not enforced, pass.
+
+A **scheduled** run has no caller: it runs on the authority of the save that scheduled it, as a
+channel's sends run on its save. So taking USE away from someone does not stop a schedule they already
+saved, and saving the knowledge base again does not stop it either — the save re-creates the schedule of
+every enabled source with a `cron`. To stop it, someone who still has USE on the connection, or an
+administrator, disables the source, clears its `cron` or removes the source. Removing it also removes what
+it indexed from the vector store, or tries to: a store that refuses the delete, or cannot delete by
+metadata, keeps those chunks retrievable, and the log says so (*Could not remove the chunks of source …*,
+or *cannot delete by metadata*) — check for it after removing a source. The editor who lost USE cannot
+disable the source or clear its `cron`, since every save checks every connection the saved document names.
+They can remove the source, though, when no other source of the knowledge base names that connection: the
+saved document then names it nowhere. Revoking the service account's access to the drive stops the reads
+at Google's end.
+
 #### Scoping by folder
 
 - **By path.** A path is matched from the drive's root one folder name at a time, against the
@@ -926,14 +1436,22 @@ Drive's listing query; the connection name is held to the connections framework'
   returns the first that pass, so a query whose best matches are mostly hidden can return fewer than
   `maxResults`. What it cannot judge, it keeps until the next complete listing settles it:
   - a **path** no run has resolved yet (a folder picked in the Manager is stored by id and applies at
-    once; a newly typed path waits for a run, and a typed root path lifts the root check meanwhile);
+    once; a newly typed path waits for a run, and a typed root path lifts the root check meanwhile).
+    The same happens whenever the resolved paths cannot be read at retrieval time (a state-store error,
+    logged as a warning): retrieval fails open, so only what the configuration names by id applies.
+    Chunks under a folder excluded **by path** can then be returned, and a single included path lifts
+    the include-root restriction for the whole source, folders given by id included, until the read
+    succeeds again;
   - chunks written **before chains were recorded**. The first run after the upgrade stamps them in
     place (title, URL and chain are one citation fingerprint) on stores that can rewrite metadata —
-    in-memory and pgvector; other stores keep them unstamped rather than re-embed the source. Every
+    in-memory and pgvector; on other stores they stay unstamped, and so are always returned whatever
+    the scope, until their file changes and is embedded again (the source is not re-embedded for it). Every
     Google Doc, Sheet and Slides file is exported once on that run, because the chain is part of its
     version token.
-  - A file reached through a **shortcut** carries the chain it was reached by; an exclusion of the
-    target's real parent, added later, hides it at the next complete listing rather than at once.
+  - A file reached through a **shortcut** carries the chain of the target's real ancestors, so an
+    exclusion of any of them applies at once. Only chunks written before that was recorded still carry
+    the chain of the folder holding the shortcut; an exclusion of the target's real parent hides those
+    at the next complete listing.
 
 **Picking folders.** `GET /ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=…`
 lists one level of the saved source's Shared Drive — `{"folders": [{"id", "name"}], "nextPageToken"}`,
@@ -956,6 +1474,11 @@ for its **Browse the drive** dialog.
    (`…@….iam.gserviceaccount.com`, the `client_email` of the key file) as a **Viewer**. No Workspace
    administrator is involved, and no domain-wide delegation: the account sees this drive and nothing
    else.
+
+   Steps 5 to 7 write to EDDI as an administrator. Set `EDDI` to your EDDI base URL first (for
+   example `EDDI=http://localhost:7070`); the commands use it. With OIDC enabled, set `TOKEN` to an access token of
+   an `eddi-admin` user; the commands below send it. Without authentication, leave the
+   `Authorization` header out.
 5. Store the **whole key file** as one vault entry. Its `allowedHosts` is the token endpoint, the only
    place a signature made with it goes:
 
@@ -963,7 +1486,7 @@ for its **Browse the drive** dialog.
    jq -n --rawfile key service-account.json \
      '{value: $key, allowedAgents: ["*"], allowedHosts: ["oauth2.googleapis.com"]}' |
    curl -X PUT "$EDDI/secretstore/secrets/default/google-drive-sa-key" \
-     -H 'Content-Type: application/json' -d @-
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @-
    ```
 
 6. Allow the token endpoint for the deployment (an empty list resolves no OAuth connection at all) —
@@ -973,10 +1496,41 @@ for its **Browse the drive** dialog.
    left out is unset: that would switch `enabled` off, clear `publicBaseUrl` (account linking), and a
    shorter `credentialEndpointAllowlist` would stop existing OAuth connections resolving.
 
+   The `GET` answers each setting as `{value, source, property}`; the `PUT` takes plain values. So
+   convert, rather than send the answer back: keep what is stored or pinned (a pinned value sent back
+   unchanged is accepted), leave a setting still on its default unset, and add the token endpoint to
+   the allowlist. If the allowlist itself is pinned, the `PUT` is refused with `409`: change the
+   property that pins it instead.
+
+   The `PUT` runs only if the read succeeded and answered settings. The read is saved to a file first,
+   so its own exit status counts — piped into `jq`, a `curl` that failed after writing part of an
+   answer would be judged by `jq`'s status. `curl -f` fails on an error status; `jq -e` fails on an
+   empty answer, one without the four settings (an error body such as `{"error":"unavailable"}`), a
+   setting that is not on its default but carries no `value`, or an allowlist that is not a list; and
+   `&&` stops at the first failure. Sending a document built from an error would unset every setting
+   and drop the existing OAuth origins.
+
+   The settings API has no conditional write: the `PUT` replaces the whole document and takes no
+   `If-Match` or version. A change another administrator saves between the `GET` and the `PUT` is
+   overwritten — and a dropped OAuth origin stops existing connections resolving. Make sure no one
+   else changes the connection settings while you run this step, then check the `PUT`'s answer (the
+   effective settings): its `credentialEndpointAllowlist` must hold every origin it held before plus
+   `https://oauth2.googleapis.com`, and the other settings what you read.
+
    ```bash
-   curl "$EDDI/connectionstore/settings" > settings.json
-   # add "https://oauth2.googleapis.com" to credentialEndpointAllowlist, keep every other field
-   curl -X PUT "$EDDI/connectionstore/settings" -H 'Content-Type: application/json' -d @settings.json
+   curl -sf -H "Authorization: Bearer $TOKEN" "$EDDI/connectionstore/settings" > current.json &&
+   jq -e '
+     def keep(s): if s.source == "DEFAULT" then null else s.value end;
+     if ([.enabled, .publicBaseUrl, .credentialEndpointAllowlist, .allowPlaintextRemoteOrigins]
+         | all(type == "object" and has("source") and (.source == "DEFAULT" or has("value"))))
+        and (.credentialEndpointAllowlist.value | . == null or type == "array")
+     then { enabled: keep(.enabled),
+            publicBaseUrl: keep(.publicBaseUrl),
+            credentialEndpointAllowlist: (((.credentialEndpointAllowlist.value // []) + ["https://oauth2.googleapis.com"]) | unique),
+            allowPlaintextRemoteOrigins: keep(.allowPlaintextRemoteOrigins) }
+     else error("not a settings answer; nothing was changed") end' current.json > settings.json &&
+   curl -X PUT "$EDDI/connectionstore/settings" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d @settings.json
    ```
 7. Create the [`OAUTH2_JWT_BEARER` connection](connections.md#a-service-account-that-signs-instead-of-sending-a-secret).
    Its `baseUrlAllowlist` must list `https://www.googleapis.com`, or every request is refused before
@@ -996,7 +1550,8 @@ for its **Browse the drive** dialog.
    }
    ```
 
-   `POST /connectionstore/connections` with that body. Then add the source to a knowledge base and
+   `POST /connectionstore/connections` with that body (with the same `Authorization` header). Then add
+   the source to a knowledge base and
    **Preview** it.
 
 #### How a run reads the drive
@@ -1022,13 +1577,34 @@ for its **Browse the drive** dialog.
 - **Shortcuts.** Every listing is limited to the Shared Drive, so a shortcut to a folder elsewhere
   lists nothing and cannot widen the source. A shortcut to a folder inside it is followed once — the
   visited set is the cycle guard a shortcut back to a parent needs. A shortcut to a file is skipped:
-  the file is listed in its own folder, or it is out of scope.
+  the file is listed in its own folder, or it is out of scope. A followed target that lists empty and
+  answers from outside the drive is out of scope and leaves the run complete — unless the drive also
+  lists that folder directly, before or after the shortcut, in which case it moved out during the run
+  and the run is partial.
+- **A listing it cannot read is not coverage.** An entry without a valid `id` or `mimeType`, a
+  shortcut to a folder without a valid target, and a `nextPageToken` that is not a token are refused:
+  that folder's listing fails and the run is partial, so nothing is reconciled away on its strength.
+  A valid entry of a type nothing reads is skipped as usual.
+- **`folderIds` chooses what is listed; it is not an access boundary.** The scope is checked when the
+  drive is listed, not again when a file is downloaded or exported. A file moved out of the selected
+  folders between the two requests is read once more in that run, at whatever revision Drive then
+  serves; the next complete listing no longer returns it, and it is reconciled after
+  `tombstoneAfterMissedRuns` runs. What the service account can read is decided by its membership of
+  the Shared Drive — share less with it, rather than rely on `folderIds`, for content that must not be
+  read at all.
 - **Versions.** A stored file's version is its `md5Checksum` (its `headRevisionId` where Drive has no
-  checksum), known from the listing, so an unchanged file is not downloaded. A Google Doc, Sheet or
+  checksum), known from the listing, so an unchanged file is not downloaded. It is tagged with the type
+  the file is listed as and the stored formats `mimeTypes` lets in, so a file whose type changes
+  (`prices.txt` renamed `prices.csv`, same bytes) or a changed filter reads it once more. The checksum recorded
+  with a downloaded file is the MD5 of the bytes actually downloaded, not the listing's: a file
+  edited between the listing and the download is recorded as what was indexed, so editing it back
+  is seen as a change. (A `headRevisionId` cannot be derived from bytes and is kept as listed.) A
+  Google Doc, Sheet or
   Slides file has no checksum: an unchanged `version` skips the export, and a changed one is exported
   and the hash of the export decides whether to embed — `version` also moves on a rename or a sharing
-  change, which must not re-embed a document. A rename still reaches the citation: the chunks get the
-  file's new name and link without being embedded again (see
+  change, so a version change alone does not re-embed a document. A rename still reaches the citation: on a vector store
+  that can update metadata in place (in-memory and `pgvector`) the chunks get the file's new name and
+  link without being embedded again; on any other store the renamed file is embedded again, once (see
   [A rename that leaves the content alone](#ingestion-sources)).
 - **Content.** A Doc is exported as **Markdown** (HTML when the Markdown export is refused), with the
   base64 images Google inlines removed. A Sheet is exported as **XLSX**, not CSV: the CSV export
@@ -1048,14 +1624,62 @@ for its **Browse the drive** dialog.
 | What happened | What the run does |
 | --- | --- |
 | `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial; nothing is concluded deleted |
-| `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
+| A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
-| A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — before the empty listing is believed. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; a drive that really is empty is reconciled |
+| A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
+| A subfolder that lists **nothing** | The same, with `files.get`: the folder must still be in the drive, listable and not trashed, before and after its second listing. If it is not, the run is partial and deletes nothing |
+| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. The exception is `403` with reason `cannotDownloadFile` or `cannotExportFile`: that is a permanent property of the file (the owner disabled downloading or the type cannot be exported), not an authorization failure, so the file is not marked unreachable and repeated complete runs remove its chunks once `tombstoneAfterMissedRuns` is reached Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
 | The connection refuses the request (missing, `PER_USER`, target off its `baseUrlAllowlist`, revoked key) | Nothing is sent to Google. The run fails naming the connection and the rule |
 
 Before every run the drive and each configured folder are checked (`drives.get`, `files.get`), so a
 typo in an id or a path, or a service account that is not a member, fails at once with that
 explanation.
+
+**Known limits.**
+
+- **A source changed while it ran, and run again before the old run ended.** The old run's cleanup
+  then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
+  error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
+  the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+- **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
+  it ends it lists the old scope, and what it publishes is retrievable. `timeBudgetMinutes` is not a
+  hard stop here: the run checks its deadline between steps, so a Drive request or an embedding
+  call already under way when the budget runs out finishes first, and the old scope stays active a
+  little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
+  source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
+  if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
+  ingested from the part of the scope that was removed leave at the next complete listing, as for any
+  scope change (see [Scoping by folder](#scoping-by-folder)), not after `tombstoneAfterMissedRuns`
+  runs; until a run completes its listing they stay stored. A purge
+  does not make this faster: purging the source's documents
+  (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents?version=N`, refused with a 409 while the
+  run still holds the source) forgets the state but removes no vectors. The first run after the purge
+  only leaves a sweep marker, and the chunks no run since the purge wrote are removed once complete
+  runs have missed that marker `tombstoneAfterMissedRuns` times — with the default of 2, at least two
+  complete runs after the purge, more with a higher threshold (*A purge forgets what a source
+  ingested*, under [Ingestion Sources](#ingestion-sources)).
+  A save cannot cancel the run instead: a run and a maintenance claim (a re-embed, a purge) hold the
+  same slot and nothing in it tells them apart.
+- **A schedule left behind by a failed save.** A save stores the new version before it replaces the
+  source's schedule, so a schedule that could not be replaced keeps naming the version it was made
+  for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
+  disabled the source, cleared its `cron`, removed it or changed what a Google Drive source lists
+  (connection, drive, folders, formats, excluded names), the fire is skipped and the server log says
+  why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
+  version runs as before.
+- **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
+  changes nothing only while the chunks carry a different one. If the newer run left the citation as it
+  was, or a later rename brought back the title the older run had read, the chunks carry that
+  fingerprint again, the older run's title lands, and its state write is fenced out: the chunks keep the stale title until the
+  next rename. Closing it needs a write the vector store fences by run, which langchain4j stores do not offer.
+- **Access that flickers.** An empty folder counts only when two listings come back empty and the access
+  checks before and after the second one pass. Access lost during each listing and back by each check is
+  not seen; its effect is bounded by `tombstoneAfterMissedRuns`, and the next complete run indexes the
+  files again.
+- **Preview and metadata updates.** A preview counts a renamed document as a re-embedding where the
+  store cannot update metadata in place. A store that offers the update and then refuses it is only
+  found out by a run, and so is a document whose chunks predate the `citationHash` key: a preview counts
+  its rename as unchanged, the run embeds it again, once.
 
 **Preview lists without downloading.** A Drive preview walks the listing only — no export, no
 download — and its `message` describes what it found: the number of files by format, the bytes of the
@@ -1076,8 +1700,8 @@ out unchanged.
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/schedule?version=N` | VIEW | The source's schedule: next and last fire, failure count, the scheduler's disable reason, and the recent fires with their errors |
 | `GET` | `/ragstore/rags/cron/preview?cron=...&count=3` | — | Whether a cron would be accepted on save (parseable, able to match a date, no more frequent than `eddi.schedule.min-interval-seconds`), and its next fire times in UTC |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/documents?version=N&q=&offset=&limit=` | VIEW | The documents the source has ingested — URL or file name, first and last embedded, missed runs, removed — most recent first, filterable |
-| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/chunks?version=N&documentId=...` | EDIT | The chunks one document was stored as, in document order (one embedding call; 501 on a store that cannot filter by metadata) |
-| `POST` | `/ragstore/rags/{id}/search?version=N` | EDIT | Test retrieval: `{query, maxResults?, minScore?, sourceId?}` searched exactly as an agent's retrieval does, with each chunk's score and metadata (one embedding call; 502 naming the cause when the provider or store fails) |
+| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/chunks?version=N&documentId=...` | EDIT | The chunks one document was stored as, in document order (one embedding call; 501 on a store that cannot filter by metadata — EDDI's own sentence, or a fixed one when the store raised it, whose text stays in the server log). At most `limit` chunks (default 100, ceiling 200) come back, and `"truncated": true` says the document has more — the stores cannot list everything, so the chunks are the best similarity matches |
+| `POST` | `/ragstore/rags/{id}/search?version=N` | EDIT | Test retrieval: `{query, maxResults?, minScore?, sourceId?}` searched exactly as an agent's retrieval does, with each chunk's score and metadata (one embedding call; 502 with a fixed sentence — rejected credentials, unknown model, store error — never the provider's or the driver's text, which stays in the server log; 409 `VECTOR_SPACE_MISMATCH` when the store holds another embedding model's vectors) |
 | `POST` | `/ragstore/rags/{id}/evaluate?version=N` | EDIT | Benchmark retrieval: golden queries `{query, expected[], k?}` run through the same search and scored — first-hit rank, hit@k, reciprocal rank, recall@k, MRR — optionally against a baseline (one embedding call per query; see [Evaluating retrieval](#evaluating-retrieval)) |
 | `DELETE` | `/ragstore/rags/{id}/sources/{sourceId}/documents?version=N` | EDIT | Forget what the source has ingested |
 
@@ -1308,7 +1932,8 @@ with a `warning` instead.
 
 Updating a renamed document's citation in place needs more than langchain4j offers, so it exists only
 on the two stores EDDI extends: `in-memory` (the chunks are replaced under the same ids and vectors) and
-`pgvector` (one `UPDATE` merging `title` and `url` into the metadata, on both the `json` and the `jsonb`
+`pgvector` (one `UPDATE` merging `title`, `url` and `citationHash` into the metadata, conditional on the
+`citationHash` the run read, on both the `json` and the `jsonb`
 table layout — verified by `PgVectorMetadataUpdateIT`). On `mongodb-atlas`, `elasticsearch`, `qdrant`
 and `chroma` a renamed document is embedded again instead, which costs what a content change costs.
 
@@ -1472,10 +2097,9 @@ connector reports.
 
 `SourceMetadataKeys` also reserves `acl.principals`, a list of namespaced principals such as
 `google:user:a@x.com`, `entra:group:<object-id>`, `link:organization` or `anyone`. It is schema only,
-and nothing enforces it yet. The shared `filters` block (`SourceFilters`: `formats`,
-`excludeNamePatterns`, `includePaths`, `maxFileBytes`) and the shared `partitions` block
-(`SourcePartitions`: `mode` `LISTED` | `ALL_ACCESSIBLE`, `ids`) are config models that a file-shaped
-connector adopts. No source type reads them yet.
+and nothing enforces it yet. (The shared `filters` and `partitions` config blocks this section used to
+describe were never read by any source and are gone; a file-shaped connector that needs them adds them
+with its first reader.)
 
 ## Observability
 
@@ -1519,6 +2143,7 @@ all. Otherwise work through it in this order:
 | 3 | Does `knowledgeBases[].name` match the KB's `name`? | Compare against the `RagConfiguration`. It matches on `name`, not id, and a miss is skipped silently |
 | 4 | Is the deployed agent version the one you edited? | Retrieval reads the workflow of the agent version in the conversation, and configs are versioned |
 | 5 | Was anything actually ingested — and is it still there? | Poll the ingestion status. On an `in-memory` store, check whether EDDI has restarted since, or the knowledge base changed its embedding model or moved to a new store (below): each empties it until the next run of each source re-embeds it (see [Vector Stores](#vector-stores)) |
+| 5b | Is there a `rag:trace:*` entry with an `error`? | The knowledge base was found and retrieval failed. If the error names two embedding models, the vector store holds another model's vectors than the configuration names: `GET /ragstore/rags/{id}/vector-space?version=N`, then `POST …/reembed` (see [Changing the embedding model](#changing-the-embedding-model)) |
 | 6 | Did ingestion write where retrieval reads? | Both address the store by the knowledge base's id, so they cannot diverge any more. If the KB was renamed while in the 6.5.0 name layout, or switched to `storeNamespace: "id"`, it now has a new, empty store — re-ingest (see [Knowledge base isolation](#knowledge-base-isolation)) |
 
 Raise `RagContextProvider` to `DEBUG` to see the missing-step early return directly (it will not show

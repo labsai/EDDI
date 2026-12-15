@@ -75,6 +75,28 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    private boolean failAfterNextMetadataUpdate;
+
+    /**
+     * Applies the next metadata update and then fails, as a store whose
+     * acknowledgement is lost after the write landed.
+     */
+    public RecordingEmbeddingStore failAfterNextMetadataUpdate() {
+        this.failAfterNextMetadataUpdate = true;
+        return this;
+    }
+
+    private Runnable beforeNextMetadataUpdate;
+
+    /**
+     * Runs {@code action} just before the next metadata update is applied — a
+     * writer that gets in between a run's ownership check and its update.
+     */
+    public RecordingEmbeddingStore beforeNextMetadataUpdate(Runnable action) {
+        this.beforeNextMetadataUpdate = action;
+        return this;
+    }
+
     /** How many metadata updates were applied. */
     public int metadataUpdates() {
         return metadataUpdates;
@@ -89,6 +111,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         if (metadataFailuresLeft > 0) {
             metadataFailuresLeft--;
             throw new IllegalStateException("vector store is unwell");
+        }
+        if (beforeNextMetadataUpdate != null) {
+            Runnable action = beforeNextMetadataUpdate;
+            beforeNextMetadataUpdate = null;
+            action.run();
         }
         metadataUpdates++;
         int changed = 0;
@@ -110,6 +137,10 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
             });
             segments.set(i, TextSegment.from(segment.text(), copy));
             changed++;
+        }
+        if (failAfterNextMetadataUpdate) {
+            failAfterNextMetadataUpdate = false;
+            throw new IllegalStateException("connection reset after the update was applied");
         }
         return changed;
     }

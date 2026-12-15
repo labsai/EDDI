@@ -44,18 +44,28 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -85,7 +95,8 @@ class RagSourceTypeChangeCleanupTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        stateStore = new InMemoryIngestionStateStore();
+        // A spy, so a test can make forgetting the content fail.
+        stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
         embeddingStore = new HookedStore(chunks);
         var storeFactory = mock(EmbeddingStoreFactory.class);
@@ -96,7 +107,7 @@ class RagSourceTypeChangeCleanupTest {
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
         connector = new Scripted();
         pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
@@ -307,6 +318,24 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("when the content cannot be forgotten after the new type's run, the old run's chunks are kept")
+    void failedInvalidationAfterTheNewRunKeepsTheOldRunsChunks() {
+        String oldRun = oldRunOutlivesTheSave();
+        IngestionReport report = runNewType(
+                context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome());
+        doThrow(new IllegalStateException("state store unavailable")).when(stateStore).invalidateContent(anyString());
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+
+        // Removed under a row that still calls it unchanged, the late document would
+        // never be embedded again.
+        assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "kept while its row vouches for it");
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is still released");
+    }
+
+    @Test
     @DisplayName("with no run since, the whole source is forgotten, and a run trying to start meanwhile is refused")
     void noRunSinceForgetsEverything() {
         String oldRun = oldRunOutlivesTheSave();
@@ -339,8 +368,34 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("with no run listed, the late rows are forgotten before the chunks go, so a failed purge cannot leave them vouching for removed chunks")
+    void noRunsForgetsContentBeforeRemovingChunks() {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertTrue(service.purge(KB_ID, newTypeSource()));
+        chunkWrittenBy(oldRun, "https://example.com/later");
+        stateStore.recordIngested(key(), "https://example.com/later", "h9", null, null, oldRun);
+        doThrow(new IllegalStateException("state store unavailable")).when(stateStore).purgeSource(anyString());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun));
+
+        assertTrue(chunks.segmentsOf("https://example.com/later").isEmpty());
+        assertTrue(stateStore.lookup(key(), "https://example.com/later").orElseThrow().hasChanged("h9"),
+                "the row no longer calls the removed chunks unchanged");
+    }
+
+    @Test
     @DisplayName("when the save could not remove the source, the cleanup removes all of it")
     void aFailedSaveIsRetried() {
+        // An earlier completed run's chunk: removing only oldRun's would leave it.
+        String earlierRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(earlierRun, "https://example.com/earlier");
+        stateStore.recordIngested(key(), "https://example.com/earlier", "he", null, null, earlierRun);
+        stateStore.finishRun(new IngestionRun(earlierRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        // Older than oldRun however coarse the clock: the history is read newest first.
+        stateStore.backdateRun(earlierRun, Instant.now().minus(Duration.ofHours(1)));
         String oldRun = stateStore.startRun(key()).orElseThrow();
         chunkWrittenBy(oldRun, "https://example.com/before");
         stateStore.recordIngested(key(), "https://example.com/before", "h0", null, null, oldRun);
@@ -360,6 +415,30 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("a run listed as started almost together with the ending one is not shown to be older: only the ending run's chunks go")
+    void aRunWithinClockSkewIsNotProvenOlder() {
+        // Another node's clock: its run recorded a start seconds before this one's,
+        // though it
+        // may have claimed the source after it, so wall-clock order proves nothing.
+        String otherRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(otherRun, "https://example.com/other");
+        stateStore.recordIngested(key(), "https://example.com/other", "he", null, null, otherRun);
+        stateStore.finishRun(new IngestionRun(otherRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        stateStore.backdateRun(otherRun, Instant.now().minus(Duration.ofSeconds(30)));
+        String oldRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(oldRun, "https://example.com/before");
+        stateStore.recordIngested(key(), "https://example.com/before", "h0", null, null, oldRun);
+        stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+
+        assertEquals(1, chunks.segmentsOf("https://example.com/other").size(), "the other run's chunk is kept");
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+    }
+
+    @Test
     @DisplayName("a cleanup whose vector delete fails does not leave the source blocked")
     void aFailedDeleteReleasesTheClaim() {
         String oldRun = oldRunOutlivesTheSave();
@@ -370,6 +449,49 @@ class RagSourceTypeChangeCleanupTest {
         service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
 
         assertTrue(stateStore.activeRun(key()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a run-scoped delete that fails while another run holds the source is reported as an error, not a cleanup")
+    void aFailedRunScopedDeleteIsNotReportedAsDone() {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(RagSourceIngestionService.class.getName());
+        Level previousLevel = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+        List<String> seen = records.stream().map(record -> record.getLevel() + " " + record.getMessage()).toList();
+
+        assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "the delete failed");
+        assertTrue(records.stream().noneMatch(record -> String.valueOf(record.getMessage()).contains("removed only")),
+                "no record claims the cleanup happened: " + seen);
+        assertTrue(records.stream().anyMatch(record -> record.getLevel().intValue() >= Level.SEVERE.intValue()
+                && String.valueOf(record.getMessage()).contains("could NOT be removed")), String.valueOf(seen));
+        assertTrue(stateStore.activeRun(key()).isEmpty(), "the claim is still released");
     }
 
     private static IResourceStore.IResourceId resourceId(int version) {

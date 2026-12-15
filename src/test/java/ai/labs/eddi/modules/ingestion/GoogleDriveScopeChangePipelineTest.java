@@ -65,10 +65,24 @@ class GoogleDriveScopeChangePipelineTest {
     /** Text that makes the embedding model fail, as a throttled provider would. */
     private String failOn;
 
+    /**
+     * Makes the state store refuse the tombstone write, as an unwell database
+     * would.
+     */
+    private boolean failTombstone;
+
     @BeforeEach
     void setUp() {
         drive = new FakeDrive(DRIVE);
-        stateStore = new InMemoryIngestionStateStore();
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+                if (failTombstone) {
+                    throw new IllegalStateException("state store is unwell");
+                }
+                super.markTombstoned(sourceId, documentIds);
+            }
+        };
         embeddingStore = new RecordingEmbeddingStore();
         embeddingStore.searchingEverything();
         storeFactory = mock(EmbeddingStoreFactory.class);
@@ -149,6 +163,31 @@ class GoogleDriveScopeChangePipelineTest {
         assertTrue(stateStore.lookup(key(), "l1").orElseThrow().tombstoned());
     }
 
+    @Test
+    @DisplayName("a tombstone write that fails after the vectors went does not leave a hash vouching for them: the folder coming back is embedded again")
+    void aFailedTombstoneWriteDoesNotHideAFolderComingBack() {
+        run(Mode.INGEST);
+
+        config.setFolders(List.of(DriveFolder.ofPath("Sales")));
+        failTombstone = true;
+        try {
+            run(Mode.INGEST);
+        } catch (RuntimeException expected) {
+            // the failed write may surface as a failed run
+        }
+        failTombstone = false;
+        assertFalse(live("l1"), "the vectors were removed before the tombstone write failed");
+        assertFalse(stateStore.lookup(key(), "l1").orElseThrow().tombstoned(), "the tombstone write failed");
+        assertEquals(null, stateStore.lookup(key(), "l1").orElseThrow().contentHash(),
+                "the row no longer claims the removed vectors");
+
+        config.setFolders(List.of(DriveFolder.ofPath("Sales"), DriveFolder.ofPath("Legal")));
+        IngestionReport back = run(Mode.INGEST);
+
+        assertEquals(1, back.documentsIngested(), String.valueOf(back));
+        assertTrue(live("l1"), "the folder that came back is searchable again");
+    }
+
     /**
      * The documents a search answers, the way the Manager's Test Retrieval asks.
      */
@@ -201,8 +240,14 @@ class GoogleDriveScopeChangePipelineTest {
     @DisplayName("chunks written before chains were recorded are stamped in place, without embedding again")
     void legacyChunksAreStamped() {
         run(Mode.INGEST);
-        embeddingStore.segments().forEach(segment -> segment.metadata().remove("folderIds"));
-        // As written by the previous build: the citation fingerprint without a chain.
+        // As written by the previous build: no chain on the chunks, and the citation
+        // fingerprint without one.
+        embeddingStore.segments().forEach(segment -> {
+            segment.metadata().remove("folderIds");
+            segment.metadata().put(IngestionPipeline.METADATA_CITATION, ContentHashes.citation(
+                    segment.metadata().getString(IngestionPipeline.METADATA_TITLE),
+                    segment.metadata().getString(IngestionPipeline.METADATA_URL)));
+        });
         Map.of("s1", "offer.txt", "s2", "old.txt", "l1", "terms.txt").forEach((id, name) -> stateStore.recordCitation(
                 key(), id, stateStore.lookup(key(), id).orElseThrow().lastRunId(),
                 ContentHashes.citation(name, "https://docs.google.com/fake/" + id)));
@@ -306,6 +351,23 @@ class GoogleDriveScopeChangePipelineTest {
 
         assertEquals(1, retried.documentsTombstoned(), "still removed before the miss grace of " + GRACE);
         assertFalse(live("l1"));
+    }
+
+    @Test
+    @DisplayName("a store that cannot delete at all does not count as having removed the dropped documents")
+    void unsupportedRemovalKeepsTheChangePending() {
+        run(Mode.INGEST);
+        String appliedBefore = stateStore.scopeSignature(key()).orElseThrow();
+        config.setFolders(List.of(DriveFolder.ofPath("Sales")));
+        embeddingStore.withoutRemovalSupport();
+
+        run(Mode.INGEST);
+        run(Mode.INGEST);
+
+        assertEquals(appliedBefore, stateStore.scopeSignature(key()).orElseThrow(),
+                "the new scope is not recorded while the dropped document's vectors are still there, "
+                        + "also on the run after the refusal");
+        assertTrue(live("l1"));
     }
 
     @Test

@@ -11,6 +11,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadPreference;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
@@ -18,6 +19,7 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.result.DeleteResult;
+import com.mongodb.client.result.UpdateResult;
 import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -50,6 +52,8 @@ class UserConversationStoreTest {
         jsonSerialization = mock(IJsonSerialization.class);
 
         when(database.getCollection("userconversations")).thenReturn(collection);
+        // The claim path reads the primary; in these tests it is the same collection.
+        lenient().when(collection.withReadPreference(ReadPreference.primary())).thenReturn(collection);
         store = new UserConversationStore(database, jsonSerialization, documentBuilder);
     }
 
@@ -79,6 +83,26 @@ class UserConversationStoreTest {
         UserConversation result = store.readUserConversation("greeting", "user-1");
         assertNotNull(result);
         assertEquals("greeting", result.getIntent());
+    }
+
+    /**
+     * The claim path decides on this read whether to end a conversation, so it must
+     * not come from a lagging secondary (the client reads the nearest member).
+     */
+    @Test
+    @DisplayName("readUserConversationFromPrimary — reads with primary read preference")
+    void readUserConversationFromPrimaryReadsThePrimary() throws Exception {
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        when(collection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        Document doc = new Document("intent", "greeting").append("userId", "user-1");
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(primary.find(any(Document.class))).thenReturn(iterable);
+        when(iterable.first()).thenReturn(doc);
+        UserConversation expected = new UserConversation("greeting", "user-1", Deployment.Environment.production, "agent-1", "conv-1");
+        when(documentBuilder.build(doc, UserConversation.class)).thenReturn(expected);
+
+        assertSame(expected, store.readUserConversationFromPrimary("greeting", "user-1"));
+        verify(collection, never()).find(any(Document.class));
     }
 
     @Test
@@ -232,6 +256,36 @@ class UserConversationStoreTest {
 
         assertThrows(IResourceStore.ResourceStoreException.class, () -> store.createOrAdopt(
                 new UserConversation("greeting", "user-1", Deployment.Environment.production, "agent-1", "conv-own")));
+    }
+
+    // ==================== confirmThreadParticipation ====================
+
+    @Test
+    @DisplayName("confirmThreadParticipation — one update that unsets the marker, only on a marked mapping")
+    void confirmThreadParticipationUnsetsTheMarker() throws Exception {
+        UpdateResult result = mock(UpdateResult.class);
+        when(result.getModifiedCount()).thenReturn(1L);
+        when(collection.updateOne(any(Document.class), any(Document.class))).thenReturn(result);
+
+        assertTrue(store.confirmThreadParticipation("channel:slack:C1:a:1.1", "user-1"));
+
+        ArgumentCaptor<Document> filter = ArgumentCaptor.forClass(Document.class);
+        ArgumentCaptor<Document> update = ArgumentCaptor.forClass(Document.class);
+        verify(collection).updateOne(filter.capture(), update.capture());
+        assertEquals(new Document("intent", "channel:slack:C1:a:1.1").append("userId", "user-1").append("silentObserver", true),
+                filter.getValue());
+        assertEquals(new Document("$unset", new Document("silentObserver", "")), update.getValue());
+        verify(collection, never()).deleteOne(any(Document.class));
+    }
+
+    @Test
+    @DisplayName("confirmThreadParticipation — reports false when no marked mapping matched")
+    void confirmThreadParticipationNoMatch() throws Exception {
+        UpdateResult result = mock(UpdateResult.class);
+        when(result.getModifiedCount()).thenReturn(0L);
+        when(collection.updateOne(any(Document.class), any(Document.class))).thenReturn(result);
+
+        assertFalse(store.confirmThreadParticipation("channel:slack:C1:a:1.1", "user-1"));
     }
 
     // ==================== deleteUserConversationIfMatches ====================

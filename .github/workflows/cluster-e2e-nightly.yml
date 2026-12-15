@@ -64,6 +64,32 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           cache: maven
 
+      # The Maven distribution zip that mvnw would otherwise download with one wget
+      # and no retry (a single failed request failed whole jobs, merge-queue runs
+      # included). Only the zip is cached, never the extracted Maven: on every run
+      # the install script checks the zip against distributionSha256Sum from the
+      # checked-out wrapper properties, replaces a zip that does not match, and
+      # unpacks it over whatever is in mvnw's Maven home, which mvnw would
+      # otherwise run unchecked. The zip is saved only on a miss, right after that
+      # check and before any build step runs. See
+      # .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
+
       - name: Build
         run: ./mvnw package -DskipTests -DskipUi=true -Dquarkus.analytics.disabled=true -B -q
 
@@ -142,6 +168,32 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
           cache: maven
+
+      # The Maven distribution zip that mvnw would otherwise download with one wget
+      # and no retry (a single failed request failed whole jobs, merge-queue runs
+      # included). Only the zip is cached, never the extracted Maven: on every run
+      # the install script checks the zip against distributionSha256Sum from the
+      # checked-out wrapper properties, replaces a zip that does not match, and
+      # unpacks it over whatever is in mvnw's Maven home, which mvnw would
+      # otherwise run unchecked. The zip is saved only on a miss, right after that
+      # check and before any build step runs. See
+      # .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Build
         run: ./mvnw package -DskipTests -DskipUi=true -Dquarkus.analytics.disabled=true -B -q

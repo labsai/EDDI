@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -39,6 +40,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.event.Event;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -110,6 +112,7 @@ class ConversationServiceResumeStreamingTest {
 
     private ConversationService conversationService;
     private StreamingResponseHandler handler;
+    private final Event<HitlResumeCompletedEvent> resumeCompleted = ConversationServiceTestFixtures.hitlResumeEvent();
 
     private final AtomicReference<IConversationMemory> memoryRef = new AtomicReference<>();
     private final AtomicReference<IConversation.IConversationOutputRenderer> rendererRef = new AtomicReference<>();
@@ -127,7 +130,7 @@ class ConversationServiceResumeStreamingTest {
                 cacheFactory, runtime, contextLogger, auditLedgerService,
                 gdprComplianceService, tenantQuotaService, scheduleStore, agentStore,
                 jsonSerialization,
-                new SimpleMeterRegistry(), ConversationServiceTestFixtures.hitlResumeEvent(), new CallerIdentityContext(null, null), 30);
+                new SimpleMeterRegistry(), resumeCompleted, new CallerIdentityContext(null, null), 30);
 
         doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
         lenient().when(runtime.submitCallable(any(Callable.class), any(IRuntime.IFinishedExecution.class), any()))
@@ -276,6 +279,98 @@ class ConversationServiceResumeStreamingTest {
     }
 
     @Test
+    @DisplayName("the streamed resume reports its turn handle, and that handle signals exactly this resume while it runs")
+    void resumeReportsItsTurnHandle() throws Exception {
+        var signalledWhileRunning = new AtomicReference<Boolean>();
+        var bound = ArgumentCaptor.forClass(Object.class);
+        doAnswer(inv -> {
+            verify(handler).onTurnBound(bound.capture());
+            signalledWhileRunning.set(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()));
+            memoryRef.get().setConversationState(ConversationState.READY);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+
+        queuedResume(approved()).call();
+
+        assertSame(memoryRef.get(), bound.getValue(), "the handle is the resumed turn's own memory");
+        assertEquals(Boolean.TRUE, signalledWhileRunning.get());
+        assertFalse(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()), "once the resume ended, nothing is signalled");
+    }
+
+    @Test
+    @DisplayName("a resume stopped by a disconnect's flag alone settles its own IN_PROGRESS; the late store part is a no-op")
+    void flagCancelledResumeSettlesItself() throws Exception {
+        var bound = ArgumentCaptor.forClass(Object.class);
+        doAnswer(inv -> {
+            verify(handler).onTurnBound(bound.capture());
+            // The stream's immediate disconnect cancel: the flag only, no store work.
+            assertTrue(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()));
+            memoryRef.get().setConversationState(ConversationState.READY);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+
+        queuedResume(approved()).call();
+
+        verify(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.EXECUTION_INTERRUPTED);
+        verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+        // The queued store part of the disconnect cancel arrives after the resume
+        // ended.
+        assertEquals(IConversationService.CancelOutcome.NOTHING_TO_CANCEL,
+                conversationService.cancelLocalTurn(CONVERSATION_ID, bound.getValue(), "client"));
+    }
+
+    @Test
+    @DisplayName("a resume cancelled between its tasks is delivered as EXECUTION_INTERRUPTED, what the store records, not ENDED")
+    void cancelledResumeIsDeliveredAsInterrupted() throws Exception {
+        var bound = ArgumentCaptor.forClass(Object.class);
+        doAnswer(inv -> {
+            verify(handler).onTurnBound(bound.capture());
+            assertTrue(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()));
+            // The cancel stops the pipeline through the stop path, which ends the memory.
+            memoryRef.get().setConversationState(ConversationState.ENDED);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+
+        queuedResume(approved()).call();
+
+        ArgumentCaptor<SimpleConversationMemorySnapshot> snapshot = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+        verify(handler).onComplete(snapshot.capture());
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, snapshot.getValue().getConversationState());
+        verify(conversationStateCache, never()).put(CONVERSATION_ID, ConversationState.ENDED);
+        verify(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.EXECUTION_INTERRUPTED);
+    }
+
+    @Test
+    @DisplayName("a resume whose conversation really was ended while it ran is still delivered as ENDED")
+    void resumeOfAnEndedConversationStaysEnded() throws Exception {
+        var bound = ArgumentCaptor.forClass(Object.class);
+        doAnswer(inv -> {
+            verify(handler).onTurnBound(bound.capture());
+            assertTrue(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()));
+            // Another caller ended the conversation: the store says ENDED by now.
+            doReturn(ConversationState.ENDED).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            memoryRef.get().setConversationState(ConversationState.ENDED);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+
+        queuedResume(approved()).call();
+
+        ArgumentCaptor<SimpleConversationMemorySnapshot> snapshot = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+        verify(handler).onComplete(snapshot.capture());
+        assertEquals(ConversationState.ENDED, snapshot.getValue().getConversationState());
+    }
+
+    @Test
     @DisplayName("a resume that settles ends with onComplete")
     void settledResumeCompletes() throws Exception {
         doAnswer(inv -> {
@@ -291,6 +386,25 @@ class ConversationServiceResumeStreamingTest {
         assertEquals(ConversationState.READY, snapshot.getValue().getConversationState());
         verify(handler, never()).onSkipped(any());
         verify(handler, never()).onError(any());
+    }
+
+    @Test
+    @DisplayName("a settled resume names the pause it settled even when the decision carried no pauseId")
+    void resumeCompletedNamesTheSettledPause() throws Exception {
+        doAnswer(inv -> {
+            memoryRef.get().setConversationState(ConversationState.READY);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+        HitlDecision decision = approved();
+        assertNull(decision.getPauseId(), "a REST or MCP decision may omit the pause id");
+
+        queuedResume(decision).call();
+
+        ArgumentCaptor<HitlResumeCompletedEvent> event = ArgumentCaptor.forClass(HitlResumeCompletedEvent.class);
+        verify(resumeCompleted).fireAsync(event.capture());
+        assertEquals(HitlDecision.pauseIdOf(PAUSED_AT), event.getValue().pauseId());
+        assertEquals(HitlVerdict.APPROVED, event.getValue().verdict());
     }
 
     @Test

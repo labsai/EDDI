@@ -9,11 +9,14 @@ import ai.labs.eddi.engine.internal.TurnIdempotencyService.Admission;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService.InvalidIdempotencyKeyException;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService.Kind;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService.Outcome;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
@@ -134,6 +137,40 @@ class TurnIdempotencyServiceTest {
     }
 
     @Test
+    @DisplayName("a duplicate of a cancelled turn is told it was cancelled, as the owner is, not left to read a timeout")
+    void waiterLearnsTheTurnWasCancelled() throws Exception {
+        service.admitOrServe("c1", "k", null, () -> null, sink(new AtomicReference<>()), () -> null, () -> {
+        });
+        var received = new AtomicReference<SimpleConversationMemorySnapshot>();
+        var cancelled = new AtomicReference<Boolean>();
+        var waiter = new TurnIdempotencyService.SnapshotSink() {
+            @Override
+            public void done(SimpleConversationMemorySnapshot s) {
+                fail("the cause-carrying done must be used");
+            }
+
+            @Override
+            public void done(SimpleConversationMemorySnapshot s, boolean cancelRequested) {
+                received.set(s);
+                cancelled.set(cancelRequested);
+            }
+
+            @Override
+            public void skipped(SimpleConversationMemorySnapshot s) {
+                fail("must not be skipped");
+            }
+        };
+        service.admitOrServe("c1", "k", null, () -> null, waiter, () -> null, () -> {
+        });
+
+        var interrupted = snapshot(ConversationState.EXECUTION_INTERRUPTED);
+        service.complete("c1", "k", new Outcome(interrupted, false, true));
+
+        assertSame(interrupted, received.get());
+        assertEquals(Boolean.TRUE, cancelled.get());
+    }
+
+    @Test
     @DisplayName("a duplicate whose budget runs out gets the conversation as it stands (409 territory), not a hang")
     void waiterTimesOut() throws Exception {
         service.admitOrServe("c1", "k", null, () -> null, sink(new AtomicReference<>()), () -> null, () -> {
@@ -219,6 +256,19 @@ class TurnIdempotencyServiceTest {
         assertThrows(InvalidIdempotencyKeyException.class, () -> TurnIdempotencyService.validateKey("café"));
     }
 
+    /**
+     * The scheduler reads a stored {@code schedule:} key as "this occurrence ran";
+     * a client must not be able to plant one in a conversation it shares with a
+     * persistent schedule.
+     */
+    @Test
+    @DisplayName("keys: the scheduler's prefix is reserved")
+    void schedulePrefixIsReserved() {
+        assertThrows(InvalidIdempotencyKeyException.class, () -> TurnIdempotencyService.validateKey("schedule:s1@1700000000000"));
+        assertEquals("my-schedule:1", TurnIdempotencyService.validateKey("my-schedule:1"));
+        assertEquals("Schedule:1", TurnIdempotencyService.validateKey("Schedule:1"), "keys are compared exactly; only the exact prefix");
+    }
+
     @Test
     @DisplayName("the header reader prefers Idempotency-Key over the alias and rejects a bad key")
     void headerReader() {
@@ -277,6 +327,38 @@ class TurnIdempotencyServiceTest {
         assertFalse(service.isRecordedIn(snapshot, "k-2"));
         assertFalse(service.isRecordedIn(snapshot, null));
         assertFalse(new TurnIdempotencyService(0, 30, null, System::currentTimeMillis).isRecordedIn(snapshot, "k-1"));
+    }
+
+    /**
+     * An undo edits the transcript, not the world: the tool calls of a scheduled
+     * turn happened. Its occurrence must stay settled for a retry after the undo,
+     * and after the next message drops the redo cache that holds the undone step.
+     */
+    @Test
+    @DisplayName("an occurrence whose turn was undone stays recorded, also after the redo cache is dropped")
+    void undoneOccurrenceStaysRecorded() {
+        var memory = new ConversationMemory("conv-undo", "agent-1", 1, "user-1");
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>(TurnIdempotencyService.STEP_KEY, "schedule:s@1000"));
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>(TurnIdempotencyService.STEP_KEY, "request-key"));
+
+        memory.undoLastStep();
+        memory.undoLastStep();
+        assertTrue(service.isRecordedAtAnyTime(ConversationMemoryUtilities.convertConversationMemory(memory), "schedule:s@1000"),
+                "undone, in the redo cache");
+
+        // the next message branches the history and drops the redo cache
+        memory.startNextStep();
+        ConversationMemorySnapshot snapshot = ConversationMemoryUtilities.convertConversationMemory(memory);
+        assertTrue(snapshot.getRedoCache().isEmpty());
+        assertTrue(service.isRecordedAtAnyTime(snapshot, "schedule:s@1000"), "the occurrence ran; a retry must not run it again");
+        assertFalse(service.isRecordedAtAnyTime(snapshot, "request-key"), "a request key may be reused, and is not carried");
+        assertFalse(service.isRecordedAtAnyTime(snapshot, "schedule:s@2000"));
+        // the turn builder reads the live memory by the same rule
+        assertTrue(service.isRecordedInLiveMemory(memory, "schedule:s@1000"));
+        assertFalse(service.isRecordedInLiveMemory(memory, "request-key"));
+        assertFalse(service.isRecordedInLiveMemory(memory, "schedule:s@2000"));
     }
 
     private static TurnIdempotencyService.SnapshotSink sink(AtomicReference<SimpleConversationMemorySnapshot> into) {

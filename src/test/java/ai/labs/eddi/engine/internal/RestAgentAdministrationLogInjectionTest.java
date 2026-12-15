@@ -156,6 +156,9 @@ class RestAgentAdministrationLogInjectionTest {
         schedule.setName("Nightly report" + FORGED_RECORD);
         schedule.setEnabled(enabled);
         schedule.setNextFire(Instant.now());
+        // Fires where the test deploys and undeploys: the hooks act on that
+        // environment's schedules only.
+        schedule.setEnvironment(ENV.name());
         return schedule;
     }
 

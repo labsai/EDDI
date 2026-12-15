@@ -106,7 +106,9 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
             return true;
         }
         String last = null;
-        boolean underRoot = roots == null;
+        // The Shared Drive itself as a root admits everything under it: no chain
+        // lists the drive, so it is the implicit ancestor of every chunk.
+        boolean underRoot = roots == null || roots.contains(driveId);
         for (String id : chain.split("/")) {
             if (id.isEmpty()) {
                 continue;
@@ -114,7 +116,7 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
             if (excluded.contains(id)) {
                 return false;
             }
-            if (!underRoot && roots.contains(id)) {
+            if (!underRoot && roots != null && roots.contains(id)) {
                 underRoot = true;
             }
             last = id;

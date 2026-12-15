@@ -22,6 +22,27 @@ how to see spend that has no price, and how to refuse it.
 - **Strict mode is opt-in**: `unpricedPolicy` `REFUSE_WHEN_BUDGETED` or `REFUSE`
   refuses an unpriced call before it is made.
 
+## Explicit zero prices
+
+An explicit `0` is a real price — a self-hosted model is free — and by default it
+beats the catalog. On a **hosted** provider it also keeps `audit:cost` at 0, so
+cost ceilings, tenant budgets and `unpricedPolicy` never see that model's spend.
+That stays allowed, but it is made visible and can be forbidden:
+
+- **Visible.** A task, cascade step or judge priced at an explicit zero on a
+  provider other than `ollama`, `jlama` or `openai-compatible` produces a warning
+  at save (server log) and at deploy (the deployment's warnings), and every priced
+  call at such a zero increments `eddi.llm.pricing.explicit_zero_calls{provider}`.
+- **Forbidden, if you want.** `eddi.llm.pricing.catalog-floor=true` makes the
+  catalog a floor: a configured price for a model the catalog knows is raised to the
+  catalog's (a higher configured price stays; a model the catalog does not know
+  keeps what the config says). The base, cache and long-context prices are all
+  floored, a cache price against what the catalog bills cached tokens at (its
+  input price when the catalog sets no cache price); a local or self-hosted provider (`ollama`, `jlama`, `openai-compatible`)
+  is never floored, so a free model stays free. Default `false`, today's behaviour.
+- A **partial** zero (`inputPricePer1M: 0, outputPricePer1M: 10`) hides half of the
+  spend and is warned about and counted like a full one.
+
 ## Price resolution
 
 For one call, each price — input, output, cache read, cache write, and the
@@ -276,10 +297,23 @@ memory, callerHasCeiling, site)` returns a refusal or null; `require(…)` throw
 prices, records in the group's cost ledger by key (a re-run is idempotent), charges the
 tenant the increase and notifies the sinks.
 
+**Document spend** — a call made for a document owner outside any turn (a summary job,
+the modality bridge) asks `DocumentSpendGate.admit(owner, estimateUsd)` first — the
+tenant budget, then the user's and the team's [daily document ceilings](langchain.md#daily-document-spend-ceilings)
+— and hands the usage to `SystemSpendMeter.charge(spendOwner, key, override, usage, detail)`
+after. `SpendOwner(ownerKey, userId, teamSpaceId, tenantId)` names whom it is charged to
+(a null `tenantId` is the default tenant). One call prices, adds to the owner's user and
+team day buckets, charges the owner's tenant and notifies the sinks with kind `DOCUMENT`.
+There is no ledger to charge by replacement: every call adds its full cost, so a caller
+charges each model call once (a cached result is not a call). `key` labels the operation
+in logs. An unpriced call costs $0, counts in the buckets and is reported under the
+unpriced `site` `document`.
+
 **Receiving spend** — implement `ISpendSink` as an `@ApplicationScoped` bean. Its
 `onSpend(SpendEvent)` is called synchronously after every charge the tenant counter
 accepted: settled turns (`TURN`, from `TurnCostMeter`: one per accepted charge, so a step
-that pauses and resumes can produce two), Dream runs (`DREAM`) and group machinery (`GROUP_SYSTEM`).
+that pauses and resumes can produce two), Dream runs (`DREAM`), group machinery (`GROUP_SYSTEM`),
+model-written conversation titles (`CONVERSATION_TITLE`) and document work charged to an owner (`DOCUMENT`).
 A `SpendEvent` carries `tenantId, conversationId, agentId, agentVersion, userId,
 groupId, groupConversationId, kind, detail, usd` (the delta just charged),
 `unpricedCalls, inputTokens, outputTokens` (a turn's are the increase since that

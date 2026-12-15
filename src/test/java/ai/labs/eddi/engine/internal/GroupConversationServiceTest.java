@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -32,6 +34,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.internal.groups.MemberTurnExecutor;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -51,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -550,7 +554,7 @@ class GroupConversationServiceTest {
             assertEquals("Unknown", entry.speakerDisplayName());
             assertNull(entry.content());
             assertEquals(TranscriptEntryType.ERROR, entry.type());
-            assertEquals("some error", entry.errorReason());
+            assertEquals(MemberTurnExecutor.REASON_EXECUTION_FAILED, entry.errorReason()); // K9: the message is logged, not stored
             assertEquals(0, entry.phaseIndex());
             assertEquals("TestPhase", entry.phaseName());
         }
@@ -566,7 +570,7 @@ class GroupConversationServiceTest {
             assertEquals("Agent X", entry.speakerDisplayName());
             assertNull(entry.content());
             assertEquals(TranscriptEntryType.ERROR, entry.type());
-            assertEquals("timeout occurred", entry.errorReason());
+            assertEquals(MemberTurnExecutor.REASON_EXECUTION_FAILED, entry.errorReason());
             assertEquals(2, entry.phaseIndex());
         }
     }
@@ -933,6 +937,39 @@ class GroupConversationServiceTest {
             assertEquals(1.0, meterRegistry.counter("eddi_group_followup_count").count());
         }
 
+        /**
+         * Email plan v3 §5.3: MCP {@code followup_with_member} (or its REST endpoint)
+         * from a tainted turn taints the discussion, persisted with the follow-up, and
+         * the member turn it runs — whose conversation an untainted round started.
+         */
+        @Test
+        void followUp_fromTaintedRequest_taintsTheDiscussionAndTheMemberTurn() throws Exception {
+            givenGroupConfigReadable();
+            var gc = completedGc();
+            when(conversationStore.read("gc-1")).thenReturn(gc);
+            when(conversationStore.compareAndSetState("gc-1",
+                    GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)).thenReturn(true);
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationOutputs(new LinkedList<>(List.of(new ConversationOutput())));
+            doAnswer(inv -> {
+                IConversationService.ConversationResponseHandler handler = inv.getArgument(8);
+                handler.onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("agentA"), eq("convA"),
+                    any(), any(), any(), any(), anyBoolean(), any());
+
+            GroupConversation result;
+            try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+                result = service.followUpWithMember("gc-1", "alice", "What now?");
+            }
+
+            assertEquals(TurnOrigin.EMAIL, result.getOrigin());
+            verify(conversationStore).updateIfState(argThat(stored -> TurnOrigin.EMAIL.equals(stored.getOrigin())),
+                    eq(GroupConversationState.IN_PROGRESS));
+            verify(conversationService).say(any(), eq("agentA"), eq("convA"), any(), any(), any(),
+                    argThat(input -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(input.getContext()))), anyBoolean(), any());
+        }
+
         @Test
         void followUp_unknownMember_throwsAndDoesNotCallAgent() throws Exception {
             var gc = completedGc();
@@ -999,7 +1036,32 @@ class GroupConversationServiceTest {
 
             assertThrows(GroupDiscussionException.class,
                     () -> service.followUpWithMember("gc-1", "Alice", "hello"));
-            // finally-block must restore COMPLETED so the conversation stays usable
+            // finally-block must restore COMPLETED so the conversation stays usable — now
+            // by
+            // a conditional write that also keeps the failed turn's bookkeeping
+            verify(conversationStore).updateIfState(gc, GroupConversationState.IN_PROGRESS);
+            assertEquals(GroupConversationState.COMPLETED, gc.getState());
+        }
+
+        @Test
+        void followUp_agentCallFails_andTheBookkeepingWriteFails_stillRestoresCompletedState() throws Exception {
+            givenGroupConfigReadable();
+            var gc = completedGc();
+            when(conversationStore.read("gc-1")).thenReturn(gc);
+            // The stored state, changed only by a compare-and-set that matches it: the
+            // in-memory document is set COMPLETED before the failed write, so it cannot
+            // show whether the restore reached the store.
+            var stored = new AtomicReference<>(GroupConversationState.COMPLETED);
+            when(conversationStore.compareAndSetState(eq("gc-1"), any(), any()))
+                    .thenAnswer(inv -> stored.compareAndSet(inv.getArgument(1), inv.getArgument(2)));
+            doThrow(new RuntimeException("agent boom")).when(conversationService)
+                    .say(any(), eq("agentA"), eq("convA"), any(), any(), any(), any(), anyBoolean(), any());
+            doThrow(new RuntimeException("store down")).when(conversationStore).updateIfState(any(), any());
+
+            assertThrows(GroupDiscussionException.class,
+                    () -> service.followUpWithMember("gc-1", "Alice", "hello"));
+
+            assertEquals(GroupConversationState.COMPLETED, stored.get(), "the stored state is back at COMPLETED");
             verify(conversationStore).compareAndSetState("gc-1",
                     GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
         }
@@ -1028,6 +1090,48 @@ class GroupConversationServiceTest {
             assertThrows(GroupDiscussionException.class,
                     () -> service.continueDiscussion("gc-1", "q", null));
             verify(conversationStore, never()).compareAndSetState(any(), any(), any());
+        }
+
+        /**
+         * Email plan v3 §5.3: {@code continue_group_discussion} from a tainted turn
+         * taints the discussion before its round is persisted, so every member turn of
+         * the round reads the taint from it.
+         */
+        @Test
+        void continue_fromTaintedRequest_taintsTheDiscussionBeforeTheRoundIsPersisted() throws Exception {
+            var gc = new GroupConversation();
+            gc.setId("gc-1");
+            gc.setGroupId("group-1");
+            gc.setState(GroupConversationState.COMPLETED);
+            var inProgress = new GroupConversation();
+            inProgress.setId("gc-1");
+            inProgress.setGroupId("group-1");
+            inProgress.setState(GroupConversationState.IN_PROGRESS);
+            when(conversationStore.read("gc-1")).thenReturn(gc, inProgress);
+            when(conversationStore.compareAndSetState("gc-1",
+                    GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)).thenReturn(true);
+            when(groupStore.getCurrentResourceId("group-1")).thenReturn(null);
+            // What the FIRST write carries, captured as it is made: the config lookup
+            // fails after it and the failure path writes the same mutable object again,
+            // so the object's final state says nothing about the round write itself.
+            var firstWrite = new ArrayList<String>();
+            doAnswer(inv -> {
+                GroupConversation written = inv.getArgument(0);
+                if (firstWrite.isEmpty()) {
+                    firstWrite.add(String.valueOf(written.getOrigin()));
+                    firstWrite.add(String.valueOf(written.getState()));
+                    firstWrite.add(String.valueOf(written.getRound()));
+                }
+                return null;
+            }).when(conversationStore).updateIfState(any(), any());
+
+            try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+                assertThrows(IResourceStore.ResourceNotFoundException.class, () -> service.continueDiscussion("gc-1", "next", null));
+            }
+
+            assertEquals(List.of(TurnOrigin.EMAIL, GroupConversationState.IN_PROGRESS.name(), "2"), firstWrite,
+                    "the round write itself carries the taint");
+            verify(conversationStore, atLeastOnce()).updateIfState(inProgress, GroupConversationState.IN_PROGRESS);
         }
 
         @Test

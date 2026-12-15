@@ -176,7 +176,11 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *
      * <p>
      * Fenced on {@code runId} and ignored for a document with no row, exactly like
-     * {@link #recordSeen}.
+     * {@link #recordSeen}. The validators are written only while the row still has
+     * a content hash, checked in the same write: {@link #invalidateContent} is not
+     * fenced, and a run that read the row before it must not restore validators —
+     * the next conditional request would come back 304 for a document whose chunks
+     * are gone. The sighting itself is recorded either way.
      */
     void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified);
 
@@ -243,6 +247,26 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      * call with an empty list, and safe to repeat.
      */
     void markTombstoned(String sourceId, List<String> documentIds);
+
+    /**
+     * Replaces what one document was last embedded as — its content hash and its
+     * validators — and nothing else: not the timestamps, the miss counter or the
+     * tombstone. {@code null}s make the next run embed the document again, whatever
+     * it then offers.
+     *
+     * <p>
+     * For a document whose vectors are about to be removed. Written before the
+     * removal, so a removal that succeeds and a {@link #markTombstoned} that then
+     * fails cannot leave a live row whose hash still vouches for vectors that are
+     * gone: the document's old text coming back would be reported "unchanged" and
+     * never embedded again.
+     *
+     * <p>
+     * Fenced on {@code runId}, and ignored for a document with no row — both are
+     * no-ops, like {@link #recordUnreachable}.
+     */
+    void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                              String lastModified);
 
     /**
      * Forgets what every document of a source was last embedded as — its content
@@ -325,6 +349,17 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      * removed by {@link #purgeSource}.
      */
     void recordScopeSignature(String sourceId, String signature);
+
+    /**
+     * Records the fingerprint this source holds, like
+     * {@link #recordStoreFingerprint}, only when nothing is recorded for the key:
+     * one conditional write, so a record another writer stored between a read and
+     * this call is never replaced.
+     *
+     * @return {@code true} if the fingerprint was recorded, {@code false} if a
+     *         record already exists (left as it is)
+     */
+    boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint);
 
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);

@@ -177,7 +177,10 @@ public class TeamHandoffIntake {
                 }
                 Instant now = clock.instant();
                 Intake decided = edited.isEmpty() ? Intake.APPROVED : Intake.APPROVED_EDITED;
-                TaskItem task = backlog.addTask(new TaskItem(subject, description, priority, item.bet()));
+                // The reviewer's accept does not clear the taint of the turn that filed
+                // the handoff (email plan v3 §5.3): the text is still the mail's.
+                TaskItem task = backlog.addTask(new TaskItem(subject, description, priority, item.bet())
+                        .taintedBy(item.origin() == null ? null : item.origin().turnOrigin()));
                 HandoffOrigin origin = item.origin().reviewed(decided, now);
                 handoffs.putOrigin(task.id(), origin);
                 handoffs.removeInbox(handoffId);
@@ -247,8 +250,8 @@ public class TeamHandoffIntake {
                 if (task == null) {
                     return new Result(Status.NOT_FOUND, "No backlog task with that id.", null, null);
                 }
-                if (!GroupWorkspace.NO_RUNNING_DISCUSSION.equals(workspace.getRunningDiscussionId())
-                        && workspace.getPulledTaskIds().contains(taskId)) {
+                // A parked (paused) run holds its tasks too — hitlConfig.maxPausedCadenceRuns.
+                if (workspace.isHeldByRun(taskId)) {
                     return new Result(Status.CONFLICT,
                             "A cadence discussion is working this task right now — delete it after the discussion finishes.", null,
                             null);
@@ -264,7 +267,7 @@ public class TeamHandoffIntake {
                         other = new TaskItem(other.id(), other.subject(), other.description(), other.status(), other.assignedAgentId(),
                                 other.assignedDisplayName(), deps, other.result(), other.verificationNote(), other.verified(), other.priority(),
                                 other.createdAt(),
-                                other.completedAt(), other.createdByAgentId(), other.bet());
+                                other.completedAt(), other.createdByAgentId(), other.bet(), other.origin());
                     }
                     remaining.add(other);
                 }

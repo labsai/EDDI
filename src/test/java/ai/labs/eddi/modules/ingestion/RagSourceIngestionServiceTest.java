@@ -749,6 +749,98 @@ class RagSourceIngestionServiceTest {
                     any(IngestionSource.class), eq(Mode.INGEST), eq(report.runId()), eq(IIngestionStateStore.IngestionRun.Trigger.SCHEDULED));
         }
 
+        private void newestVersionIs(RagConfiguration newest) throws Exception {
+            var currentVersion = mock(IResourceStore.IResourceId.class);
+            when(currentVersion.getVersion()).thenReturn(2);
+            when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
+            when(ragStore.read(KB_ID, 2)).thenReturn(newest);
+        }
+
+        @Test
+        @DisplayName("an old schedule left behind by a failed sync does not run a source the newest version disabled")
+        void aNewerVersionThatDisabledTheSourceStopsTheFire() throws Exception {
+            // The save committed version 2 and then failed to replace the schedule,
+            // which still names version 1 with the source enabled.
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            var disabled = source("0 2 * * *");
+            disabled.setEnabled(false);
+            newestVersionIs(knowledgeBase(disabled));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("nor one whose cron the newest version cleared, nor one it removed")
+        void aNewerVersionThatUnscheduledOrRemovedTheSourceStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            newestVersionIs(knowledgeBase(source(null)));
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+
+            newestVersionIs(knowledgeBase());
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an old schedule whose source the newest version still runs on a cron fires as before")
+        void aNewerVersionThatKeepsTheSourceScheduledLetsItRun() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            newestVersionIs(knowledgeBase(source("0 4 * * *")));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
+        private IngestionSource driveSource(String folder, String cron) {
+            var drive = new IngestionSource.GoogleDriveSource();
+            drive.setConnection("drive-reader");
+            drive.setSharedDriveId("0AbCdEfGhIjKlMnOp");
+            drive.setFolderIds(List.of(folder));
+            var source = new IngestionSource();
+            source.setId(SOURCE_ID);
+            source.setName("company drive");
+            source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
+            source.setGoogleDrive(drive);
+            source.setCron(cron);
+            return source;
+        }
+
+        @Test
+        @DisplayName("an old schedule whose Drive size cap the newest version changed does not fire")
+        void aChangedSizeCapStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
+            IngestionSource raised = driveSource("folderA", "0 2 * * *");
+            raised.getGoogleDrive().setMaxFileBytes(1024L * 1024);
+            newestVersionIs(knowledgeBase(raised));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an old schedule that still lists a Drive folder the newest version moved off does not fire, a cron-only change does")
+        void aStaleDriveScopeStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
+            newestVersionIs(knowledgeBase(driveSource("folderB", "0 2 * * *")));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            newestVersionIs(knowledgeBase(driveSource("folderA", "0 4 * * *")));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
         @Test
         @DisplayName("the crawl does not run on the scheduler's thread, which cancels a fire after its lease")
         void theFireReturnsWhileTheRunGoesOn() throws Exception {

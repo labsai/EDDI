@@ -25,11 +25,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import java.nio.charset.StandardCharsets;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -155,6 +159,43 @@ class GoogleDriveFolderScopeTest {
             config.setFolders(List.of(path("café")));
 
             assertEquals(List.of("c"), discover().acceptedIds());
+        }
+
+        @Test
+        @DisplayName("a final sigma matches its medial form, as the case-insensitive fallback")
+        void finalSigma() throws SourceException {
+            fake.folder("fSigma", "ΟΔΟΣ", DRIVE).file("g", "g.txt", "text/plain", "fSigma", "greek");
+            config.setFolders(List.of(path("οδος")));
+
+            assertEquals(List.of("g"), discover().acceptedIds());
+        }
+
+        @Test
+        @DisplayName("an exclusion is unknown, not absent, when a parent of a shortcut target cannot be read")
+        void shortcutTargetWithHiddenAncestor() throws SourceException {
+            // fHidden has no readable parent: the walk stops below the drive's root.
+            fake.folder("fHidden", "Hidden", null).folder("fInner", "Inner", "fHidden");
+            fake.shortcut("s1", "to inner", "fOffers", "fInner", FakeDrive.FOLDER);
+            config.setFolders(List.of(path("Sales/Offers")));
+            config.setExcludeFolders(List.of(path("Sales/Archive")));
+
+            Recorder run = discover();
+
+            assertEquals(0, fake.countRequests("%27fInner%27"));
+            assertTrue(run.result.coverage() != Coverage.FULL_LISTING, "an unknown place is not coverage");
+        }
+
+        @Test
+        @DisplayName("a shortcut to a My Drive folder with no returned parent is outside the drive: it does not make the listing partial")
+        void shortcutTargetOutsideTheDrive() throws SourceException {
+            fake.folder("fMine", "Personal", null).outsideSharedDrives("fMine");
+            fake.shortcut("s1", "to personal", "fOffers", "fMine", FakeDrive.FOLDER);
+            config.setFolders(List.of(path("Sales/Offers")));
+            config.setExcludeFolders(List.of(path("Sales/Archive")));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
         }
 
         @Test
@@ -489,6 +530,34 @@ class GoogleDriveFolderScopeTest {
     }
 
     @Nested
+    @DisplayName("review follow-ups")
+    class ReviewFollowUps {
+
+        @Test
+        @DisplayName("a configured folder whose parent cannot be read is still listed when nothing is excluded")
+        void unreadableAncestorWithoutExclusions() throws SourceException {
+            config.setFolders(List.of(id("fOffers")));
+            fake.script("/files/fSales?", FakeDrive.error(403, "forbidden", "no access to the parent"));
+
+            Recorder run = discover();
+
+            assertEquals(List.of("q1", "q0"), run.acceptedIds());
+            assertNull(run.item("q1").hints().get(GoogleDriveSourceConnector.HINT_FOLDERS),
+                    "no chain is recorded where the ancestry is unknown");
+        }
+
+        @Test
+        @DisplayName("a shortcut target records its real ancestors, not the folder that holds the shortcut")
+        void shortcutTargetRecordsRealChain() throws SourceException {
+            fake.shortcut("sDeep", "to deep", "fLegal", "fDeep", FakeDrive.FOLDER);
+
+            Recorder run = discover();
+
+            assertEquals("/fSales/fArchive/fDeep/", run.item("d").hints().get(GoogleDriveSourceConnector.HINT_FOLDERS));
+        }
+    }
+
+    @Nested
     @DisplayName("folder picker")
     class Picker {
 
@@ -532,6 +601,24 @@ class GoogleDriveFolderScopeTest {
             assertNull(second.nextPageToken());
             assertTrue(fake.requests.stream().filter(uri -> uri.getPath().equals("/drive/v3/files"))
                     .allMatch(uri -> uri.getRawQuery().contains("pageSize=200")));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+                "{\"files\":[{\"id\":\"fX\",\"name\":\"X\",\"mimeType\":\"application/vnd.google-apps.folder\"}],"
+                        + "\"nextPageToken\":{}}",
+                "{\"files\":{}}",
+                "{\"files\":[\"fX\"]}",
+                "{\"files\":[],\"incompleteSearch\":{}}"})
+        @DisplayName("a malformed page is refused, not read as a complete listing")
+        void malformedPage(String body) {
+            fake.script("pageSize=200",
+                    new DriveTransport.DriveResponse(200, Map.of(), body.getBytes(StandardCharsets.UTF_8), false));
+
+            SourceException failure = assertThrows(SourceException.class,
+                    () -> connector.listFolders(context(), "root", null));
+
+            assertInstanceOf(SourceError.Rejected.class, failure.error());
         }
 
         @Test

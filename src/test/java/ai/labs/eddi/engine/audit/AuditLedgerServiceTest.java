@@ -259,6 +259,39 @@ class AuditLedgerServiceTest {
      * could "pass" by simply never evicting, which would strand every later
      * conversation on UNSEQUENCED.
      */
+    /**
+     * A turn the watchdog abandoned submits its audit entries from an interrupted
+     * thread. On PostgreSQL the seed read then failed ("This connection has been
+     * closed": the interrupt closes the read's socket) and every entry of the turn
+     * was recorded unsequenced. The store here refuses a read from an interrupted
+     * thread the same way.
+     */
+    @Test
+    @DisplayName("sequence seed — an interrupted submitter still gets a chain position, and keeps its interrupt")
+    void interruptedSubmitterIsStillSequenced() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        when(auditStore.maxSequence("abandoned")).thenAnswer(invocation -> {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("This connection has been closed.");
+            }
+            return 4L;
+        });
+        service = createService(true, null);
+
+        Thread.currentThread().interrupt();
+        try {
+            service.submit(entry("late-1", "abandoned", "agent1"));
+        } finally {
+            assertTrue(Thread.interrupted(), "the turn's interrupt must survive the seed read");
+        }
+        service.flush();
+
+        var persisted = ArgumentCaptor.forClass(List.class);
+        verify(auditStore).appendBatch(persisted.capture());
+        AuditEntry stored = (AuditEntry) persisted.getValue().getFirst();
+        assertEquals(5L, stored.sequence(), "seeded from max(sequence) + 1, not left unsequenced");
+    }
+
     @Test
     @DisplayName("sequence eviction — fully-persisted conversations are evicted so new ones still chain")
     void sequenceEvictionReclaimsPersistedConversations() {

@@ -22,11 +22,11 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -431,12 +431,11 @@ final class DriveScope {
         String wanted = nfc(segment);
         List<Folder> exact = new ArrayList<>();
         List<Folder> folded = new ArrayList<>();
-        String wantedFolded = wanted.toLowerCase(Locale.ROOT);
         for (Folder child : children) {
             String name = nfc(child.name());
             if (name.equals(wanted)) {
                 exact.add(child);
-            } else if (name.toLowerCase(Locale.ROOT).equals(wantedFolded)) {
+            } else if (name.equalsIgnoreCase(wanted)) {
                 folded.add(child);
             }
         }
@@ -446,6 +445,7 @@ final class DriveScope {
     private List<Folder> subfolders(String parent, String where) throws SourceException {
         List<Folder> children = new ArrayList<>();
         String pageToken = null;
+        Set<String> tokens = new HashSet<>();
         do {
             FolderPage page = api.listFolders(drive.getSharedDriveId(), parent, pageToken, 1000);
             if (page.incompleteSearch()) {
@@ -458,6 +458,11 @@ final class DriveScope {
                         + "its id instead of its path");
             }
             pageToken = page.nextPageToken();
+            if (pageToken != null && !tokens.add(pageToken)) {
+                // A repeated token on an empty page never reaches the folder cap.
+                throw new SourceException(new SourceError.Transient("Google Drive repeated a page token while "
+                        + "listing the folders in " + where + "; a path through it cannot be resolved"));
+            }
         } while (pageToken != null);
         return children;
     }
@@ -480,9 +485,28 @@ final class DriveScope {
 
     /** Whether a folder lies inside an excluded one. */
     private boolean underExclusion(String folderId) throws SourceException {
-        for (JsonNode node : ancestry(folderId)) {
+        List<JsonNode> chain = ancestry(folderId);
+        for (JsonNode node : chain) {
             if (excluded.contains(node.path("id").asText())) {
                 return true;
+            }
+        }
+        if (!chain.isEmpty()) {
+            JsonNode top = chain.get(0);
+            if (!drive.getSharedDriveId().equals(top.path("driveId").asText())) {
+                // The walk left this Shared Drive (a My Drive folder, or another drive's):
+                // it cannot lie inside an exclusion of this one. The connector's own
+                // out-of-drive confirmation judges such a target.
+                return false;
+            }
+            JsonNode parents = top.path("parents");
+            if (!parents.isArray() || parents.isEmpty()
+                    || !drive.getSharedDriveId().equals(parents.get(0).asText(null))) {
+                // The walk stopped below the drive's root: a parent the service account
+                // cannot read. An excluded folder may sit above it.
+                throw new SourceException(new SourceError.Transient("The ancestors of folder " + folderId
+                        + " could not be read up to the Shared Drive, so whether it lies inside an excluded folder "
+                        + "is unknown"));
             }
         }
         return false;
@@ -574,7 +598,7 @@ final class DriveScope {
             return false;
         }
         for (int i = 0; i < b.length; i++) {
-            if (!nfc(a.get(i)).toLowerCase(Locale.ROOT).equals(nfc(b[i]).toLowerCase(Locale.ROOT))) {
+            if (!nfc(a.get(i)).equalsIgnoreCase(nfc(b[i]))) {
                 return false;
             }
         }

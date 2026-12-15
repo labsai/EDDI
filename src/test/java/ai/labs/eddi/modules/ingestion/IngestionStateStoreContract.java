@@ -619,6 +619,26 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a claim past its deadline is taken over, and its holder's late release leaves the new claim held")
+    default void expiredClaimIsTakenOverAndItsLateReleaseIsFenced() {
+        // What a knowledge base's re-embed claim relies on (VectorSpaceGuard
+        // claimReembed / releaseReembed): exclusive while its lease runs, taken over
+        // once it has passed, and a holder that wakes up after the takeover cannot
+        // release the claim of the re-embed that took over.
+        String key = "vector-space:reembed:kb-1";
+        String stalled = store().startRun(key, Instant.now().minusSeconds(1)).orElseThrow();
+        assertTrue(store().startRun(key, Instant.now().plusSeconds(1800)).isEmpty(), "exclusive until reaped");
+
+        assertEquals(1, store().reapStaleRuns(key, Instant.now().minusSeconds(1800)));
+        String takenOver = store().startRun(key, Instant.now().plusSeconds(1800)).orElseThrow();
+        closeRun(stalled, key, IngestionRun.Status.MAINTENANCE);
+
+        assertEquals(takenOver, store().activeRun(key).orElseThrow().runId());
+        assertTrue(store().startRun(key, Instant.now().plusSeconds(1800)).isEmpty());
+        assertTrue(store().activeRun(SOURCE).isEmpty(), "a source's slot is not the knowledge base's");
+    }
+
+    @Test
     @DisplayName("a healthy run is not reaped")
     default void healthyRunSurvivesReaping() {
         openRun(SOURCE);
@@ -906,6 +926,26 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("validators are not put back once the content was invalidated, but the sighting still counts")
+    default void validatorsStayClearedAfterContentWasInvalidated() {
+        // A run that read the row before another run's cleanup cleared it must not
+        // restore validators: the next conditional request would then come back 304
+        // for a document whose chunks are gone.
+        String runId = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", "\"v1\"", "Wed, 21 Oct 2026 07:28:00 GMT", runId);
+        store().invalidateContent(SOURCE);
+
+        store().recordSeen(SOURCE, DOC, runId, "\"v2\"", "Thu, 22 Oct 2026 07:28:00 GMT");
+
+        DocumentState state = store().lookup(SOURCE, DOC).orElseThrow();
+        assertNull(state.etag());
+        assertNull(state.lastModified());
+        assertNull(state.contentHash());
+        assertEquals(runId, state.lastRunId(), "the run still saw the document");
+        assertEquals(0, state.missedRuns());
+    }
+
+    @Test
     @DisplayName("refreshing validators is fenced like every other document write")
     default void staleRunCannotRefreshValidators() {
         String stale = openRun(SOURCE);
@@ -987,6 +1027,38 @@ public interface IngestionStateStoreContract {
                 "embedding it again settles it");
     }
 
+    @Test
+    @DisplayName("a document's content version is replaced alone, fenced on the run, and can be put back")
+    default void contentVersionIsReplacedAndFenced() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT", run);
+        store().recordCitation(SOURCE, DOC, run, "cite-1");
+        DocumentState before = store().lookup(SOURCE, DOC).orElseThrow();
+
+        store().recordContentVersion(SOURCE, DOC, run, null, null, null);
+
+        DocumentState cleared = store().lookup(SOURCE, DOC).orElseThrow();
+        assertTrue(cleared.hasChanged("hash-1"), "the next run must embed the document again");
+        assertNull(cleared.etag(), "a conditional request would earn a 304 and skip it");
+        assertNull(cleared.lastModified());
+        assertFalse(cleared.tombstoned());
+        assertEquals(before.missedRuns(), cleared.missedRuns());
+        assertEquals(before.lastRunId(), cleared.lastRunId());
+        assertEquals("cite-1", cleared.citationHash(), "the citation describes the chunks, not the content version");
+
+        store().recordContentVersion(SOURCE, DOC, run, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT");
+        DocumentState restored = store().lookup(SOURCE, DOC).orElseThrow();
+        assertFalse(restored.hasChanged("hash-1"));
+        assertEquals("\"v1\"", restored.etag());
+        assertEquals("cite-1", restored.citationHash());
+
+        store().recordContentVersion(SOURCE, DOC, "a-run-that-does-not-own-it", null, null, null);
+        assertEquals("hash-1", store().lookup(SOURCE, DOC).orElseThrow().contentHash(), "fenced: a stale run writes nothing");
+
+        store().recordContentVersion(SOURCE, "https://example.com/never-seen", run, null, null, null);
+        assertTrue(store().lookup(SOURCE, "https://example.com/never-seen").isEmpty(), "no row is created");
+    }
+
     // === store fingerprint ===
 
     @Test
@@ -1011,6 +1083,23 @@ public interface IngestionStateStoreContract {
 
         assertEquals(Optional.of("store-epoch=b"), store().storeFingerprint(SOURCE));
         assertEquals(Optional.of("store-epoch=x"), store().storeFingerprint(OTHER_SOURCE));
+    }
+
+    @Test
+    @DisplayName("a store fingerprint recorded if absent is written once, and never replaces one that exists")
+    default void storeFingerprintIfAbsentWritesOnce() {
+        assertTrue(store().recordStoreFingerprintIfAbsent(SOURCE, "first"));
+        assertFalse(store().recordStoreFingerprintIfAbsent(SOURCE, "second"));
+        assertEquals(Optional.of("first"), store().storeFingerprint(SOURCE));
+
+        store().recordStoreFingerprint(OTHER_SOURCE, "kept");
+        assertFalse(store().recordStoreFingerprintIfAbsent(OTHER_SOURCE, "other"));
+        assertEquals(Optional.of("kept"), store().storeFingerprint(OTHER_SOURCE));
+
+        // The empty string is what a restored "no record" leaves: still absent.
+        store().recordStoreFingerprint("empty-source", "");
+        assertTrue(store().recordStoreFingerprintIfAbsent("empty-source", "now"));
+        assertEquals(Optional.of("now"), store().storeFingerprint("empty-source"));
     }
 
     @Test

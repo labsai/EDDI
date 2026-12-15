@@ -5,36 +5,53 @@
 package ai.labs.eddi.configs.rag.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.StoreParameters;
+import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
@@ -43,6 +60,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
  * REST implementation for RAG (Knowledge Base) configuration store.
  */
 @ApplicationScoped
+@OrgBound
 public class RestRagStore implements IRestRagStore {
 
     private static final Logger LOGGER = Logger.getLogger(RestRagStore.class);
@@ -54,6 +72,32 @@ public class RestRagStore implements IRestRagStore {
     private final RagSourceIngestionService sourceIngestionService;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final KnowledgeBaseStorageGuard storageGuard;
+
+    /**
+     * Whether the caller may use the connections the sources name. Null when built
+     * outside the container, where the check is skipped.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
+    }
+
+    /**
+     * Resolves {@code ${vars:…}} in the embedding parameters an update compares:
+     * {@code ${vars:embedding-model}} and the literal it holds are one model.
+     */
+    @Inject
+    GlobalVariableResolver variables;
+
+    /**
+     * Records the previous vector space when an update changes the model of a
+     * knowledge base that has no record yet; {@code null} when constructed directly
+     * (tests), which skips it.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
 
     @Inject
     public RestRagStore(IRagStore ragStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -68,6 +112,16 @@ public class RestRagStore implements IRestRagStore {
         // Built here from collaborators this class already has, rather than injected,
         // so every way of constructing it applies the same storage rules.
         this.storageGuard = new KnowledgeBaseStorageGuard(ragStore, documentDescriptorStore, resourceAccessGuard);
+    }
+
+    /**
+     * Hands the guard the workflow lookup that decides whether
+     * {@code documentIndex} may be turned on. A provider: workflows reach back to
+     * RAG configurations.
+     */
+    @Inject
+    void useWorkflowStore(Provider<IWorkflowStore> workflowStore) {
+        storageGuard.useWorkflowStore(workflowStore);
     }
 
     @Override
@@ -107,15 +161,107 @@ public class RestRagStore implements IRestRagStore {
 
     @Override
     public Response updateRag(String id, Integer version, RagConfiguration ragConfiguration) {
+        return update(id, version, ragConfiguration, true);
+    }
+
+    /**
+     * {@link #updateRag} for a knowledge base that comes from an archive, a sync or
+     * an upgrade, which its owner cannot edit first: settings that older versions
+     * accepted and that the interactive save now refuses are brought into range or
+     * kept, with a WARN naming the knowledge base and the field. Access, storage
+     * rules and everything else are the same.
+     */
+    public Response updateRagLenient(String id, Integer version, RagConfiguration ragConfiguration) {
+        return update(id, version, ragConfiguration, false);
+    }
+
+    private static final Set<RagConfiguration> TOLERATED = Collections.newSetFromMap(new WeakHashMap<>());
+
+    /**
+     * The one update older configurations go through — an import or a sync of an
+     * archive, and an upgrade — whichever way the store was obtained: the lenient
+     * update where the store is this class (it is also true of the CDI client
+     * proxy, which subclasses it), the interactive one for anything else, such as a
+     * test double.
+     */
+    public static Response updateOlderConfig(IRestRagStore store, String id, Integer version, RagConfiguration config) {
+        return store instanceof RestRagStore lenient ? lenient.updateRagLenient(id, version, config) : store.updateRag(id, version, config);
+    }
+
+    /**
+     * Keeps an older configuration usable on the lenient paths: retrieval settings
+     * out of range are clamped, and what the interactive save would refuse (an
+     * unknown store type, a host with a port, a blank name …) is kept, and said at
+     * WARN.
+     */
+    public static void tolerateLegacySettings(RagConfiguration config) {
+        if (config == null) {
+            return;
+        }
+        // Said once per configuration object: a retried or tracked update presents the
+        // same one again.
+        synchronized (TOLERATED) {
+            if (!TOLERATED.add(config)) {
+                return;
+            }
+        }
+        List<String> problems = config.findStrictProblems();
+        if (config.clampRetrievalSettings()) {
+            LOGGER.warnf("Knowledge base '%s': minScore or maxResults were outside the accepted range and were brought into it",
+                    LogSanitizer.sanitize(config.getName()));
+        }
+        for (String problem : problems) {
+            LOGGER.warnf("Knowledge base '%s': %s. Kept as it is: an interactive save would refuse it.", LogSanitizer.sanitize(config.getName()),
+                    LogSanitizer.sanitize(problem));
+        }
+    }
+
+    private Response update(String id, Integer version, RagConfiguration ragConfiguration, boolean interactive) {
         // Before the body is judged: a caller without EDIT should be told that,
         // rather than being handed validation errors about a resource they may not
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
-        prepareForWrite(ragConfiguration);
+        prepareForWrite(ragConfiguration, interactive);
+        requireMayUseSourceConnections(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
-        RagConfiguration previous = readQuietly(id, version);
+        // Not quietly: the document-index rules judge the update against this
+        // version, and a read that failed would look like an ordinary knowledge base
+        // — letting an update switch documentIndex off, or move the index's storage,
+        // past both refusals. A failed read fails the update before anything is
+        // written; one the store would refuse anyway (a missing or stale version)
+        // fails it the same way.
+        // Version 0 ("current") is resolved once, here, and the read and the write
+        // both use the result: resolved twice, a promotion to a document index in
+        // between would be judged against the version before it and then written
+        // over. Pinned, the write of a superseded version is refused (409). The
+        // restricted-provider check reads the same version.
+        version = restVersionInfo.validateParameters(id, version);
+        RagConfiguration previous = restVersionInfo.read(id, version);
+        if (previous == null) {
+            throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
+        }
+        requireMayAuthorProvider(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        // A source that arrives without the id it is stored under - the documented
+        // body carries none, an archive carries another instance's - is still that
+        // source. Read as a new one, the stored one counts as removed, and the
+        // cleanup below deletes everything it ingested and its uploaded files.
+        IngestionSourceIdentity.keep(id, previous, ragConfiguration);
+        // Before the change is stored, and failing the update when it cannot be
+        // recorded:
+        // without a record of the previous space the first use would adopt the new
+        // model
+        // and mix its vectors with the old ones.
+        // Only for the current version: a historical version is refused by the store
+        // (409) after this point, and its model is not the one the vectors were
+        // embedded with, so recording it would pin the wrong space.
+        if (embeddingSpaceChanges(id, previous, ragConfiguration, true) && vectorSpaceGuard != null && !isHistoricalVersion(id, version)) {
+            // A re-embed holds the rebuild mark and will put back the record it saw: a
+            // model stored now would be recorded for vectors made by the old one.
+            vectorSpaceGuard.requireNoReembedInFlight(id, previous);
+            vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
+        }
         Set<String> previousSourceIds = sourceIdsOf(previous);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
@@ -124,7 +270,94 @@ public class RestRagStore implements IRestRagStore {
         // gone from the document must not leave its documents answering questions.
         discardRemovedSources(id, previous, ragConfiguration);
         syncIngestionSchedules(response, id, ragConfiguration, previousSourceIds);
-        return response;
+        return withEmbeddingSpaceWarning(response, id, previous, ragConfiguration);
+    }
+
+    /**
+     * What an update answers with when it changes the embedding model of a
+     * knowledge base that keeps its vectors where they are.
+     *
+     * <p>
+     * A warning, not a refusal: the save is the only way to fix a model that was
+     * wrong, a knowledge base that holds nothing yet loses nothing by it, and a
+     * refusal would block imports and scripted updates that do not read response
+     * bodies. The body is {@code {"warnings": [...], "code": ...}} next to the
+     * usual {@code Location} header, and the refusal that follows (search and
+     * ingest answer 409 until the knowledge base is re-embedded) is what makes the
+     * change safe. Nothing is warned when the vectors move too — another store
+     * location starts empty.
+     */
+    private Response withEmbeddingSpaceWarning(Response response, String id, RagConfiguration previous, RagConfiguration updated) {
+        if (response == null || !embeddingSpaceChanges(id, previous, updated, false)) {
+            return response;
+        }
+        VectorSpace before = VectorSpace.of(previous, resolvedEmbeddingParameters(previous));
+        VectorSpace after = VectorSpace.of(updated, resolvedEmbeddingParameters(updated));
+        IResourceId resourceId = resourceIdOf(response);
+        String reembed = "POST /ragstore/rags/" + id + "/reembed"
+                + (resourceId == null || resourceId.getVersion() == null ? "" : "?version=" + resourceId.getVersion());
+        String warning = "The embedding model of this knowledge base changed from " + before.describe() + " to "
+                + after.describe() + ". If its vector store already holds vectors, they were made by the old model: "
+                + "searching and ingesting are refused until the knowledge base is re-embedded (" + reembed + ").";
+        LOGGER.warnf("Knowledge base %s: %s", LogSanitizer.sanitize(id), LogSanitizer.sanitize(warning));
+        return Response.fromResponse(response).type(MediaType.APPLICATION_JSON_TYPE)
+                .entity(Map.of("warnings", List.of(warning), "code", "EMBEDDING_SPACE_CHANGED")).build();
+    }
+
+    /**
+     * Whether an update changes the embedding model of a knowledge base that keeps
+     * its vectors where they are (nothing is changed when the vectors move too:
+     * another store location starts empty).
+     */
+    private boolean embeddingSpaceChanges(String id, RagConfiguration previous, RagConfiguration updated, boolean strict) {
+        if (previous == null || updated == null) {
+            return false;
+        }
+        // Resolver-aware, like the guard that records the space: ${vars:host} and the
+        // host it stands for are one location.
+        // Strict before the write: a location that cannot be resolved must fail the
+        // update, not compare as "different" and skip recording the previous space.
+        // After the write it only decides a warning, so it stays best effort.
+        // The spaces are compared first (best effort, no location needed): a save
+        // that keeps the model must not fail on a location it never uses.
+        if (!VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
+                .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)))) {
+            return false;
+        }
+        String location = resolvedLocation(id, updated, strict);
+        return location != null && location.equals(resolvedLocation(id, previous, strict));
+    }
+
+    private String resolvedLocation(String id, RagConfiguration config, boolean strict) {
+        if (vectorSpaceGuard != null) {
+            try {
+                return vectorSpaceGuard.locationOf(id, config);
+            } catch (RuntimeException e) {
+                if (strict) {
+                    throw e;
+                }
+                // A variable that cannot be resolved now: compared as written.
+            }
+        }
+        return KnowledgeBaseStorage.vectorSpaceLocation(id, config);
+    }
+
+    /**
+     * The embedding parameters with their global variables resolved; as written
+     * when they cannot be resolved right now (a reference then compares as the
+     * reference, which at worst warns about a change that is none).
+     */
+    private Map<String, String> resolvedEmbeddingParameters(RagConfiguration config) {
+        Map<String, String> params = config.getEmbeddingParameters();
+        if (variables == null || params == null || params.isEmpty()) {
+            return params;
+        }
+        try {
+            Map<String, String> resolved = variables.resolveAll(params);
+            return resolved == null ? params : resolved;
+        } catch (RuntimeException e) {
+            return params;
+        }
     }
 
     /**
@@ -217,6 +450,8 @@ public class RestRagStore implements IRestRagStore {
     @Override
     public Response createRag(RagConfiguration ragConfiguration) {
         prepareForWrite(ragConfiguration);
+        requireMayUseSourceConnections(ragConfiguration);
+        requireMayAuthorProvider(ragConfiguration, null);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
         syncIngestionSchedules(response, null, ragConfiguration, Set.of());
@@ -236,6 +471,16 @@ public class RestRagStore implements IRestRagStore {
      * for two billion reads (CodeQL flagged the arithmetic; the loop was the real
      * problem).
      */
+    /** Whether {@code version} is known to be older than the current one. */
+    private boolean isHistoricalVersion(String id, Integer version) {
+        try {
+            IResourceId current = restVersionInfo.getCurrentResourceId(id);
+            return current != null && current.getVersion() != null && version != null && !current.getVersion().equals(version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
+    }
+
     private boolean hasCurrentVersion(String id) {
         try {
             return restVersionInfo.getCurrentResourceId(id) != null;
@@ -243,6 +488,38 @@ public class RestRagStore implements IRestRagStore {
             return false;
         }
     }
+
+    /**
+     * A source that names a connection — a Google Drive source's service account —
+     * copies what that account can read into this knowledge base, on a schedule if
+     * it has one. Saving it is using the connection, so the caller needs USE on
+     * each one named (see {@link SourceConnectionAccess}); every save checks, since
+     * a scope change under the same connection changes what it copies.
+     */
+    private void requireMayUseSourceConnections(RagConfiguration ragConfiguration) {
+        if (sourceConnectionAccess == null) {
+            return;
+        }
+        sourceConnectionAccess.refusalFor(ragConfiguration).ifPresent(refusal -> {
+            throw new BadRequestException(refusal);
+        });
+    }
+
+    /**
+     * Refuses an embedding provider that authenticates with the server's own cloud
+     * identity from a caller who is not an administrator, unless {@code previous}
+     * already had exactly that setting — see {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(RagConfiguration candidate, RagConfiguration previous) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, previous, "rag");
+        }
+    }
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     private RagConfiguration readQuietly(String id, Integer version) {
         try {
@@ -320,6 +597,10 @@ public class RestRagStore implements IRestRagStore {
      * {@link RagConfiguration#findUnsupportedSettings()}.
      */
     private void prepareForWrite(RagConfiguration ragConfiguration) {
+        prepareForWrite(ragConfiguration, true);
+    }
+
+    private void prepareForWrite(RagConfiguration ragConfiguration, boolean interactive) {
         if (ragConfiguration == null) {
             // RestVersionInfo rejects null with its own error message.
             return;
@@ -336,7 +617,12 @@ public class RestRagStore implements IRestRagStore {
             // a bad request with a 500.
             requireNoNullSources(ragConfiguration);
             assignSourceIds(ragConfiguration);
-            ragConfiguration.validate();
+            if (interactive) {
+                ragConfiguration.validate();
+            } else {
+                tolerateLegacySettings(ragConfiguration);
+                ragConfiguration.validateLenient();
+            }
             requireValidCronExpressions(ragConfiguration);
         } catch (IllegalArgumentException e) {
             throw new BadRequestException(e.getMessage(), e);
@@ -498,12 +784,20 @@ public class RestRagStore implements IRestRagStore {
     }
 
     @Override
-    public Response deleteRag(String id, Integer version, Boolean permanent) {
+    public Response deleteRag(String id, Integer version, Boolean permanent, Boolean force) {
+        // The access check first (the delete below makes it again): the refusal for
+        // the default index says what the deployment's property names, which is for
+        // a caller who may delete this configuration only.
+        restVersionInfo.requireOwnAccess(id);
+        // The version the delete will act on (0 names the current one), resolved once:
+        // the default-index check below and the delete must mean the same version.
+        version = restVersionInfo.validateParameters(id, version);
+        requireNotTheDefaultIndex(id, version, Boolean.TRUE.equals(permanent));
         // Read before deleting: afterwards there is nothing left to tell us which
         // schedules belonged to this knowledge base, and an orphaned schedule keeps
         // crawling a third-party site on behalf of a config that no longer exists.
         RagConfiguration deleted = readQuietly(id, version);
-        Response response = restVersionInfo.delete(id, version, permanent);
+        Response response = restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
 
         // Only once no readable version is left. Deleting an OLD version of a
         // knowledge base that is still deployed at a newer one used to remove the
@@ -527,11 +821,59 @@ public class RestRagStore implements IRestRagStore {
         return response;
     }
 
+    /**
+     * {@code eddi.documents.index.default-rag}, read where it is needed. A field so
+     * a test can set it.
+     */
+    Supplier<Optional<String>> defaultIndexRag = () -> new DocumentSettings().indexDefaultRag();
+
+    /**
+     * The configuration {@code eddi.documents.index.default-rag} names (or the
+     * version it pins) cannot be deleted — a permanent delete removes every version
+     * — since every node checks that property when it starts, and would refuse to
+     * start without it.
+     */
+    private void requireNotTheDefaultIndex(String id, Integer version, boolean permanent) {
+        Optional<String> configured;
+        try {
+            configured = defaultIndexRag.get();
+        } catch (RuntimeException e) {
+            return; // no configuration to read: nothing names this one
+        }
+        if (configured.isEmpty()) {
+            return;
+        }
+        DocumentIndexEligibility.Reference reference;
+        try {
+            reference = DocumentIndexEligibility.parseReference(configured.get());
+        } catch (IllegalArgumentException e) {
+            return; // the startup check reports a malformed property
+        }
+        if (id != null && id.equals(reference.id()) && (reference.version() == null || permanent || reference.version().equals(version))) {
+            throw new BadRequestException("This RAG configuration is the deployment's default document index ("
+                    + DocumentSettings.INDEX_DEFAULT_RAG + "). Change that property before deleting it: a node refuses to start "
+                    + "while it names a configuration that does not exist.");
+        }
+    }
+
     @Override
     public Response duplicateRag(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
         RagConfiguration config = restVersionInfo.read(id, version);
         RedactionMarkerGuard.requireNone(config);
+        // A copy is a new knowledge base authored by whoever duplicates it.
+        requireMayAuthorProvider(config, null);
+        // Not validated as a whole (see below), but a copy must not carry a vault
+        // reference outside the embedding credential: that is how a secret is read
+        // back through the provider's error. Create and update refuse it in validate().
+        String misplacedReference = EmbeddingParameters.findMisplacedVaultReference(config.getEmbeddingProvider(),
+                config.getEmbeddingParameters());
+        if (misplacedReference == null) {
+            misplacedReference = StoreParameters.findMisplacedVaultReference(config.getStoreType(), config.getStoreParameters());
+        }
+        if (misplacedReference != null) {
+            throw new BadRequestException(misplacedReference);
+        }
         // Normalize only — see normalizeLegacyChunkStrategy: a copy of an existing
         // document must not be refused just because the rules tightened after it was
         // stored.
@@ -542,6 +884,9 @@ public class RestRagStore implements IRestRagStore {
         // and cron would run against the original's documents — replacing and
         // tombstoning them while the original's state still says "unchanged".
         detachIngestionSources(config);
+        // The copy names the original's connections, and its owner may run them: the
+        // rule create applies. VIEW on a published original is no USE on its Drive.
+        requireMayUseSourceConnections(config);
         // A copy is a new knowledge base, so it gets a store of its own. A copy of a
         // 6.5.0 name-layout knowledge base used to share the original's store
         // through the name it inherits — and so read, and overwrite, its documents.

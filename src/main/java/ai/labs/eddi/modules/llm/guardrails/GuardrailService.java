@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
@@ -93,6 +94,12 @@ public class GuardrailService {
     private static final String TYPE_CLASSIFIER = "classifier";
 
     /**
+     * Guardrail types that exist to keep text from the user: {@code streaming:
+     * retract} on one of them fails the deploy.
+     */
+    private static final Set<String> SAFETY_TYPES = Set.of(TYPE_CLASSIFIER, "pii-redaction", "prompt-injection");
+
+    /**
      * Bound on the distinct unknown types warned about, so a typo cannot grow
      * memory.
      */
@@ -134,8 +141,12 @@ public class GuardrailService {
     /**
      * The configuration problems of these guardrails, as reported by each type's
      * {@link ContentGuardrail#validate}, prefixed with where the guardrail sits
-     * ({@code inputGuardrails[0]}). Unknown types are not problems here — they are
-     * skipped with a WARN at run time, so a config written for a newer EDDI loads.
+     * ({@code inputGuardrails[0]}). Unknown types are not problems here — the
+     * caller decides: input and output lists refuse them through
+     * {@link #unknownTypeProblems} (a mistyped type must not silently disable the
+     * protection), the tool-call list rejects them on its own. At run time an
+     * unknown type is still skipped with a WARN, as a last line for a document that
+     * got past both checks.
      */
     public List<String> validate(String listName, List<GuardrailConfig> configs) {
         List<String> problems = new ArrayList<>();
@@ -148,6 +159,10 @@ public class GuardrailService {
             if (exhaustion != null) {
                 problems.add(listName + "[" + i + "]: " + exhaustion);
             }
+            String streaming = config != null ? streamingProblem(listName, config) : null;
+            if (streaming != null) {
+                problems.add(listName + "[" + i + "]: " + streaming);
+            }
             ContentGuardrail guardrail = config != null && config.getType() != null ? byType.get(config.getType()) : null;
             if (guardrail == null) {
                 continue;
@@ -155,6 +170,30 @@ public class GuardrailService {
             String problem = guardrail.validate(config.getParameters());
             if (problem != null) {
                 problems.add(listName + "[" + i + "]: " + problem);
+            }
+        }
+        return problems;
+    }
+
+    /**
+     * One problem per guardrail of this list whose type is missing or not
+     * registered, naming the list, the index, the type and the known types. A typo
+     * such as {@code pii-redacton} would otherwise deploy and silently run without
+     * the protection the author asked for.
+     */
+    public List<String> unknownTypeProblems(String listName, List<GuardrailConfig> configs) {
+        List<String> problems = new ArrayList<>();
+        if (configs == null) {
+            return problems;
+        }
+        for (int i = 0; i < configs.size(); i++) {
+            GuardrailConfig config = configs.get(i);
+            if (config == null) {
+                continue;
+            }
+            String type = config.getType();
+            if (type == null || !byType.containsKey(type)) {
+                problems.add(listName + "[" + i + "]: unknown guardrail type '" + type + "'; known types: " + new TreeSet<>(byType.keySet()));
             }
         }
         return problems;
@@ -183,6 +222,32 @@ public class GuardrailService {
         }
         if (LIST_INPUT.equals(listName)) {
             return "onExhausted 'deliver-best' applies to output guardrails only — an input reprompt blocks";
+        }
+        return null;
+    }
+
+    /**
+     * {@code streaming}: {@code buffer} (the default) or {@code retract}, which
+     * only means something for an output guardrail — on input there is no streamed
+     * answer to take back, so it is refused rather than ignored.
+     */
+    private static String streamingProblem(String listName, GuardrailConfig config) {
+        String value = config.getStreaming();
+        if (value == null || value.isBlank() || GuardrailConfig.STREAMING_BUFFER.equalsIgnoreCase(value.trim())) {
+            return null;
+        }
+        if (!config.retractsWhenStreamed()) {
+            return "streaming must be 'buffer' or 'retract'";
+        }
+        if (LIST_INPUT.equals(listName)) {
+            return "streaming 'retract' applies to output guardrails only — there is no streamed answer to take back on input";
+        }
+        if (SAFETY_TYPES.contains(config.getType())) {
+            // A retraction cannot recall what the user already read: on a guardrail that
+            // exists to keep text from the user, retract would turn prevention into a
+            // correction after the fact. Refused, not merely warned about.
+            return "streaming 'retract' is not allowed on a " + config.getType()
+                    + " guardrail: it would show the user the text it exists to stop before taking it back — use 'buffer'";
         }
         return null;
     }
@@ -239,18 +304,41 @@ public class GuardrailService {
      * {@code warn}-only guardrails do not force buffering, unless their
      * {@code failMode} is {@code closed}: an evaluation that fails then withholds
      * the answer, exactly as a {@code block} verdict would ({@link #failsClosed}).
+     * A guardrail set to {@code streaming: "retract"} does not force buffering: the
+     * answer streams and is taken back if the guardrail changes it
+     * ({@link #retractsStreamedText}).
      */
     public static boolean requiresBuffering(List<GuardrailConfig> outputGuardrails) {
         if (outputGuardrails == null) {
             return false;
         }
         for (GuardrailConfig config : outputGuardrails) {
-            if (config == null) {
+            if (config == null || config.retractsWhenStreamed()) {
                 continue;
             }
             GuardrailAction action = GuardrailAction.parse(config.getAction());
             if (action.mayChangeText() || failsClosed(config, action)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether any of these output guardrails can change the answer and is set to
+     * {@code streaming: "retract"} — the answer may then stream and be taken back
+     * after the guardrails ran.
+     */
+    public static boolean retractsStreamedText(List<GuardrailConfig> outputGuardrails) {
+        if (outputGuardrails == null) {
+            return false;
+        }
+        for (GuardrailConfig config : outputGuardrails) {
+            if (config != null && config.retractsWhenStreamed()) {
+                GuardrailAction action = GuardrailAction.parse(config.getAction());
+                if (action.mayChangeText() || failsClosed(config, action)) {
+                    return true;
+                }
             }
         }
         return false;

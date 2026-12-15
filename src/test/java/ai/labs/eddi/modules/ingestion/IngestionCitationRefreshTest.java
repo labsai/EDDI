@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
+import ai.labs.eddi.modules.ingestion.connector.SourceDocument.ResponseValidators;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
@@ -25,11 +26,13 @@ import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
+import dev.langchain4j.store.embedding.EmbeddingStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -37,15 +40,20 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.when;
 
 /**
@@ -72,13 +80,14 @@ class IngestionCitationRefreshTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenAnswer(i -> embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenAnswer(i -> embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(true);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             embedCalls.incrementAndGet();
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
         connector = new Versioned();
     }
@@ -190,6 +199,61 @@ class IngestionCitationRefreshTest {
     }
 
     @Test
+    @DisplayName("a run superseded between its ownership check and its citation write changes nothing")
+    void supersededRunDoesNotOverwriteANewerCitation() {
+        run();
+        String newer = ContentHashes.citation("newer.txt", "https://drive.example/newer");
+        embeddingStore.beforeNextMetadataUpdate(() -> {
+            // Another run takes the source and re-cites the chunks first.
+            var stale = stateStore.activeRun(key()).orElseThrow();
+            stateStore.finishRun(new IIngestionStateStore.IngestionRun(stale.runId(), key(),
+                    IIngestionStateStore.IngestionRun.Status.FAILED, null, null, 0, 0, 0, 0, 0, 0, 0.0, null));
+            stateStore.startRun(key()).orElseThrow();
+            List<TextSegment> segments = embeddingStore.segments();
+            for (int i = 0; i < segments.size(); i++) {
+                var metadata = segments.get(i).metadata().copy()
+                        .put(IngestionPipeline.METADATA_TITLE, "newer.txt")
+                        .put(IngestionPipeline.METADATA_URL, "https://drive.example/newer")
+                        .put(IngestionPipeline.METADATA_CITATION, newer);
+                segments.set(i, TextSegment.from(segments.get(i).text(), metadata));
+            }
+        });
+        connector.name = "stale.txt";
+
+        run();
+
+        TextSegment chunk = onlyChunk();
+        assertEquals("newer.txt", chunk.metadata().getString(IngestionPipeline.METADATA_TITLE));
+        assertEquals(newer, chunk.metadata().getString(IngestionPipeline.METADATA_CITATION));
+        assertEquals(1, embedCalls.get(), "the superseded run embeds nothing either");
+    }
+
+    @Test
+    @DisplayName("chunks written before they carried a citation fingerprint are embedded again on a rename, once")
+    void chunksWithoutAFingerprintAreReembeddedOnce() {
+        run();
+        List<TextSegment> segments = embeddingStore.segments();
+        for (int i = 0; i < segments.size(); i++) {
+            var metadata = segments.get(i).metadata().copy();
+            metadata.remove(IngestionPipeline.METADATA_CITATION);
+            segments.set(i, TextSegment.from(segments.get(i).text(), metadata));
+        }
+        connector.name = "policy.txt";
+
+        IngestionReport renamed = run();
+
+        assertEquals(1, renamed.documentsIngested());
+        assertEquals(2, embedCalls.get());
+        assertEquals("policy.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+
+        connector.name = "policy-v2.txt";
+        IngestionReport again = run();
+        assertEquals(0, again.documentsIngested(), "now carrying the fingerprint, a rename is an in-place update");
+        assertEquals(2, embedCalls.get());
+        assertEquals("policy-v2.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    @Test
     @DisplayName("an unchanged file costs no metadata write, run after run")
     void unchangedCostsNothing() {
         run();
@@ -197,6 +261,36 @@ class IngestionCitationRefreshTest {
         run();
         assertEquals(0, embeddingStore.metadataUpdates());
         assertEquals(1, embedCalls.get());
+    }
+
+    @Test
+    @DisplayName("a store without metadata updates marks the citation pending before it re-embeds: a failed state write cannot leave the old fingerprint")
+    void reembeddingMarksTheCitationPendingFirst() {
+        run();
+        @SuppressWarnings("unchecked")
+        EmbeddingStore<TextSegment> plain = mock(EmbeddingStore.class, delegatesTo(embeddingStore));
+        assertTrue(!(plain instanceof SegmentMetadataUpdates));
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(plain);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(plain);
+        stateStore.failRecordIngested = true;
+        connector.name = "policy.txt";
+
+        try {
+            run();
+        } catch (RuntimeException expected) {
+            // the state write failed after the chunks were replaced
+        }
+
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "the row must not keep vouching for the old title");
+        connector.name = "notes.txt";
+        stateStore.failRecordIngested = false;
+        int fetchedBefore = connector.fetched.size();
+
+        run();
+
+        assertTrue(connector.fetched.size() > fetchedBefore, "renamed back, the document is embedded again, not CURRENT");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
     }
 
     @Test
@@ -259,6 +353,119 @@ class IngestionCitationRefreshTest {
         assertEquals(1, preview.documentsUnchanged());
         assertEquals(0, embeddingStore.metadataUpdates());
         assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    @Test
+    @DisplayName("a preview counts a rename as a re-embedding where the store cannot update metadata, and writes nothing")
+    void previewReportsTheReembeddingARunWouldPay() {
+        run();
+        connector.name = "policy.txt";
+        when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(false);
+        int writeStoreRequests = mockingDetails(storeFactory).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("getOrCreateForIngestion")).toList().size();
+
+        IngestionReport preview = run(connector, Mode.PREVIEW);
+
+        assertEquals(1, preview.documentsIngested(), "what an ingestion run would embed again");
+        assertEquals(0, preview.documentsUnchanged());
+        assertEquals(1, embedCalls.get(), "a preview embeds nothing");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+        assertEquals(writeStoreRequests, mockingDetails(storeFactory).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("getOrCreateForIngestion")).toList().size(),
+                "a preview takes no write store");
+    }
+
+    @Test
+    @DisplayName("a preview counts a document whose citation update was left pending as a re-embedding")
+    void previewCountsAPendingCitationAsReembedding() {
+        run();
+        connector.name = "policy.txt";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run();
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+
+        IngestionReport preview = run(connector, Mode.PREVIEW);
+
+        assertEquals(1, preview.documentsIngested(), "a run matches no chunk to the pending mark and embeds again");
+        assertEquals(0, preview.documentsUnchanged());
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "a preview writes nothing");
+        IngestionReport ingest = run();
+        assertEquals(preview.documentsIngested(), ingest.documentsIngested(), "the preview said what the run did");
+    }
+
+    @Test
+    @DisplayName("a rename that did not land is a failure of the run, not an unchanged document")
+    void failedCitationRefreshIsReported() {
+        run();
+        connector.name = "policy.txt";
+        embeddingStore.failAfterNextMetadataUpdate();
+
+        IngestionReport report = run();
+
+        assertEquals(0, report.documentsUnchanged());
+        assertEquals(1, report.documentsFailed(), "the old title is still what retrieval returns");
+        assertEquals(1, report.documentsSeen());
+    }
+
+    @Test
+    @DisplayName("a pending citation is embedded again even when the next listing carries no citation")
+    void pendingCitationWithoutACitationIsNotUnchanged() {
+        run();
+        connector.name = "policy.txt";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run();
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+        connector.withCitation = false;
+
+        IngestionReport next = run();
+
+        assertEquals(1, next.documentsIngested(), "the pending row vouches for nothing, citation or not");
+        assertEquals(0, next.documentsUnchanged());
+        assertEquals(2, connector.fetched.size(), "fetched on the first run and again now");
+        assertNotEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "the re-embedding settles the pending mark");
+
+        IngestionReport after = run();
+        assertEquals(1, after.documentsUnchanged(), "and then the document rests");
+        assertEquals(2, connector.fetched.size());
+    }
+
+    @Test
+    @DisplayName("a page back at the validators of a row whose citation is pending is fetched, not revalidated")
+    void pendingCitationIsNotRevalidated() {
+        // A web page that answers 304 to the validators it was last stored with.
+        var page = new Versioned() {
+            String etag = "v1";
+            String title = "Travel";
+
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                if (context.knownVersion("f1").map(known -> etag.equals(known.etag())).orElse(false)) {
+                    context.accept(WorkItem.unchanged("f1", context.partition()));
+                } else {
+                    context.accept(WorkItem.prefetched(new SourceDocument("f1", new Content.Text("Same body"), null,
+                            new ResponseValidators(etag, null), false,
+                            Map.of(SourceMetadataKeys.TITLE, title, SourceMetadataKeys.CITATION_URL, link)),
+                            context.partition()));
+                }
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.FULL_LISTING, null, null, null);
+            }
+        };
+        run(page, Mode.INGEST);
+        page.etag = "v2";
+        page.title = "Travel booking";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run(page, Mode.INGEST);
+        assertEquals("Travel booking", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE),
+                "the update landed, its acknowledgement did not");
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+        page.etag = "v1";
+        page.title = "Travel";
+
+        run(page, Mode.INGEST);
+
+        assertEquals("Travel", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
     }
 
     @Test

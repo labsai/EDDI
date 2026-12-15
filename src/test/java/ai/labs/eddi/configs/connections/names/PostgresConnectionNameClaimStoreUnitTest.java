@@ -15,12 +15,14 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import javax.sql.DataSource;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -30,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -95,6 +99,15 @@ class PostgresConnectionNameClaimStoreUnitTest {
         verify(preparedStatement, times(invocations(connection, "prepareStatement"))).close();
     }
 
+    /**
+     * The result set the scenario's query handed out was closed — the store reads
+     * it in try-with-resources. (One mock stands for every result set, and the
+     * schema check shares it, so the count is not per query.)
+     */
+    private void assertEveryResultSetClosed() throws SQLException {
+        verify(resultSet, atLeastOnce()).close();
+    }
+
     private static int invocations(Object mock, String method) {
         return (int) mockingDetails(mock).getInvocations().stream().filter(invocation -> invocation.getMethod().getName().equals(method))
                 .count();
@@ -114,23 +127,51 @@ class PostgresConnectionNameClaimStoreUnitTest {
         store.claim(TENANT, NAME, "token-1");
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement).execute(ddl.capture());
-        assertTrue(ddl.getValue().contains("CREATE TABLE IF NOT EXISTS connection_name_claims"), ddl.getValue());
-        assertTrue(ddl.getValue().contains("UNIQUE (tenant_id, connection_name)"), "the constraint is the whole guarantee: " + ddl.getValue());
-        assertTrue(ddl.getValue().contains("claimed_at TIMESTAMPTZ"),
-                "compared with CURRENT_TIMESTAMP, so it must be the same kind of timestamp: " + ddl.getValue());
+        verify(statement, times(5)).execute(ddl.capture());
+        String create = ddl.getAllValues().get(0);
+        assertTrue(create.contains("CREATE TABLE IF NOT EXISTS connection_name_claims"), create);
+        assertTrue(create.contains("UNIQUE (tenant_id, connection_name)"), "the constraint is the whole guarantee: " + create);
+        assertTrue(create.contains("claimed_at TIMESTAMPTZ"), "compared with CURRENT_TIMESTAMP, so it must be the same kind of timestamp: " + create);
+        // The marks arrive on a table of the first release too: idempotent, in the same
+        // step.
+        assertEquals(List.of(PostgresConnectionNameClaimStore.ADD_RELIED_ON, PostgresConnectionNameClaimStore.ADD_WITHDRAWING,
+                PostgresConnectionNameClaimStore.ADD_RELIANTS, PostgresConnectionNameClaimStore.ADD_ABANDONED), ddl.getAllValues().subList(1, 5));
+        assertTrue(ddl.getAllValues().subList(1, 5).stream().allMatch(sql -> sql.contains("ADD COLUMN IF NOT EXISTS")),
+                ddl.getAllValues().toString());
         assertEveryConnectionAndStatementClosed();
     }
 
     @Test
-    @DisplayName("a failed schema step still closes its statement and connection")
+    @DisplayName("a failed schema step surfaces to the caller and still closes its statement and connection")
     void schemaFailureClosesItsResources() throws Exception {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+
+        assertThrows(IllegalStateException.class, () -> store.claim(TENANT, NAME, "token-1"));
+
+        verify(statement).close();
+        assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
+    @DisplayName("a failed schema step is not fatal when the table already exists (a role without DDL rights)")
+    void schemaFailureWithTheTablePresentProceeds() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        // the only query this path runs is the catalogue check: the table is there
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         assertTrue(store.claim(TENANT, NAME, "token-1"));
+        assertTrue(store.claim(TENANT, NAME, "token-2"));
 
-        verify(statement).close();
+        // the table, then each column the marks added
+        verify(preparedStatement, atLeastOnce()).setString(1, "connection_name_claims");
+        verify(preparedStatement).setString(2, "relied_on_connection_id");
+        verify(preparedStatement).setString(2, "withdrawing_connection_id");
+        verify(preparedStatement).setString(2, "reliants");
+        verify(preparedStatement).setString(2, "abandoned_connection_id");
+        verify(statement, times(1)).execute(anyString());
+        verify(resultSet, times(5)).close(); // the catalogue checks' results
         assertEveryConnectionAndStatementClosed();
     }
 
@@ -253,6 +294,166 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(sql.contains("SET connection_id = ?") && sql.contains("AND claim_token = ?"), sql);
         verify(preparedStatement).setString(1, "c1");
         verify(preparedStatement).setString(4, "token-1");
+    }
+
+    @Test
+    @DisplayName("find maps the reliance and withdrawal marks, and the provisional reliances (a malformed entry is skipped)")
+    void findMapsTheMarks() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("connection_id")).thenReturn("c1");
+        when(resultSet.getString("relied_on_connection_id")).thenReturn("c1");
+        when(resultSet.getString("withdrawing_connection_id")).thenReturn("c0");
+        when(resultSet.getString("abandoned_connection_id")).thenReturn("c1");
+        Array reliants = mock(Array.class);
+        when(reliants.getArray()).thenReturn(new String[]{"c1:import-a", "malformed", null});
+        when(resultSet.getArray("reliants")).thenReturn(reliants);
+
+        NameClaim claim = store.find(TENANT, NAME).orElseThrow();
+
+        assertTrue(claim.reliedOn());
+        assertTrue(claim.abandoned());
+        assertFalse(claim.withdrawing(), "a mark naming another connection than the claim holds is unset");
+        assertEquals(List.of(new IConnectionNameClaimStore.Reliant("c1", "import-a")), claim.reliants());
+        assertEveryResultSetClosed();
+    }
+
+    @Test
+    @DisplayName("markReliedOn is one UPDATE … RETURNING: marks only the held, unwithdrawn connection and answers from the row it left")
+    void markReliedOnIsOneStatement() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("connection_id")).thenReturn("c1");
+
+        assertEquals(IConnectionNameClaimStore.Reliance.MARKED, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+
+        String sql = capturedSql();
+        assertTrue(sql.contains("WHEN connection_id = ? AND withdrawing_connection_id IS DISTINCT FROM connection_id"), sql);
+        assertTrue(sql.contains("array_append"), sql);
+        assertTrue(sql.contains("RETURNING tenant_id"), "a space before the columns: " + sql);
+        verify(preparedStatement).setString(1, "c1");
+        verify(preparedStatement).setString(2, "c1:import-a");
+        verify(preparedStatement).setString(3, "c1:import-a");
+        verify(preparedStatement).setString(4, TENANT);
+        verify(preparedStatement).setString(5, NAME);
+        verify(resultSet).close();
+        assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
+    }
+
+    @Test
+    @DisplayName("markReliedOn reads withdrawing, another holder and no claim from the returned row")
+    void markReliedOnReportsEveryCase() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getString("connection_id")).thenReturn("c1", "c2");
+        when(resultSet.getString("withdrawing_connection_id")).thenReturn("c1", (String) null);
+
+        assertEquals(IConnectionNameClaimStore.Reliance.WITHDRAWING, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+        assertEquals(IConnectionNameClaimStore.Reliance.OTHER_HOLDER, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+        assertEquals(IConnectionNameClaimStore.Reliance.NO_CLAIM, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+        assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
+    }
+
+    @Test
+    @DisplayName("withdraw is one UPDATE … RETURNING on the held, unwithdrawn connection that records the withdrawal or, when relied on, "
+            + "the give-up; cancelWithdrawal only undoes a withdrawal")
+    void withdrawAndCancelAreConditional() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getBoolean(1)).thenReturn(true, false);
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+
+        assertEquals(IConnectionNameClaimStore.Withdrawal.WITHDRAWN, store.withdraw(TENANT, NAME, "c1"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.LEFT_TO_RELIERS, store.withdraw(TENANT, NAME, "c1"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.REFUSED, store.withdraw(TENANT, NAME, "c1"));
+        assertFalse(store.cancelWithdrawal(TENANT, NAME, "c1"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(4)).prepareStatement(sql.capture());
+        String withdraw = sql.getAllValues().get(0);
+        assertTrue(withdraw.contains("THEN connection_id ELSE withdrawing_connection_id END"), withdraw);
+        assertTrue(withdraw.contains("THEN abandoned_connection_id ELSE connection_id END"), withdraw);
+        assertTrue(withdraw.contains("AND connection_id = ?"), withdraw);
+        assertTrue(withdraw.contains("relied_on_connection_id IS DISTINCT FROM connection_id"), withdraw);
+        assertTrue(withdraw.contains("split_part(r, ':', 1) = connection_id"), "a provisional reliance counts: " + withdraw);
+        assertTrue(withdraw.contains("AND withdrawing_connection_id IS DISTINCT FROM connection_id RETURNING"), withdraw);
+        String cancel = sql.getAllValues().get(3);
+        assertTrue(cancel.contains("SET withdrawing_connection_id = NULL") && cancel.contains("withdrawing_connection_id = connection_id"), cancel);
+        verify(preparedStatement, times(4)).setString(3, "c1");
+        assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
+    }
+
+    @Test
+    @DisplayName("confirmReliance removes the entry and sets the permanent mark, answered from the row it left")
+    void confirmRelianceIsOneStatement() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("connection_id")).thenReturn("c1");
+        when(resultSet.getString("relied_on_connection_id")).thenReturn("c1");
+
+        assertTrue(store.confirmReliance(TENANT, NAME, "c1", "import-a"));
+        assertFalse(store.confirmReliance(TENANT, NAME, "c1", "import-a"), "no claim");
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("array_remove(reliants, ?)"), sql.getValue());
+        assertTrue(sql.getValue().contains("WHEN connection_id = ? THEN connection_id ELSE relied_on_connection_id END"), sql.getValue());
+        verify(preparedStatement, times(2)).setString(1, "c1:import-a");
+        assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
+    }
+
+    @Test
+    @DisplayName("releaseReliance reads the claim under its row lock, decides the hand-off from it, and writes in the same transaction")
+    void releaseRelianceDecidesUnderTheRowLock() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("connection_id")).thenReturn("c1");
+        when(resultSet.getString("abandoned_connection_id")).thenReturn("c1");
+        Array reliants = mock(Array.class);
+        when(reliants.getArray()).thenReturn(new String[]{"c1:import-a"});
+        when(resultSet.getArray("reliants")).thenReturn(reliants);
+        when(connection.getAutoCommit()).thenReturn(true);
+
+        assertTrue(store.releaseReliance(TENANT, NAME, "c1", "import-a"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().get(0).endsWith("FOR UPDATE"), sql.getAllValues().get(0));
+        assertTrue(sql.getAllValues().get(1).contains("withdrawing_connection_id = CASE WHEN ? THEN connection_id"), sql.getAllValues().get(1));
+        verify(preparedStatement).setBoolean(2, true);
+        verify(connection).setAutoCommit(false);
+        verify(connection).commit();
+        verify(connection).setAutoCommit(true);
+        assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
+    }
+
+    @Test
+    @DisplayName("releaseReliance rolls back and surfaces a failure")
+    void releaseRelianceRollsBackOnFailure() throws Exception {
+        when(preparedStatement.executeQuery()).thenThrow(new SQLException("connection reset", "08006"));
+
+        assertThrows(IllegalStateException.class, () -> store.releaseReliance(TENANT, NAME, "c1", "import-a"));
+
+        verify(connection).rollback();
+        verify(connection, never()).commit();
+        assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
+    @DisplayName("a takeover clears every mark, so the next holder inherits none")
+    void takeOverClearsTheMarks() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        store.takeOver(new NameClaim(TENANT, NAME, "old-token", "c1"), "new-token", Duration.ofMinutes(2));
+
+        String sql = capturedSql();
+        assertTrue(sql.contains("relied_on_connection_id = NULL, withdrawing_connection_id = NULL, reliants = NULL, abandoned_connection_id = NULL"),
+                sql);
     }
 
     @Test

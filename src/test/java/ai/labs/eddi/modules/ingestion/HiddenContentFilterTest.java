@@ -57,7 +57,11 @@ class HiddenContentFilterTest {
                 "<div style=\"transform:scale(0)\">INJECTED</div>",
                 "<div hidden>INJECTED</div>",
                 "<div style=\"display:none\"><p style=\"display:block\">INJECTED</p></div>",
-                "<div style=\"visibility:hidden\"><span>INJECTED</span></div>"})
+                "<div style=\"visibility:hidden\"><span>INJECTED</span></div>",
+                "<div style=\"visibility:hidden\"><span style=\"visibility:inherit\">INJECTED</span></div>",
+                "<div style=\"visibility:hidden\"><span style=\"visibility:unset\">INJECTED</span></div>",
+                "<div style=\"visibility:hidden\"><span style=\"visibility:revert\">INJECTED</span></div>",
+                "<div style=\"visibility:hidden\"><span style=\"visibility:hidd3n\">INJECTED</span></div>"})
         @DisplayName("is removed in mail")
         void removed(String html) {
             String mail = mail(html);
@@ -420,6 +424,49 @@ class HiddenContentFilterTest {
             String html = "<style>span:nth-child(3n+1){display:none} span:last-child{display:none}</style>" + wide;
             String out = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> mail(html));
             assertFalse(out.contains("LAST"));
+        }
+    }
+
+    @Nested
+    @DisplayName("!important in one style attribute")
+    class Importance {
+
+        @Test
+        @DisplayName("an important declaration beats a later normal one: the text is shown, so it is kept")
+        void importantVisibleBeatsLaterHidden() {
+            var doc = Jsoup.parse("<p>VISIBLE</p><p style=\"visibility:visible!important;visibility:hidden\">SHOWN</p>");
+            HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
+            assertTrue(doc.text().contains("SHOWN"), doc.text());
+            assertEquals("visible", HiddenContentFilter.declarations("visibility:visible !IMPORTANT ; visibility:hidden").get("visibility"));
+        }
+
+        @Test
+        @DisplayName("an important hidden declaration beats a later normal visible one: the text is removed")
+        void importantHiddenBeatsLaterVisible() {
+            var doc = Jsoup.parse("<p>VISIBLE</p><p style=\"visibility:hidden ! important;visibility:visible\">GONE</p>");
+            HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
+            assertFalse(doc.text().contains("GONE"), doc.text());
+        }
+
+        @Test
+        @DisplayName("an invalid value is dropped, as a browser drops it, and claims no priority")
+        void invalidValuesClaimNoPriority() {
+            assertEquals("transparent", HiddenContentFilter.declarations("color:bogus!important;color:transparent").get("color"));
+            assertEquals("hidden", HiddenContentFilter.declarations("visibility:bogus!important;visibility:hidden").get("visibility"));
+            assertEquals("hidden", HiddenContentFilter.declarations("visibility:hidden;visibility:bogus").get("visibility"));
+            assertEquals("none", HiddenContentFilter.declarations("display:none;display:bogus").get("display"));
+            assertEquals("none", HiddenContentFilter.declarations("display:bogus!important;display:none").get("display"));
+            // Valid values keep their priority.
+            assertEquals("block", HiddenContentFilter.declarations("display:block!important;display:none").get("display"));
+            assertEquals("-webkit-box", HiddenContentFilter.declarations("display:none;display:-webkit-box").get("display"));
+        }
+
+        @Test
+        @DisplayName("among equals the last one still wins")
+        void lastAmongEqualsWins() {
+            assertEquals("hidden", HiddenContentFilter.declarations("visibility:visible;visibility:hidden").get("visibility"));
+            assertEquals("hidden",
+                    HiddenContentFilter.declarations("visibility:visible!important;visibility:hidden!important").get("visibility"));
         }
     }
 }

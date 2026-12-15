@@ -6,10 +6,15 @@ package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The email channel's meters (email plan §20). Prometheus allows one tag set
@@ -33,6 +38,17 @@ public final class EmailMetrics {
     public static final String OUTBOUND = "eddi.email.outbound";
     public static final String OUTBOUND_LATENCY = "eddi.email.outbound.latency";
     public static final String SUPPRESSIONS = "eddi.email.suppressions";
+    /** Envelope recipients of one sent reply: 1, or 1 plus its copies. */
+    public static final String OUTBOUND_RECIPIENTS = "eddi.email.outbound.recipients";
+    /** Replies whose copies {@code maxReplyRecipients} dropped. */
+    public static final String OUTBOUND_CC_CAPPED = "eddi.email.outbound.cc_capped";
+    public static final String SMIME_DAYS_LEFT = "eddi.email.smime.certificate.days_left";
+
+    /**
+     * One gauge value per integration. The daily check keeps one
+     * {@code EmailMetrics} for its lifetime, so each gauge is registered once.
+     */
+    private final Map<String, AtomicLong> certificateDays = new ConcurrentHashMap<>();
 
     /** Inbound outcomes, a bounded set. */
     public static final String PROCESSED = "processed";
@@ -47,7 +63,18 @@ public final class EmailMetrics {
     public static final String PARSE_ERROR = "parse_error";
     public static final String DEFERRED = "deferred";
     public static final String UNROUTABLE = "unroutable";
+    /**
+     * Refused by {@code actWhen: addressed}: the mail did not address the
+     * integration.
+     */
+    public static final String NOT_ADDRESSED = "not_addressed";
     public static final String FAILED = "failed";
+    /** The integration's own sending-health self-test came back. */
+    public static final String SELF_TEST = "self_test";
+    /** Held for a reviewer instead of dropped (v3 plan §7). */
+    public static final String HELD = "held";
+    /** Would have been held, but the review queue's daily cap is reached. */
+    public static final String REVIEW_FULL = "review_full";
 
     private final MeterRegistry registry;
 
@@ -107,9 +134,73 @@ public final class EmailMetrics {
      * {@code eddi.email.outbound{kind=reply, outcome}} — the counter the HITL and
      * owner notifiers share, with their tag set.
      */
+    /** A reply outcome where no signed message left ({@code signed="false"}). */
     public void reply(String outcome) {
+        reply(outcome, false);
+    }
+
+    /**
+     * A reply outcome; {@code signed} says whether the message that left was
+     * S/MIME-signed. Every series of {@code eddi.email.outbound} carries the
+     * {@code signed} tag (Prometheus needs one tag set per name).
+     */
+    public void reply(String outcome, boolean signed) {
         if (registry != null) {
-            registry.counter(OUTBOUND, "kind", "reply", "outcome", outcome).increment();
+            registry.counter(OUTBOUND, "kind", "reply", "outcome", outcome, "signed", Boolean.toString(signed)).increment();
+        }
+    }
+
+    /**
+     * The self-test mail, by outcome ({@code sent}, {@code failed}, {@code held}).
+     */
+    public void selfTest(String outcome, boolean signed) {
+        if (registry != null) {
+            registry.counter(OUTBOUND, "kind", "self_test", "outcome", outcome, "signed", Boolean.toString(signed)).increment();
+        }
+    }
+
+    /**
+     * Days until the S/MIME signing certificate of an integration expires (negative
+     * once expired), set by the daily check.
+     */
+    public void certificateDaysLeft(String integrationId, long days) {
+        if (registry != null) {
+            certificateDays.computeIfAbsent(integrationId, id -> {
+                AtomicLong holder = new AtomicLong(days);
+                Gauge.builder(SMIME_DAYS_LEFT, holder, AtomicLong::doubleValue)
+                        .description("Days until an email integration's S/MIME signing certificate expires").tag("integration", id)
+                        .register(registry);
+                return holder;
+            }).set(days);
+        }
+    }
+
+    /**
+     * Withdraws the certificate gauge of an integration whose certificate can no
+     * longer be inspected, so a stale day count is not published as if it were
+     * current. The next successful check registers it again.
+     */
+    public void clearCertificateDaysLeft(String integrationId) {
+        if (registry != null && certificateDays.remove(integrationId) != null) {
+            var gauge = registry.find(SMIME_DAYS_LEFT).tag("integration", integrationId).gauge();
+            if (gauge != null) {
+                registry.remove(gauge);
+            }
+        }
+    }
+
+    /** How many envelope recipients a sent reply had (email v2 plan §9.5). */
+    public void replyRecipients(int count) {
+        if (registry != null) {
+            DistributionSummary.builder(OUTBOUND_RECIPIENTS).description("Envelope recipients of a sent conversation-mode reply").register(registry)
+                    .record(count);
+        }
+    }
+
+    /** A thread reply sent to the sender only because it had too many copies. */
+    public void ccCapped() {
+        if (registry != null) {
+            registry.counter(OUTBOUND_CC_CAPPED).increment();
         }
     }
 

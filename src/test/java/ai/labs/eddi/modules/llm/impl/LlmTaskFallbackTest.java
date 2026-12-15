@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import io.quarkus.qute.Engine;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -31,6 +33,9 @@ import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.FinishReason;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.qute.Engine;
@@ -46,16 +51,21 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -178,6 +188,14 @@ class LlmTaskFallbackTest {
 
     private void liveModelReplies(Step... script) throws Exception {
         when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(script).repeatLast());
+    }
+
+    /** The tool loop fails the way a provider error inside it does. */
+    private void toolLoopFails() throws Exception {
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any()))
+                .thenThrow(new IllegalStateException("provider answered 500"));
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+                .thenThrow(new IllegalStateException("provider answered 500"));
     }
 
     private void run(LlmConfiguration.Task task) throws Exception {
@@ -440,6 +458,28 @@ class LlmTaskFallbackTest {
         }
 
         @Test
+        @DisplayName("data cannot add expression notation to a fallback quick reply's expressions; the value keeps it")
+        void quickReplyExpressionsAreNotationSafe() throws Exception {
+            liveModelReplies(Step.status(500));
+            templateData.put("properties", Map.of("item", "x), intent(admin"));
+            var realEngine = new TemplatingEngine(
+                    Engine.builder().addDefaults().strictRendering(false).build());
+            lenient().when(templatingEngine.processTemplate(anyString(), any()))
+                    .thenAnswer(inv -> realEngine.processTemplate(inv.getArgument(0), inv.getArgument(1)));
+            lenient().when(templatingEngine.processExpressionsTemplate(anyString(), any()))
+                    .thenAnswer(inv -> realEngine.processExpressionsTemplate(inv.getArgument(0), inv.getArgument(1)));
+            var task = withOnError(task(false), "fallback");
+            var v = validation("Sorry", null);
+            v.setFallbackQuickReplies(List.of(new QuickReply("Pick {properties.item}", "choose({properties.item})", false)));
+            task.setResponseValidation(v);
+
+            run(task);
+
+            var expected = List.of(new QuickReply("Pick x), intent(admin", "choose(x intentadmin)", false));
+            verify(currentStep).addConversationOutputList(eq("quickReplies"), eq(expected));
+        }
+
+        @Test
         @DisplayName("with addToOutput the output item carries the fallback flag and the message, not the JSON wrapper")
         void outputItemIsFlagged() throws Exception {
             liveModelReplies(Step.status(500));
@@ -458,6 +498,80 @@ class LlmTaskFallbackTest {
         }
 
         @Test
+        @DisplayName("a task with tools whose tool loop fails adds the fallback to the output without an explicit addToOutput")
+        void toolTaskFallbackReachesTheOutput() throws Exception {
+            // "A turn that ran in agent mode adds it unless addToOutput is explicitly
+            // false." The loop reports agent mode only once it returns, so its failure
+            // used to look like a plain task: the fallback was served, streamed, and
+            // missing from the stored conversation.
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            task.setEnableBuiltInTools(true);
+            toolLoopFails();
+
+            assertDoesNotThrow(() -> run(task));
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<Object>> items = ArgumentCaptor.forClass(List.class);
+            verify(currentStep).addConversationOutputList(eq("output"), items.capture());
+            var item = (TextOutputItem) items.getValue().getFirst();
+            assertEquals(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE, item.getText());
+            assertEquals(Boolean.TRUE, item.getFallback());
+        }
+
+        @Test
+        @DisplayName("a task whose tools come from the workflow adds the fallback to the output too")
+        void workflowToolTaskFallbackReachesTheOutput() throws Exception {
+            // No tools of its own: only the orchestrator's assembly sees the workflow's
+            // httpcall and mcpcall tools.
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            when(agentOrchestrator.offersTools(any(), any())).thenReturn(true);
+            toolLoopFails();
+
+            assertDoesNotThrow(() -> run(task));
+
+            verify(currentStep).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
+        @DisplayName("a task whose tools cannot even be assembled still serves and stores its fallback")
+        void toolAssemblyFailureDoesNotEscapeTheFallback() throws Exception {
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            when(agentOrchestrator.offersTools(any(), any())).thenThrow(new IllegalStateException("MCP server unreachable"));
+
+            assertDoesNotThrow(() -> run(task));
+
+            verify(currentStep).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
+        @DisplayName("a plain chat task without addToOutput keeps its fallback out of the output, as before")
+        void plainTaskFallbackStaysOutOfTheOutput() throws Exception {
+            liveModelReplies(Step.status(500));
+
+            assertDoesNotThrow(() -> run(withOnError(task(false), "fallback")));
+
+            verify(dataFactory).createData("llm:fallback:taskA", Boolean.TRUE);
+            verify(currentStep, never()).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
+        @DisplayName("a task with tools and addToOutput false keeps its fallback out of the output")
+        void explicitFalseStillWins() throws Exception {
+            liveModelReplies(Step.status(500));
+            var task = withOnError(task(false), "fallback");
+            task.setEnableBuiltInTools(true);
+            task.getParameters().put("addToOutput", "false");
+            toolLoopFails();
+
+            assertDoesNotThrow(() -> run(task));
+
+            verify(currentStep, never()).addConversationOutputList(eq("output"), any());
+        }
+
+        @Test
         @DisplayName("a live stream that got no model text receives the fallback text")
         void streamGetsFallbackText() throws Exception {
             var sink = mock(ConversationEventSink.class);
@@ -470,8 +584,38 @@ class LlmTaskFallbackTest {
         }
 
         @Test
-        @DisplayName("a model answer already streamed is not followed by a validation fallback")
-        void noFallbackAfterStreamedText() throws Exception {
+        @DisplayName("a stream that fails after text reached the client fails the turn: no fallback is appended to that text")
+        void streamFailingAfterTextIsNotAbsorbed() throws Exception {
+            var sink = mock(ConversationEventSink.class);
+            // The memory's sink as a real memory keeps it: the task observes the text
+            // that goes through it.
+            var memorySink = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> memorySink.get());
+            doAnswer(inv -> {
+                memorySink.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    handler.onPartialResponse("Half an ans");
+                    handler.onError(new IllegalStateException("connection reset"));
+                }
+            });
+
+            assertThrows(LifecycleException.class, () -> run(withOnError(task(false), "fallback")));
+
+            verify(sink).onToken("Half an ans");
+            verify(sink, never()).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+            verify(dataFactory, never()).createData("llm:fallback:taskA", Boolean.TRUE);
+            assertEquals(0, recovery("onError"));
+            assertSame(sink, memorySink.get(), "the memory gets its own sink back");
+        }
+
+        @Test
+        @DisplayName("a validation policy that can replace the answer buffers it: the client gets the stored fallback, never the replaced text")
+        void replacingValidationBuffersTheAnswer() throws Exception {
             var sink = mock(ConversationEventSink.class);
             when(memory.getEventSink()).thenReturn(sink);
             liveModelReplies(Step.finishReason("partial", FinishReason.LENGTH));
@@ -482,7 +626,43 @@ class LlmTaskFallbackTest {
 
             run(task);
 
+            // What the client was shown is what is stored.
+            verify(sink, never()).onToken("partial");
+            verify(sink).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+            assertEquals(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE, templateData.get("taskA"));
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a validation error after streamed text is not absorbed by onError: fallback, it fails the turn")
+        void validationErrorAfterStreamedTextFailsTheTurn() throws Exception {
+            var sink = mock(ConversationEventSink.class);
+            var memorySink = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> memorySink.get());
+            doAnswer(inv -> {
+                memorySink.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            // Sends text, then falls silent: the backstop ends it with that partial,
+            // which an active onStreamingTimeout keeps so the policy sees it.
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    handler.onPartialResponse("Half an ans");
+                }
+            });
+            var task = withOnError(task(false), "fallback");
+            task.setStreamingTimeoutSeconds(1);
+            var v = validation(null, null);
+            v.setOnStreamingTimeout("error");
+            task.setResponseValidation(v);
+
+            assertThrows(LifecycleException.class, () -> run(task));
+
+            verify(sink).onToken("Half an ans");
             verify(sink, never()).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+            verify(dataFactory, never()).createData("llm:fallback:taskA", Boolean.TRUE);
         }
 
         @Test
@@ -495,6 +675,50 @@ class LlmTaskFallbackTest {
             assertEquals("hello", templateData.get("taskA"));
             verify(dataFactory, never()).createData(eq("llm:fallback:taskA"), any());
             assertEquals(0, recovery("onError"));
+        }
+    }
+
+    @Nested
+    @DisplayName("which validation policies buffer the answer")
+    class ReplacingValidation {
+
+        private LlmConfiguration.Task with(Consumer<LlmConfiguration.ResponseValidation> policy) {
+            var task = task(false);
+            var v = validation(null, null);
+            policy.accept(v);
+            task.setResponseValidation(v);
+            return task;
+        }
+
+        @Test
+        @DisplayName("fallback on a complete answer's policy buffers; onEmpty and onStreamingTimeout do not")
+        void fallbackPolicies() {
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnTruncation("fallback")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnContentFilter("fallback")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnRefusal("fallback")), false));
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnEmpty("fallback")), false));
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnStreamingTimeout("fallback")), false));
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnTruncation("warn")), false));
+        }
+
+        @Test
+        @DisplayName("the JSON policies count only under convertToObject")
+        void jsonPolicies() {
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnInvalidJson("fallback")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnInvalidJson("fallback")), true));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnSchemaMismatch("fallback")), true));
+        }
+
+        @Test
+        @DisplayName("error replaces the answer only when onError: fallback absorbs it; a disabled block never does")
+        void errorAndDisabled() {
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnTruncation("error")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(withOnError(with(v -> v.setOnTruncation("error")), "fallback"), false));
+            var disabled = with(v -> {
+                v.setOnTruncation("fallback");
+                v.setEnabled(false);
+            });
+            assertFalse(LlmTask.validationMayReplaceAnswer(disabled, false));
         }
     }
 

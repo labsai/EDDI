@@ -4,9 +4,30 @@ import {
   crossesAppThroughRouter,
   describeRouteIntegrity,
   elementBefore,
+  parseRouterTable,
   stripComments,
+  withoutIgnoredRegions,
   type Target,
 } from "@eddi/app-kit/test/route-integrity";
+
+describe("withoutIgnoredRegions", () => {
+  it("drops the fenced region but keeps its line breaks, so later lines keep their numbers", () => {
+    const src = [
+      "const a = 1;",
+      "// route-integrity:ignore-start (gate prefixes)",
+      'const SCREENS = [{ path: "/manage/x" }];',
+      "// route-integrity:ignore-end",
+      'navigate("/manage/agents");',
+      "",
+    ].join("\n");
+
+    const out = withoutIgnoredRegions(src);
+
+    expect(out).not.toContain("/manage/x");
+    expect(out.split("\n")).toHaveLength(src.split("\n").length);
+    expect(out.split("\n")[4]).toBe('navigate("/manage/agents");');
+  });
+});
 
 /**
  * Every link the Manager renders — its own and the shared components' — goes to
@@ -18,9 +39,17 @@ describeRouteIntegrity({
   app: "manager",
   srcDir: "src",
   minRoutes: 30,
-  samplePaths: ["/manage/agents", "/welcome"],
+  // The owner report page is declared in app-router.tsx, outside <App />.
+  samplePaths: ["/manage/agents", "/welcome", "/manage/health-report"],
   minTargets: 15,
   maxUnresolvable: 5,
+});
+
+describe("parseRouterTable", () => {
+  it("reads the routes beside the catch-all in app-router.tsx, not the catch-all itself", () => {
+    const routes = parseRouterTable(stripComments(readFileSync("src/app-router.tsx", "utf8")));
+    expect(routes).toEqual([{ path: "/manage/health-report/*" }]);
+  });
 });
 
 describe("stripComments", () => {

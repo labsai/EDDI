@@ -10,6 +10,7 @@ import { NotFoundPage } from "@eddi/app-kit/pages/not-found";
 import { lazyPage } from "@eddi/app-kit/lib/lazy-page";
 import { isUpdateUiVisible } from "@eddi/app-kit/lib/brand";
 import { useBrand } from "@eddi/app-kit/hooks/use-brand";
+import { RouteGate } from "@/components/layout/route-gate";
 
 /**
  * Route components are code-split; the layouts, the landing page and the command
@@ -86,6 +87,7 @@ const ApprovalsPage = lazyPage(() => import("@/pages/approvals"), "ApprovalsPage
 const OversightPage = lazyPage(() => import("@/pages/oversight"), "OversightPage");
 const FeedbackPage = lazyPage(() => import("@/pages/feedback"), "FeedbackPage");
 const AlertsPage = lazyPage(() => import("@/pages/alerts"), "AlertsPage");
+const HealthOverviewPage = lazyPage(() => import("@/pages/health-overview"), "HealthOverviewPage");
 const OperatorPage = lazyPage(() => import("@/pages/operator"), "OperatorPage");
 const UpdatesPage = lazyPage(() => import("@/pages/updates"), "UpdatesPage");
 
@@ -114,7 +116,7 @@ export function App() {
           <Route path="/" element={<Navigate to="/welcome" replace />} />
 
           {/* Studio — full-screen breakout, no sidebar/topbar chrome */}
-          <Route path="/manage/studio/:agentId" element={<AgentStudioPage />} />
+          <Route path="/manage/studio/:agentId" element={<RouteGate><AgentStudioPage /></RouteGate>} />
 
           <Route element={<AppLayout />}>
             <Route path="/manage" element={<DashboardPage />} />
@@ -162,6 +164,7 @@ export function App() {
             <Route path="/manage/oversight" element={<OversightPage />} />
             <Route path="/manage/feedback" element={<FeedbackPage />} />
             <Route path="/manage/alerts" element={<AlertsPage />} />
+            <Route path="/manage/health" element={<HealthOverviewPage />} />
             {/* Hidden under a brand unless it opts in (white-label plan, R5).
                 A literal path, not UPDATES_PATH: route-integrity.test.ts reads
                 the route table as text. brand.test.ts pins the two equal. */}

@@ -45,8 +45,14 @@ public class InputParser implements IInputParser {
      * language its dictionary applies to: phrases are matched on word
      * <em>values</em>, so a phrase of a German dictionary used to be a candidate in
      * an English conversation too, and matched as soon as the English dictionaries
-     * happened to know all its words. Bounded by the number of languages the agent
-     * is spoken in.
+     * happened to know all its words.
+     * <p>
+     * Keyed by the languages the dictionaries declare, plus one entry
+     * ({@link #NO_DICTIONARY_LANGUAGE}) for every other value: see
+     * {@link #phrasesFor}. The conversation's language is whatever a client sends
+     * as its {@code lang} context, so keyed by that value the map grew by one index
+     * (and one retained key string, of any length) per distinct value and was never
+     * emptied until the workflow was undeployed.
      */
     private final Map<String, Map<IDictionary.IWord, List<IDictionary.IPhrase>>> phrasesByLanguage = new ConcurrentHashMap<>();
     private final Config config;
@@ -88,6 +94,17 @@ public class InputParser implements IInputParser {
     @Override
     public SemanticFallback getSemanticFallback() {
         return semanticFallback;
+    }
+
+    @Override
+    public boolean isPassThrough() {
+        return Boolean.TRUE.equals(config.getPassThrough()) && isNullOrEmpty(normalizers) && isNullOrEmpty(dictionaries)
+                && isNullOrEmpty(corrections) && semanticFallback == null;
+    }
+
+    @Override
+    public boolean preservesInput() {
+        return config.getPreserveInput() != null ? config.getPreserveInput() : isNullOrEmpty(normalizers);
     }
 
     /** The configured dictionaries, in lookup order. */
@@ -224,7 +241,8 @@ public class InputParser implements IInputParser {
                 continue;
             }
 
-            List<IDictionary.IFoundWord> dictionaryEntries = dictionary.lookupTerm(currentInputPart);
+            // an over-limit token fails no turn: see lookupWithinLimits
+            List<IDictionary.IFoundWord> dictionaryEntries = IDictionary.lookupWithinLimits(dictionary, currentInputPart);
             if (!dictionaryEntries.isEmpty()) {
                 addDictionaryEntriesTo(holder, currentInputPart, dictionaryEntries);
             }
@@ -594,8 +612,29 @@ public class InputParser implements IInputParser {
         return foundWords.stream().map(IDictionary.IFoundWord::getFoundWord).toList();
     }
 
+    /**
+     * The key of the one index shared by every language no dictionary declares. A
+     * declared language is never empty (an empty code means "every language"), so
+     * it cannot collide.
+     */
+    static final String NO_DICTIONARY_LANGUAGE = "";
+
+    /**
+     * Which phrases apply depends on the language only through the dictionaries
+     * that declare exactly it ({@link IDictionary#appliesToLanguage}). A language
+     * none of them declares gets the phrases of the language-less dictionaries,
+     * whatever its value, so all such values share one index.
+     */
     private Map<IDictionary.IWord, List<IDictionary.IPhrase>> phrasesFor(String userLanguage) {
-        return phrasesByLanguage.computeIfAbsent(userLanguage, language -> preparePhrases(dictionaries, language));
+        boolean declared = userLanguage != null && !userLanguage.isEmpty()
+                && dictionaries.stream().anyMatch(dictionary -> userLanguage.equals(dictionary.getLanguageCode()));
+        return phrasesByLanguage.computeIfAbsent(declared ? userLanguage : NO_DICTIONARY_LANGUAGE,
+                language -> preparePhrases(dictionaries, userLanguage));
+    }
+
+    /** How many phrase indexes are held, for tests of the bound above. */
+    int phraseIndexCount() {
+        return phrasesByLanguage.size();
     }
 
     private Map<IDictionary.IWord, List<IDictionary.IPhrase>> preparePhrases(List<IDictionary> dictionaries, String userLanguage) {

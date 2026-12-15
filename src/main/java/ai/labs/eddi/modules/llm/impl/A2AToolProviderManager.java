@@ -8,7 +8,10 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.attachments.EgressGate;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
@@ -16,10 +19,13 @@ import ai.labs.eddi.engine.httpclient.outbound.Profile;
 import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
@@ -78,6 +84,15 @@ public class A2AToolProviderManager {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Supplies {@code eddi.security.ssrf-protection.allowed-hosts}, matched as
+     * httpcalls match it ({@link OutboundTargetPolicy#isAllowListed(String)}).
+     * Field-injected so the constructors keep their shape; null only in tests that
+     * construct the manager directly, which then have an empty allow-list.
+     */
+    @Inject
+    OutboundTargetPolicy outboundTargetPolicy;
 
     /**
      * The outbound facade. Injected in the container; the back-compat constructors
@@ -158,6 +173,46 @@ public class A2AToolProviderManager {
 
     private final Map<String, CircuitState> circuitBreakers = new ConcurrentHashMap<>();
 
+    /** Built-in value of {@code eddi.a2a.files.outbound.max-bytes-per-call}. */
+    static final long DEFAULT_OUTBOUND_MAX_BYTES_PER_CALL = 10_485_760L;
+
+    /** Built-in value of {@code eddi.attachments.max-per-turn}. */
+    static final int DEFAULT_MAX_FILES_PER_CALL = 5;
+
+    /** The meter counting files sent out over A2A ({@code direction=outbound}). */
+    static final String METER_FILES = "eddi.a2a.files";
+
+    /**
+     * {@code eddi.a2a.files.outbound.max-bytes-per-call}: the most bytes one call
+     * to a peer may carry, all files together. A peer's
+     * {@code files.maxBytesPerCall} may only lower it. Field-injected so the
+     * constructors keep their shape; the initializer is the value under direct
+     * construction.
+     */
+    @ConfigProperty(name = "eddi.a2a.files.outbound.max-bytes-per-call", defaultValue = "10485760")
+    long outboundMaxBytesPerCall = DEFAULT_OUTBOUND_MAX_BYTES_PER_CALL;
+
+    /**
+     * {@code eddi.a2a.files.outbound.allow-cleartext}: whether files and the peer's
+     * credential may go to a peer over plain {@code http://}. Off by default: a
+     * call carrying files to an {@code http://} peer is refused before anything is
+     * sent, so file bytes and the credential never cross the network unencrypted.
+     */
+    @ConfigProperty(name = "eddi.a2a.files.outbound.allow-cleartext", defaultValue = "false")
+    boolean allowCleartextFiles;
+
+    /**
+     * {@code eddi.attachments.max-per-turn}: the most files one call to a peer may
+     * carry — the same cap a turn takes in.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
+    int maxFilesPerCall = DEFAULT_MAX_FILES_PER_CALL;
+
+    /**
+     * Peers whose stored {@code maxBytesPerCall} was clamped, warned about once.
+     */
+    private final Set<String> clampWarned = ConcurrentHashMap.newKeySet();
+
     /**
      * @param requestResolvers
      *            dispatch name → what the call would send, so a gated A2A call can
@@ -165,12 +220,42 @@ public class A2AToolProviderManager {
      *            not absent, for callers that construct a result directly.
      */
     record A2AToolsResult(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors,
-            Map<String, ToolRequestResolver> requestResolvers) {
+            Map<String, ToolRequestResolver> requestResolvers, Map<String, PeerBinding> peers) {
+
+        A2AToolsResult {
+            peers = peers == null ? Map.of() : peers;
+        }
+
+        /** Without peer bindings: no tool of this result can carry files. */
+        A2AToolsResult(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors,
+                Map<String, ToolRequestResolver> requestResolvers) {
+            this(toolSpecs, executors, requestResolvers, Map.of());
+        }
 
         /** Two-component form, for tests and for callers with nothing to pin. */
         A2AToolsResult(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors) {
             this(toolSpecs, executors, Map.of());
         }
+    }
+
+    /**
+     * The peer one discovered tool calls: where, in which dialect, and under which
+     * designer config. Recorded in the same pass that registers the tool's
+     * executor, so a tool name always maps to the peer that executor calls.
+     */
+    record PeerBinding(RemoteEndpoint endpoint, A2AAgentConfig config) {
+    }
+
+    /**
+     * What a file-carrying call did.
+     *
+     * @param text
+     *            what the model reads
+     * @param sent
+     *            whether the request was handed to the HTTP client — the files may
+     *            have left even when the peer then failed
+     */
+    record FileCallResult(String text, boolean sent) {
     }
 
     @Inject
@@ -221,13 +306,14 @@ public class A2AToolProviderManager {
 
     /**
      * An A2A request. The target was validated by the caller, before any credential
-     * was resolved, and the facade validates it again under the same rule. No
-     * redirect is followed: a peer's 3xx is a failed call, never a replayed
-     * credential.
+     * was resolved ({@link #validatePeerUrl}), and the facade validates it again
+     * under the same rule — the URL before sending, the address the connection
+     * reached, and the URL again once the response is in. No redirect is followed:
+     * a peer's 3xx is a failed call, never a replayed credential.
      */
-    private OutboundRequest.Builder a2aRequest(String url, A2AAgentConfig config) {
+    OutboundRequest.Builder a2aRequest(String url, A2AAgentConfig config) {
         return OutboundRequest.builder(Profile.DEFAULT, URI.create(url))
-                .ssrf(ssrfProtectionEnabled ? SsrfPolicy.STRICT : SsrfPolicy.METADATA_ONLY)
+                .ssrf(ssrfProtectionEnabled && !isAllowListed(url) ? SsrfPolicy.STRICT : SsrfPolicy.METADATA_ONLY)
                 .redirects(RedirectPolicy.NEVER)
                 .timeout(Duration.ofMillis(config.getTimeoutMs() != null ? config.getTimeoutMs() : 30000));
     }
@@ -264,9 +350,10 @@ public class A2AToolProviderManager {
         List<ToolSpecification> toolSpecs = new ArrayList<>();
         Map<String, ToolExecutor> executors = new HashMap<>();
         Map<String, ToolRequestResolver> requestResolvers = new HashMap<>();
+        Map<String, PeerBinding> peers = new HashMap<>();
 
         if (a2aAgents == null || a2aAgents.isEmpty()) {
-            return new A2AToolsResult(toolSpecs, executors, requestResolvers);
+            return new A2AToolsResult(toolSpecs, executors, requestResolvers, peers);
         }
 
         for (A2AAgentConfig config : a2aAgents) {
@@ -282,7 +369,7 @@ public class A2AToolProviderManager {
                     continue;
                 }
 
-                discoverAgentTools(config, toolSpecs, executors, requestResolvers);
+                discoverAgentTools(config, toolSpecs, executors, requestResolvers, peers);
                 // Reset circuit on success
                 circuitBreakers.remove(config.getUrl());
             } catch (ConnectionException | IllegalArgumentException | IllegalStateException e) {
@@ -301,7 +388,7 @@ public class A2AToolProviderManager {
             }
         }
 
-        return new A2AToolsResult(toolSpecs, executors, requestResolvers);
+        return new A2AToolsResult(toolSpecs, executors, requestResolvers, peers);
     }
 
     /** Number of Agent Cards currently cached (one per peer URL, 5 minute TTL). */
@@ -318,7 +405,7 @@ public class A2AToolProviderManager {
 
     @SuppressWarnings("unchecked")
     private void discoverAgentTools(A2AAgentConfig config, List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors,
-                                    Map<String, ToolRequestResolver> requestResolvers)
+                                    Map<String, ToolRequestResolver> requestResolvers, Map<String, PeerBinding> peers)
             throws Exception {
 
         // Warn once at discovery time if raw key is used
@@ -369,6 +456,7 @@ public class A2AToolProviderManager {
             toolSpecs.add(spec);
             executors.put(toolName, createA2AToolExecutor(endpoint, config));
             requestResolvers.put(toolName, RemoteToolRequestResolvers.forA2A(endpoint.url(), !isNullOrEmpty(config.getApiKey())));
+            peers.put(toolName, new PeerBinding(endpoint, config));
             return;
         }
 
@@ -431,6 +519,7 @@ public class A2AToolProviderManager {
             toolSpecs.add(spec);
             executors.put(toolName, createA2AToolExecutor(endpoint, config));
             requestResolvers.put(toolName, RemoteToolRequestResolvers.forA2A(endpoint.url(), !isNullOrEmpty(config.getApiKey())));
+            peers.put(toolName, new PeerBinding(endpoint, config));
             admitted++;
         }
         if (duplicates > 0) {
@@ -672,13 +761,36 @@ public class A2AToolProviderManager {
         return List.of(agentUrl + "/agent.json", agentUrl + WELL_KNOWN_AGENT_CARD, agentUrl + "/.well-known/agent.json");
     }
 
+    /**
+     * The check an A2A URL gets before any credential is resolved for it. The cloud
+     * metadata service is refused always. With
+     * {@code eddi.security.ssrf-protection.enabled} on, the URL must be http(s) and
+     * on a public address, unless its host or {@code host:port} is on
+     * {@code eddi.security.ssrf-protection.allowed-hosts} — the rule httpcalls
+     * apply ({@code ApiCallExecutor.checkOutboundTarget}); an entry never lifts the
+     * metadata refusal. A listed URL goes out under
+     * {@link SsrfPolicy#METADATA_ONLY} ({@link #a2aRequest}), so the facade does
+     * not refuse the private address the entry admits, and still refuses a metadata
+     * or link-local one.
+     */
+    void validatePeerUrl(String url) {
+        if (ssrfProtectionEnabled && !isAllowListed(url)) {
+            UrlValidationUtils.validateUrl(url);
+            return;
+        }
+        if (ssrfProtectionEnabled) {
+            UrlValidationUtils.validateUrlSyntax(url);
+        }
+        UrlValidationUtils.rejectCloudMetadataTarget(url);
+    }
+
+    private boolean isAllowListed(String url) {
+        return outboundTargetPolicy != null && outboundTargetPolicy.isAllowListed(url);
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> fetchAgentCardFrom(String cardUrl, String agentUrl, A2AAgentConfig config) throws Exception {
-        if (ssrfProtectionEnabled) {
-            UrlValidationUtils.validateUrl(cardUrl);
-        } else {
-            UrlValidationUtils.rejectCloudMetadataTarget(cardUrl);
-        }
+        validatePeerUrl(cardUrl);
 
         OutboundRequest.Builder requestBuilder = a2aRequest(cardUrl, config).method("GET");
 
@@ -815,6 +927,28 @@ public class A2AToolProviderManager {
 
     /** The JSON-RPC request for one message, in the peer's dialect. */
     static Map<String, Object> buildSendRequest(RemoteDialect dialect, String message) {
+        return buildSendRequest(dialect, message, List.of());
+    }
+
+    /**
+     * The JSON-RPC request for one message with files, in the peer's dialect.
+     * <p>
+     * A file is always its <em>inline bytes</em> (base64): there is no field here
+     * that could carry a URL, because an {@link EgressGate.ClearedFile} has none. A
+     * 1.0 file part is flat ({@code raw}, {@code filename}, {@code mediaType}), a
+     * 0.3 one nested ({@code kind: file}, {@code file: {name, mimeType, bytes}}) —
+     * the shapes {@code A2AWireFormat} reads inbound. The pre-0.2 dialect carries
+     * no files from this deployment; {@link #executeWithFiles} refuses it before
+     * anything is built.
+     *
+     * @throws IllegalArgumentException
+     *             for files in the pre-0.2 dialect
+     */
+    static Map<String, Object> buildSendRequest(RemoteDialect dialect, String message, List<EgressGate.ClearedFile> files) {
+        List<EgressGate.ClearedFile> attached = files != null ? files : List.of();
+        if (!attached.isEmpty() && dialect == RemoteDialect.LEGACY) {
+            throw new IllegalArgumentException("the pre-0.2 A2A dialect carries no files from this deployment");
+        }
         Map<String, Object> jsonRpc = new LinkedHashMap<>();
         jsonRpc.put("jsonrpc", "2.0");
         jsonRpc.put("id", UUID.randomUUID().toString());
@@ -826,14 +960,35 @@ public class A2AToolProviderManager {
                 jsonRpc.put("method", "SendMessage");
                 msg.put("messageId", UUID.randomUUID().toString());
                 msg.put("role", "ROLE_USER");
-                msg.put("parts", List.of(Map.of("text", message)));
+                List<Map<String, Object>> parts = new ArrayList<>();
+                parts.add(Map.of("text", message));
+                for (EgressGate.ClearedFile file : attached) {
+                    Map<String, Object> part = new LinkedHashMap<>();
+                    part.put("raw", Base64.getEncoder().encodeToString(file.bytes()));
+                    putIfPresent(part, "filename", file.displayName());
+                    putIfPresent(part, "mediaType", file.mimeType());
+                    parts.add(part);
+                }
+                msg.put("parts", parts);
             }
             case V0_3 -> {
                 jsonRpc.put("method", "message/send");
                 msg.put("kind", "message");
                 msg.put("messageId", UUID.randomUUID().toString());
                 msg.put("role", "user");
-                msg.put("parts", List.of(Map.of("kind", "text", "text", message)));
+                List<Map<String, Object>> parts = new ArrayList<>();
+                parts.add(Map.of("kind", "text", "text", message));
+                for (EgressGate.ClearedFile file : attached) {
+                    Map<String, Object> nested = new LinkedHashMap<>();
+                    putIfPresent(nested, "name", file.displayName());
+                    putIfPresent(nested, "mimeType", file.mimeType());
+                    nested.put("bytes", Base64.getEncoder().encodeToString(file.bytes()));
+                    Map<String, Object> part = new LinkedHashMap<>();
+                    part.put("kind", "file");
+                    part.put("file", nested);
+                    parts.add(part);
+                }
+                msg.put("parts", parts);
                 params.put("configuration", Map.of("blocking", true));
             }
             case LEGACY -> {
@@ -851,17 +1006,110 @@ public class A2AToolProviderManager {
     @SuppressWarnings("unchecked")
     private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request) throws Exception {
 
+        // A sender role's tool ceiling does not cross the protocol: the peer starts its
+        // conversation with none. Naming the A2A tool in a role does not lift that.
+        var ceilingRefusal = TurnToolCeiling.refuseDelegation();
+        if (ceilingRefusal.isPresent()) {
+            return ceilingRefusal.get();
+        }
+
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
         String message = (String) args.getOrDefault("message", "");
+        return send(endpoint, config, message, List.of(), new boolean[1]);
+    }
+
+    /**
+     * The egress limits of one peer: its designer opt-in and media types, the file
+     * count cap, and the byte cap — the operator's bound, lowered by the peer's
+     * {@code maxBytesPerCall} when that is lower. A stored value above the bound
+     * (an import, or a bound tightened later) is clamped with one WARN per peer,
+     * never refused here: a bound never un-deploys an agent.
+     */
+    EgressGate.Policy filePolicy(A2AAgentConfig config) {
+        A2AFilesConfig files = config != null ? config.getFiles() : null;
+        long bound = outboundMaxBytesPerCall > 0 ? outboundMaxBytesPerCall : DEFAULT_OUTBOUND_MAX_BYTES_PER_CALL;
+        long maxBytes = bound;
+        if (files != null && files.getMaxBytesPerCall() != null) {
+            long peer = files.getMaxBytesPerCall();
+            if (peer > bound) {
+                if (clampWarned.add(String.valueOf(config.getUrl()))) {
+                    LOGGER.warnf("A2A agent at %s sets files.maxBytesPerCall=%d, above eddi.a2a.files.outbound.max-bytes-per-call=%d — "
+                            + "clamped to the bound", LogSanitizer.sanitize(config.getUrl()), peer, bound);
+                }
+            } else {
+                maxBytes = Math.max(0, peer);
+            }
+        }
+        Set<String> mimeTypes = files != null && files.getMimeTypes() != null ? new HashSet<>(files.getMimeTypes()) : Set.of();
+        int maxFiles = maxFilesPerCall > 0 ? maxFilesPerCall : DEFAULT_MAX_FILES_PER_CALL;
+        return new EgressGate.Policy(files != null && files.allowed(), mimeTypes, maxFiles, maxBytes);
+    }
+
+    private static boolean isHttps(String url) {
+        return url != null && url.regionMatches(true, 0, "https://", 0, 8);
+    }
+
+    /** Counts files that left over A2A. */
+    void countOutboundFiles(int files) {
+        if (meterRegistry != null && files > 0) {
+            meterRegistry.counter(METER_FILES, "direction", "outbound").increment(files);
+        }
+    }
+
+    private static void putIfPresent(Map<String, Object> map, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            map.put(key, value);
+        }
+    }
+
+    /**
+     * Sends one message with files the {@link EgressGate} cleared. The only method
+     * that puts file bytes on an outbound A2A request, and it takes nothing but
+     * {@link EgressGate.ClearedFile}s — which only the gate makes.
+     * <p>
+     * A peer reached in the pre-0.2 dialect is refused before anything is built or
+     * sent.
+     *
+     * @return the model-facing text, and whether the request was handed to the HTTP
+     *         client
+     */
+    FileCallResult executeWithFiles(PeerBinding peer, String message, List<EgressGate.ClearedFile> files) {
+        // The same ceiling as the plain call: files do not let a delegation past it
+        var ceilingRefusal = TurnToolCeiling.refuseDelegation();
+        if (ceilingRefusal.isPresent()) {
+            return new FileCallResult(ceilingRefusal.get(), false);
+        }
+        if (peer.endpoint().dialect() == RemoteDialect.LEGACY) {
+            return new FileCallResult("Error calling A2A agent: this agent speaks the pre-0.2 A2A protocol, to which this deployment "
+                    + "sends no files. Send the message without attachments.", false);
+        }
+        if (!files.isEmpty() && !allowCleartextFiles && !isHttps(peer.endpoint().url())) {
+            return new FileCallResult("Error calling A2A agent: this agent is not reached over https, and files are not sent in the "
+                    + "clear. Send the message without attachments.", false);
+        }
+        boolean[] sent = new boolean[1];
+        try {
+            return new FileCallResult(send(peer.endpoint(), peer.config(), message == null ? "" : message, files, sent), sent[0]);
+        } catch (Exception e) {
+            LOGGER.errorf("A2A tool execution with files failed for %s: %s", peer.endpoint().url(), e.getClass().getSimpleName());
+            return new FileCallResult("Error calling A2A agent: the request could not be completed. See the server log for details.",
+                    sent[0]);
+        }
+    }
+
+    /**
+     * One JSON-RPC send. {@code sent[0]} becomes true only once the facade has
+     * dispatched the request. A target the facade refuses (SSRF or redirect policy)
+     * sends nothing and leaves it false.
+     */
+    @SuppressWarnings("unchecked")
+    private String send(RemoteEndpoint endpoint, A2AAgentConfig config, String message, List<EgressGate.ClearedFile> files, boolean[] sent)
+            throws Exception {
         String agentUrl = endpoint.url();
 
-        String body = MAPPER.writeValueAsString(buildSendRequest(endpoint.dialect(), message));
+        String body = MAPPER.writeValueAsString(buildSendRequest(endpoint.dialect(), message, files));
 
-        if (ssrfProtectionEnabled) {
-            UrlValidationUtils.validateUrl(agentUrl);
-        } else {
-            UrlValidationUtils.rejectCloudMetadataTarget(agentUrl);
-        }
+        validatePeerUrl(agentUrl);
 
         OutboundRequest.Builder requestBuilder = a2aRequest(agentUrl, config)
                 .header("Content-Type", "application/json")
@@ -869,13 +1117,40 @@ public class A2AToolProviderManager {
         if (endpoint.dialect() == RemoteDialect.V1_0) {
             requestBuilder.header("A2A-Version", "1.0");
         }
+        // The origin taint (email plan v3 §5.3) goes with the call: a peer EDDI applies
+        // it to the conversation it runs, so a mail-started turn cannot shed it here.
+        String origin = TurnOrigin.current();
+        if (origin != null) {
+            requestBuilder.header(TurnOrigin.HEADER, origin);
+        }
 
         applyCredential(requestBuilder, config, agentUrl);
 
         // Bounded read: the body is capped as it arrives rather than buffered whole
         // and measured afterwards. A body cut short is rejected outright.
-        OutboundResponse<byte[]> response = outbound().send(requestBuilder.build(),
-                BodyMode.bytes(MAX_RESPONSE_SIZE_BYTES, BodyMode.OnOverflow.TRUNCATE));
+        // The facade can still refuse the request before dispatch (SSRF or redirect
+        // policy), and a refusal sent nothing: only a call it dispatched counts. A
+        // failure after dispatch (timeout, I/O) may have delivered the files.
+        OutboundResponse<byte[]> response;
+        try {
+            response = outbound().send(requestBuilder.build(), BodyMode.bytes(MAX_RESPONSE_SIZE_BYTES, BodyMode.OnOverflow.TRUNCATE));
+        } catch (OutboundBlockedException e) {
+            // Pre-dispatch refusals sent nothing; a post-connect or post-exchange one
+            // (DNS rebinding) may have delivered the files, so it counts as sent.
+            sent[0] = e.afterDispatch();
+            throw e;
+        } catch (IllegalStateException e) {
+            // The engine's own configuration failures (a missing or broken named TLS
+            // config, a bad proxy setting) are IllegalStateExceptions thrown while it
+            // builds its client, before any request exists. A failure after dispatch
+            // surfaces as an IOException or a timeout, never as one of these.
+            sent[0] = false;
+            throw e;
+        } catch (Exception e) {
+            sent[0] = true;
+            throw e;
+        }
+        sent[0] = true;
 
         if (response.status() != 200) {
             return "A2A agent returned HTTP " + response.status();

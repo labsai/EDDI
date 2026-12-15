@@ -33,6 +33,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.RagContextProvider;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.KnowledgeBaseReference;
+import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -132,6 +133,9 @@ class IngestionRetrievalRoundTripTest {
         var agentStore = mock(IAgentStore.class);
         var workflowStore = mock(IWorkflowStore.class);
         var resourceClientLibrary = mock(IResourceClientLibrary.class);
+        // The version a step pins is its configuration's current one.
+        lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         var dataFactory = mock(IDataFactory.class);
         @SuppressWarnings("unchecked")
         IData<Object> data = mock(IData.class);

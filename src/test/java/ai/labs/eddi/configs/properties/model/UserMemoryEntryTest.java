@@ -123,7 +123,21 @@ class UserMemoryEntryTest {
 
         UserMemoryEntry entry = UserMemoryEntry.fromProperty(prop, "user-1", "agent-1", "conv-1", null);
 
-        assertEquals(4.5f, entry.value());
+        // Stored as the Double its decimal text names, which is what both stores read
+        // back: 4.5 is exact either way, 4.2 is the case that differed.
+        assertEquals(4.5d, entry.value());
+    }
+
+    @Test
+    void fromProperty_storesAFloatAsTheDecimalItWasWrittenAs() {
+        Property prop = new Property("score", 4.2f, Scope.longTerm);
+
+        UserMemoryEntry entry = UserMemoryEntry.fromProperty(prop, "user-1", "agent-1", "conv-1", null);
+
+        assertEquals(Double.class, entry.value().getClass());
+        assertEquals(4.2d, entry.value(), "not the float's binary expansion 4.199999809265137");
+        assertEquals(Float.NaN, UserMemoryEntry.storableNumber(Float.NaN), "a non-finite float is left as it is");
+        assertEquals(7, UserMemoryEntry.storableNumber(7));
     }
 
     @Test

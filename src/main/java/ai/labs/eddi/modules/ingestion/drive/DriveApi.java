@@ -11,7 +11,9 @@ import ai.labs.eddi.modules.ingestion.connector.SourceError;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.ingestion.drive.DriveTransport.DriveResponse;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 
 import java.io.IOException;
 import java.net.URI;
@@ -19,6 +21,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -73,6 +78,7 @@ final class DriveApi {
     static final String EXPORT_TOO_LARGE = "exportSizeLimitExceeded";
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader JSON_STRICT = JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** Waits between retries; replaced in tests so nothing actually sleeps. */
     @FunctionalInterface
@@ -82,23 +88,66 @@ final class DriveApi {
 
     static final Sleeper THREAD_SLEEPER = duration -> Thread.sleep(duration.toMillis());
 
+    /**
+     * How long Drive asked the whole run to wait. A rate limit answered to one
+     * request applies to the next as well: without this, a file that gave up on a
+     * long {@code Retry-After} is followed at once by the next file's request, and
+     * a large listing keeps calling Drive through the cooldown it was given. Shared
+     * by every {@code DriveApi} of one run; see {@link GoogleDriveSourceConnector}.
+     */
+    interface Cooldown {
+
+        /** Until when no request may start, or null. */
+        Instant until();
+
+        /**
+         * Drive asked to wait until {@code until}; a later instant already held wins.
+         */
+        void extend(Instant until);
+
+        /** No shared cooldown: each request is on its own. */
+        Cooldown NONE = new Cooldown() {
+            @Override
+            public Instant until() {
+                return null;
+            }
+
+            @Override
+            public void extend(Instant until) {
+                // Nothing is shared.
+            }
+        };
+    }
+
     private final DriveTransport transport;
     private final SourceContext context;
     private final String connection;
     private final Instant deadline;
     private final Sleeper sleeper;
     private final Supplier<Instant> clock;
+    private final Cooldown cooldown;
     /** Drive's quota in units, and its shared cooldown — see {@link DriveQuota}. */
     private final DriveQuota quota;
     private int requests;
 
     DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
             Supplier<Instant> clock) {
-        this(transport, context, deadline, sleeper, clock, DriveQuota.unlimited());
+        this(transport, context, deadline, sleeper, clock, Cooldown.NONE, DriveQuota.unlimited());
+    }
+
+    DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
+            Supplier<Instant> clock, Cooldown cooldown) {
+        this(transport, context, deadline, sleeper, clock, cooldown, DriveQuota.unlimited());
     }
 
     DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
             Supplier<Instant> clock, DriveQuota quota) {
+        this(transport, context, deadline, sleeper, clock, Cooldown.NONE, quota);
+    }
+
+    DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
+            Supplier<Instant> clock, Cooldown cooldown, DriveQuota quota) {
+        this.cooldown = cooldown == null ? Cooldown.NONE : cooldown;
         this.quota = quota == null ? DriveQuota.unlimited() : quota;
         this.transport = transport;
         this.context = context;
@@ -116,17 +165,34 @@ final class DriveApi {
 
     /** {@code drives.get}: the drive exists and this credential is a member. */
     JsonNode getDrive(String driveId) throws SourceException {
-        return json(call(BASE + "/drives/" + driveId + "?fields=" + encode("id,name"), MAX_JSON_BYTES,
+        JsonNode drive = json(call(BASE + "/drives/" + driveId + "?fields=" + encode("id,name"), MAX_JSON_BYTES,
                 DriveQuota.LIST_UNITS));
+        JsonNode id = drive.path("id");
+        if (!id.isTextual() || !driveId.equals(id.asText())) {
+            // An answer that does not name this drive (an empty object) proves nothing
+            // about
+            // access, and an empty listing confirmed by it could reconcile documents away.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a drive lookup that does not "
+                    + "name the requested drive"));
+        }
+        return drive;
     }
 
     /**
      * {@code files.get} for metadata only, with the parent the folder walk needs.
      */
     JsonNode getFile(String fileId) throws SourceException {
-        return json(call(BASE + "/files/" + fileId + "?supportsAllDrives=true&fields="
+        JsonNode file = json(call(BASE + "/files/" + fileId + "?supportsAllDrives=true&fields="
                 + encode("id,name,mimeType,driveId,trashed,parents,capabilities(canListChildren)"), MAX_JSON_BYTES,
                 DriveQuota.LIST_UNITS));
+        JsonNode id = file.path("id");
+        if (!id.isTextual() || !fileId.equals(id.asText())) {
+            // Metadata of another file proves nothing about this one: an empty listing
+            // confirmed by it could reconcile documents away.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a file lookup that does not "
+                    + "name the requested file"));
+        }
+        return file;
     }
 
     /**
@@ -153,9 +219,21 @@ final class DriveApi {
         if (pageToken != null) {
             query.put("pageToken", pageToken);
         }
-        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES, DriveQuota.LIST_UNITS));
+        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
+        JsonNode listed = page.path("files");
+        if (!listed.isMissingNode() && !listed.isArray()) {
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose files "
+                    + "are not a list"));
+        }
         List<Folder> folders = new ArrayList<>();
-        for (JsonNode file : page.path("files")) {
+        for (JsonNode file : listed) {
+            if (!file.isObject()) {
+                // Dropped, an entry would leave a page that looks complete: a path with
+                // one match on it could resolve while the folder it stood for is lost.
+                throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing entry "
+                        + "that is not an object"));
+            }
             String id = file.path("id").asText(null);
             if (id == null || !GoogleDriveSource.DRIVE_ID.matcher(id).matches()
                     || !DriveFormat.FOLDER_MIME.equals(file.path("mimeType").asText(null))) {
@@ -164,9 +242,22 @@ final class DriveApi {
             String name = file.path("name").asText(null);
             folders.add(new Folder(id, name == null ? id : name));
         }
-        String next = page.path("nextPageToken").asText(null);
-        return new FolderPage(folders, next == null || next.isBlank() ? null : next,
-                page.path("incompleteSearch").asBoolean(false));
+        JsonNode incomplete = page.path("incompleteSearch");
+        if (!incomplete.isMissingNode() && !incomplete.isBoolean()) {
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose "
+                    + "incompleteSearch is not a boolean"));
+        }
+        JsonNode next = page.path("nextPageToken");
+        if (next.isMissingNode() || next.isNull()) {
+            return new FolderPage(folders, null, incomplete.asBoolean(false));
+        }
+        if (!next.isTextual() || next.asText().isBlank()) {
+            // Read as text, an object is "" and would end the listing early: a path
+            // would resolve on a truncated page.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a folder listing whose next "
+                    + "page token is not a token"));
+        }
+        return new FolderPage(folders, next.asText(), incomplete.asBoolean(false));
     }
 
     /**
@@ -188,14 +279,81 @@ final class DriveApi {
         if (pageToken != null) {
             query.put("pageToken", pageToken);
         }
-        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES, DriveQuota.LIST_UNITS));
+        JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
+        JsonNode listed = page.path("files");
+        if (!listed.isMissingNode() && !listed.isArray()) {
+            // An object or a null iterates as nothing, and an empty page can end up as
+            // coverage that reconciles documents away. Only an array is a list of
+            // files. A missing field is read as no files, as an empty array is: every
+            // empty listing is confirmed by an access check before it counts.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose files are not "
+                    + "a list"));
+        }
         List<DriveFile> files = new ArrayList<>();
-        for (JsonNode file : page.path("files")) {
+        for (JsonNode file : listed) {
+            String malformed = malformedEntry(file);
+            if (malformed != null) {
+                // Dropped, an entry would leave a page that is not empty, so not checked,
+                // yet lists nothing — and the file it stood for would count as missing.
+                throw new SourceException(new SourceError.Rejected("Google Drive answered a listing entry " + malformed));
+            }
             files.add(DriveFile.of(file));
         }
-        String next = page.path("nextPageToken").asText(null);
-        return new Page(files, next == null || next.isBlank() ? null : next,
-                page.path("incompleteSearch").asBoolean(false));
+        JsonNode incomplete = page.path("incompleteSearch");
+        if (!incomplete.isMissingNode() && !incomplete.isBoolean()) {
+            // Read as a boolean, an object is false: a page Drive says it did not fully
+            // cover would count as complete and reconcile what it did not list.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose "
+                    + "incompleteSearch is not a boolean"));
+        }
+        boolean incompleteSearch = incomplete.asBoolean(false);
+        JsonNode next = page.path("nextPageToken");
+        if (next.isMissingNode() || next.isNull()) {
+            return new Page(files, null, incompleteSearch);
+        }
+        if (!next.isTextual() || next.asText().isBlank()) {
+            // Read as text, an object is "" and would end the listing early: what the
+            // pages not reached hold would count as deleted.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose next page "
+                    + "token is not a token"));
+        }
+        return new Page(files, next.asText(), incompleteSearch);
+    }
+
+    /**
+     * Why a listing entry cannot be read, or null when it can. Every entry must
+     * name a valid id and a type; a shortcut to a folder must name its target. A
+     * valid entry of a type nothing reads is not malformed: the listing skips it.
+     */
+    static String malformedEntry(JsonNode file) {
+        if (!file.isObject()) {
+            return "that is not an object";
+        }
+        if (!validId(file.path("id"))) {
+            return "without a valid id";
+        }
+        JsonNode mimeType = file.path("mimeType");
+        if (!mimeType.isTextual() || mimeType.asText().isBlank()) {
+            return file.path("id").asText() + " without a type";
+        }
+        JsonNode shortcut = file.path("shortcutDetails");
+        if (DriveFormat.SHORTCUT_MIME.equals(mimeType.asText())) {
+            JsonNode targetType = shortcut.path("targetMimeType");
+            if (!targetType.isTextual() || targetType.asText().isBlank()) {
+                // Without its target's type a shortcut to a folder would pass as one to a file,
+                // and the folder's children would count as missing.
+                return file.path("id").asText() + ", a shortcut, without a target type";
+            }
+            if (DriveFormat.FOLDER_MIME.equals(targetType.asText()) && !validId(shortcut.path("targetId"))) {
+                return file.path("id").asText() + ", a shortcut to a folder, without a valid target";
+            }
+        }
+        return null;
+    }
+
+    private static boolean validId(JsonNode id) {
+        return id.isTextual() && GoogleDriveSource.DRIVE_ID.matcher(id.asText()).matches();
     }
 
     /** {@code files.export}: a Google-native file in another format. */
@@ -219,6 +377,13 @@ final class DriveApi {
      */
     private DriveResponse call(String url, long maxBytes, int units) throws SourceException {
         URI uri = URI.create(url);
+        if (!clock.get().isBefore(deadline)) {
+            // No budget left to start a request in: a run past its deadline only
+            // waits for the answer.
+            throw new SourceException(new SourceError.Transient("The run's time budget is spent; the Google Drive "
+                    + "API was not called"));
+        }
+        awaitCooldown();
         for (int attempt = 0;; attempt++) {
             pace(units);
             SourceException failure;
@@ -226,15 +391,24 @@ final class DriveApi {
                 // Resolved per request: the allowlist is checked against this URL, and
                 // the grant cache decides whether the token needs renewing.
                 ResolvedCredential credential = context.credentials().resolve(connection, uri);
+                if (!clock.get().isBefore(deadline)) {
+                    // Resolving may have refreshed a token and taken the rest of the
+                    // budget: a request started now would run on the transport's own
+                    // timeout, past the run's.
+                    throw new SourceException(new SourceError.Transient("The run's time budget was spent while "
+                            + "authorising; the Google Drive API was not called"));
+                }
                 requests++;
                 DriveResponse response = transport.get(uri, credential, maxBytes);
                 if (response.tooLarge() || (response.status() >= 200 && response.status() < 300)) {
                     return response;
                 }
-                failure = classify(response);
+                failure = classify(response, clock.get());
             } catch (SourceException e) {
                 failure = e;
             }
+            // Retry-After counts from the answer, not from after the waiting it caused.
+            Instant arrived = clock.get();
             SourceError error = failure.error();
             if (error.kind() == SourceError.Kind.THROTTLED) {
                 // Shared at once, whether this call then waits or gives up: every other
@@ -246,30 +420,86 @@ final class DriveApi {
             boolean retryable = error.kind() == SourceError.Kind.THROTTLED
                     || error.kind() == SourceError.Kind.TRANSIENT;
             if (!retryable || attempt >= MAX_RETRIES) {
-                throw failure;
+                throw givingUp(failure, arrived);
             }
             Duration hinted = error.retryAfter().filter(hint -> !hint.isNegative()).orElse(null);
             if (hinted != null && hinted.compareTo(MAX_BACKOFF) > 0) {
                 // The provider asked for longer than this run will wait: retrying
                 // sooner only hears the same answer.
-                throw failure;
+                throw givingUp(failure, arrived);
             }
             Duration wait = backoff(error, attempt);
             if (clock.get().plus(wait).isAfter(deadline)) {
                 // Waiting would outlive the run; the next run starts fresh.
-                throw failure;
+                throw givingUp(failure, arrived);
             }
             try {
                 sleeper.sleep(wait);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw failure;
+                // Records the Retry-After hint, so the run's next request does not start
+                // inside it.
+                throw givingUp(failure, arrived);
             }
             if (!clock.get().isBefore(deadline)) {
                 // The sleep overran: no budget is left for another request.
-                throw failure;
+                throw givingUp(failure, arrived);
             }
         }
+    }
+
+    /**
+     * Waits out a cooldown an earlier request of the run was given, as a retry
+     * would: only as long as a retry may wait, and never past the deadline. A
+     * longer cooldown fails the request unsent, as throttled — discovery then stops
+     * with partial coverage, and a fetch is recorded as unreachable.
+     */
+    private void awaitCooldown() throws SourceException {
+        Instant until = cooldown.until();
+        Instant now = clock.get();
+        if (until == null || !until.isAfter(now)) {
+            return;
+        }
+        Duration remaining = Duration.between(now, until);
+        if (remaining.compareTo(MAX_BACKOFF) > 0 || until.isAfter(deadline)) {
+            throw new SourceException(new SourceError.Throttled("Google Drive asked this run to wait until " + until
+                    + "; the request was not sent", remaining));
+        }
+        try {
+            sleeper.sleep(remaining);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SourceException(new SourceError.Transient("Interrupted while waiting on Google Drive's rate "
+                    + "limit"), e);
+        }
+        if (!clock.get().isBefore(deadline)) {
+            throw new SourceException(new SourceError.Transient("The run's time budget was spent waiting on Google "
+                    + "Drive's rate limit; the Google Drive API was not called"));
+        }
+    }
+
+    /**
+     * The failure a request ends with, after it records a {@code Retry-After} it
+     * could not wait out, so the run's next request does not start inside it.
+     */
+    private SourceException givingUp(SourceException failure, Instant arrived) {
+        SourceError error = failure.error();
+        if (error.kind() == SourceError.Kind.THROTTLED || error.kind() == SourceError.Kind.TRANSIENT) {
+            error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero()).ifPresent(hint -> {
+                Instant now = arrived;
+                // The cooldown is shared by the whole run, so it is capped at the run's own
+                // deadline, not at this request's shorter window: the window limits how long
+                // this request waits, not how long Drive asked the run to stay away. A hint
+                // beyond the cap holds requests back to it; adding an unbounded one to the
+                // clock would throw.
+                Instant cap = context.deadline() != null && context.deadline().isAfter(deadline)
+                        ? context.deadline()
+                        : deadline;
+                Instant until = hint.compareTo(Duration.between(now, cap)) >= 0 ? cap : now.plus(hint);
+                cooldown.extend(until);
+            });
+        }
+        return failure;
     }
 
     /**
@@ -319,6 +549,14 @@ final class DriveApi {
      * status only where the reason does not decide it.
      */
     static DriveApiException classify(DriveResponse response) {
+        return classify(response, Instant.now());
+    }
+
+    /**
+     * {@link #classify(DriveResponse)}, reading a {@code Retry-After} date against
+     * {@code now}, the run's clock.
+     */
+    static DriveApiException classify(DriveResponse response, Instant now) {
         int status = response.status();
         Set<String> reasons = new LinkedHashSet<>();
         String message = null;
@@ -335,7 +573,7 @@ final class DriveApi {
             // Not Drive's JSON error shape — a proxy page, an empty body. The status
             // decides.
         }
-        Duration retryAfter = response.header("Retry-After").map(DriveApi::seconds).orElse(null);
+        Duration retryAfter = response.header("Retry-After").map(value -> retryAfter(value, now)).orElse(null);
         String reason = describe(status, reasons, message);
 
         SourceError error;
@@ -372,12 +610,26 @@ final class DriveApi {
         return text.length() <= MAX_REASON_LENGTH ? text.toString() : text.substring(0, MAX_REASON_LENGTH) + "…";
     }
 
-    private static Duration seconds(String value) {
+    /**
+     * A {@code Retry-After} in either of its forms: seconds, or an HTTP date read
+     * against the run's clock. Both then meet the same wait limit and cooldown — a
+     * date two minutes ahead must hold the run back as {@code 120} does, not be
+     * dropped for a one-second backoff that only hears "wait" again. A date already
+     * past means now; anything unreadable is no hint.
+     */
+    static Duration retryAfter(String value, Instant now) {
+        String text = value.trim();
         try {
-            long seconds = Long.parseLong(value.trim());
+            long seconds = Long.parseLong(text);
             return seconds < 0 ? null : Duration.ofSeconds(seconds);
         } catch (NumberFormatException e) {
-            // An HTTP date: rare from Google, and the exponential backoff serves.
+            // Not seconds: an HTTP date, below.
+        }
+        try {
+            Instant at = ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+            Duration wait = Duration.between(now, at);
+            return wait.isNegative() ? Duration.ZERO : wait;
+        } catch (DateTimeParseException e) {
             return null;
         }
     }
@@ -388,7 +640,9 @@ final class DriveApi {
                     + MAX_JSON_BYTES + " bytes"));
         }
         try {
-            JsonNode node = JSON.readTree(response.body());
+            // Strict: a second value after the first object is a malformed body, not a
+            // listing that may be trusted as complete.
+            JsonNode node = JSON_STRICT.readTree(response.body());
             if (node == null || !node.isObject()) {
                 throw new IOException("not a JSON object");
             }

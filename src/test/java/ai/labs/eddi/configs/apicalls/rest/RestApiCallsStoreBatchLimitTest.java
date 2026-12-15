@@ -91,6 +91,22 @@ class RestApiCallsStoreBatchLimitTest {
     }
 
     @Test
+    void restoreAboveALoweredCeilingIsWritten() throws Exception {
+        // A failed merge import writes back what this store already held; a ceiling
+        // lowered since it was saved must not refuse that.
+        store.maxBatchSizeCeiling = 50;
+        var previous = configWithBatch(1000);
+        when(apiCallsStore.update("aabbccddeeff112233445566", 2, previous)).thenReturn(3);
+
+        Response response = store.restoreApiCalls("aabbccddeeff112233445566", 2, previous);
+
+        assertEquals(200, response.getStatus());
+        verify(apiCallsStore).update("aabbccddeeff112233445566", 2, previous);
+        // An update with the same content is still refused.
+        assertEquals(400, store.updateApiCalls("aabbccddeeff112233445566", 3, previous).getStatus());
+    }
+
+    @Test
     void forEachMaxItemsAboveCeilingIsRefused() throws Exception {
         var forEach = new ForEachInstruction();
         forEach.setPathToTargetArray("properties.items");
