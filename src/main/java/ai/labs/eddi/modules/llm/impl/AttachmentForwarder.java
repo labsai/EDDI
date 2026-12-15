@@ -769,6 +769,11 @@ public class AttachmentForwarder {
         if (withheld.refs.contains(ref) || withheld.refs.contains(rootRefOf(att))) {
             return true;
         }
+        AttachmentContextExtractor.StoredIdentity recorded = AttachmentContextExtractor.recordedIdentity(att);
+        if (recorded != null) {
+            // Intake asked the store when it took the file in.
+            return withheld.refs.contains(recorded.root());
+        }
         if (attachmentStore == null) {
             return false;
         }

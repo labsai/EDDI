@@ -249,6 +249,84 @@ class AttachmentContextExtractorTest {
             assertEquals(2048, resolved.getSizeBytes());
         }
 
+        private static IAttachmentStore storeHolding(String ref, String root, boolean view) throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq(ref), any())).thenReturn(new IAttachmentStore.Attachment(ref, "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq(ref), any())).thenReturn(root);
+            when(store.getDerivation(eq(ref), any()))
+                    .thenReturn(view ? Optional.of(new Derivation(root, null, Derivation.Kind.TEXT_PART, "u1", null, null)) : Optional.empty());
+            return store;
+        }
+
+        private static Attachment storedRef(String ref) {
+            var stored = new Attachment();
+            stored.setStorageRef(ref);
+            return stored;
+        }
+
+        @Test
+        void recordsTheRootTheStoreNamesForAView() throws Exception {
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-slice")), storeHolding("ref-slice", "ref-root", true),
+                    "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertEquals("ref-root", metadata.get(AttachmentSelector.META_STORE_ROOT));
+            assertEquals("true", metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void recordsTheStoresSpellingOfARoot() throws Exception {
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("REF-A")), storeHolding("REF-A", "ref-a", false), "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertEquals("ref-a", metadata.get(AttachmentSelector.META_STORE_ROOT));
+            assertNull(metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void aLineageTheClientSendsIsIgnored() throws Exception {
+            Map<String, Context> contexts = new HashMap<>();
+            contexts.put("attachment_0", createContext(Map.of("storageRef", "ref-slice", AttachmentSelector.META_STORE_ROOT, "ref-other",
+                    AttachmentSelector.META_STORE_VIEW, "true",
+                    "metadata", Map.of(AttachmentSelector.META_STORE_ROOT, "ref-other", AttachmentSelector.META_STORE_VIEW, "true"))));
+
+            var parsed = AttachmentContextExtractor.extractAttachments(contexts);
+            var result = AttachmentContextExtractor.resolveAndGuard(parsed, storeHolding("ref-slice", "ref-root", false), "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertEquals("ref-root", metadata.get(AttachmentSelector.META_STORE_ROOT), "the store's answer, not the client's");
+            assertNull(metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void aRecordAlreadyOnTheAttachmentIsReplacedByTheStoresAnswer() throws Exception {
+            Attachment stored = storedRef("ref-slice");
+            stored.setMetadata(new HashMap<>(Map.of(AttachmentSelector.META_STORE_ROOT, "ref-other", AttachmentSelector.META_STORE_VIEW, "true")));
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-slice"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-slice", "doc.pdf", "application/pdf", 10, "conv-1"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(stored), store, "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertNull(metadata.get(AttachmentSelector.META_STORE_ROOT), "a store that names no root records none");
+            assertNull(metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void aStoreThatCannotNameTheLineageRefusesTheAttachment() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-1"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-1", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-1"), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-1")), store, "conv-1", 5);
+
+            assertTrue(result.attachments().isEmpty());
+            assertEquals(1, result.errors().size());
+            assertFalse(result.errors().get(0).contains("down"), "the store's own reason is not passed on");
+        }
+
         @Test
         void shouldKeepClientFileNameHint() throws Exception {
             var stored = new Attachment();
@@ -773,6 +851,39 @@ class AttachmentContextExtractorTest {
             IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a", "ref-a", "ref-a"), Set.of());
 
             assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+        }
+
+        private static Attachment taken(String ref, String storeRoot, boolean view) {
+            Attachment att = stored(ref, "file.pdf");
+            Map<String, String> metadata = new HashMap<>();
+            metadata.put(AttachmentSelector.META_STORE_ROOT, storeRoot);
+            if (view) {
+                metadata.put(AttachmentSelector.META_STORE_VIEW, "true");
+            }
+            att.setMetadata(metadata);
+            return att;
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedViewWithholdsTheRootIntakeRecorded_withoutTheStore() {
+            IConversationMemory memory = memoryWithSteps(List.of(taken("ref-slice", "ref-root", true)));
+            withhold(memory, 0);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory),
+                    "the record is enough: a slice the store no longer holds still withholds its root");
+            verifyNoInteractions(store);
+        }
+
+        @Test
+        void withheldStorageRefs_theRecordedLineageKeepsTheOldestFirstRule() {
+            // Most recent first: the root was accepted, then a view of it refused.
+            IConversationMemory memory = memoryWithSteps(List.of(taken("ref-slice", "ref-root", true)),
+                    List.of(taken("ref-root", "ref-root", false)));
+            withhold(memory, 0);
+
+            assertEquals(Set.of("ref-slice"), AttachmentContextExtractor.withheldStorageRefs(memory));
         }
 
         @Test

@@ -349,6 +349,7 @@ public final class AttachmentContextExtractor {
                         att.setFileName(meta.filename());
                     }
                     att.setSizeBytes(meta.sizeBytes());
+                    recordLineage(att, store, conversationId);
                     if (hasPart(att)) {
                         String refusal = resolvePart(att, conversationId, partResolver);
                         if (refusal != null) {
@@ -376,6 +377,53 @@ public final class AttachmentContextExtractor {
                     + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
+    }
+
+    /**
+     * Records what the store says the blob is
+     * ({@link AttachmentSelector#META_STORE_ROOT},
+     * {@link AttachmentSelector#META_STORE_VIEW}) on the attachment the step keeps.
+     * A turn refused later then withholds by the root verified here, without asking
+     * the store again and whether or not the blob still exists by then.
+     * <p>
+     * A store that fails here fails the attachment, like the metadata read before
+     * it: a file taken in without its lineage could later be withheld by less than
+     * it is. A store that names no root records nothing, and the rule asks it again
+     * when it needs to.
+     */
+    private static void recordLineage(Attachment att, IAttachmentStore store, String conversationId)
+            throws IAttachmentStore.AttachmentStoreException {
+        Map<String, String> metadata = att.getMetadata();
+        if (metadata != null) {
+            metadata.remove(AttachmentSelector.META_STORE_ROOT);
+            metadata.remove(AttachmentSelector.META_STORE_VIEW);
+        }
+        String root = store.rootOf(att.getStorageRef(), conversationId);
+        if (root == null || root.isBlank()) {
+            return;
+        }
+        Optional<?> derivation = store.getDerivation(att.getStorageRef(), conversationId);
+        if (metadata == null) {
+            metadata = new LinkedHashMap<>();
+            att.setMetadata(metadata);
+        }
+        metadata.put(AttachmentSelector.META_STORE_ROOT, root);
+        if (derivation != null && derivation.isPresent()) {
+            metadata.put(AttachmentSelector.META_STORE_VIEW, "true");
+        }
+    }
+
+    /**
+     * The lineage intake recorded on an attachment, or {@code null} when it
+     * recorded none (a step written before it did, or a store that named no root).
+     */
+    public static StoredIdentity recordedIdentity(Attachment attachment) {
+        Map<String, String> metadata = attachment != null ? attachment.getMetadata() : null;
+        String root = metadata != null ? metadata.get(AttachmentSelector.META_STORE_ROOT) : null;
+        if (root == null || root.isBlank()) {
+            return null;
+        }
+        return new StoredIdentity(root, "true".equals(metadata.get(AttachmentSelector.META_STORE_VIEW)));
     }
 
     /**
@@ -524,6 +572,11 @@ public final class AttachmentContextExtractor {
      * siblings, and a refused spelling withholds the others. The store is asked
      * only when a turn of the conversation was refused at all, once per reference.
      * A reference it cannot resolve counts as recorded.
+     * <p>
+     * An attachment that carries the lineage intake wrote on it
+     * ({@link #recordedIdentity}) is not looked up at all. That is every stored
+     * attachment taken in since intake writes it, so the lookups are for older
+     * steps only.
      */
     public static Set<String> withheldStorageRefs(IConversationMemory memory, IAttachmentStore store) {
         if (memory == null) {
@@ -626,7 +679,12 @@ public final class AttachmentContextExtractor {
             if (recordedRoot != null) {
                 roots.add(recordedRoot);
             }
-            StoredIdentity stored = store.apply(ref);
+            // What intake recorded stands; the store is asked only for a step that
+            // carries no record.
+            StoredIdentity stored = recordedIdentity(attachment);
+            if (stored == null) {
+                stored = store.apply(ref);
+            }
             if (stored != null && stored.root() != null) {
                 if (stored.view()) {
                     roots.add(stored.root());

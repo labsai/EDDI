@@ -527,6 +527,23 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void aViewWhoseRecordedRootIsWithheldIsNotSent_andTheStoreIsNotAsked() throws Exception {
+            withholdTheRootOnTurnOne();
+            Attachment view = new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF);
+            view.getMetadata().put(AttachmentSelector.META_STORE_ROOT, REF);
+            view.getMetadata().put(AttachmentSelector.META_STORE_VIEW, "true");
+            attach(view);
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+            // Turn one carries no record and is still looked up; the view is not.
+            verify(store, never()).rootOf(eq(DERIVED_REF), any());
+        }
+
+        @Test
         void aStoreThatCannotNameTheRootSendsNothingWhileFilesAreWithheld() throws Exception {
             withholdTheRootOnTurnOne();
             when(store.rootOf(DERIVED_REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"));

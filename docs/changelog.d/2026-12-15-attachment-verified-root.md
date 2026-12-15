@@ -1,0 +1,38 @@
+## Stored attachments record the root the store names for them (2026-12-15)
+
+**Repo:** EDDI · **Branch:** `fix/attachment-verified-root` (on top of `fix/review-followups-documents-drive`, #1666)
+
+### What changed
+
+- `AttachmentContextExtractor.resolveAndGuard` asks the attachment store what each stored reference is when a turn
+  takes it in, and writes the answer on the attachment the step keeps: `doc.storeRoot` (the root of the blob's
+  lineage, in the store's spelling) and `doc.storeView` (`"true"` for a slice or split part). The two keys are new
+  constants on `AttachmentSelector` (`META_STORE_ROOT`, `META_STORE_VIEW`).
+- `AttachmentContextExtractor.withheldStorageRefs` and `AttachmentForwarder.isWithheld` read that record
+  (`recordedIdentity`) and ask the store only for an attachment without one, which is a step written before this
+  change or a store that named no root.
+
+### Why
+
+- #1666 resolved the withheld set through the store on every later turn of a conversation with a refused turn: up to
+  two reads per recorded reference, per consumer, per turn.
+- A refused slice the store no longer held could not name its root any more, so that root was not withheld. The
+  record made at intake still names it.
+
+### Design decisions
+
+- **Written by intake only.** `parseAttachment` copies three part fields from what a client sends and nothing else,
+  and `recordLineage` removes both keys before it asks the store. The record replaces a store check, so nothing a
+  client sends may reach it.
+- **Separate keys from `doc.root` / `doc.derived`.** Those mark a recorded derived selector for the attachment
+  listing; setting them on a blob a client named by its bare reference would list it as a view.
+- **A store that fails at intake refuses the attachment**, with the same fixed reason as a failed metadata read. A
+  file taken in without its lineage could later be withheld by less than it is.
+- **Cost moves to intake.** Every stored attachment on every turn costs two more store reads when it is taken in;
+  the reads after a refused turn go away for attachments recorded this way.
+- **Visible in detailed snapshots.** A step's attachment now shows the root reference of a derived blob the client
+  named. The reference alone grants nothing: every read is checked against the conversation.
+
+### Not done
+
+- Steps written before this change still go through the store lookup, with its retry.
