@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -252,8 +253,14 @@ public class RagContextProvider {
                     // than context that looks right and is not.
                     vectorSpaceGuard.requireCompatible(ragConfigId, ragConfig);
                 }
-                EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY);
-                EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig);
+                // Retrieval runs for the conversation's agent.
+                SecretAccess access = SecretAccess.agent(memory.getAgentId());
+                EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
+                EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
+                // The model is held across opening the store, which can read vault grant
+                // metadata: a grant revoked in that window must stop the embedding call that
+                // would still send the key resolved when the model was built.
+                embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(embeddingModel), access);
 
                 // A folder taken out of a Drive source's scope stops answering at once,
                 // not only once a complete listing has removed its vectors: matches

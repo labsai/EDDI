@@ -297,6 +297,7 @@ Full narrative and metrics: [scheduling.md → Deployment Configuration](schedul
 | `eddi.rag.ingestion.work.claim-batch` | `20` | How many queued documents a run's drain claims from the work table at a time |
 | `eddi.rag.throttle.googleDrive.units-per-minute` | `250000` | Google Drive quota units each connection may spend per minute on each node (a listing or metadata read costs 100, a download or export 200); a call over it waits within the run's deadline. `0` turns the limit off. A throttle Drive answers is shared across nodes regardless |
 | `eddi.rag.ingestion.schedule-repair.enabled` | `true` | At startup, gives a next fire time to any RAG ingestion schedule stored without one. Such a row reads back enabled and can never be selected by the poller, so it looks scheduled and never runs. The sweep only touches rows that have no fire time at all, so an already armed row is skipped and a boot with nothing left to repair does no writes. It is not guaranteed to finish in one pass: it stops at its own 20,000-row bound, and at a store failure, logging a warning that says which — a later boot picks up the rows it never examined — see [rag.md](rag.md#ingestion-sources) |
+| `eddi.rag.ingestion.cleanup-sweep-interval` | `15m` | How often every node retries the vector-store cleanups owed by removed RAG ingestion sources (first run 10 minutes after boot; a pass is skipped while the previous one still runs). Each retry takes the source's maintenance claim, so a node that finds it taken skips the record — see [rag.md](rag.md#ingestion-sources) |
 
 ---
 

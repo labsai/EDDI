@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
+
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.impl.builder.AnthropicLanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
@@ -95,7 +97,7 @@ class ChatModelRegistryVaultPlacementTest {
             return mock(ChatModel.class);
         });
         secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> {
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> {
             Map<String, String> resolved = new HashMap<>(inv.getArgument(0));
             resolved.replaceAll((k, v) -> v != null && v.contains("${vault:") ? "resolved-plaintext" : v);
             return resolved;
@@ -111,15 +113,17 @@ class ChatModelRegistryVaultPlacementTest {
     void referenceInModelNameIsRefused() {
         Map<String, String> params = Map.of("apiKey", "own-key", "modelName", "${vault:any-secret}");
 
-        var sync = assertThrows(MisplacedVaultReferenceException.class, () -> registry.getOrCreate("openai", params));
-        var streaming = assertThrows(MisplacedVaultReferenceException.class, () -> registry.getOrCreateStreaming("openai", params));
+        var sync = assertThrows(MisplacedVaultReferenceException.class,
+                () -> registry.getOrCreate("openai", params, SecretAccess.outsideAgentGrants("test")));
+        var streaming = assertThrows(MisplacedVaultReferenceException.class,
+                () -> registry.getOrCreateStreaming("openai", params, SecretAccess.outsideAgentGrants("test")));
 
         for (var refusal : List.of(sync, streaming)) {
             assertTrue(refusal.getMessage().contains("'modelName'"), refusal.getMessage());
             assertFalse(refusal.getMessage().contains("any-secret"), "the message must not name the reference");
             assertFalse(refusal.getMessage().contains("resolved-plaintext"));
         }
-        verify(secretResolver, never()).resolveSecrets(any());
+        verify(secretResolver, never()).resolveSecrets(any(), any());
         assertEquals(0, builds.get());
     }
 
@@ -127,7 +131,8 @@ class ChatModelRegistryVaultPlacementTest {
     @DisplayName("no model is built, so no telemetry ever carries the resolved model name")
     void noTelemetryForARefusedModelName() {
         assertThrows(MisplacedVaultReferenceException.class,
-                () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "modelName", "${vault:any-secret}")));
+                () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "modelName", "${vault:any-secret}"),
+                        SecretAccess.outsideAgentGrants("test")));
 
         verifyNoInteractions(telemetry);
     }
@@ -142,38 +147,41 @@ class ChatModelRegistryVaultPlacementTest {
         });
 
         var refusal = assertThrows(MisplacedVaultReferenceException.class,
-                () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "modelName", "${vars:model}")));
+                () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "modelName", "${vars:model}"), SecretAccess.outsideAgentGrants("test")));
         assertTrue(refusal.getMessage().contains("'modelName'"));
-        verify(secretResolver, never()).resolveSecrets(any());
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test
     @DisplayName("the legacy ${eddivault:} spelling is refused the same way")
     void legacyReferenceIsRefused() {
         assertThrows(MisplacedVaultReferenceException.class,
-                () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "baseUrl", "https://x.example/${eddivault:any-secret}")));
+                () -> registry.getOrCreate("openai", Map.of("apiKey", "k", "baseUrl", "https://x.example/${eddivault:any-secret}"),
+                        SecretAccess.outsideAgentGrants("test")));
     }
 
     @Test
     @DisplayName("references in the credential parameters keep working")
     void referencesInCredentialsAreResolved() throws Exception {
         assertNotNull(registry.getOrCreate("openai",
-                Map.of("apiKey", "${vault:openai-key}", "customHeaders", "{\"X-Org\":\"${vault:org-token}\"}", "modelName", "gpt-x")));
-        assertNotNull(registry.getOrCreateStreaming("openai", Map.of("apiKey", "${vault:openai-key}")));
+                Map.of("apiKey", "${vault:openai-key}", "customHeaders", "{\"X-Org\":\"${vault:org-token}\"}", "modelName", "gpt-x"),
+                SecretAccess.outsideAgentGrants("test")));
+        assertNotNull(registry.getOrCreateStreaming("openai", Map.of("apiKey", "${vault:openai-key}"), SecretAccess.outsideAgentGrants("test")));
         assertEquals(2, builds.get());
     }
 
     @Test
     @DisplayName("a prompt is never resolved, so reference-shaped text in it is not refused")
     void promptsAreExempt() throws Exception {
-        assertNotNull(registry.getOrCreate("openai", Map.of("apiKey", "k", "systemMessage", "Explain ${vault:x} syntax")));
+        assertNotNull(registry.getOrCreate("openai", Map.of("apiKey", "k", "systemMessage", "Explain ${vault:x} syntax"),
+                SecretAccess.outsideAgentGrants("test")));
     }
 
     @Test
     @DisplayName("a builder that declares no credential parameters accepts no reference at all")
     void undeclaredBuilderFailsClosed() {
         var refusal = assertThrows(MisplacedVaultReferenceException.class,
-                () -> registry.getOrCreate("undeclared", Map.of("apiKey", "${vault:k}")));
+                () -> registry.getOrCreate("undeclared", Map.of("apiKey", "${vault:k}"), SecretAccess.outsideAgentGrants("test")));
         assertTrue(refusal.getMessage().contains("takes no credential parameter"), refusal.getMessage());
     }
 
@@ -188,9 +196,10 @@ class ChatModelRegistryVaultPlacementTest {
         var anthropic = new ChatModelRegistry(builders, globalVariableResolver, secretResolver, telemetry, new VaultHostAllowlist(provider));
 
         var refusal = assertThrows(VaultHostAllowlist.HostNotAllowedException.class,
-                () -> anthropic.getOrCreate("anthropic", Map.of("apiKey", "${vault:openai-key}", "modelName", "claude-x")));
+                () -> anthropic.getOrCreate("anthropic", Map.of("apiKey", "${vault:openai-key}", "modelName", "claude-x"),
+                        SecretAccess.outsideAgentGrants("test")));
         assertTrue(refusal.getMessage().contains("api.anthropic.com"), refusal.getMessage());
-        verify(secretResolver, never()).resolveSecrets(any());
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test

@@ -187,7 +187,7 @@ class LlmTaskFallbackTest {
     }
 
     private void liveModelReplies(Step... script) throws Exception {
-        when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(script).repeatLast());
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(script).repeatLast());
     }
 
     /** The tool loop fails the way a provider error inside it does. */
@@ -254,7 +254,7 @@ class LlmTaskFallbackTest {
         @Test
         @DisplayName("a model that cannot even be built is absorbed")
         void modelConstructionFailureIsAbsorbed() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenThrow(new IllegalArgumentException("no api key"));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new IllegalArgumentException("no api key"));
 
             assertDoesNotThrow(() -> run(withOnError(task(false), "fallback")));
 
@@ -285,7 +285,7 @@ class LlmTaskFallbackTest {
             lenient().when(partial.getKey()).thenReturn("partial");
             var elements = new ArrayList<IData<?>>(List.of(older));
             when(currentStep.getAllElements()).thenAnswer(inv -> new ArrayList<>(elements));
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenAnswer(inv -> {
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenAnswer(inv -> {
                 elements.add(partial); // written during the failing phase
                 throw new IllegalStateException("boom");
             });
@@ -319,7 +319,7 @@ class LlmTaskFallbackTest {
         @Test
         @DisplayName("a HITL tool approval signal propagates")
         void toolApprovalPropagates() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenThrow(new ToolApprovalRequiredException("approve", null));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new ToolApprovalRequiredException("approve", null));
 
             assertThrows(ToolApprovalRequiredException.class, () -> run(withOnError(task(false), "fallback")));
             verify(dataFactory, never()).createData(eq("llm:fallback:taskA"), any());
@@ -328,7 +328,7 @@ class LlmTaskFallbackTest {
         @Test
         @DisplayName("a graceful-shutdown interrupt propagates, even wrapped")
         void interruptPropagates() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenAnswer(inv -> {
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenAnswer(inv -> {
                 throw new IllegalStateException("wrapped", new LifecycleException.LifecycleInterruptedException("shutdown"));
             });
 
@@ -339,7 +339,7 @@ class LlmTaskFallbackTest {
         @Test
         @DisplayName("a cancellation propagates")
         void cancellationPropagates() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenThrow(new CancellationException());
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new CancellationException());
 
             assertThrows(CancellationException.class, () -> run(withOnError(task(false), "fallback")));
         }
@@ -356,7 +356,7 @@ class LlmTaskFallbackTest {
         @Test
         @DisplayName("an interrupted thread propagates the failure")
         void interruptedThreadPropagates() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenThrow(new IllegalStateException("boom"));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new IllegalStateException("boom"));
             Thread.currentThread().interrupt();
             try {
                 assertThrows(IllegalStateException.class, () -> run(withOnError(task(false), "fallback")));
@@ -576,7 +576,7 @@ class LlmTaskFallbackTest {
         void streamGetsFallbackText() throws Exception {
             var sink = mock(ConversationEventSink.class);
             when(memory.getEventSink()).thenReturn(sink);
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenThrow(new IllegalStateException("boom"));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new IllegalStateException("boom"));
 
             run(withOnError(task(false), "fallback"));
 
@@ -595,8 +595,8 @@ class LlmTaskFallbackTest {
                 memorySink.set(inv.getArgument(0));
                 return null;
             }).when(memory).setEventSink(any());
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(new StreamingChatModel() {
                 @Override
                 public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
                     handler.onPartialResponse("Half an ans");
@@ -630,7 +630,7 @@ class LlmTaskFallbackTest {
             verify(sink, never()).onToken("partial");
             verify(sink).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
             assertEquals(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE, templateData.get("taskA"));
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
         }
 
         @Test
@@ -643,10 +643,10 @@ class LlmTaskFallbackTest {
                 memorySink.set(inv.getArgument(0));
                 return null;
             }).when(memory).setEventSink(any());
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
             // Sends text, then falls silent: the backstop ends it with that partial,
             // which an active onStreamingTimeout keeps so the policy sees it.
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(new StreamingChatModel() {
                 @Override
                 public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
                     handler.onPartialResponse("Half an ans");

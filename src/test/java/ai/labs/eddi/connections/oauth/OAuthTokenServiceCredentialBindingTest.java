@@ -441,15 +441,26 @@ class OAuthTokenServiceCredentialBindingTest {
     @Test
     @DisplayName("a request joining an acquisition started under another client credential acquires again, whatever the grant mode")
     void joinedTokenOfAnotherCredentialIsNotTaken() throws Exception {
-        String otherSecret = "${vault:crm-client-secret-2}";
-        lenient().when(secretResolver.credentialBinding(eq(otherSecret), anyBoolean())).thenReturn("binding-2");
+        // The reference is unchanged (the flight key, which names it, is the same), but
+        // the secret behind it is rotated while the flight is under way.
         var first = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
-        var repointed = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
-        repointed.getOauth().setClientSecret(otherSecret);
+        var rotated = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var joining = new CountDownLatch(1);
         service.onJoinForTests(joining::countDown);
+        // The secret is rotated just after the owner has confirmed its binding and
+        // while it
+        // stores the token, so the token it hands the flight is bound to the old one.
+        lenient().doAnswer(i -> {
+            currentBinding.set("binding-2");
+            List<String> plaintexts = i.getArgument(1);
+            List<ISecretProvider.SealedValue> sealed = new ArrayList<>();
+            for (String plaintext : plaintexts) {
+                sealed.add(plaintext == null ? null : new ISecretProvider.SealedValue("sealed#" + plaintext, "iv-" + plaintext, "dek-1"));
+            }
+            return sealed;
+        }).when(tokenSealer).sealAll(anyString(), any(), any());
         var mints = new AtomicInteger();
         when(tokenClient.clientCredentials(any(), anyString())).thenAnswer(i -> {
             if (mints.incrementAndGet() == 1) {
@@ -463,8 +474,9 @@ class OAuthTokenServiceCredentialBindingTest {
         try {
             Future<AccessTokenSupplier.BoundAccessToken> owner = executor.submit(() -> service.boundAccessToken(first, PRINCIPAL));
             assertTrue(entered.await(5, TimeUnit.SECONDS));
-            // Joins the flight under way: same grant, another credential.
-            Future<AccessTokenSupplier.BoundAccessToken> joiner = executor.submit(() -> service.boundAccessToken(repointed, PRINCIPAL));
+            // Joins the flight under way: same grant, same reference, another secret behind
+            // it.
+            Future<AccessTokenSupplier.BoundAccessToken> joiner = executor.submit(() -> service.boundAccessToken(rotated, PRINCIPAL));
             // The owner stays blocked until the joiner has selected its flight, so the
             // joiner cannot instead start a flight of its own after the owner finished.
             assertTrue(joining.await(5, TimeUnit.SECONDS), "the second caller must join the owner's flight");

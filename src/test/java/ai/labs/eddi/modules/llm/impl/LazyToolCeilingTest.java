@@ -268,7 +268,7 @@ class LazyToolCeilingTest {
         var journalStore = mock(IHitlToolJournalStore.class);
         when(journalStore.tryClaim(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
         var truncator = mock(ToolResponseTruncator.class);
-        when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any())).thenAnswer(inv -> inv.getArgument(2));
+        when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any())).thenAnswer(inv -> inv.getArgument(2));
         var calculator = mock(CalculatorTool.class);
         when(calculator.calculate(anyString())).thenReturn("42");
 

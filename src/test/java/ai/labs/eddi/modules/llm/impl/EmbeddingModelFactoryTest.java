@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -29,6 +30,11 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,7 +53,7 @@ class EmbeddingModelFactoryTest {
     @BeforeEach
     void setUp() {
         openMocks(this);
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> resolvingVault(inv.getArgument(0)));
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> resolvingVault(inv.getArgument(0)));
         when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
         factory = new EmbeddingModelFactory(globalVariableResolver, secretResolver);
     }
@@ -72,7 +78,8 @@ class EmbeddingModelFactoryTest {
     void unresolvedVaultReferenceFailsClosed() {
         var config = createConfig("openai", Map.of("model", "text-embedding-3-small", "apiKey", "${vault:no-such-key}"));
 
-        var e = assertThrows(SecretResolver.UnresolvedSecretReferenceException.class, () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+        var e = assertThrows(SecretResolver.UnresolvedSecretReferenceException.class,
+                () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
 
         assertTrue(e.getMessage().contains("'apiKey'"), e.getMessage());
         assertTrue(e.getMessage().contains("embedding model 'openai'"), e.getMessage());
@@ -90,7 +97,7 @@ class EmbeddingModelFactoryTest {
             return resolved;
         });
 
-        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
         current[0] = "emb-b";
 
         assertEquals("emb-a", factory.spaceOf(model).model());
@@ -102,8 +109,8 @@ class EmbeddingModelFactoryTest {
     void sameConfig_shouldReturnCachedInstance() {
         var config = createConfig("openai", Map.of("model", "text-embedding-3-small", "apiKey", "test-key"));
 
-        EmbeddingModel model1 = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
-        EmbeddingModel model2 = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel model1 = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
+        EmbeddingModel model2 = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         assertSame(model1, model2, "Same config should return cached instance");
     }
@@ -113,8 +120,8 @@ class EmbeddingModelFactoryTest {
         var config1 = createConfig("openai", Map.of("model", "text-embedding-3-small", "apiKey", "key1"));
         var config2 = createConfig("openai", Map.of("model", "text-embedding-3-large", "apiKey", "key2"));
 
-        EmbeddingModel model1 = factory.getOrCreate(config1, EmbeddingInputType.DOCUMENT);
-        EmbeddingModel model2 = factory.getOrCreate(config2, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel model1 = factory.getOrCreate(config1, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
+        EmbeddingModel model2 = factory.getOrCreate(config2, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         assertNotSame(model1, model2, "Different params should return different instances");
     }
@@ -126,19 +133,66 @@ class EmbeddingModelFactoryTest {
         var config1 = createConfig("openai", Map.of("apiKey", "k, model=m"));
         var config2 = createConfig("openai", Map.of("apiKey", "k", "model", "m"));
 
-        EmbeddingModel model1 = factory.getOrCreate(config1, EmbeddingInputType.DOCUMENT);
-        EmbeddingModel model2 = factory.getOrCreate(config2, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel model1 = factory.getOrCreate(config1, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
+        EmbeddingModel model2 = factory.getOrCreate(config2, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         assertNotSame(model1, model2);
     }
 
     @Test
+    @DisplayName("a model keeps the binding it was built with after its cache entry is gone and its ${vars:...} names something else (#1179)")
+    void aModelKeepsItsBindingPastInvalidation() {
+        // Bedrock: its client is built without opening a socket. What the variable
+        // names is what the binding has to remember, whichever parameter it is.
+        var config = createConfig("bedrock", Map.of("model", "${vars:embedding-model}", "region", "eu-west-1"));
+        var current = new String[]{"emb-a"};
+        when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> {
+            Map<String, String> resolved = new HashMap<>(inv.<Map<String, String>>getArgument(0));
+            resolved.replaceAll((key, value) -> "${vars:embedding-model}".equals(value) ? current[0] : value);
+            return resolved;
+        });
+        var access = SecretAccess.outsideAgentGrants("test");
+
+        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, access);
+        // A variable edit invalidates the entry; the variable now names another model.
+        factory.clearCache();
+        current[0] = "emb-b";
+
+        Map<String, String> binding = factory.bindingOf(model);
+        assertNotNull(binding, "the binding goes with the model, not with its cache entry");
+        assertEquals("emb-a", binding.get("model"));
+
+        clearInvocations(secretResolver);
+        factory.requireGranted(config, binding, access);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> checked = ArgumentCaptor.forClass(Map.class);
+        verify(secretResolver).requireGranted(checked.capture(), eq(access), anyString());
+        assertEquals("emb-a", checked.getValue().get("model"), "checked against what the model was built with");
+    }
+
+    @Test
+    @DisplayName("no binding refuses the grant check instead of checking the current parameters (#1179)")
+    void aMissingBindingIsRefused() {
+        var config = createConfig("openai", Map.of("model", "text-embedding-3-small", "apiKey", "${vars:embedding-key}"));
+        var access = SecretAccess.outsideAgentGrants("test");
+        assertNull(factory.bindingOf(mock(EmbeddingModel.class)), "a model this factory did not build");
+        assertNull(factory.bindingOf(null));
+        clearInvocations(secretResolver, globalVariableResolver);
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> factory.requireGranted(config, null, access));
+
+        verify(globalVariableResolver, never()).resolveAll(any());
+        verify(secretResolver, never()).requireGranted(anyMap(), any(), anyString());
+    }
+
+    @Test
     void clearCache_shouldEvictEntries() {
         var config = createConfig("openai", Map.of("model", "text-embedding-3-small", "apiKey", "test-key"));
-        EmbeddingModel before = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel before = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         factory.clearCache();
-        EmbeddingModel after = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel after = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         assertNotSame(before, after, "After clearing cache, a new instance should be created");
     }
@@ -161,13 +215,13 @@ class EmbeddingModelFactoryTest {
             verify(secretResolver).registerInvalidationListener(secretListener.capture());
 
             var config = createConfig("openai", Map.of("apiKey", "${vault:openai-key}"));
-            EmbeddingModel before = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel before = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
             @SuppressWarnings("unchecked")
             Consumer<SecretReference> listener = secretListener.getValue();
             listener.accept(new SecretReference("default", "openai-key"));
 
-            assertNotSame(before, factory.getOrCreate(config, EmbeddingInputType.DOCUMENT),
+            assertNotSame(before, factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")),
                     "after the key rotated the model must be rebuilt, not served from the cache");
         }
 
@@ -178,11 +232,11 @@ class EmbeddingModelFactoryTest {
             verify(globalVariableResolver).registerInvalidationListener(variableListener.capture());
 
             var config = createConfig("openai", Map.of("apiKey", "test-key"));
-            EmbeddingModel before = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel before = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
             variableListener.getValue().run();
 
-            assertNotSame(before, factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+            assertNotSame(before, factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
         }
     }
 
@@ -190,7 +244,8 @@ class EmbeddingModelFactoryTest {
     void unsupportedProvider_shouldThrow() {
         var config = createConfig("unsupported_provider", Map.of());
 
-        var ex = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+        var ex = assertThrows(IllegalArgumentException.class,
+                () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
         assertTrue(ex.getMessage().contains("Supported:"), "Error message should list supported providers");
     }
 
@@ -205,7 +260,8 @@ class EmbeddingModelFactoryTest {
     void nullProvider_shouldThrowNamingTheMissingConfiguration() {
         var config = createConfig(null, Map.of());
 
-        var ex = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+        var ex = assertThrows(IllegalArgumentException.class,
+                () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
         assertTrue(ex.getMessage().contains("Supported:"), "Error message should list supported providers");
     }
 
@@ -214,7 +270,8 @@ class EmbeddingModelFactoryTest {
     void blankProvider_shouldThrowNamingTheMissingConfiguration() {
         var config = createConfig("   ", Map.of());
 
-        var ex = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+        var ex = assertThrows(IllegalArgumentException.class,
+                () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
         assertTrue(ex.getMessage().contains("Supported:"), "Error message should list supported providers");
     }
 
@@ -222,7 +279,7 @@ class EmbeddingModelFactoryTest {
     void openaiProvider_shouldCreateModel() {
         var config = createConfig("openai", Map.of("apiKey", "test-key"));
 
-        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         assertNotNull(model);
     }
@@ -233,7 +290,7 @@ class EmbeddingModelFactoryTest {
         config.setEmbeddingProvider("openai");
         config.setEmbeddingParameters(null);
 
-        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
         assertNotNull(model);
     }
 
@@ -245,7 +302,7 @@ class EmbeddingModelFactoryTest {
         @DisplayName("Mistral provider should create model")
         void mistralProvider_shouldCreateModel() {
             var config = createConfig("mistral", Map.of("apiKey", "test-key"));
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
             assertNotNull(model);
         }
 
@@ -253,7 +310,8 @@ class EmbeddingModelFactoryTest {
         @DisplayName("Vertex provider without project should throw")
         void vertexProvider_noProject_shouldThrow() {
             var config = createConfig("vertex", Map.of());
-            var ex = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+            var ex = assertThrows(IllegalArgumentException.class,
+                    () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
             assertTrue(ex.getMessage().contains("project"), "Error should mention missing project");
         }
 
@@ -261,7 +319,7 @@ class EmbeddingModelFactoryTest {
         @DisplayName("Cohere provider should create model")
         void cohereProvider_shouldCreateModel() {
             var config = createConfig("cohere", Map.of("apiKey", "test-key"));
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
             assertNotNull(model);
         }
 
@@ -269,7 +327,7 @@ class EmbeddingModelFactoryTest {
         @DisplayName("Gemini provider should create model with default task type")
         void geminiProvider_shouldCreateModel() {
             var config = createConfig("gemini", Map.of("apiKey", "test-key"));
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
             assertNotNull(model);
         }
 
@@ -279,7 +337,7 @@ class EmbeddingModelFactoryTest {
             var config = createConfig("gemini", Map.of(
                     "apiKey", "test-key",
                     "taskType", "RETRIEVAL_QUERY"));
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
             assertNotNull(model);
         }
 
@@ -289,7 +347,8 @@ class EmbeddingModelFactoryTest {
             var config = createConfig("gemini", Map.of(
                     "apiKey", "test-key",
                     "taskType", "INVALID_TASK"));
-            assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+            assertThrows(IllegalArgumentException.class,
+                    () -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
         }
 
         @Test
@@ -298,7 +357,7 @@ class EmbeddingModelFactoryTest {
             var config = createConfig("gemini", Map.of(
                     "apiKey", "test-key",
                     "model", "gemini-embedding-002"));
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
             assertNotNull(model);
         }
     }
@@ -388,7 +447,7 @@ class EmbeddingModelFactoryTest {
                     "model", "gemini-embedding-001",
                     "taskType", "SEMANTIC_SIMILARITY"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
             // Unwrapped: the throttle decorator is always outermost on the ingestion
             // side, and an instanceof on it would pass whatever is underneath.
@@ -405,7 +464,7 @@ class EmbeddingModelFactoryTest {
                     "model", "gemini-embedding-001",
                     "taskType", "CLASSIFICATION"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY, SecretAccess.outsideAgentGrants("test"));
 
             assertFalse(model instanceof InputTypedEmbeddingModel,
                     "pinning must apply to both roles, or the two sides embed with different task types");
@@ -419,7 +478,7 @@ class EmbeddingModelFactoryTest {
                     "model", "gemini-embedding-001",
                     "taskType", "RETRIEVAL_DOCUMENT"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY, SecretAccess.outsideAgentGrants("test"));
 
             var typed = assertInstanceOf(InputTypedEmbeddingModel.class, model,
                     "writing the default out by hand must not opt back into embedding queries as documents");
@@ -434,7 +493,7 @@ class EmbeddingModelFactoryTest {
                     "model", "gemini-embedding-2",
                     "taskType", "SEMANTIC_SIMILARITY"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY, SecretAccess.outsideAgentGrants("test"));
 
             var typed = assertInstanceOf(InputTypedEmbeddingModel.class, model,
                     "langchain4j sends no task_type for an embedding-2 model and uses a role instruction instead");
@@ -448,7 +507,7 @@ class EmbeddingModelFactoryTest {
                     "apiKey", "test-key",
                     "model", "gemini-embedding-001"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
             var typed = assertInstanceOf(InputTypedEmbeddingModel.class,
                     assertInstanceOf(ThrottledEmbeddingModel.class, model).delegate());
@@ -462,7 +521,7 @@ class EmbeddingModelFactoryTest {
                     "apiKey", "test-key",
                     "taskType", "SEMANTIC_SIMILARITY"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY, SecretAccess.outsideAgentGrants("test"));
 
             var typed = assertInstanceOf(InputTypedEmbeddingModel.class, model,
                     "taskType is a Gemini parameter; it must not disable the role anywhere else");
@@ -479,7 +538,7 @@ class EmbeddingModelFactoryTest {
         void documentRoleWaitsOnThrottles() {
             var config = createConfig("gemini", Map.of("apiKey", "test-key", "model", "gemini-embedding-2"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
             var throttled = assertInstanceOf(ThrottledEmbeddingModel.class, model);
             assertEquals(ThrottledEmbeddingModel.DEFAULT_MAX_RETRIES, throttled.maxRetries());
@@ -495,7 +554,7 @@ class EmbeddingModelFactoryTest {
         void queryRoleIsNotWrapped() {
             var config = createConfig("gemini", Map.of("apiKey", "test-key", "model", "gemini-embedding-2"));
 
-            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY);
+            EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.QUERY, SecretAccess.outsideAgentGrants("test"));
 
             assertFalse(model instanceof ThrottledEmbeddingModel, "a user is waiting for this answer");
             assertEquals(EmbeddingInputType.QUERY, assertInstanceOf(InputTypedEmbeddingModel.class, model).inputType());
@@ -507,7 +566,7 @@ class EmbeddingModelFactoryTest {
             var config = createConfig("gemini", Map.of("apiKey", "test-key", "maxRetries", "7"));
 
             var throttled = assertInstanceOf(ThrottledEmbeddingModel.class,
-                    factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+                    factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
 
             assertEquals(7, throttled.maxRetries());
         }
@@ -537,8 +596,8 @@ class EmbeddingModelFactoryTest {
             withRetries.put("maxRetries", "4");
             var config = createConfig(provider, withRetries);
 
-            EmbeddingModel document = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
-            EmbeddingModel query = factory.getOrCreate(config, EmbeddingInputType.QUERY);
+            EmbeddingModel document = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
+            EmbeddingModel query = factory.getOrCreate(config, EmbeddingInputType.QUERY, SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(0, providerMaxRetries(document), provider + " ingestion client retries");
             assertEquals(4, providerMaxRetries(query), provider + " query client retries");
@@ -553,7 +612,7 @@ class EmbeddingModelFactoryTest {
             factory.embedBatchSize = 25;
 
             var throttled = assertInstanceOf(ThrottledEmbeddingModel.class, factory.getOrCreate(
-                    createConfig("gemini", Map.of("apiKey", "test-key")), EmbeddingInputType.DOCUMENT));
+                    createConfig("gemini", Map.of("apiKey", "test-key")), EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test")));
 
             assertEquals(Duration.ofSeconds(3), throttled.unboundMaxWait());
             assertEquals(25, throttled.batchSize());
@@ -566,7 +625,8 @@ class EmbeddingModelFactoryTest {
             assertSame(params, EmbeddingModelFactory.providerParameters("vertex", params, EmbeddingInputType.DOCUMENT));
 
             var throttled = assertInstanceOf(ThrottledEmbeddingModel.class,
-                    factory.getOrCreate(createConfig("cohere", Map.of("apiKey", "test-key")), EmbeddingInputType.DOCUMENT));
+                    factory.getOrCreate(createConfig("cohere", Map.of("apiKey", "test-key")), EmbeddingInputType.DOCUMENT,
+                            SecretAccess.outsideAgentGrants("test")));
             assertFalse(throttled.retriesTransientFailures());
         }
     }
