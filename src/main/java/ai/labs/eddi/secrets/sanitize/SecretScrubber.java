@@ -103,6 +103,15 @@ public class SecretScrubber {
     private static final Pattern JSON_MEMBER_NAME = Pattern.compile("\"[^\"\\\\]{0,256}+\"\\s*+:");
 
     /**
+     * A relative URL path made of plain segments
+     * ({@code /administration/agents/setup}): judged segment by segment by
+     * {@link #isSecretLikeToken(String)}. No empty segment and no {@code +} or
+     * {@code =}, so a base64 key that happens to start with {@code /} is still
+     * judged whole.
+     */
+    private static final Pattern RELATIVE_URL_PATH = Pattern.compile("(?:/[A-Za-z0-9_.~\\-]{1,256}+){1,64}+/?+");
+
+    /**
      * A value that is exactly one {@code ${connection:…}} reference — the only
      * shape of connection reference any outbound path accepts, and therefore the
      * only one worth keeping legible. See {@link #scrubTextValue}.
@@ -149,7 +158,10 @@ public class SecretScrubber {
             "modelname", "model", "modelid", "deploymentname", "embeddingmodel", "embeddingmodelname",
             // titleGeneration.llmModel on an agent: "claude-haiku-4-5-20251001" scores over
             // it too.
-            "llmmodel");
+            "llmmodel",
+            // An LLM task's id ("googleWorkspaceAssistant") and a connection's authType
+            // enum ("OAUTH2_AUTHORIZATION_CODE") score over it as well.
+            "id", "authtype");
 
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
@@ -1147,8 +1159,22 @@ public class SecretScrubber {
      * and not a path into the template data model ({@link #TEMPLATE_DATA_PATH}).
      */
     private static boolean isSecretLikeToken(String token) {
-        return token.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(token).matches() && !TEMPLATE_DATA_PATH.matcher(token).matches()
-                && shannonEntropy(token) > ENTROPY_THRESHOLD;
+        if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches() || TEMPLATE_DATA_PATH.matcher(token).matches()) {
+            return false;
+        }
+        if (RELATIVE_URL_PATH.matcher(token).matches()) {
+            // "/administration/agents/setup" scores over the threshold as a whole, so
+            // an httpcall's request.path was exported as a placeholder. A path is
+            // judged segment by segment: a credential segment ("/hooks/<random>") is
+            // still caught, ordinary words are not.
+            for (String segment : token.substring(1).split("/")) {
+                if (isSecretLikeToken(segment)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return shannonEntropy(token) > ENTROPY_THRESHOLD;
     }
 
     /**

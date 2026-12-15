@@ -117,6 +117,33 @@ class SecretScrubberTemplatePathTest {
     }
 
     @Nested
+    @DisplayName("siblings found by sweeping docs/agent-configs")
+    class Siblings {
+
+        @Test
+        @DisplayName("an httpcall request.path of plain words")
+        void requestPath() throws Exception {
+            assertUnchanged(
+                    "{\"httpCalls\": [{\"name\": \"setup\", \"request\": {\"method\": \"post\", \"path\": \"/administration/agents/setup\"}}]}");
+        }
+
+        @Test
+        @DisplayName("an LLM task id and a connection authType")
+        void idAndAuthType() throws Exception {
+            assertUnchanged("{\"tasks\": [{\"id\": \"googleWorkspaceAssistant\", \"type\": \"openai\"}]}");
+            assertUnchanged("{\"authType\": \"OAUTH2_AUTHORIZATION_CODE\"}");
+        }
+
+        @Test
+        @DisplayName("a path with a credential segment is still redacted")
+        void credentialSegment() {
+            String scrubbed = scrubber.scrubJson("{\"request\": {\"path\": \"/hooks/" + HIGH_ENTROPY + "\"}}");
+
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+        }
+    }
+
+    @Nested
     @DisplayName("still redacted")
     class StillRedacted {
 
