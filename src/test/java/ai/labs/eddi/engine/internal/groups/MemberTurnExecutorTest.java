@@ -979,6 +979,22 @@ class MemberTurnExecutorTest {
     }
 
     @Test
+    void taskTurn_withAPartThatCouldNotBeDelivered_failsInsteadOfRunningOnASubset() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.grantAndInjectAttachments(any(), any(), any(), any())).thenReturn(1);
+        var conversationService = Mockito.mock(IConversationService.class);
+        var executor = answeringExecutor(facade, conversationService);
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-1");
+
+        var entry = executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null,
+                null, List.of(TASK_PART));
+
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
+        verify(conversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
     void taskTurn_asTheMembersFirstTurn_isStillGivenOnlyTheTasksParts() throws Exception {
         var facade = Mockito.mock(GroupConversationService.class);
         var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));

@@ -303,25 +303,32 @@ public class GroupAttachmentBinder {
      * @param only
      *            the task's resolved selectors; {@code null} or empty injects
      *            nothing
+     * @return how many of the selectors were left out; {@code 0} means every part
+     *         was delivered. A caller must not run the task turn on a subset of its
+     *         parts.
      */
-    public void grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
-                                          List<AttachmentSelector> only) {
-        if (only == null || only.isEmpty() || attachmentStore == null) {
-            if (only != null && !only.isEmpty()) {
-                LOGGER.warnf("A task's file parts were not given to member conversation '%s': no attachment store is configured",
-                        sanitize(memberConvId));
-            }
-            return;
+    public int grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                         List<AttachmentSelector> only) {
+        if (only == null || only.isEmpty()) {
+            return 0;
         }
+        if (attachmentStore == null) {
+            LOGGER.warnf("A task's file parts were not given to member conversation '%s': no attachment store is configured",
+                    sanitize(memberConvId));
+            return only.size();
+        }
+        int missing = 0;
         int index = 0;
         for (AttachmentSelector selector : only) {
             if (selector == null || selector.storageRef() == null || selector.storageRef().isBlank()) {
+                missing++;
                 continue;
             }
             String refusal = shareService.whyNotReadable(selector.storageRef(), gc.getId());
             if (refusal != null) {
                 LOGGER.warnf("A task's file part was not given to member conversation '%s': the discussion '%s' cannot read it (%s)",
                         sanitize(memberConvId), sanitize(gc.getId()), refusal);
+                missing++;
                 continue;
             }
             try {
@@ -329,6 +336,7 @@ public class GroupAttachmentBinder {
             } catch (Exception e) {
                 LOGGER.warnf("Failed to grant a task's file part to member conversation '%s': %s", sanitize(memberConvId),
                         sanitize(e.getMessage()));
+                missing++;
                 continue;
             }
             Map<String, Object> value = new LinkedHashMap<>();
@@ -343,6 +351,7 @@ public class GroupAttachmentBinder {
             context.put("attachment_" + index, new Context(Context.ContextType.object, value));
             index++;
         }
+        return missing;
     }
 
     private static String fileNameOf(GroupConversation gc, String storageRef) {

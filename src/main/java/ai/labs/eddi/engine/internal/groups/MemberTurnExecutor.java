@@ -105,6 +105,8 @@ public class MemberTurnExecutor {
     public static final String REASON_UNAVAILABLE = "Agent unavailable";
     /** The member's private conversation could not be started. */
     public static final String REASON_START_FAILED = "Failed to start conversation";
+    /** A task's selected file part could not be given to the member. */
+    public static final String REASON_PARTS_UNDELIVERED = "A selected file part could not be delivered";
     /** The member's turn threw. */
     public static final String REASON_EXECUTION_FAILED = "Agent execution failed";
     /**
@@ -494,7 +496,13 @@ public class MemberTurnExecutor {
         // Later phases rely on extraction-in-history and the readAttachment tool.
         // A task turn with file parts (WP 3.1) is given exactly those parts — on any
         // turn, first or not — and not the discussion-wide set.
-        injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments);
+        int undelivered = injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments);
+        if (undelivered > 0) {
+            // A task selects its parts on purpose: running it on a subset would
+            // answer as if it had read all of them. Fail the turn instead.
+            return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
+                    REASON_PARTS_UNDELIVERED, targetAgentId);
+        }
 
         inputData.setContext(context);
 
@@ -741,7 +749,10 @@ public class MemberTurnExecutor {
                         // ended one's total under the same key.
                         GroupCostLedger.retireConversation(gc, convKey, endedConvId);
                         privateConvId = startMemberConversation(gc, member, convKey);
-                        injectAttachments(gc, privateConvId, context, true, taskAttachments);
+                        if (injectAttachments(gc, privateConvId, context, true, taskAttachments) > 0) {
+                            return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
+                                    REASON_PARTS_UNDELIVERED, targetAgentId);
+                        }
                         LOGGER.infof("Member %s's conversation %s had ended; continuing in %s", LogSanitizer.sanitize(member.agentId()),
                                 LogSanitizer.sanitize(endedConvId), LogSanitizer.sanitize(privateConvId));
                         continue;
@@ -766,14 +777,17 @@ public class MemberTurnExecutor {
     /**
      * Grants and injects what this turn is given: a task's file parts when it has
      * any, else the discussion's attachments on the member's first turn.
+     *
+     * @return how many of a task's selected parts were not delivered
      */
-    private void injectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context, boolean firstMemberTurn,
-                                   List<AttachmentSelector> taskAttachments) {
+    private int injectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context, boolean firstMemberTurn,
+                                  List<AttachmentSelector> taskAttachments) {
         if (!taskAttachments.isEmpty()) {
-            groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
+            return groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
         } else if (firstMemberTurn) {
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
         }
+        return 0;
     }
 
     /**

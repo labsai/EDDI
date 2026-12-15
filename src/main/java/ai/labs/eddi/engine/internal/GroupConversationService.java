@@ -996,9 +996,9 @@ public class GroupConversationService implements IGroupConversationService, User
      * {@link GroupAttachmentBinder#grantAndInjectAttachments(GroupConversation, String, Map, List)};
      * public for the same reason as the overload above.
      */
-    public void grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
-                                          List<AttachmentSelector> only) {
-        attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
+    public int grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                         List<AttachmentSelector> only) {
+        return attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
     }
 
     private GroupAttachmentBinder attachmentBinder() {

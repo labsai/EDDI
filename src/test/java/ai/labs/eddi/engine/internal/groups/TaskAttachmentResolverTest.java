@@ -217,4 +217,29 @@ class TaskAttachmentResolverTest {
         assertFalse(resolver().resolve(gc, null).failed());
         assertNull(TaskAttachmentResolver.unavailable(List.of()).failure());
     }
+
+    private void passedDownAs(String pages) {
+        var part = new Attachment("application/pdf", "report.pdf", CHAPTERS.length, PDF);
+        part.setMetadata(new AttachmentSelector(PDF, pages, null, null).toMetadata());
+        gc.setAttachments(new ArrayList<>(List.of(part)));
+    }
+
+    @Test
+    void aPartPassedDown_isKeptWhenTheChildNamesNoPart_notWidenedToTheWholeFile() {
+        passedDownAs("4-7");
+
+        var resolution = resolver().resolve(gc, List.of(new TaskAttachmentRef(0, null, null)));
+
+        assertFalse(resolution.failed(), resolution.failure());
+        assertEquals("4-7", resolution.selectors().getFirst().pages());
+    }
+
+    @Test
+    void aPartPassedDown_canBeNarrowed_butNotWidened() {
+        passedDownAs("4-7");
+
+        assertEquals("5-6", resolver().resolve(gc, List.of(new TaskAttachmentRef(0, null, "5-6"))).selectors().getFirst().pages());
+        assertTrue(resolver().resolve(gc, List.of(new TaskAttachmentRef(0, null, "1-3"))).failed());
+        assertTrue(resolver().resolve(gc, List.of(new TaskAttachmentRef(0, null, "4-9"))).failed());
+    }
 }

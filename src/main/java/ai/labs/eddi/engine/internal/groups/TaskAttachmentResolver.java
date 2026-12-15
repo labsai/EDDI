@@ -143,7 +143,7 @@ public class TaskAttachmentResolver {
                 return unavailable(refs);
             }
             try {
-                selectors.add(resolveOne(service, gc.getId(), attachment.getStorageRef(), ref));
+                selectors.add(resolveOne(service, gc.getId(), attachment.getStorageRef(), ref, AttachmentSelector.fromAttachment(attachment)));
             } catch (SelectorException e) {
                 // The message is model-safe: it names no reference and quotes nothing
                 // from the document.
@@ -159,10 +159,54 @@ public class TaskAttachmentResolver {
         return new Resolution(selectors, null);
     }
 
-    private static AttachmentSelector resolveOne(DocumentStructureService service, String gcId, String storageRef, TaskAttachmentRef ref) {
+    private static AttachmentSelector resolveOne(DocumentStructureService service, String gcId, String storageRef, TaskAttachmentRef ref,
+                                                 AttachmentSelector inherited) {
         SplitConfig split = service.deploymentSplit();
         String unit = blankToNull(ref.unit());
         String pages = blankToNull(ref.pages());
+        if (inherited == null || inherited.pages() == null) {
+            return resolvePart(service, gcId, storageRef, unit, pages, split);
+        }
+        // The attachment is itself a part handed down by a parent task: the child
+        // gets those pages and never the whole file, and may narrow them but not
+        // widen them.
+        if (unit == null && pages == null) {
+            return inherited;
+        }
+        AttachmentSelector chosen = resolvePart(service, gcId, storageRef, unit, pages, split);
+        if (!within(chosen.pages(), inherited.pages())) {
+            throw new SelectorException(SelectorException.Reason.PAGES_OUT_OF_RANGE,
+                    "pages %s lie outside the pages %s this file was passed down with".formatted(chosen.pages(), inherited.pages()));
+        }
+        return chosen;
+    }
+
+    /**
+     * Whether range {@code inner} lies inside range {@code outer}; unreadable
+     * ranges never do.
+     */
+    private static boolean within(String inner, String outer) {
+        int[] in = range(inner);
+        int[] out = range(outer);
+        return in != null && out != null && in[0] >= out[0] && in[1] <= out[1];
+    }
+
+    private static int[] range(String pages) {
+        if (pages == null) {
+            return null;
+        }
+        String[] bounds = pages.strip().split("-", 2);
+        try {
+            int from = Integer.parseInt(bounds[0].strip());
+            int to = bounds.length == 2 ? Integer.parseInt(bounds[1].strip()) : from;
+            return from <= to ? new int[]{from, to} : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static AttachmentSelector resolvePart(DocumentStructureService service, String gcId, String storageRef, String unit, String pages,
+                                                  SplitConfig split) {
         if (unit != null && pages != null) {
             // Both named: the unit is resolved under the group's split and must cover
             // exactly the pages the task names. A disagreement is a configuration

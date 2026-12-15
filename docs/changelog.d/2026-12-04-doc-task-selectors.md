@@ -29,3 +29,8 @@ WP-3.2 (`documentSplit`: one task per chapter, assignment, pre-flight estimate) 
 ```decision-log
 | 2026-12-04 | A configured group task names a discussion file by its index (`tasks[].attachments[].attachmentIndex`), never by storage reference; parts are resolved to pages when the task is created and stored on the task item | WP-3.1 task file parts | A `storageRef` field in the group configuration; resolving the unit on each member turn |
 ```
+
+## Review fixes: tasks never run on a subset of their parts (2026-12-15)
+
+- A task turn now fails (and its dependents wait) when any selected file part could not be given to the member, instead of running on the parts that were delivered (`GroupAttachmentBinder` reports how many were left out).
+- A task attachment that is itself a part handed down by a parent keeps those pages when the child names no part, and a child's explicit pages or unit must lie inside them (`TaskAttachmentResolver`).

@@ -414,8 +414,10 @@ class GroupAttachmentBinderTest {
         var gc = gc(GC_ID);
         Map<String, Context> context = new LinkedHashMap<>();
 
-        binder.grantAndInjectAttachments(gc, MEMBER_CONV, context, List.of(new AttachmentSelector(FOREIGN_REF, "1-3", null, null)));
+        int missing = binder.grantAndInjectAttachments(gc, MEMBER_CONV, context,
+                List.of(new AttachmentSelector(FOREIGN_REF, "1-3", null, null)));
 
+        assertEquals(1, missing, "the caller must learn the part was left out");
         assertTrue(context.isEmpty());
         assertFalse(store.isGranted(FOREIGN_REF, MEMBER_CONV));
     }
@@ -428,9 +430,36 @@ class GroupAttachmentBinderTest {
         var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
         Map<String, Context> context = new LinkedHashMap<>();
 
-        binder.grantAndInjectAttachments(gc(GC_ID), MEMBER_CONV, context, List.of(new AttachmentSelector(PDF_REF, "1-3", null, null)));
+        int missing = binder.grantAndInjectAttachments(gc(GC_ID), MEMBER_CONV, context,
+                List.of(new AttachmentSelector(PDF_REF, "1-3", null, null)));
 
+        assertEquals(1, missing);
         assertTrue(context.isEmpty());
+    }
+
+    @Test
+    void taskParts_oneOfTwoPartsFailing_isReported_soTheTaskDoesNotRunOnASubset() throws Exception {
+        byte[] pdf = PdfFixtures.chapters(3, 4, 5);
+        var store = new InMemoryAttachmentStore().put(PDF_REF, "report.pdf", "application/pdf", pdf, GC_ID)
+                .put(FOREIGN_REF, "other.pdf", "application/pdf", pdf, STRANGER);
+        var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
+        Map<String, Context> context = new LinkedHashMap<>();
+
+        int missing = binder.grantAndInjectAttachments(gcWithTwoFiles(pdf), MEMBER_CONV, context,
+                List.of(new AttachmentSelector(PDF_REF, "1-3", null, null), new AttachmentSelector(FOREIGN_REF, "1-3", null, null)));
+
+        assertEquals(1, missing);
+        assertEquals(1, context.size());
+    }
+
+    @Test
+    void taskParts_everyPartDelivered_reportsNothingMissing() throws Exception {
+        byte[] pdf = PdfFixtures.chapters(3, 4, 5);
+        var store = new InMemoryAttachmentStore().put(PDF_REF, "report.pdf", "application/pdf", pdf, GC_ID);
+        var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
+
+        assertEquals(0, binder.grantAndInjectAttachments(gcWithTwoFiles(pdf), MEMBER_CONV, new LinkedHashMap<>(),
+                List.of(new AttachmentSelector(PDF_REF, "1-3", null, null))));
     }
 
     @Test
@@ -441,8 +470,8 @@ class GroupAttachmentBinderTest {
         gc.setAttachments(List.of(new Attachment("application/pdf", "report.pdf", 1, PDF_REF)));
 
         new GroupAttachmentBinder(store, DEFAULT_TENANT).grantAndInjectAttachments(gc, MEMBER_CONV, context, List.of());
-        new GroupAttachmentBinder(null, DEFAULT_TENANT).grantAndInjectAttachments(gc, MEMBER_CONV, context,
-                List.of(new AttachmentSelector(PDF_REF, "1-3", null, null)));
+        assertEquals(1, new GroupAttachmentBinder(null, DEFAULT_TENANT).grantAndInjectAttachments(gc, MEMBER_CONV, context,
+                List.of(new AttachmentSelector(PDF_REF, "1-3", null, null))));
 
         assertTrue(context.isEmpty());
         verifyNoInteractions(store);
