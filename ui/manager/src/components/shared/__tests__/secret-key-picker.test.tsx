@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -143,6 +144,57 @@ describe("SecretKeyPicker", () => {
     await user.paste("  ${vault:openai-key}  ");
 
     expect(mockOnChange).toHaveBeenLastCalledWith("${vault:openai-key}");
+  });
+
+  /**
+   * A paste that replaces the value with text one character longer used to be
+   * classified as a keystroke by a length comparison, so the trailing newline
+   * reached the parent while the chip showed a finished reference.
+   */
+  it("trims a paste that replaces the value with a reference one character longer", async () => {
+    const user = userEvent.setup();
+    function Controlled() {
+      const [v, setV] = useState("abcdefghij");
+      return (
+        <SecretKeyPicker
+          value={v}
+          onChange={(next) => {
+            mockOnChange(next);
+            setV(next);
+          }}
+        />
+      );
+    }
+    renderWithProviders(<Controlled />);
+
+    const input = screen.getByTestId("secret-key-picker-input") as HTMLInputElement;
+    await user.click(input);
+    input.setSelectionRange(0, input.value.length);
+    await user.paste("${vault:k}\n");
+
+    expect(mockOnChange).toHaveBeenLastCalledWith("${vault:k}");
+  });
+
+  it("keeps a space typed inside a vault key name", async () => {
+    const user = userEvent.setup();
+    function Controlled() {
+      const [v, setV] = useState("");
+      return (
+        <SecretKeyPicker
+          value={v}
+          onChange={(next) => {
+            mockOnChange(next);
+            setV(next);
+          }}
+        />
+      );
+    }
+    renderWithProviders(<Controlled />);
+
+    await user.click(screen.getByTestId("secret-key-picker-input"));
+    await user.type(screen.getByTestId("secret-key-picker-input"), "${{vault:my key");
+
+    expect(mockOnChange).toHaveBeenLastCalledWith("${vault:my key");
   });
 
   it("shows warning icon if the vault reference key does not exist in secrets", async () => {

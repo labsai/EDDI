@@ -188,7 +188,8 @@
       "toolsAllBuiltIn": "Alle integrierten Tools",
       "toolsMemory": "Gedächtnis",
       "toolsShowMore": "{{hidden}} weitere anzeigen",
-      "toolsShowFewer": "Weniger anzeigen"
+      "toolsShowFewer": "Weniger anzeigen",
+      "noPromptStep": "Dieser Agent hat in seinem ersten Workflow keinen LLM-Schritt, daher gibt es hier keinen System-Prompt zu bearbeiten."
     },
     "settings": {
       "hitlApprovalPointsNote": "Diese Einstellungen bestimmen, wie eine Genehmigung abläuft. Welche Punkte einer Diskussion eine Genehmigung erfordern, wird pro Phase im Manager konfiguriert.",

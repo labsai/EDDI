@@ -326,15 +326,15 @@
     "runOnNoCodes": "An empty \"Run on codes\" list matches no status code, so this instruction never runs.",
     "useDefaultCodes": "Use defaults",
     "httpCodeFilterDefaults": "Empty fields use the default codes shown in them.",
-    "scopeSecretUnsupported": "(not vaulted here)",
-    "scopeSecretWarning": "The secret scope is not vaulted on this instruction: the value is stored in plain text. Choose another scope, and keep credentials in the Secrets vault.",
     "skipNone": "none — no code is skipped",
     "runSkipConflict": "{{codes}} is also in the skip list, so this instruction never runs on it.",
     "httpCodeFilterSkipSet": "An empty \"Run on codes\" uses 200, 201; an empty \"Skip on codes\" skips nothing.",
     "useDefaultSkipCodes": "Use default skip list",
     "scope": "Scope",
     "retryIdempotency": "{{method}} is not idempotent: a retried request may already have been processed (a duplicate order, charge or message). Enable retries only if the endpoint ignores repeats, for example through an idempotency key.",
-    "bodyEscapeHelp": "Values are inserted as written unless the server is set to escape them, so a value containing a quote can break out of a JSON string. To escape one yourself, wrap it in json:serialize and leave out the quotes around it, for example {json:serialize(memory.current.input)}."
+    "bodyEscapeHelp": "Values are inserted as written unless the server is set to escape them, so a value containing a quote can break out of a JSON string. To escape one yourself, wrap it in json:serialize and leave out the quotes around it, for example {json:serialize(memory.current.input)}.",
+    "scopeSecretHint": "Vaulted: the property holds a ${vault:…} reference, never the value itself. Only a text value can be vaulted, and the turn fails if the vault is not configured.",
+    "scopeSecretToObjectPath": "A vaulted value cannot also be written to a path: clear To Object Path, or the turn fails."
   },
   "llmEditor": {
     "unknownType": "{{type}} (custom)"
@@ -486,7 +486,6 @@
     "cost": "Cost",
     "copy": "Copy Prompt",
     "copied": "Copied!",
-    "replay": "Replay This Turn",
     "toolCalls": "Tool Calls",
     "step": "Step",
     "roleSystem": "System Prompt",
@@ -495,7 +494,9 @@
     "roleTool": "Tool Result",
     "collapse": "Collapse",
     "showMore": "Show more",
-    "temperature": "Temp"
+    "temperature": "Temp",
+    "rerunLast": "Rerun the last turn",
+    "rerunOnlyLast": "Only the last turn can be rerun."
   },
   "groups": {
     "closeConfirmDescription": "Closing permanently ends all member conversations and cleans up any ephemeral agents. No further follow-ups or continuations are possible. This cannot be undone.",

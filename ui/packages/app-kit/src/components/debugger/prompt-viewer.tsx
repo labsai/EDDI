@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { auditToolCalls, getAuditTrail, type AuditEntry, type AuditToolCall } from "../../lib/api/audit";
 import { cn, formatDuration } from "../../lib/utils";
 import {
@@ -12,7 +13,8 @@ import {
   ChevronDown,
   AlertTriangle,
 } from "lucide-react";
-import { api } from "../../lib/api-client";
+import { getErrorMessage } from "../../lib/api-client";
+import { useRerunConversation } from "../../hooks/use-chat";
 
 // ==================== Component ====================
 
@@ -37,6 +39,13 @@ export function PromptViewer({ conversationId }: PromptViewerProps) {
       .filter((e) => e.llmDetail != null)
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   }, [auditEntries]);
+
+  // `/rerun` re-executes the conversation's LAST stored step, whichever turn is
+  // selected here, so only that step offers it.
+  const lastStepIndex = useMemo(
+    () => (auditEntries?.length ? Math.max(...auditEntries.map((e) => e.stepIndex)) : null),
+    [auditEntries],
+  );
 
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const selectedEntry = selectedIndex !== null
@@ -100,7 +109,12 @@ export function PromptViewer({ conversationId }: PromptViewerProps) {
       )}
 
       {/* Prompt Detail */}
-      {selectedEntry && <PromptDetail entry={selectedEntry} conversationId={conversationId} />}
+      {selectedEntry && (
+        <PromptDetail
+          entry={selectedEntry}
+          isLastStep={lastStepIndex !== null && selectedEntry.stepIndex === lastStepIndex}
+        />
+      )}
     </div>
   );
 }
@@ -109,14 +123,15 @@ export function PromptViewer({ conversationId }: PromptViewerProps) {
 
 function PromptDetail({
   entry,
-  conversationId,
+  isLastStep,
 }: {
   entry: AuditEntry;
-  conversationId: string;
+  /** The entry belongs to the conversation's last stored step, the only one `/rerun` can run. */
+  isLastStep: boolean;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
-  const [replaying, setReplaying] = useState(false);
 
   const llm = entry.llmDetail as Record<string, unknown> | null;
   const compiledPrompt = llm?.compiledPrompt as string | undefined;
@@ -142,16 +157,24 @@ function PromptDetail({
     }
   };
 
-  const handleReplay = async () => {
-    try {
-      setReplaying(true);
-      await api.post(`/agents/${conversationId}/rerun`);
-    } catch {
-      // Replay may not be supported
-    } finally {
-      setReplaying(false);
-    }
+  // The chat's own rerun: it replaces the transcript from the re-read
+  // conversation, so the chat shows the new answer, and it says so when the
+  // server refuses (busy, awaiting approval, not allowed). A direct POST here
+  // left the chat on the old answer and swallowed every failure.
+  const rerun = useRerunConversation();
+  const handleReplay = () => {
+    rerun.mutate(undefined, {
+      onSuccess: (snapshot) => {
+        // A stopped turn was sent again instead: no stored step was rerun, and
+        // the resend's own audit entries arrive with its turn.
+        if (snapshot === null) return;
+        toast.success(t("chat.retrySuccess", "Step re-executed"));
+        void queryClient.invalidateQueries({ queryKey: ["audit"] });
+      },
+      onError: (err) => toast.error(getErrorMessage(err)),
+    });
   };
+  const replaying = rerun.isPending;
 
   return (
     <div className="space-y-3">
@@ -239,15 +262,21 @@ function PromptDetail({
             ? t("promptViewer.copied", "Copied!")
             : t("promptViewer.copy", "Copy Prompt")}
         </button>
-        <button
-          onClick={handleReplay}
-          disabled={replaying}
-          className="inline-flex items-center gap-1 rounded-md border border-input px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
-          data-testid="replay-turn"
-        >
-          <RotateCcw className={cn("h-3 w-3", replaying && "animate-spin")} />
-          {t("promptViewer.replay", "Replay This Turn")}
-        </button>
+        {isLastStep ? (
+          <button
+            onClick={handleReplay}
+            disabled={replaying}
+            className="inline-flex items-center gap-1 rounded-md border border-input px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+            data-testid="replay-turn"
+          >
+            <RotateCcw className={cn("h-3 w-3", replaying && "animate-spin")} />
+            {t("promptViewer.rerunLast", "Rerun the last turn")}
+          </button>
+        ) : (
+          <span className="text-[10px] text-muted-foreground" data-testid="replay-turn-not-last">
+            {t("promptViewer.rerunOnlyLast", "Only the last turn can be rerun.")}
+          </span>
+        )}
       </div>
     </div>
   );

@@ -694,7 +694,13 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   that source's run history: the knowledge base id, the source's \`id\` (or its
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
-  segments stored, cost and any error. No runs means it was never run.`;
+  segments stored, cost and any error. No runs means it was never run.
+- A run with \`stopReason: THROTTLED\` was paused by the embedding provider's
+  rate limit: not a failure, its \`documentsThrottled\` documents wait for a
+  later run, and \`resumeAfter\` is when the provider takes calls again (say
+  the date unless it is today). A \`trigger: CONTINUATION\` run drains queued
+  work. A FAILED run with an \`insufficient_quota\` error is billing, not a
+  throttle. See docs/rag.md, "The work table".`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 

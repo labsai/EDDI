@@ -123,7 +123,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     static final String HINT_LINK = "webViewLink";
     static final String HINT_MODIFIED = "modifiedTime";
     static final String HINT_AUTHOR = "author";
-    static final String HINT_VERSION = "version";
+    public static final String HINT_VERSION = "version";
     static final String HINT_PARENT = "parentId";
     static final String HINT_FOLDERS = "folderIds";
 
@@ -190,6 +190,14 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * throttling right now.
      */
     private final Map<String, Instant> cooldowns = new ConcurrentHashMap<>();
+
+    /**
+     * Drive's quota in units, and the cooldown shared across the cluster.
+     * Field-injected; a connector assembled by hand gets no limit and shares
+     * nothing, as before.
+     */
+    @Inject
+    DriveQuota quota = DriveQuota.unlimited();
 
     @Inject
     public GoogleDriveSourceConnector(DriveTransport transport, DocumentExtractors extractors) {
@@ -1112,7 +1120,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     }
 
     private DriveApi api(SourceContext context, Instant deadline) {
-        return new DriveApi(transport, context, deadline, sleeper, clock, cooldown(context));
+        return new DriveApi(transport, context, deadline, sleeper, clock, cooldown(context), quota);
     }
 
     private DriveApi.Cooldown cooldown(SourceContext context) {
