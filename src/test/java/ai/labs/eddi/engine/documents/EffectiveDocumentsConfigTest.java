@@ -54,10 +54,21 @@ class EffectiveDocumentsConfigTest {
      * — written out, not read from the code under test.
      */
     private static void assertDesignDefaults(EffectiveDocumentsConfig e) {
+        assertDesignDefaults(e, null);
+    }
+
+    /**
+     * @param imageMode
+     *            {@code images.mode}: absent by default (WP-2b.2b) — the design
+     *            JSON writes {@code EMBEDDED}, which turns image extraction on
+     */
+    private static void assertDesignDefaults(EffectiveDocumentsConfig e, ImageMode imageMode) {
         assertAll(() -> assertEquals(Structure.OFF, e.structure()),
                 () -> assertEquals(new Split(Split.Strategy.AUTO, 10, 12000, 500, 60), e.split()),
                 () -> assertEquals(UnitForm.AUTO, e.unitForm()),
-                () -> assertEquals(new EffectiveDocumentsConfig.Images(ImageMode.EMBEDDED, PageRender.NEVER, 20, 1568, 48, 110), e.images()),
+                // images.mode has no "off" value: its default is absent (null), which takes no
+                // image
+                () -> assertEquals(new EffectiveDocumentsConfig.Images(imageMode, PageRender.NEVER, 20, 1568, 48, 110), e.images()),
                 () -> assertEquals(new EffectiveDocumentsConfig.Tables(TableImage.NEVER, TableFormat.MARKDOWN, 60), e.tables()),
                 () -> assertEquals(new EffectiveDocumentsConfig.Audio(false, 10, 2, 600), e.audio()),
                 () -> assertEquals(new EffectiveDocumentsConfig.EmbeddedFiles(EmbeddedExtract.NONE, List.of()), e.embeddedFiles()),
@@ -97,8 +108,24 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("the design JSON itself resolves to the same values when every key is live")
         void designJsonWhenLive() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse(DocumentsDesignJson.FULL), DocumentSettings.none(), allKeysLive());
-            assertDesignDefaults(e);
+            assertDesignDefaults(e, ImageMode.EMBEDDED);
             assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("WP-2b.2b: images.mode resolves from the designer or the operator default; absent, it is null")
+        void imageMode() throws Exception {
+            assertNull(EffectiveDocumentsConfig.resolve(parse("{\"images\":{\"maxPerUnit\":5}}"), DocumentSettings.none()).images().mode());
+            var designer = EffectiveDocumentsConfig.resolve(parse("{\"images\":{\"mode\":\"EMBEDDED\",\"maxPerUnit\":5,\"minEdgePx\":0}}"),
+                    DocumentSettings.none());
+            assertEquals(ImageMode.EMBEDDED, designer.images().mode());
+            assertEquals(5, designer.images().maxPerUnit());
+            assertEquals(0, designer.images().minEdgePx());
+            assertTrue(designer.clampWarnings().isEmpty(), designer.clampWarnings().toString());
+            var operator = EffectiveDocumentsConfig.resolve(null,
+                    DocumentSettings.of(Map.of("images.mode", "EMBEDDED", "images.maxEdgePx", "1024"), DocumentBounds.none()));
+            assertEquals(ImageMode.EMBEDDED, operator.images().mode());
+            assertEquals(1024, operator.images().maxEdgePx());
         }
 
         @Test

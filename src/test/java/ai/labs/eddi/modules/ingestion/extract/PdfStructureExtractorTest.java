@@ -1028,7 +1028,7 @@ class PdfStructureExtractorTest {
             var page = new DocumentUnit("u1", null, 1, null, 1, 3, 0, 0, 0, 0);
             try (var document = Loader.loadPDF(PdfFixtures.plain(3))) {
                 var late = assertThrows(UnreadableDocumentException.class,
-                        () -> PdfStructureExtractor.readBlocks(document, 3, page, limits, Instant.now().minusSeconds(1)));
+                        () -> extractor.readBlocks(document, 3, page, BlockOptions.textOnly(), limits, Instant.now().minusSeconds(1)));
                 assertTrue(late.getMessage().contains("too long"), late.getMessage());
             }
         }
