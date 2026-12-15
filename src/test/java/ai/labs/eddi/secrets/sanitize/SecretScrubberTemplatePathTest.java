@@ -1,0 +1,178 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.secrets.sanitize;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Template paths and body templates must leave an agent export as written. The
+ * entropy heuristic rewrote a behavior rule's {@code valuePath}, an LLM task's
+ * {@code pathToTargetArray} and an httpcall body template that carried a vault
+ * reference to {@code ${vault:REDACTED}}, and the archive imported into a
+ * broken agent. Each config is checked in its real nesting, because the parent
+ * field names decide which rules apply.
+ */
+class SecretScrubberTemplatePathTest {
+
+    private static final String HIGH_ENTROPY = "AbCdEfGh1234567890XyZ";
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final SecretScrubber scrubber = new SecretScrubber(objectMapper);
+
+    private static String behaviorWithValuePath(String valuePath) {
+        return """
+                {"behaviorGroups": [{"name": "tracking", "behaviorRules": [{"name": "has tracking object", "actions": ["track"],
+                  "conditions": [{"type": "dynamicvaluematcher", "configs": {"valuePath": "%s"}}]}]}]}
+                """.formatted(valuePath);
+    }
+
+    private static String llmWithTargetArray(String path) {
+        return """
+                {"tasks": [{"id": "llm", "type": "openai", "actions": ["*"], "postResponse": {"qrBuildInstructions": [
+                  {"pathToTargetArray": "%s", "iterationObjectName": "qr", "quickReplyValue": "{qr.value}",
+                   "quickReplyExpressions": "{qr.expressions}"}]}}]}
+                """.formatted(path);
+    }
+
+    private String httpCallWithBody(String body) throws Exception {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("method", "post");
+        request.put("path", "/events");
+        request.putObject("headers").put("Content-Type", "application/json");
+        request.put("body", body);
+        ObjectNode call = objectMapper.createObjectNode();
+        call.put("name", "track");
+        call.putArray("actions").add("track");
+        call.set("request", request);
+        ObjectNode root = objectMapper.createObjectNode();
+        root.putArray("httpCalls").add(call);
+        return objectMapper.writeValueAsString(root);
+    }
+
+    private void assertUnchanged(String json) throws Exception {
+        JsonNode before = objectMapper.readTree(json);
+        JsonNode after = objectMapper.readTree(scrubber.scrubJson(json));
+        assertEquals(before, after, "the export must keep this config as written");
+    }
+
+    private String bodyOf(String scrubbed) throws Exception {
+        return objectMapper.readTree(scrubbed).at("/httpCalls/0/request/body").asText();
+    }
+
+    @Nested
+    @DisplayName("left as written")
+    class Preserved {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"properties.trackingObj", "properties.userDisplayName", "memory.current.output", "conversationInfo.conversationId"})
+        @DisplayName("a behavior rule's valuePath")
+        void valuePath(String path) throws Exception {
+            assertUnchanged(behaviorWithValuePath(path));
+        }
+
+        @Test
+        @DisplayName("an LLM task's qrBuildInstructions pathToTargetArray")
+        void pathToTargetArray() throws Exception {
+            assertUnchanged(llmWithTargetArray("properties.aiOutputObject.quickReplies.orEmpty"));
+        }
+
+        @Test
+        @DisplayName("an httpcall body that is a Qute JSON template")
+        void bodyTemplate() throws Exception {
+            assertUnchanged(httpCallWithBody("""
+                    {
+                      "userId": "{userInfo.userId}",
+                      "conversationId": "{conversationInfo.conversationId}",
+                      "event": "conversation_started",
+                      "data": {json:serialize(properties.trackingObj)}
+                    }"""));
+        }
+
+        @Test
+        @DisplayName("an httpcall body template that also carries a vault reference")
+        void bodyTemplateWithVaultReference() throws Exception {
+            assertUnchanged(httpCallWithBody("""
+                    {
+                      "writeKey": "${vault:tracking-write-key}",
+                      "userId": "{userInfo.userId}",
+                      "userDisplayName": "{properties.userDisplayName}",
+                      "conversationId": "{conversationInfo.conversationId}",
+                      "event": "conversation_started",
+                      "data": {json:serialize(properties.trackingObj)}
+                    }"""));
+        }
+    }
+
+    @Nested
+    @DisplayName("still redacted")
+    class StillRedacted {
+
+        @Test
+        @DisplayName("a high-entropy literal under a neutral name")
+        void highEntropyLiteral() {
+            String scrubbed = scrubber.scrubJson("{\"note\": \"" + HIGH_ENTROPY + "\"}");
+
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+        }
+
+        @Test
+        @DisplayName("a key pasted behind a template root is not an identifier path")
+        void keyBehindTemplateRoot() {
+            String value = "properties.AbCd-EfGh+1234/567890XyZ";
+            String scrubbed = scrubber.scrubJson(behaviorWithValuePath(value));
+
+            assertFalse(scrubbed.contains(value), scrubbed);
+        }
+
+        @Test
+        @DisplayName("a plaintext key beside a vault reference in a body template redacts the body")
+        void plaintextBesideVaultReferenceInBody() throws Exception {
+            String body = """
+                    {"writeKey": "${vault:tracking-write-key}", "fallback": "%s", "userId": "{userInfo.userId}"}"""
+                    .formatted(HIGH_ENTROPY);
+
+            String scrubbed = bodyOf(scrubber.scrubJson(httpCallWithBody(body)));
+
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+        }
+
+        @Test
+        @DisplayName("a plaintext key beside a vault reference in free text")
+        void plaintextBesideVaultReference() {
+            String scrubbed = scrubber.scrubJson("{\"description\": \"${vault:k} " + HIGH_ENTROPY + "\"}");
+
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+        }
+
+        @Test
+        @DisplayName("a credential-named field holding a path is still judged by its name")
+        void credentialNameWins() {
+            String scrubbed = scrubber.scrubJson("{\"apiKey\": \"properties.trackingObj\", \"password\": \"aaaa\"}");
+
+            assertFalse(scrubbed.contains("properties.trackingObj"), scrubbed);
+            assertFalse(scrubbed.contains("aaaa"), scrubbed);
+        }
+
+        @Test
+        @DisplayName("a literal Authorization header in an httpcall")
+        void authorizationHeader() {
+            String scrubbed = scrubber.scrubJson("{\"request\": {\"headers\": {\"Authorization\": \"Bearer aaaaaaaa\"}, \"body\": \"{}\"}}");
+
+            assertFalse(scrubbed.contains("aaaaaaaa"), scrubbed);
+            assertTrue(scrubbed.contains(SecretScrubber.REDACTED), scrubbed);
+        }
+    }
+}

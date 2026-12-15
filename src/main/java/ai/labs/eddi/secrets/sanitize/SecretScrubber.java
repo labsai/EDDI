@@ -79,6 +79,30 @@ public class SecretScrubber {
     private static final Pattern KEY_LIKE_PATTERN = Pattern.compile("[a-zA-Z0-9_.+/~$\\-]{14,1022}");
 
     /**
+     * A dotted path into the template data model ({@code properties.trackingObj},
+     * {@code memory.current.output}, {@code userInfo.userId}): a root the
+     * templating engine provides, then identifier segments only. It names where a
+     * value lives, never the value, so the entropy heuristic does not judge it —
+     * {@code properties.trackingObj} scores 3.88 bits/char, and a behavior rule's
+     * {@code valuePath} or an LLM task's {@code pathToTargetArray} was exported as
+     * {@code ${vault:REDACTED}}, breaking the imported agent. A segment may not
+     * hold {@code -}, {@code +}, {@code /} or {@code ~}, so a key pasted behind a
+     * root is not an identifier path and is still judged. The name rules and the
+     * credential shape rules are unaffected.
+     */
+    private static final Pattern TEMPLATE_DATA_PATH = Pattern
+            .compile("(?:properties|memory|context|userInfo|conversationInfo|snippets|vars)(?:\\.[A-Za-z_][A-Za-z0-9_]{0,127}+){1,32}+");
+
+    /**
+     * A JSON member name ({@code "conversationId":}) in a body template. Removed
+     * before the remainder of a vault-referencing value is judged token by token —
+     * see {@link #containsSecretMaterial(String)}: a member name is a name, and
+     * ordinary ones ({@code conversationId} 3.52, {@code userDisplayName} 3.51) sit
+     * over the entropy threshold.
+     */
+    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("\"[^\"\\\\]{0,256}+\"\\s*+:");
+
+    /**
      * A value that is exactly one {@code ${connection:…}} reference — the only
      * shape of connection reference any outbound path accepts, and therefore the
      * only one worth keeping legible. See {@link #scrubTextValue}.
@@ -863,8 +887,7 @@ public class SecretScrubber {
 
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
-        if (!isStructuralFieldName(fieldName) && textValue.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(textValue).matches()
-                && shannonEntropy(textValue) > ENTROPY_THRESHOLD) {
+        if (!isStructuralFieldName(fieldName) && isSecretLikeToken(textValue)) {
             return REDACTED;
         }
 
@@ -1091,6 +1114,15 @@ public class SecretScrubber {
      * {@link #NON_KEY_CHARACTERS}), not just whitespace, so a credential followed
      * by a comma or wrapped in quotes is still judged on its own.
      * <p>
+     * Template expressions ({@code {userInfo.userId}},
+     * {@code {json:serialize(properties.x)}}) and JSON member names are taken out
+     * first: an httpcall body template that also carries one vault reference is
+     * otherwise judged on its pointers and its key names, any of which can score
+     * over the threshold, and the whole body was exported as
+     * {@code ${vault:REDACTED}}. What is left — the literal values — is judged as
+     * before, and the credential shape rules still run over the whole value
+     * afterwards.
+     * <p>
      * Field names are judged separately, by the caller — see
      * {@link #isReferenceScaffolding(String)}.
      */
@@ -1098,12 +1130,25 @@ public class SecretScrubber {
         if (remainder == null || remainder.isBlank()) {
             return false;
         }
-        for (String token : NON_KEY_CHARACTERS.split(remainder.trim())) {
-            if (token.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(token).matches() && shannonEntropy(token) > ENTROPY_THRESHOLD) {
+        String literals = JSON_MEMBER_NAME.matcher(TEMPLATE_EXPRESSION.matcher(remainder).replaceAll(" ")).replaceAll(" ");
+        if (literals.isBlank()) {
+            return false;
+        }
+        for (String token : NON_KEY_CHARACTERS.split(literals.trim())) {
+            if (isSecretLikeToken(token)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * The entropy heuristic for one token: long enough, key-shaped, random enough —
+     * and not a path into the template data model ({@link #TEMPLATE_DATA_PATH}).
+     */
+    private static boolean isSecretLikeToken(String token) {
+        return token.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(token).matches() && !TEMPLATE_DATA_PATH.matcher(token).matches()
+                && shannonEntropy(token) > ENTROPY_THRESHOLD;
     }
 
     /**
