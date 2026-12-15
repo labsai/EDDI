@@ -1639,7 +1639,7 @@ public class RagSourceIngestionService {
                 }
             }
             stateStore.recordPendingCleanup(new PendingCleanup(key,
-                    ragConfigId, jsonSerialization.serialize(deletionTarget(knowledgeBase)),
+                    ragConfigId, jsonSerialization.serialize(remaining ? filesOnlyTarget(knowledgeBase) : deletionTarget(knowledgeBase)),
                     jsonSerialization.serialize(identity), Instant.now(), destination, 0, null, remaining,
                     UUID.randomUUID().toString(), owedGeneration));
             return true;
@@ -1674,6 +1674,17 @@ public class RagSourceIngestionService {
         // have no business in a record that can outlive the knowledge base.
         target.setEmbeddingProvider(null);
         target.setEmbeddingParameters(null);
+        return target;
+    }
+
+    /**
+     * {@link #deletionTarget} for a record that owes files only: the retry opens no
+     * vector store, so the store parameters (which may hold literal credentials)
+     * are not kept.
+     */
+    static RagConfiguration filesOnlyTarget(RagConfiguration knowledgeBase) {
+        RagConfiguration target = deletionTarget(knowledgeBase);
+        target.setStoreParameters(null);
         return target;
     }
 
@@ -1901,7 +1912,8 @@ public class RagSourceIngestionService {
     /** The record in its minimal form, pinned to {@code destination}. */
     private PendingCleanup minimised(PendingCleanup recorded, RagConfiguration target, IngestionSource source, String destination) {
         try {
-            return recorded.rewritten(jsonSerialization.serialize(deletionTarget(target)),
+            return recorded.rewritten(
+                    jsonSerialization.serialize(recorded.vectorsRemoved() ? filesOnlyTarget(target) : deletionTarget(target)),
                     jsonSerialization.serialize(sourceIdentity(source)), destination);
         } catch (IOException | RuntimeException e) {
             return recorded.rewritten(recorded.knowledgeBase(), recorded.source(), destination);

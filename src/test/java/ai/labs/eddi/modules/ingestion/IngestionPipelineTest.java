@@ -63,6 +63,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -1856,6 +1857,37 @@ class IngestionPipelineTest {
             // leave the deleted document answering questions for ever, because an
             // upload source has no next crawl to correct it.
             assertEquals(1, report.documentsTombstoned());
+            assertTrue(embeddingStore.segmentsOf(stored.fileId()).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a deleted file whose removal the vault grant refuses keeps its row live and its content version (#1179)")
+        void aRefusedRemovalRestoresTheClearedRow() {
+            var stored = fileStore.store(SOURCE_KEY, "gone.md", "text/markdown",
+                    "Temporary".getBytes(StandardCharsets.UTF_8));
+            var source = uploadSource();
+            source.setSettings(tombstoneAfter(1));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+            String before = stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().contentHash();
+            assertNotNull(before);
+
+            fileStore.deleteAll(SOURCE_KEY);
+            doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                    .when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            IngestionReport refused = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+            assertTrue(String.valueOf(refused.message()).contains("is not resolved for"), refused.message());
+            assertEquals(0, refused.documentsTombstoned());
+            assertFalse(embeddingStore.segmentsOf(stored.fileId()).isEmpty(), "not removed without the grant");
+            var row = stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow();
+            assertFalse(row.tombstoned(), "stays reportable");
+            assertEquals(before, row.contentHash(), "the row describes the chunks that stay");
+
+            doNothing().when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            IngestionReport granted = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+            assertEquals(1, granted.documentsTombstoned());
             assertTrue(embeddingStore.segmentsOf(stored.fileId()).isEmpty());
         }
 

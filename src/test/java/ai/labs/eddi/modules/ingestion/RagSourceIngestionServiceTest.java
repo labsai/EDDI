@@ -272,6 +272,16 @@ class RagSourceIngestionServiceTest {
         }
     }
 
+    @Test
+    @DisplayName("a record that owes files only keeps no store parameters, which may hold literal credentials")
+    void aFilesOnlyRecordKeepsNoStoreParameters() {
+        var config = knowledgeBase();
+        config.setStoreParameters(Map.of("password", "literal-secret"));
+
+        assertEquals("literal-secret", RagSourceIngestionService.deletionTarget(config).getStoreParameters().get("password"));
+        assertNull(RagSourceIngestionService.filesOnlyTarget(config).getStoreParameters());
+    }
+
     private static RagConfiguration knowledgeBase(IngestionSource... sources) {
         var config = new RagConfiguration();
         config.setName("product-docs");
