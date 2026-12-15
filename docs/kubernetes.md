@@ -803,9 +803,9 @@ helm install eddi ./helm/eddi \
 | Value | Default | In cluster mode |
 |---|---|---|
 | `eddi.replicas` | `1` | Any number; omitted while `autoscaling.enabled=true` |
-| `eddi.security.ssrfProtection.enabled` | `""` | `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`. Empty follows the install: `true` when `eddi.oidc.enabled` or `ingress.enabled` is true, otherwise `false` (chart 2.15.0). Set `true`/`false` to override. One switch for every configured outbound target: httpCalls, LLM and embedding endpoints, vector-store hosts, MCP servers, A2A peers and OpenAPI spec locations. With it on, an in-cluster Service is refused unless listed below — an httpCall's API, an Ollama, the chart's PostgreSQL as a pgvector store; on images up to and including 6.7.1 (the chart's default 6.6.0 among them) an in-cluster MCP server or A2A peer is refused even when listed. **Upgrading an install with `ingress.enabled` or `eddi.oidc.enabled` turns it on**: list those hosts first, or, on one of those images, set `false` if the install uses an in-cluster MCP server or A2A peer. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
-| `eddi.security.ssrfProtection.allowedHosts` | `["127.0.0.1:7070", "localhost:7070"]` | Internal `host` or `host:port` entries that stay reachable with protection on (a list or one comma-separated string), compared as exact host text. Honoured by httpCalls, LLM and embedding endpoints, vector-store hosts and OpenAPI spec locations, and by MCP server and A2A peer URLs on images newer than 6.7.1; images up to and including 6.7.1 (the chart's default 6.6.0 among them) ignore it for MCP and A2A. The default keeps the Platform Operator's calls to EDDI's own API (`127.0.0.1:7070`) and the shipped rule-based reference agent, whose httpCalls target `http://localhost:7070`; the cloud-metadata check still applies. The chart falls back to the same two entries when the key is absent, as after `helm upgrade --reuse-values` from a chart older than 2.15.0; `[]` allows none. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
-| `ingress.allowPlainHttp` | `false` | With `ingress.enabled` and `eddi.oidc.enabled` the chart refuses to render an Ingress with no `ingress.tls` entry, because bearer tokens, secret values and vault master keys would cross it in cleartext. `true` acknowledges that TLS is terminated in front of the Ingress (chart 2.15.0) |
+| `eddi.security.ssrfProtection.enabled` | `""` | `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`. Empty follows the install: `true` when `eddi.oidc.enabled` or `ingress.enabled` is true, otherwise `false` (chart 3.0.0). Set `true`/`false` to override. One switch for every configured outbound target: httpCalls, LLM and embedding endpoints, vector-store hosts, MCP servers, A2A peers and OpenAPI spec locations. With it on, an in-cluster Service is refused unless listed below — an httpCall's API, an Ollama, the chart's PostgreSQL as a pgvector store; on images up to and including 6.7.1 (the chart's default 6.6.0 among them) an in-cluster MCP server or A2A peer is refused even when listed. **Upgrading an install with `ingress.enabled` or `eddi.oidc.enabled` turns it on**: list those hosts first, or, on one of those images, set `false` if the install uses an in-cluster MCP server or A2A peer. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `eddi.security.ssrfProtection.allowedHosts` | `["127.0.0.1:7070", "localhost:7070"]` | Internal `host` or `host:port` entries that stay reachable with protection on (a list or one comma-separated string), compared as exact host text. Honoured by httpCalls, LLM and embedding endpoints, vector-store hosts and OpenAPI spec locations, and by MCP server and A2A peer URLs on images newer than 6.7.1; images up to and including 6.7.1 (the chart's default 6.6.0 among them) ignore it for MCP and A2A. The default keeps the Platform Operator's calls to EDDI's own API (`127.0.0.1:7070`) and the shipped rule-based reference agent, whose httpCalls target `http://localhost:7070`; the cloud-metadata check still applies. The chart falls back to the same two entries when the key is absent, as after `helm upgrade --reuse-values` from a chart older than 3.0.0; `[]` allows none. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `ingress.allowPlainHttp` | `false` | With `ingress.enabled` and `eddi.oidc.enabled` the chart refuses to render an Ingress with no `ingress.tls` entry, because bearer tokens, secret values and vault master keys would cross it in cleartext. `true` acknowledges that TLS is terminated in front of the Ingress (chart 3.0.0) |
 | `autoscaling.enabled` | `false` | Renders an HPA (`minReplicas` 2, `maxReplicas` 6, CPU 70 %). `targetMemoryUtilizationPercentage` is `null` since chart 2.14.0: a JVM keeps the heap it grew to, so a memory target ratcheted the HPA up to `maxReplicas` |
 | `autoscaling.extraMetrics` / `autoscaling.behavior` | `[]` / `{}` | Further `autoscaling/v2` metrics and scaling behavior, as given. CPU is a weak signal for a node that mostly waits on LLMs; scale on in-flight turns instead — see [Clustering → Autoscaling](clustering.md#autoscaling). A target set to `null` drops that metric |
 | `eddi.updateStrategy` | `""` | Empty picks `RollingUpdate` (maxSurge 1, maxUnavailable 0); in-memory picks `Recreate`. A string, or the Deployment's own strategy object (`{type: RollingUpdate, rollingUpdate: {...}}`) |
@@ -858,8 +858,8 @@ rules loaded (`docs/monitoring/eddi-alerts.yml`, runbooks in the
 the Prometheus datasource (uid `prometheus`) and all three EDDI dashboards
 provisioned into an "EDDI" folder. The rules and dashboards come from generated
 ConfigMaps, each inside the 256 KiB limit of client-side `kubectl apply`. To stay
-under it, the Full Metrics Reference ships as two linked dashboards, "(1/2)" and
-"(2/2)"; part 1 keeps its uid `eddi-metrics-all`:
+under it, the Full Metrics Reference ships as three linked dashboards, "(1/3)" to
+"(3/3)"; part 1 keeps its uid `eddi-metrics-all`:
 
 ```bash
 # Kustomize (with MongoDB + Auth + Monitoring)
@@ -916,7 +916,9 @@ Prometheus also honours the `prometheus.io/*` pod annotations, clear
 chart's ingress rules admit only the release namespace and
 `networkPolicy.allowedIngressNamespaces`: a Prometheus in another namespace (kube-prometheus-stack
 usually runs in `monitoring`) must be listed there, or every scrape times out and
-`EddiDown` fires. Import the dashboards from
+`EddiDown` fires. The same list admits it to the NATS exporter on port 7777 when
+`nats.metrics.enabled=true` (chart 3.0.0; earlier charts dropped those scrapes, so the
+`eddi-cluster-nats` alerts had no data while a NetworkPolicy was on). Import the dashboards from
 `docs/monitoring/` (they pick the datasource through a variable).
 
 **Tracing.** `--set eddi.tracing.otlpEndpoint=http://<collector>:4317` turns the

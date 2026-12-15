@@ -10,15 +10,24 @@ export type OpsBlock = "scorecard" | "budgetProposal" | "followUp";
 /**
  * `task` with one slug switched on or off in `builtInToolsWhitelist`.
  *
- * Switching one on while the whitelist is empty ("all built-in tools") must not
- * narrow the agent to this one tool: the plain tools are listed first, so the
- * agent keeps what it had. These three are never part of "all": an omitted
- * whitelist does not admit them, which is the point of listing them here.
+ * An empty whitelist means "all built-in tools" only while built-ins are ON
+ * (`enableBuiltInTools: true`; the backend reads an absent or false flag as
+ * off). Switching a slug on then must not narrow the agent to this one tool:
+ * the plain tools are listed first, so the agent keeps what it had. These
+ * three are never part of "all": an omitted whitelist does not admit them,
+ * which is the point of listing them here.
+ *
+ * While built-ins are OFF the agent has none, and ticking one of these must
+ * give it exactly that one. Starting from every plain tool here switched on web
+ * search, the page fetcher and the memory tools on a chat-only task, and a
+ * whitelist left behind from an earlier time would come back the same way, so
+ * neither is carried over.
  */
 export function withOpsTool(task: LlmTask, slug: AgentOpsSlug, on: boolean): LlmTask {
   const current = task.builtInToolsWhitelist ?? [];
   if (on) {
-    const base = current.length > 0 ? current : [...BUILT_IN_TOOLS];
+    const builtInsOn = task.enableBuiltInTools === true;
+    const base = !builtInsOn ? [] : current.length > 0 ? current : [...BUILT_IN_TOOLS];
     return {
       ...task,
       enableBuiltInTools: true,

@@ -65,7 +65,9 @@ public class ConnectionGrant {
     private Instant lastRefreshAt;
 
     /**
-     * Optimistic lock. The final write guard for a refresh — see
+     * Optimistic lock and refresh claim generation: advanced by every write that
+     * replaces the tokens and by taking the refresh claim (see
+     * {@link IConnectionGrantStore}). The final write guard for a refresh — see
      * {@code OAuthTokenService} for why it is the guard and not the gate.
      */
     private long version;

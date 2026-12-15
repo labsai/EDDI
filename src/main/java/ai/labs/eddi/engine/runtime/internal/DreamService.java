@@ -445,8 +445,11 @@ public class DreamService {
             // Reading is safe because no foreign value is logged or sent anywhere, and
             // only keys this agent itself holds are considered. Resolution WRITES only
             // inside the agent-scoped set, exactly like pruning.
+            // A tainted entry (UserMemoryEntry#origin) takes no part: it must not mark an
+            // untainted one contested, nor be weighed against it.
             if (dreamConfig.isDetectContradictions()) {
-                var outcome = resolveContradictions(userId, userEntries, currentEntries, agentId, dreamConfig, conflicts);
+                var outcome = resolveContradictions(userId, untainted(userEntries), untainted(currentEntries), agentId, dreamConfig,
+                        conflicts);
                 contradictions = outcome.found();
                 if (outcome.written() > 0) {
                     userEntries = userMemoryStore.getAllEntries(userId);
@@ -457,9 +460,11 @@ public class DreamService {
             // 3. Summarize interactions (LLM-driven consolidation). Contested and
             // superseded entries are held back: merging a disputed value into a summary
             // would pick a winner after all, and consolidating a superseded one would
-            // bring the retired value back.
+            // bring the retired value back. Tainted entries are held back too: a summary
+            // built with one would be tainted, and so hide every untainted fact it merged
+            // from the conversations no mail started.
             if (dreamConfig.isSummarizeInteractions()) {
-                var outcome = summarizeInteractions(userId, agentId, acceptedOnly(currentEntries), dreamConfig, conflicts);
+                var outcome = summarizeInteractions(userId, agentId, acceptedOnly(untainted(currentEntries)), dreamConfig, conflicts);
                 summarized = outcome.entriesReduced();
                 estimatedCost = outcome.estimatedCostUsd();
                 summarizationError = outcome.error();
@@ -613,6 +618,17 @@ public class DreamService {
             return UserMemoryContradictions.Resolution.KEEP_NEWEST;
         }
         return resolution;
+    }
+
+    /**
+     * The entries no mail-started conversation wrote
+     * ({@link UserMemoryEntry#isTainted()}).
+     */
+    private static List<UserMemoryEntry> untainted(List<UserMemoryEntry> entries) {
+        if (entries.stream().noneMatch(UserMemoryEntry::isTainted)) {
+            return entries;
+        }
+        return entries.stream().filter(e -> !e.isTainted()).toList();
     }
 
     /** The entries no contradiction holds back from consolidation. */
@@ -985,12 +1001,14 @@ public class DreamService {
             Set<String> overwrittenOriginalIds = new LinkedHashSet<>();
             try {
                 for (var entry : consolidated) {
+                    // Derived from every original in the group: tainted when any of them is
+                    // (UserMemoryEntry#origin), so a consolidation cannot launder one.
                     var consolidatedEntry = new UserMemoryEntry(
                             null, userId, entry.key(), entry.value(),
                             groupEntries.getFirst().category(),
                             mergedVisibility, sourceAgent, mergedGroupIds,
                             "dream-consolidation", false, 0,
-                            earliestCreated, Instant.now(), writer);
+                            earliestCreated, Instant.now(), writer).withOrigin(UserMemoryEntry.originOf(groupEntries));
                     var toWrite = cite ? consolidatedEntry.withSourceEntryIds(sourceEntryIds(entry, groupEntries)) : consolidatedEntry;
                     // An entry that reuses an original is meant to overwrite it. Any other
                     // entry must be new: the collision check above ran before this write,
@@ -1093,7 +1111,28 @@ public class DreamService {
     static boolean isGrantRefusal(Throwable throwable) {
         Throwable current = throwable;
         for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
-            if (current instanceof SecretResolver.SecretNotGrantedException) {
+            // A secret that is changing (a rotation or a grant edit settling) is a
+            // temporary invalidation conflict, though it extends the refusal type: not a
+            // refusal. See isSecretChanging.
+            if (current instanceof SecretResolver.SecretNotGrantedException && !(current instanceof SecretResolver.SecretChangingException)) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a secret that was being rotated, or whose grant was being edited, is
+     * anywhere in {@code throwable}'s cause chain: the conflict is temporary, and
+     * the next attempt reads the settled secret.
+     */
+    static boolean isSecretChanging(Throwable throwable) {
+        Throwable current = throwable;
+        for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
+            if (current instanceof SecretResolver.SecretChangingException) {
                 return true;
             }
             if (current.getCause() == current) {
@@ -1127,6 +1166,11 @@ public class DreamService {
             // secret's name, quoted by a wrapping exception's message, contains "429"
             // or "timeout". So the whole chain is checked before any message (#1179).
             return false;
+        }
+        if (isSecretChanging(throwable)) {
+            // Settled by the next cycle, before any message is matched: the name
+            // quoted in its message must not decide either way.
+            return true;
         }
         Throwable current = throwable;
         // Bounded walk — a self-referential cause chain must not spin forever.

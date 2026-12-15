@@ -35,8 +35,10 @@ import dev.langchain4j.store.embedding.elasticsearch.ElasticsearchEmbeddingStore
 import dev.langchain4j.store.embedding.mongodb.MongoDbEmbeddingStore;
 import dev.langchain4j.store.embedding.pgvector.PgVectorEmbeddingStore;
 import dev.langchain4j.store.embedding.qdrant.QdrantEmbeddingStore;
+import com.mongodb.AuthenticationMechanism;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoCredential;
 import com.mongodb.MongoDriverInformation;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -67,6 +69,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -310,6 +313,20 @@ public class EmbeddingStoreFactory {
     VaultHostAllowlist vaultHostAllowlist;
 
     /**
+     * Credential mechanisms an operator allows for MongoDB Atlas knowledge bases
+     * besides the password ones
+     * ({@code eddi.rag.mongodb-atlas.allowed-auth-mechanisms}, e.g.
+     * {@code MONGODB-AWS,MONGODB-X509}). Empty by default: those mechanisms let the
+     * driver present the EDDI host's own identity to the server a knowledge base
+     * names, so only a deployment whose every knowledge-base editor is trusted
+     * should list one. Field-injected; empty in tests that construct the factory
+     * directly.
+     */
+    @Inject
+    @ConfigProperty(name = "eddi.rag.mongodb-atlas.allowed-auth-mechanisms")
+    Optional<List<String>> extraAtlasAuthMechanisms = Optional.empty();
+
+    /**
      * Where the credentials handed to a store client are recorded for by-value
      * error scrubbing. Field-injected; null in tests built with {@code new}.
      */
@@ -451,16 +468,45 @@ public class EmbeddingStoreFactory {
         if (isInMemory(config)) {
             return inMemoryStores.computeIfAbsent(inMemoryKey(ragConfigId, config), key -> newInMemoryStore(config, key)).store();
         }
+        // One expansion of the global variables serves the check, the key and the
+        // build, so a variable repointed to another secret is another key rather than
+        // a hit on the old store.
+        return getOrCreateBound(ragConfigId, config, expandedStoreParams(config), access, forWrite);
+    }
+
+    /**
+     * {@link #getOrCreate(String, RagConfiguration, SecretAccess)} — a read — for a
+     * binding taken earlier with {@link #credentialBinding}, not a fresh expansion
+     * of the global variables: the store opened, and the grant checked, are the
+     * ones {@code binding} names even if a {@code ${vars:...}} in the configuration
+     * has been repointed since.
+     *
+     * <p>
+     * For a caller that has decided <em>where</em> to act before it acts — an owed
+     * removal verifies the destination it is pinned to, and must then delete there,
+     * not wherever the variables point by the time the store is opened (#1179).
+     */
+    public EmbeddingStore<TextSegment> getOrCreate(String ragConfigId, RagConfiguration config, Map<String, String> binding,
+                                                   SecretAccess access) {
+        requireId(ragConfigId);
+        if (isInMemory(config)) {
+            return getOrCreate(ragConfigId, config, access, false);
+        }
+        if (binding == null) {
+            throw new IllegalArgumentException("A store bound to earlier parameters needs those parameters");
+        }
+        return getOrCreateBound(ragConfigId, config, binding, access, false);
+    }
+
+    private EmbeddingStore<TextSegment> getOrCreateBound(String ragConfigId, RagConfiguration config, Map<String, String> expanded,
+                                                         SecretAccess access, boolean forWrite) {
         // Include storeParameters in cache key (different connection params = different
         // store). A structural key, not a concatenated string: TreeMap.toString() has
         // no unambiguous entry boundaries ({a='x, b=y'} renders like {a='x', b='y'}),
         // so two configurations could share one store.
         // Before the cache, which is keyed on the configuration and so shared by every
         // agent using it: a store one agent opened with its secret must not serve
-        // another the secret's grant leaves out (#1179). One expansion of the global
-        // variables serves the check, the key and the build, so a variable repointed
-        // to another secret is another key rather than a hit on the old store.
-        Map<String, String> expanded = expandedStoreParams(config);
+        // another the secret's grant leaves out (#1179).
         secretResolver.requireGranted(expanded, access, "vector store '" + config.getStoreType() + "'");
         var cacheKey = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expanded);
         if (!forWrite && "pgvector".equals(config.getStoreType()) && cache.getIfPresent(cacheKey) == null
@@ -618,6 +664,32 @@ public class EmbeddingStoreFactory {
     public static boolean isRetired(EmbeddingStore<TextSegment> store) {
         return store instanceof CappedInMemoryEmbeddingStore capped && capped.isRetired();
     }
+
+    /**
+     * Whether ingestion into this knowledge base can rewrite a document's chunk
+     * metadata in place ({@link SegmentMetadataUpdates}) rather than embed it again
+     * — for a preview, so it reports the cost a run would pay.
+     *
+     * <p>
+     * Answered from the store type alone, without opening any store: a preview
+     * writes nothing, and building a pgvector store on a cache miss creates its
+     * missing indexes, which can block the table's writers. The answer matches the
+     * classes {@link #build} returns — {@link CappedInMemoryEmbeddingStore} and
+     * {@link EddiPgVectorEmbeddingStore} implement the interface (the latter
+     * through the {@link TableMissingTolerantStore} it is wrapped in), the other
+     * stores do not; {@code EmbeddingStoreFactoryInMemoryTest} pins the two lists
+     * together.
+     */
+    public boolean updatesMetadataInPlace(RagConfiguration config) {
+        return config != null && STORE_TYPES_UPDATING_METADATA.contains(config.getStoreType());
+    }
+
+    /**
+     * The store types whose store implements {@link SegmentMetadataUpdates}. Kept
+     * next to {@link #updatesMetadataInPlace} and pinned by a test against the
+     * store classes, so a store that gains the capability is not answered wrong.
+     */
+    static final Set<String> STORE_TYPES_UPDATING_METADATA = Set.of(IN_MEMORY, "pgvector");
 
     /**
      * {@link #ingestionFingerprint} without its side effects, for a preview: it
@@ -1206,7 +1278,14 @@ public class EmbeddingStoreFactory {
          * pgvector: once the table's lock was held, the caller was no longer entitled
          * to drop it (a re-embed whose claim was taken over), so it stays as it is.
          */
-        NOT_ENTITLED
+        NOT_ENTITLED,
+        /**
+         * pgvector, removal without a size change: the knowledge base's rows were
+         * deleted, but dropping the then empty table failed (the database user may not
+         * own it, say). It stays as it is, empty and at its size — which is the size
+         * the vectors are made again at, so the drop was only tidying up.
+         */
+        TABLE_KEPT
     }
 
     /**
@@ -1266,6 +1345,14 @@ public class EmbeddingStoreFactory {
             // this name after the check above), so it is a failure after removal.
             throw new IllegalStateException("The knowledge base's chunks were deleted, but its table no longer had EDDI's layout "
                     + "when it was to be dropped, so it was left as it is", e);
+        } catch (IllegalStateException e) {
+            // The rows are gone already; without a size change the drop only tidies up.
+            // Failing here left the knowledge base marked "rebuilding" and every retry
+            // failed at the same statement. A size change takes dropKnowledgeBaseTable,
+            // where the drop must succeed.
+            LOGGER.warnf("Knowledge base %s: its pgvector rows were removed, but the empty table could not be dropped; it is kept at "
+                    + "its vector size: %s", sanitize(ragConfigId), e.getMessage());
+            return RemovalOutcome.TABLE_KEPT;
         }
     }
 
@@ -1298,7 +1385,16 @@ public class EmbeddingStoreFactory {
      * pre-check and for the cache below.
      */
     public PgVectorTableInfo inspectPgVectorColumn(String ragConfigId, RagConfiguration config) {
-        PgVectorTarget target = pgVectorTarget(ragConfigId, config, expandedStoreParams(config), CATALOGUE_LOOKUP);
+        return inspectPgVectorColumn(ragConfigId, config, expandedStoreParams(config));
+    }
+
+    /**
+     * {@link #inspectPgVectorColumn(String, RagConfiguration)} for store parameters
+     * already expanded, so a caller that keys a cache on an expansion probes the
+     * table that expansion names, not one a variable repointed since names.
+     */
+    PgVectorTableInfo inspectPgVectorColumn(String ragConfigId, RagConfiguration config, Map<String, String> expanded) {
+        PgVectorTarget target = pgVectorTarget(ragConfigId, config, expanded, CATALOGUE_LOOKUP);
         try (Connection connection = target.dataSource().getConnection()) {
             if (!PgVectorSchema.inspect(connection, target.table()).exists()) {
                 return new PgVectorTableInfo(false, true, null, false);
@@ -1319,9 +1415,12 @@ public class EmbeddingStoreFactory {
      * the vector-space check asks on every document and every query.
      */
     public Integer pgVectorColumnDimension(String ragConfigId, RagConfiguration config) {
-        var key = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expandedStoreParams(config));
+        // One expansion for the key and the probe: expanded twice, a variable repointed
+        // in between would store one table's column size under another's key.
+        var expanded = expandedStoreParams(config);
+        var key = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expanded);
         Integer known = columnDimensions.get(key, k -> {
-            PgVectorTableInfo info = inspectPgVectorColumn(ragConfigId, config);
+            PgVectorTableInfo info = inspectPgVectorColumn(ragConfigId, config, expanded);
             return info.exists() && info.layoutMatches() && info.columnDimension() != null ? info.columnDimension() : NO_COLUMN;
         });
         return known == NO_COLUMN ? null : known;
@@ -1501,6 +1600,9 @@ public class EmbeddingStoreFactory {
                     statement.executeUpdate("DROP TABLE " + quoted);
                 }
                 connection.commit();
+                // The table is gone from here on, even if the cleanup below fails: a store
+                // cached over it must not take the next write.
+                invalidateStore(key);
             } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;
@@ -1552,8 +1654,14 @@ public class EmbeddingStoreFactory {
      * another node, say — reads as empty, as an absent table does, instead of
      * surfacing "relation does not exist"; the cached store is evicted so the next
      * write rebuilds it (and recreates the table).
+     *
+     * <p>
+     * Every pgvector store the factory hands out is this wrapper, so it passes
+     * {@link SegmentMetadataUpdates} through to the store it wraps: ingestion asks
+     * the store it gets for the capability, and a wrapper without it would make
+     * every renamed document on pgvector be embedded again.
      */
-    static final class TableMissingTolerantStore implements EmbeddingStore<TextSegment> {
+    static final class TableMissingTolerantStore implements EmbeddingStore<TextSegment>, SegmentMetadataUpdates {
 
         private static final String UNDEFINED_TABLE = "42P01";
 
@@ -1637,6 +1745,21 @@ public class EmbeddingStoreFactory {
                 tableIsGone(e);
                 throw e;
             }
+        }
+
+        /**
+         * The wrapped store's in-place metadata update. A store without one is refused
+         * as the interface specifies, which the caller answers by embedding again. A
+         * table dropped underneath evicts the cached store and fails like a write:
+         * reporting nothing changed instead would have the caller re-embed into a table
+         * that is gone, where a failure keeps the old citation until the next run.
+         */
+        @Override
+        public int updateMetadata(Map<String, String> match, Map<String, String> values) {
+            if (!(delegate instanceof SegmentMetadataUpdates updates)) {
+                throw new UnsupportedFeatureException("This vector store cannot update chunk metadata in place");
+            }
+            return write(() -> updates.updateMetadata(match, values));
         }
 
         @Override
@@ -1980,6 +2103,7 @@ public class EmbeddingStoreFactory {
         } catch (IllegalArgumentException e) {
             return;
         }
+        requirePasswordCredential(parsed, connectionString);
         for (String hostAndPort : parsed.getHosts()) {
             guardStoreHost(hostAndPort, "mongodb-atlas");
         }
@@ -1990,6 +2114,55 @@ public class EmbeddingStoreFactory {
             Integer proxyPort = parsed.getProxyPort();
             guardStoreHost(proxyPort != null ? proxyHost + ":" + proxyPort : proxyHost, "mongodb-atlas");
         }
+    }
+
+    /**
+     * The credential mechanisms a knowledge base's connection string may name: the
+     * password ones, whose secret is the one written in the string. The others make
+     * the driver present an identity of the EDDI host itself — a cloud workload
+     * token ({@code MONGODB-OIDC} with {@code ENVIRONMENT:azure|gcp|k8s}), a
+     * request signed with the ambient AWS credentials ({@code MONGODB-AWS}), a
+     * Kerberos ticket ({@code GSSAPI}), the JVM's client certificate
+     * ({@code MONGODB-X509}) — to whatever server the editor named
+     * (ssrf-outbound-2).
+     */
+    private static final Set<AuthenticationMechanism> PASSWORD_MECHANISMS = Set.of(AuthenticationMechanism.SCRAM_SHA_1,
+            AuthenticationMechanism.SCRAM_SHA_256, AuthenticationMechanism.PLAIN);
+
+    void requirePasswordCredential(ConnectionString parsed, String connectionString) {
+        MongoCredential credential = parsed.getCredential();
+        AuthenticationMechanism mechanism = credential != null ? credential.getAuthenticationMechanism() : null;
+        boolean operatorAllowed = mechanism != null && extraAtlasAuthMechanisms != null && extraAtlasAuthMechanisms.orElse(List.of()).stream()
+                .map(String::trim).anyMatch(mechanism.getMechanismName()::equalsIgnoreCase);
+        if (mechanism != null && !PASSWORD_MECHANISMS.contains(mechanism) && !operatorAllowed) {
+            throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanism=" + mechanism.getMechanismName()
+                    + " would authenticate with this server's own identity. Use a user name and password (SCRAM), or have an "
+                    + "administrator allow it with eddi.rag.mongodb-atlas.allowed-auth-mechanisms.");
+        }
+        if (!operatorAllowed && hasOption(connectionString, "authmechanismproperties")) {
+            throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanismProperties is not supported.");
+        }
+    }
+
+    /**
+     * Whether the connection string carries the option, by name: the text after the
+     * first {@code ?}, split on {@code &} and {@code ;}. A match in a password or
+     * in another option's value ({@code appName=authMechanismProperties}) is not
+     * one.
+     */
+    static boolean hasOption(String connectionString, String optionName) {
+        int query = connectionString.indexOf('?');
+        if (query < 0) {
+            return false;
+        }
+        for (String pair : connectionString.substring(query + 1).split("[&;]")) {
+            int eq = pair.indexOf('=');
+            String name = (eq < 0 ? pair : pair.substring(0, eq)).strip();
+            if (name.equalsIgnoreCase(optionName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The 6.5.0 pgvector table name — see {@link KnowledgeBaseStorage}. */

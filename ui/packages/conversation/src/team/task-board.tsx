@@ -627,12 +627,18 @@ export function PersistedTaskBoard({
     () => new Set(taskList.tasks.filter((task) => task.status === "COMPLETED").map((task) => task.id)),
     [taskList],
   );
+  // Verified is a status, not the presence of a note. The backend also keeps a
+  // reviewer's RETRY feedback in verificationNote (verified=false) and carries it
+  // through the rework: startTask, submitForApproval, approveTask and
+  // completeTask all keep it. Read from the note, a task sent back for rework
+  // sat in the Verified column as failed while it was being redone, awaiting
+  // approval again, or approved — and counted as done.
   const taskVerifications = useMemo(
     () =>
       new Map(
         taskList.tasks
-          .filter((task) => task.status === "VERIFIED" || task.verificationNote != null)
-          .map((task) => [task.id, { passed: task.verified, feedback: task.verificationNote || "" }] as const),
+          .filter((task) => task.status === "VERIFIED" || (task.status === "FAILED" && task.verificationNote != null))
+          .map((task) => [task.id, { passed: task.status === "VERIFIED", feedback: task.verificationNote || "" }] as const),
       ),
     [taskList],
   );

@@ -259,6 +259,13 @@ public class KnowledgeBaseReembedService {
     }
 
     private Result reembedClaimed(String ragConfigId, RagConfiguration knowledgeBase, String knowledgeBaseClaim) {
+        // The grant of the store credential, before anything below opens a connection
+        // with it: the sharer scan, the size probe and the store search all read the
+        // store (its layout, vector size and other rows) and answer with a conflict
+        // that says what they found there, so a credential withheld from knowledge-base
+        // work (#1179) must refuse here, not after such an answer. Asked again before
+        // anything is marked or removed.
+        embeddingStoreFactory.requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
         List<KnowledgeBaseStorageGuard.Sharer> sharers = storageGuard == null
                 ? List.of()
                 : storageGuard.sharersOf(ragConfigId, knowledgeBase, vectorSpaceGuard::locationOf);
@@ -326,11 +333,14 @@ public class KnowledgeBaseReembedService {
             // here, with nothing marked, rather than in the removal, after every node
             // has started refusing the knowledge base.
             embeddingStoreFactory.requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+            // The lookup can wait: a claim taken over meanwhile stops this re-embed
+            // before it writes the mark, which a successor has already cleared.
+            requireStillHeld(ragConfigId, knowledgeBaseClaim);
             // Durable and cluster-wide, before anything is touched: every node refuses
             // search and ingest from here, and a re-embed that dies below leaves the mark
             // behind — the knowledge base is refused until it is re-embedded again,
             // never answered from half its vectors.
-            recordBefore = vectorSpaceGuard.markRebuilding(ragConfigId, knowledgeBase);
+            recordBefore = vectorSpaceGuard.markRebuildingUnderClaim(ragConfigId, knowledgeBase, knowledgeBaseClaim);
             marked = true;
             // Durable too: from here every run — scheduled, manual, or the next one after
             // a crash — embeds everything again, whatever happens below. Without it,
@@ -518,7 +528,12 @@ public class KnowledgeBaseReembedService {
                         + "re-embed that holds it", LogSanitizer.sanitize(ragConfigId));
                 return;
             }
-            vectorSpaceGuard.unmarkRebuilding(ragConfigId, knowledgeBase, recordBefore);
+            // Written under the claim, at the location this re-embed marked: a takeover
+            // between the check above and the write cannot have its mark cleared.
+            if (!vectorSpaceGuard.unmarkRebuildingUnderClaim(ragConfigId, knowledgeBase, recordBefore, knowledgeBaseClaim)) {
+                LOGGER.warnf("The rebuild mark of knowledge base %s was not taken back: its re-embed claim is no longer held",
+                        LogSanitizer.sanitize(ragConfigId));
+            }
         } catch (RuntimeException e) {
             // Safe as it is: the mark refuses the knowledge base until it is re-embedded.
             LOGGER.errorf("Could not take back the rebuild mark of knowledge base %s although nothing was removed; it is refused "
@@ -627,7 +642,9 @@ public class KnowledgeBaseReembedService {
                         + "table EDDI created, so EDDI will not delete from or drop it. Nothing was changed. Name a table of this "
                         + "knowledge base's own.", List.of());
             }
-            int declared = declaredDimension(knowledgeBase);
+            // Resolved like the store factory resolves it: a ${vars:…} dimension is a
+            // number.
+            int declared = vectorSpaceGuard.declaredPgVectorDimension(knowledgeBase);
             if (declared != newSize) {
                 throw new ReembedRefusedException(CODE_DIMENSION_SETTING, "The embedding model returns vectors of " + newSize
                         + " dimensions, but storeParameters.dimension is " + (declared > 0 ? declared : "not a number")
@@ -726,19 +743,6 @@ public class KnowledgeBaseReembedService {
      */
     private String failureLog(RagConfiguration knowledgeBase, Throwable e) {
         return KnowledgeBaseFailureRedactor.logText(failureRedactor, knowledgeBase, e);
-    }
-
-    private static int declaredDimension(RagConfiguration knowledgeBase) {
-        var params = knowledgeBase.getStoreParameters();
-        String raw = params == null ? null : params.get("dimension");
-        if (raw == null || raw.isBlank()) {
-            return VectorSpaceGuard.PGVECTOR_DEFAULT_DIMENSION;
-        }
-        try {
-            return Integer.parseInt(raw.trim());
-        } catch (NumberFormatException e) {
-            return -1;
-        }
     }
 
     private void release(String ragConfigId, List<IngestionSource> claimed, List<String> claims) {

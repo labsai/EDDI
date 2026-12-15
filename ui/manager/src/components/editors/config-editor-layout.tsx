@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { UnsavedChangesDialog } from "@eddi/app-kit/components/ui/unsaved-changes-dialog";
@@ -9,6 +9,7 @@ import type { DocumentValidator } from "./document-validators";
 import { VersionPicker, type VersionInfo } from "./version-picker";
 import { Save, Undo2, FileCode, FormInput, AlertCircle, GitCompareArrows, Rocket } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { afterCommit, commitFocusedField } from "@/lib/commit-focused-field";
 
 export interface ConfigEditorLayoutProps {
   /** Resource display name (e.g. "Behavior Rules") */
@@ -55,7 +56,13 @@ export interface ConfigEditorLayoutProps {
     parsedData: unknown,
     onChange: (updated: unknown) => void,
     readOnly: boolean,
-    meta: { resourceId: string; version: number; isDirty: boolean },
+    meta: {
+      resourceId: string;
+      version: number;
+      isDirty: boolean;
+      /** The document as loaded or last saved, parsed (null when it does not parse). */
+      saved?: unknown;
+    },
   ) => React.ReactNode;
   /** Optional JSON Schema for Monaco validation and autocomplete */
   jsonSchema?: object;
@@ -204,6 +211,15 @@ export function ConfigEditorLayout({
   }, []);
 
   const isDirty = editedData !== data;
+  // What the form editors compare an edit against (the RAG re-embed warning):
+  // the stored document, which survives a remount of the form.
+  const savedDocument = useMemo<unknown>(() => {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }, [data]);
 
   useEffect(() => {
     onDraftChange?.({ data: editedData, dirty: editedData !== data, blockedBy: blockingReason });
@@ -268,6 +284,13 @@ export function ConfigEditorLayout({
   // saves stale data.
   const containerRef = useRef<HTMLDivElement>(null);
   const busy = isSaving || isSaveAndDeploying;
+  // What the shortcut saves is read after the focused field has committed (see
+  // commitFocusedField), so it comes from the render that followed, not from
+  // the one the key was pressed in.
+  const latestSave = useRef({ isDirty, busy, handleSave });
+  useLayoutEffect(() => {
+    latestSave.current = { isDirty, busy, handleSave };
+  });
   // A failed attempt must not leave the "what was saved" marker behind, even when
   // the parent keeps showing the very same error text across retries: clear it on
   // the way from in-flight to failed.
@@ -286,12 +309,16 @@ export function ConfigEditorLayout({
         const target = e.target instanceof Node ? e.target : document.activeElement;
         if (!containerRef.current || !target || !containerRef.current.contains(target)) return;
         e.preventDefault();
-        if (isDirty && !busy && !blockingReason) handleSave();
+        commitFocusedField(containerRef.current);
+        afterCommit(() => {
+          const latest = latestSave.current;
+          if (latest.isDirty && !latest.busy) latest.handleSave();
+        });
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [readOnly, isDirty, busy, blockingReason, handleSave]);
+  }, [readOnly]);
 
   return (
     <EditorValidityContext.Provider value={validity}>
@@ -505,6 +532,7 @@ export function ConfigEditorLayout({
                     resourceId,
                     version: currentVersion,
                     isDirty,
+                    saved: savedDocument,
                   });
                 } catch {
                   return (

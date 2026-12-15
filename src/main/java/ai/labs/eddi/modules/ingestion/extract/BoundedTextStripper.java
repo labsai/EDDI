@@ -510,30 +510,37 @@ public final class BoundedTextStripper extends PDFTextStripper {
      *
      * <p>
      * Two paths bypass the counter. A page whose {@code /Contents} is one stream
-     * filtered by exactly {@code /FlateDecode} is inflated by a decoder PDFBox
-     * constructs itself, not one from the filter factory; that stream is decoded
-     * once here through the counted filter, so its real size is known before the
-     * parser is given it. And unfiltered content is never decoded at all, so one
-     * unfiltered stream referenced thousands of times from a {@code /Contents}
-     * array — each reference parsed in full, its operands retained until an
-     * operator arrives — cost nothing; each reference is now charged its length.
+     * (or an array whose members are) filtered by exactly {@code /FlateDecode} is
+     * inflated by a decoder PDFBox constructs itself, not one from the filter
+     * factory; each such stream is decoded once here through the counted filter, so
+     * its real size is known before the parser is given it. And unfiltered content
+     * is never decoded at all, so one unfiltered stream referenced thousands of
+     * times from a {@code /Contents} array — each reference parsed in full, its
+     * operands retained until an operator arrives — cost nothing; each reference is
+     * now charged its length.
      */
     public static void chargePageContents(PDPage page) throws IOException {
         COSBase contents = page.getCOSObject().getDictionaryObject(COSName.CONTENTS);
         if (contents instanceof COSStream stream) {
-            if (COSName.FLATE_DECODE.equals(stream.getFilters())) {
-                try (InputStream decoded = stream.createInputStream()) {
-                    decoded.transferTo(OutputStream.nullOutputStream());
-                }
-            } else if (isUnfiltered(stream)) {
-                PdfDecodeBudget.charge(stream.getLength());
-            }
+            chargeContentStream(stream);
         } else if (contents instanceof COSArray array) {
+            // PDFBox reads a member of the array exactly as it reads a lone stream, so a
+            // member filtered by Flate alone takes the same uncounted path
             for (int i = 0; i < array.size(); i++) {
-                if (array.getObject(i) instanceof COSStream stream && isUnfiltered(stream)) {
-                    PdfDecodeBudget.charge(stream.getLength());
+                if (array.getObject(i) instanceof COSStream stream) {
+                    chargeContentStream(stream);
                 }
             }
+        }
+    }
+
+    private static void chargeContentStream(COSStream stream) throws IOException {
+        if (COSName.FLATE_DECODE.equals(stream.getFilters())) {
+            try (InputStream decoded = stream.createInputStream()) {
+                decoded.transferTo(OutputStream.nullOutputStream());
+            }
+        } else if (isUnfiltered(stream)) {
+            PdfDecodeBudget.charge(stream.getLength());
         }
     }
 

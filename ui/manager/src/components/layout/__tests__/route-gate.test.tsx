@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { screen } from "@testing-library/react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 import { renderAs } from "@eddi/app-kit/test/test-utils";
 import { RouteGate } from "../route-gate";
@@ -81,6 +81,37 @@ describe("RouteGate", () => {
       </AuthContext.Provider>,
     );
     expect(screen.getByTestId("page")).toBeInTheDocument();
+  });
+
+  describe("the /manage entry point", () => {
+    function Probe() {
+      return <div data-testid="at">{useLocation().pathname}</div>;
+    }
+    const probed: Array<[string, React.ReactElement]> = [
+      ["/manage/*", <RouteGate><Probe /></RouteGate>],
+    ];
+
+    it("sends a viewer from /manage to its own home instead of a dead end", () => {
+      renderAs(["eddi-viewer", "eddi-user"], "/manage", probed);
+      expect(screen.queryByTestId("no-access")).not.toBeInTheDocument();
+      expect(screen.getByTestId("at")).toHaveTextContent("/manage/coordinator");
+    });
+
+    it("sends an approver from /manage to the approvals inbox", () => {
+      renderAs(["eddi-approver", "eddi-user"], "/manage/", probed);
+      expect(screen.queryByTestId("no-access")).not.toBeInTheDocument();
+      expect(screen.getByTestId("at")).toHaveTextContent("/manage/approvals");
+    });
+
+    it("still explains the refusal on any other denied page", () => {
+      renderAs(["eddi-viewer", "eddi-user"], "/manage/agents", probed);
+      expect(screen.getByTestId("no-access")).toBeInTheDocument();
+    });
+
+    it("keeps an editor on the dashboard", () => {
+      renderAs(["eddi-editor"], "/manage", probed);
+      expect(screen.getByTestId("at")).toHaveTextContent("/manage");
+    });
   });
 
   it("shows nothing different for an admin", () => {

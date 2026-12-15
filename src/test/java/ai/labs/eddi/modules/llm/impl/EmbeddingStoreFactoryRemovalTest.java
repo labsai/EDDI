@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -79,7 +80,7 @@ class EmbeddingStoreFactoryRemovalTest {
         config.setStoreType("pgvector");
         config.setStoreParameters(Map.of("host", "${vars:dbHost}"));
         doReturn(new PgVectorTableInfo(true, true, 8, false)).doReturn(new PgVectorTableInfo(true, true, 16, false)).when(factory)
-                .inspectPgVectorColumn(KB_ID, config);
+                .inspectPgVectorColumn(eq(KB_ID), eq(config), anyMap());
 
         assertEquals(8, factory.pgVectorColumnDimension(KB_ID, config));
         assertEquals(8, factory.pgVectorColumnDimension(KB_ID, config), "remembered");

@@ -432,7 +432,6 @@
     "onCapEvict": "淘汰最旧",
     "onCapReject": "拒绝",
     "recallMostRecent": "最新优先",
-    "recallMostRelevant": "最相关优先",
     "channels": "频道连接器",
     "channelsDesc": "将此代理连接到 Slack 频道。每个频道连接器都可以独立配置自己的凭据，支持多工作区设置。",
     "noChannels": "未配置频道",
@@ -583,7 +582,13 @@
       "tagPlaceholder": "例如：答案错误",
       "disclosure": "聊天会告知用户，其评价和评论会发送给运营此助手的团队。所有能编辑该智能体的人都能看到评论；只有管理员能看到是谁评价的。",
       "invalid": "保存前请修正“评价”中标出的字段。"
-    }
+    },
+    "recallMostAccessed": "最常访问优先",
+    "visibilityGroup": "群组",
+    "storedValueUnknown": "{{value}}（未知的值）",
+    "recallOrderUnknownHint": "{{productName}} 不认识已保存的召回顺序，因此会召回最新的条目。请从两种顺序中选择一种。",
+    "hitlTimeoutFixBeforeSave": "保存前，请以 ISO-8601 时长格式输入审批超时（例如 PT15M），或选择不带超时的策略。",
+    "toolApprovalsFixBeforeSave": "保存前请修正标红的工具审批字段（例如超时，需为 ISO-8601 时长，如 PT15M）。"
   },
   "wizard": {
     "title": "Agent 向导"
@@ -781,7 +786,8 @@
     "createdDeleteFailed_one": "无法删除本次编辑中创建的 {{count}} 个配置",
     "createdDeleteFailed_other": "无法删除本次编辑中创建的 {{count}} 个配置",
     "discardDeleteCreated_one": "同时删除本次编辑中创建的 {{count}} 个配置",
-    "discardDeleteCreated_other": "同时删除本次编辑中创建的 {{count}} 个配置"
+    "discardDeleteCreated_other": "同时删除本次编辑中创建的 {{count}} 个配置",
+    "searchExisting": "按名称或 ID 搜索现有配置"
   },
   "conversations": {
     "confirmDeleteSoft": "默认情况下这是软删除——对话会从列表中隐藏，但其数据仍保留在服务器上。",
@@ -949,7 +955,10 @@
     "emptyDescription": "创建您的第一个 {{type}} 以在 Workflow 中使用。",
     "descriptionPlaceholder": "描述此 {{type}} 配置…",
     "viewingOldVersion": "您正在查看版本 {{current}}。最新版本为 {{latest}}。",
-    "switchToLatest": "切换到最新版本"
+    "switchToLatest": "切换到最新版本",
+    "mcpServerUrlHint": "MCP 服务器的地址，以 http:// 或 https:// 开头。没有它就无法创建 MCP 配置。",
+    "oldVersionReadOnly": "旧版本无法更改：请切换到最新版本后再编辑。",
+    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。"
   },
   "editor": {
     "compare": "比较",
@@ -1698,7 +1707,7 @@
     "temperatureBlocksSave": "温度必须是不小于 0 的数字——请先修正再保存。",
     "grPatternBlocksSave": "regex-filter 护栏中有无效的模式（第 {{line}} 行）——请先修正再保存。",
     "grPatternInvalid": "第 {{line}} 行不是有效的正则表达式：{{detail}}",
-    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存或部署时不会检查模式：它无法编译的行会在运行时被忽略。"
+    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存时不会检查模式，但会拒绝部署包含无法编译的行的代理。"
   },
   "outputEditor": {
     "labelPlaceholder": "链接标签...",
@@ -2135,7 +2144,14 @@
     "keyExists": "名为“{{key}}”的密钥已存在。再次添加会替换其值 — 请使用“轮换”来更改值并保留可使用者。",
     "keyExistsRotate": "改为轮换此密钥",
     "rotateKeepsGrantAll": "所有代理保持访问权限，与现在相同。",
-    "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}"
+    "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}",
+    "grantConflict": "自您打开以来，有人更改了可以使用此密钥的对象，因此没有保存任何内容。它现在授予：{{agents}}。",
+    "grantConflictHostsSaved": "自你打开以来，有人更改了可以使用此密钥的对象。主机列表已保存，但授权未保存。现在已授权给：{{agents}}。",
+    "grantConflictAllAgents": "所有代理",
+    "grantConflictReload": "从当前授权重新开始",
+    "grantHostsConflict": "自您打开此密钥以来，有人更改了它可发送到的位置，因此未保存任何内容。它现在可以发送到：{{hosts}}。",
+    "grantHostsConflictAny": "任何主机",
+    "grantHostsConflictReload": "从当前主机重新开始"
   },
   "audit": {
     "title": "审计日志",
@@ -2375,7 +2391,8 @@
     "oneTimeHelpZone": "仅在此时刻触发一次，然后完成。按 {{zone}} 时间解读（即下方的时区）。",
     "openKnowledgeBase": "打开知识库",
     "serverOwnedHint": "由 {{productName}} 自身运行（告警重试、汇总和保留清理）。无法修改、停用或删除。",
-    "typeFollowUp": "智能体回访"
+    "typeFollowUp": "智能体回访",
+    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。"
   },
   "promptPreview": {
     "preview": "预览",
@@ -2550,6 +2567,41 @@
       "typeUpload": "文件",
       "typeWebHint": "抓取网站",
       "typeUploadHint": "读取你在此上传的文件",
+      "typeGoogleDrive": "Google 云端硬盘",
+      "typeGoogleDriveHint": "使用服务账号读取 Google 共享云端硬盘",
+      "driveConnection": "连接",
+      "driveConnectionHint": "保存服务账号密钥的 SERVICE 绑定连接 (OAUTH2_JWT_BEARER)",
+      "driveId": "共享云端硬盘 ID",
+      "driveIdHint": "取自云端硬盘的 URL:drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "单次运行最多读取的文件数",
+      "driveIncludeSubfolders": "包含子文件夹",
+      "driveScope": {
+        "folders": "要读取的文件夹",
+        "wholeDrive": "整个云端硬盘",
+        "remove": "移除 {{folder}}",
+        "excluded": "要排除的文件夹",
+        "noneExcluded": "无",
+        "pathLabel": "文件夹路径",
+        "include": "包含",
+        "exclude": "排除",
+        "browse": "浏览云端硬盘",
+        "hint": "路径从云端硬盘的根目录开始读取,每一级一个文件夹名称。被排除的文件夹的整个子树都会跳过,即使位于要读取的文件夹内。之后在 Drive 中重命名文件夹不会改变读取的内容。",
+        "saveToBrowse": "保存该数据源后才能浏览其云端硬盘:文件夹列表使用已保存的连接读取。",
+        "pickerTitle": "选择文件夹",
+        "loading": "正在加载文件夹…",
+        "loadFailed": "无法列出文件夹:{{error}}",
+        "noSubfolders": "没有子文件夹",
+        "more": "显示更多文件夹",
+        "expand": "显示 {{folder}} 的子文件夹",
+        "included": "读取",
+        "isExcluded": "已排除"
+      },
+      "driveFormats": "格式",
+      "driveFormatsHint": "以逗号分隔。留空则读取全部:{{formats}}",
+      "driveExcludeHint": "要跳过的文件名模式,以逗号分隔,不区分大小写 — 例如 *DRAFT*",
+      "driveAudienceWarning": "使用此知识库的代理的每个对话都能检索此来源编入索引的内容,无论各文件的共享设置如何。请将其限定在面向该受众的文件夹。",
+      "switchTypeDriveTitle": "将其改为 Google 云端硬盘来源?",
+      "switchTypeDriveConfirm": "切换到 Google 云端硬盘",
       "cronHintUpload": "留空 — 运行来源时会读取已上传的文件",
       "maxFiles": "最大文件数",
       "maxFilesHint": "此来源可保存的文件数量",
@@ -2630,6 +2682,17 @@
       "chunks": "已存储分块",
       "triggerScheduled": "定时",
       "triggerManual": "手动",
+      "triggerContinuation": "续跑",
+      "workTitle": "工作队列",
+      "workQueued": "{{n}} 已排队",
+      "workDeferred": "{{n}} 等待中",
+      "workInFlight": "{{n}} 处理中",
+      "workDone": "{{n}} 已完成",
+      "workFailed": "{{n}} 失败",
+      "workNextAttempt": "下次尝试 {{time}}",
+      "workHint": "上次列举找到的文档会在后台嵌入。速率限制只会让文档等待。错误会计为一次尝试；5 次之后，文档会一直失败，直到它发生变化或被重试。",
+      "workRetryFailed": "重试失败项",
+      "workRetryFailedError": "无法将失败的文档重新排队。",
       "failedCount": "{{failed}} 个失败",
       "stopCompleted": "已覆盖整个来源",
       "stopPageLimit": "在页数上限处停止——未将任何内容视为已删除",
@@ -2637,6 +2700,10 @@
       "stopByteLimit": "在大小上限处停止——未将任何内容视为已删除",
       "stopTimeLimit": "在时间预算处停止——未将任何内容视为已删除",
       "stopCancelled": "提前停止——已取消、被取代或达到分块预算",
+      "throttled": "等待中（速率限制）",
+      "throttledCount": "{{waiting}} 个等待中",
+      "stopThrottled": "因提供商配额而暂停。限流只会停止嵌入；其余部分稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
+      "stopThrottledUntil": "因提供商速率限制而暂停 — 将从 {{time}} 起重新接受请求。限流只会停止嵌入；其余部分稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
       "hoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
       "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
       "seconds": "{{seconds}} 秒"
@@ -3604,6 +3671,9 @@
     "selectGroup": "选择群组…",
     "unknownGroup": "{{id}}（未找到）",
     "plaintextSecret": "请将 {{fields}} 存入密钥保险库，并以 ${vault:…} 引用 — 明文凭据不会被保存。",
+    "confirmOpenTitle": "移除最后一个允许的发件人？",
+    "confirmOpenDesc": "允许列表为空时，任何发件人都能让该智能体运行，仅受发件人认证限制，且仅在启用认证时如此。此更改会记录在审计日志中。",
+    "confirmOpenConfirm": "保存并开放",
     "plaintextStored": "此渠道以明文存储 {{fields}}。请将其移入密钥保险库并保存，以替换为引用。",
     "triggerReserved": "“help”是保留词：机器人会用目标列表回应它，因此不能用作触发词。",
     "triggerDuplicate": "此触发词已在该目标上。",
@@ -3628,7 +3698,8 @@
       "newer": "较新",
       "same": "请选择两个不同的版本。",
       "olderWindow": "较旧版本的最后",
-      "needTwo": "此智能体只有一个版本，暂时没有可比较的内容。"
+      "needTwo": "此智能体只有一个版本，暂时没有可比较的内容。",
+      "noTurns": "v{{version}} 在其时间窗口内没有轮次，因此没有数值。"
     },
     "profile": {
       "open": "配置文件",
@@ -3655,6 +3726,7 @@
       "overrideReason": "原因",
       "overrideReasonPlaceholder": "为什么忽略此指标？",
       "removeOverride": "移除例外",
+      "removeThreshold": "移除 {{measure}} 的阈值",
       "addOverride": "添加例外",
       "green": "{{measure}}：绿色阈值",
       "red": "{{measure}}：红色阈值",
@@ -3716,7 +3788,8 @@
       "worse": "更差",
       "vsBaseline": "与上一时间段相比",
       "significant": "显著",
-      "notSignificant": "在正常波动范围内"
+      "notSignificant": "不显著，或数据不足",
+      "untested": "未做显著性检验"
     },
     "critical": "关键指标：决定智能体的状态",
     "informational": "仅供参考",
@@ -3747,7 +3820,8 @@
       "selfReported": "自行报告",
       "selfReportedHint": "智能体自己的模型报告问题已解决。证据较弱。",
       "shareNote": "已解决会话的来源",
-      "whatMeans": "这些分类是什么意思？"
+      "whatMeans": "这些分类是什么意思？",
+      "withheld": "已知结果的会话过少，因此暂不显示构成比例。各来源的会话数："
     },
     "restricted": "您无权访问此部分。",
     "noMeasures": "此部分暂无指标。",
@@ -3756,9 +3830,9 @@
     "coverage": "结果覆盖率 {{value}}",
     "sessions": {
       "reviewDisabledTitle": "此版本已关闭对话审阅",
-      "reviewDisabledBody": "健康度数字不需要它，但列出背后的会话需要。请在智能体配置中启用对话审阅，并部署新版本。",
-      "forbiddenTitle": "您无权读取此智能体的对话",
-      "forbiddenBody": "列出会话需要读取该智能体对话的权限。请向智能体所有者申请访问权限。",
+      "reviewDisabledBody": "健康指标不需要它，但列出其背后的会话需要。请在智能体配置中启用对话审阅并部署新版本，或选择已启用的版本。",
+      "forbiddenTitle": "只有维护此智能体的人才能列出其会话",
+      "forbiddenBody": "列出会话需要对该智能体的编辑权限，与审阅其对话相同。健康指标本身对任何可查看该智能体的人开放。请向智能体所有者申请权限。",
       "title": "会话",
       "empty": "没有匹配的会话。",
       "started": "开始时间",
@@ -3771,11 +3845,14 @@
       "open": "打开",
       "more": "下一页",
       "evidence": "依据：{{list}}",
-      "previous": "上一页"
+      "previous": "上一页",
+      "notJudged": "不会为该来源评估结果",
+      "provisionalHint": "仍处于不活跃窗口内：之后的轮次可能改变该结果。",
+      "reviewScope": "仅列出已启用对话审阅的版本的会话。"
     },
     "noTrend": "有数据的天数不足，无法显示趋势。",
     "seriesError": "部分趋势无法加载。",
-    "sparklineLabel": "{{label}}在该时间段内，从 {{min}} 到 {{max}}",
+    "sparklineLabel": "{{label}} 在此期间介于 {{min}} 和 {{max}} 之间",
     "noReasons": "没有需要关注的指标。",
     "overview": {
       "noStatus": "状态暂不可用",
@@ -3786,12 +3863,14 @@
       "incidentTitle": "一次平台事件影响了多个智能体",
       "incidentBody": "这些故障来自模型提供方或平台，而不是智能体的配置，因此不计入智能体的故障。",
       "empty": "没有匹配的智能体。",
+      "agentsTruncated": "代理数量超出一个概览可覆盖的范围：超出上限的代理不会列出，也不计入事件。",
       "sortAttention": "最需要处理的优先",
       "sortName": "名称",
       "sortTraffic": "流量",
       "incident_other": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
       "loadMore": "加载更多",
-      "incident_one": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}"
+      "incident_one": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
+      "emptyStatus": "此部署尚未计算智能体状态，因此状态筛选不会匹配任何智能体。"
     },
     "measures": {
       "agentFailureRate": "智能体导致的故障",
@@ -3804,7 +3883,7 @@
       "abandonmentRate": "放弃率",
       "deflectionRate": "分流率",
       "outcomeCoverage": "结果覆盖率",
-      "ratingScore": "评分",
+      "ratingScore": "评分（置信区间下限）",
       "ratingResponseRate": "评分回复率",
       "replyThumbsUp": "被评为有帮助的回复",
       "guardrailTripRate": "护栏触发",
@@ -3815,7 +3894,8 @@
       "engagedSessions": "有互动的会话",
       "distinctUsers": "独立用户",
       "returningUserShare": "回访用户",
-      "turnsPerSession": "每会话回合数"
+      "turnsPerSession": "每会话回合数",
+      "apdexWithT": "响应时间（Apdex，T = {{t}}）"
     },
     "sections": {
       "reliability": "可靠性",
@@ -4001,7 +4081,9 @@
     "noReason": "无原因",
     "reasonLabel": "原因（用于拒绝或修改）",
     "reviewerEdit": "审核人修改",
-    "showOriginal": "显示原文"
+    "showOriginal": "显示原文",
+    "replyReviewTitle": "等待审核的邮件回复",
+    "replyReviewHint": "这是 {{productName}} 将发送的回复草稿。收件人由邮件集成选择，最终邮件可能会加上其模板和披露声明。请批准、编辑后批准或拒绝；被拒绝或已过期的审核不会发送任何内容。收件人和主题无法更改。"
   },
   "chatDrawer": {
     "deploying": "正在部署智能体…",
@@ -4922,7 +5004,8 @@
       "thumbprintFormat": "指纹长度不正确：x5t#S256 需要 SHA-256 指纹，x5t 需要 SHA-1 指纹——以十六进制或 base64url 表示。",
       "thumbprintRequiredEntra": "Microsoft Entra 仅通过证书指纹识别密钥。请粘贴您上传到应用注册中的证书的指纹。",
       "accountCheckRequired": "专用邮箱连接必须说明如何验证关联的账户就是该邮箱。",
-      "accountCheckOriginRequired": "请将 https://gmail.googleapis.com 添加到允许的来源：邮箱的账户通过 Gmail API 读取。"
+      "accountCheckOriginRequired": "请将 https://gmail.googleapis.com 添加到允许的来源：邮箱的账户通过 Gmail API 读取。",
+      "originNotSmtp": "签名证书列出它为其邮件签名的 SMTP 中继：smtps://host 或 smtp://host:587。"
     },
     "backToList": "返回连接列表",
     "headerSecret": "已存密钥",
@@ -4995,7 +5078,11 @@
       "unlinkTitle": "取消关联此邮箱？",
       "unlinkBody": "将无法再通过此连接读取 {{address}}，在重新关联该邮箱之前，其邮件集成会以未连接状态失败。",
       "linked": "邮箱已关联到\"{{name}}\"。其邮件集成将从下一次轮询起读取邮件。"
-    }
+    },
+    "smimeHint": "请先将证书存入保管库：base64 编码的 PKCS#12（.p12/.pfx）密钥库，或包含私钥及其后证书链的 PEM 文本。证书必须颁发给使用它签名的邮箱地址。",
+    "smimeCertificate": "证书和私钥",
+    "smimePassword": "密钥库或私钥密码（可选）",
+    "smimeOriginsHint": "列出此证书可为其邮件签名的 SMTP 中继，例如 smtp://smtp.office365.com:587 或 smtps://smtp.gmail.com。"
   },
   "workspaces": {
     "allSpaces": "所有工作区",
@@ -5089,7 +5176,8 @@
       "done": "所有权已转移",
       "warning": "这将取代当前所有者（{{owner}}），其将失去对该资源的控制权。",
       "cascade_other": "已更改 {{count}} 项资源的所有者",
-      "cascade_one": "已更改 {{count}} 项资源的所有者"
+      "cascade_one": "已更改 {{count}} 项资源的所有者",
+      "reach": "此处列出的所有内容也会更换所有者，无论现在归谁所有。其当前所有者将失去对它的控制。"
     },
     "notifications": {
       "granted": "已向 {{name}} 授予访问权限",
@@ -5655,7 +5743,28 @@
       "title": "测试运行",
       "turn": "第 {{index}} 轮",
       "repetition": "第 {{index}} 次重复",
-      "repetitionsPassed": "{{passed}}/{{total}} 通过（需要 {{needed}}）"
+      "repetitionsPassed": "{{passed}}/{{total}} 通过（需要 {{needed}}）",
+      "callArguments": "参数",
+      "approvals": "审批",
+      "captured": "已捕获",
+      "argumentsOmitted": "（未记录参数）",
+      "argumentsTruncated": "（已截断）",
+      "approvalUndecided": "未决定",
+      "value": {
+        "APPROVED": "已批准",
+        "REJECTED": "已拒绝",
+        "TIMEOUT": "已超时",
+        "MOCKED": "已模拟",
+        "LIVE": "真实",
+        "NOT_EXECUTED": "未执行",
+        "BLOCKED": "已阻止",
+        "TOOL_CALL": "工具调用",
+        "RULE": "规则",
+        "WAIT_INDEFINITELY": "无限期等待",
+        "AUTO_APPROVE": "自动批准",
+        "AUTO_REJECT": "自动拒绝",
+        "ABORT": "中止"
+      }
     },
     "suiteVersion": "套件 v{{version}}",
     "status": {
@@ -5979,6 +6088,12 @@
       "replyTemplateTooLong": "回复模板最多 {{max}} 个字符。",
       "aiDisclosureTooLong": "AI 声明最多 {{max}} 个字符。",
       "maxRepliesPerThreadPerHour": "回复上限必须是 1 到 1000 之间的整数。",
+      "replyAudienceNeedsAddressed": "回复整个会话需要“处理对象：仅处理发给 {{productName}} 的邮件”——不得回复它仅被抄送的整个会话。",
+      "replyAllowedRecipientsRequired": "请指定谁可以被抄送回复，例如 *@example.com：仅限这些收件人。",
+      "replyAllowedRecipientsInvalid": "最多 {{max}} 项，每项为 user@domain、*@domain 或 *@*.domain（不能是 *@*）。",
+      "listAddressesInvalid": "最多 {{max}} 项，每项为 user@domain、*@domain 或 *@*.domain。",
+      "maxReplyRecipients": "最多抄送数必须是 1 到 50 之间的整数。",
+      "replyAudienceIdentityMode": "回复整个会话时，每个对话都以该会话自身的身份运行：请将身份改回每个发件人一个。",
       "aliasesTooMany": "最多填写 {{max}} 个别名。",
       "aliasesInvalid": "每个别名都必须是有效的电子邮件地址。",
       "aliasIsAddress": "邮箱地址本身不是别名；只填写其他地址。",
@@ -5988,16 +6103,28 @@
       "targetAddressInvalid": "每个目标地址都必须是有效的电子邮件地址。",
       "targetAddressNotReceived": "目标地址必须是某个别名或邮箱地址的加号地址，这样邮箱才能收到。",
       "targetAddressDuplicate": "每个目标地址只能对应一个目标。",
-      "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。"
+      "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。",
+      "smimeConnectionRequired": "签名设为 'required' 时需要一个签名连接：否则所有外发邮件都会被暂扣。",
+      "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
       "toolsWithoutApprovals": "已保存，但此集成指向的某个智能体有工具却没有工具审批。邮件内容是不可信的输入：请为会更改内容的工具添加 hitlConfig.toolApprovals。",
       "aiDisclosureDisabled": "已保存，但回复不再说明由 AI 撰写。欧盟《人工智能法案》等透明度规则要求人们知道自己在与 AI 交流。",
       "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。",
-      "allowlistEmptied": "已保存，但允许列表现在为空：任何发件人都能让该代理运行，仅受发件人认证的限制。",
+      "allowlistEmptied": "已保存，但允许列表现在为空：任何发件人都能让该代理运行，仅受发件人认证的限制，且仅在启用认证时如此。",
       "allowlistBroad": "已保存，但某个允许列表条目接纳了整个公共后缀（如 *@*.co.uk）或此集成自己的域名。请优先使用精确地址。",
-      "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。"
+      "approvalPolicyNone": "已保存，但一个智能体可执行操作的目标没有审批策略：邮件仅在智能体自身的工具审批范围内使用其工具。建议使用“审批每个操作”。",
+      "ruleCallsRefused": "已保存。一个带审批策略的目标包含规则驱动的 HTTP 或 MCP 调用：除非只读工具中列出，否则邮件轮次会拒绝它们。",
+      "readOnlyEverything": "已保存，但一个带审批策略的目标的只读工具模式匹配所有工具（如 *）：邮件轮次的任何工具调用都不会等待邮件关卡的审批。请改为列出只读工具。智能体自身的工具审批仍然有效。",
+      "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。",
+      "smimeNoCertificate": "已保存，但邮件将不签名发出：S/MIME 签名已开启，但未指定 SMIME_SIGNING 连接。请在 S/MIME 签名中添加一个，或关闭签名。",
+      "smimeCertificateUnusable": "已保存，但 S/MIME 证书无法为此邮箱的邮件签名（地址错误、缺少密钥用途、已过期或证书链不完整），因此邮件将不签名发出。",
+      "smimeCertificateExpiring": "已保存。S/MIME 证书将在 30 天内过期：请续期并更新 SMIME_SIGNING 连接。",
+      "smimeUntrustedChain": "已保存，但 S/MIME 证书无法追溯到公开受信任的根证书，因此收件人的邮件客户端会将签名显示为不受信任。",
+      "replyReviewNoInternalDomains": "已保存。回复审核设置为外部回复，但未列出内部域：每条回复都需要审核。",
+      "anonymousTools": "已保存。未验证的邮件会被处理：它会以匿名方式使用目标代理的全部工具运行。从审核中放行的未验证邮件不会——它仅限只读工具。",
+      "replyAudienceThread": "已保存。回复会抄送给会话中允许的收件人：代理查到的内容也会传给他们，并且此集成不为每个人保留长期记忆。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
     "triggerLabel": "加号标签或主题词",
@@ -6007,6 +6134,7 @@
     "modeTrigger": "触发：邮件启动智能体轮次，不回发任何内容",
     "modeConversation": "会话：智能体在邮件线程中回复",
     "modeNoteConversation": "会话模式：智能体通过 SMTP 在邮件线程中回复给其地址经 DKIM/DMARC 验证的发件人（开启“回复到 Reply-To 地址”后，改为回复邮件中唯一的 Reply-To 地址，DMARC 不覆盖该地址）——绝不抄送（Cc），绝不发给模型指定的任何人。",
+    "modeNoteConversationThread": "会话模式：智能体通过 SMTP 在邮件线程中回复给其地址经 DKIM/DMARC 验证的发件人（开启“回复到 Reply-To 地址”后，改为回复邮件中唯一的 Reply-To 地址，DMARC 不覆盖该地址）。以线程为受众时，被回复邮件中其他与允许的收件人匹配的收件人和抄送人会被抄送——绝不会发给模型指定的人。",
     "requireAuthenticationConversationHint": "会话模式下始终开启：{{productName}} 绝不回复地址可能被伪造的发件人。",
     "repliesSection": "回复",
     "smtpHost": "SMTP 主机",
@@ -6023,6 +6151,17 @@
     "honorReplyTo": "回复到 Reply-To 地址",
     "honorReplyToHint": "仅适用于代表访客发送邮件的网页表单。否则回复始终发往已验证的 From 地址。",
     "honorReplyToWarning": "DMARC 不验证 Reply-To：任何能从允许的域发送已验证邮件的人，都能决定智能体的回复发往何处。",
+    "replyAudience": "谁会读到回复",
+    "replyAudienceSender": "仅发件人",
+    "replyAudienceThread": "发件人及会话中的内部收件人",
+    "replyAudienceHint": "回复发送（收件人）给已认证的发件人；开启“回复到 Reply-To 地址”后，则发送到唯一的 Reply-To 地址。选择会话后，被回复邮件中其他与允许的收件人匹配的收件人和抄送人会被抄送——绝不会发给模型指定的地址。",
+    "replyAudienceWarning": "所有被抄送的人都会读到代理的回答，包括其工具查到的内容。这些对话不使用长期记忆：某人在之前的对话中告诉代理的内容不会传到其同事那里。但在同一线程内，代理根据共享的对话作答，因此抄送给同事的回复可能包含前面某封邮件所说的内容。",
+    "replyAllowedRecipients": "允许的收件人",
+    "replyAllowedRecipientsHint": "必填。只有与其中某项匹配的收件人才会被抄送——请仅限于你自己的域名。",
+    "listAddresses": "从不抄送",
+    "listAddressesHint": "通讯组和群组：即使与允许的收件人匹配，也从不抄送。",
+    "maxReplyRecipients": "最多抄送数",
+    "maxReplyRecipientsHint": "1–50。允许的收件人多于此数的邮件只回复给发件人。",
     "aiDisclosureEnabled": "在每封回复中说明由 AI 撰写",
     "aiDisclosure": "AI 声明",
     "aiDisclosureHint": "附加在回复之后。留空则使用所示的默认值。",
@@ -6031,6 +6170,10 @@
     "replyTemplateHint": "包裹智能体的回答；回答作为文本插入，绝不会作为模板执行。变量：",
     "noteDkim": "回复需要一台为邮箱所在域使用 DKIM 签名外发邮件的邮件服务器，以及该域的 DMARC 记录——{{productName}} 不签名。缺少它们，回复会进入垃圾邮件或被拒收。为该域启用 DKIM 后，Exchange Online 和大多数托管商都会对提交的邮件签名。",
     "noteBounces": "永久退信的回复会把该地址加入此集成的抑制列表，在管理员清除之前，{{productName}} 不会再向其发送任何内容（POST /channelstore/channels/<id>/email-suppressions/clear）。",
+    "ownerDigest": "每日邮件摘要",
+    "ownerDigestOff": "关闭",
+    "ownerDigestDaily": "每日",
+    "ownerDigestHint": "每日：允许的负责人地址每天收到一封邮件，按结果统计前一个 UTC 日的入站邮件数量（不含地址和内容）。仅在已配置系统邮件发送器、有负责人地址符合收件人域名策略且前一天有除循环拒绝之外的入站邮件时发送。",
     "addressingSection": "寻址",
     "actWhen": "处理范围",
     "actWhenAddressed": "仅处理发给 {{productName}} 的邮件",
@@ -6044,8 +6187,93 @@
     "targetAddressesHint": "“收件人”或“抄送”中含有其中某个地址的邮件会优先路由到这里。每个地址必须是此集成的别名，或其邮箱的加号地址（invoices+finance@…）。",
     "targetAllowedSenders": "此目标允许的发件人",
     "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。",
+    "approval": {
+      "policyLabel": "执行前审批",
+      "policy": {
+        "none": "无需审批（仅智能体自身的工具审批）",
+        "actions": "审批每个操作",
+        "firstContact": "审批操作及发件人的首封邮件",
+        "everyTurn": "智能体运行前审批每封邮件"
+      },
+      "hint": {
+        "none": "邮件仅在智能体自身的工具审批范围内使用其工具。",
+        "actions": "智能体会阅读并回答；每个未列为只读的工具调用都要等待审批人。",
+        "firstContact": "同“审批每个操作”，并且发件人发往此目标的首封邮件会在智能体运行前等待。",
+        "everyTurn": "每封邮件都在智能体运行前等待审批人；被拒绝的邮件会收到下方的回复。"
+      },
+      "readOnlyLabel": "只读工具",
+      "readOnlyHint": "邮件无需邮件关卡审批即可使用的工具审批模式，例如 http.get:* 或 lookup_order。{{productName}} 无法判断什么会改变数据：只列出不改变任何内容的工具。智能体自身的工具审批仍然有效。",
+      "rejectedReplyLabel": "被拒绝时的回复",
+      "rejectedReplyPlaceholder": "您的请求未获批准。",
+      "rejectedReplyHint": "仅在会话模式下发送；触发模式从不回复。"
+    },
     "mailboxLinked": "此邮箱已关联到该连接。",
-    "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。"
+    "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM 以您的域名签名",
+        "dkimUnaligned": "DKIM 以另一个域名签名",
+        "dkimMissing": "没有 DKIM 签名",
+        "dkimInconclusive": "DKIM：在 Microsoft 365 内部无法判断",
+        "dkimFailed": "DKIM 签名无法验证",
+        "dkimDnsTemporary": "DNS 查询失败",
+        "smimeVerified": "S/MIME 签名已验证",
+        "smimeMissing": "预期有 S/MIME 签名，但未收到",
+        "smimeOff": "未进行 S/MIME 签名",
+        "smimeInvalid": "S/MIME 签名无法验证",
+        "smimeWrongSigner": "S/MIME 证书属于另一个地址",
+        "smimeUntrustedRoot": "S/MIME 签名已验证，但根证书未被公开信任",
+        "smimeChainBroken": "S/MIME 签名已验证，但证书链已断开",
+        "dmarcPresent": "已发布 DMARC 记录",
+        "dmarcAbsent": "没有 DMARC 记录",
+        "dmarcUnknown": "无法检查 DMARC",
+        "sendFailed": "无法发送测试邮件",
+        "testExpired": "测试邮件未返回"
+      },
+      "rateLimited": "每小时最多 5 次自检。请稍后再试。",
+      "hint": "通过邮箱的 SMTP 中继从邮箱向自身发送一封简短邮件，在下次轮询时读回，并说明您的服务商如何为其签名（DKIM、DMARC）以及 S/MIME 签名是否有效。它从不启动智能体对话。",
+      "noSmtp": "请先设置 SMTP 主机并保存：测试通过它发送。",
+      "unsaved": "测试使用已保存的设置；请先保存更改再进行测试。",
+      "run": "运行自检",
+      "waiting": "测试邮件已发送。正在等待下一次邮箱轮询将其读回…",
+      "done": "测试邮件已返回。",
+      "expired": "测试邮件未在 15 分钟内返回。",
+      "sendFailed": "无法发送测试邮件。",
+      "sentSigned": "（已带 S/MIME 签名发送）",
+      "sentUnsigned": "（未签名发送）",
+      "title": "发送健康自检"
+    },
+    "sendingSection": "发送（SMTP）",
+    "smtpTriggerHint": "在从不回复的触发模式下为可选项：中继仅用于发送健康自检。",
+    "smimeSection": "S/MIME 签名",
+    "smimeSign": "为外发邮件签名",
+    "smimeSignOn": "开启 — 配置了证书时签名（默认）",
+    "smimeSignRequired": "必需 — 从不发送未签名的邮件",
+    "smimeSignOff": "关闭",
+    "smimeSignRequiredHint": "证书缺失、过期或不匹配时，外发邮件会被暂扣并通知负责人；不会有任何邮件未签名发出。",
+    "smimeSignHint": "收件人的邮件客户端会将已签名邮件显示为来自此邮箱。系统邮件发送器发送的邮件（负责人通知）不签名。",
+    "smimeConnection": "签名证书连接",
+    "smimeConnectionHint": "一个 SMIME_SIGNING 连接的名称，其中的证书颁发给该邮箱地址；其允许列表必须包含 SMTP 来源。",
+    "replyReview": {
+      "title": "回复审核",
+      "triggerNote": "触发模式从不回复，因此没有需要审核的回复。",
+      "modeLabel": "发送前审核回复",
+      "mode": {
+        "never": "从不",
+        "always": "每条回复",
+        "firstContact": "对发件人首封邮件的回复",
+        "external": "发往外部地址的回复"
+      },
+      "hint": {
+        "never": "回复按代理撰写的内容发送。",
+        "always": "每条回复都会在审批页面等待，直到有人批准、编辑或拒绝。",
+        "firstContact": "发件人发往目标的首封邮件的回复需要审核；之后的回复直接发送。",
+        "external": "发往内部域以外地址的回复需要审核。"
+      },
+      "internalDomainsLabel": "内部域",
+      "internalDomainsHint": "其地址视为内部的域，例如 contoso.com 或 *.contoso.com（仅子域）。未设置时，所有收件人都是外部。",
+      "internalDomainInvalid": "请输入 contoso.com 这样的域，或用 *.contoso.com 表示其子域。"
+    }
   },
   "emailSenders": {
     "loading": "正在加载发件人列表…",
@@ -6067,6 +6295,28 @@
     "confirmOpen": "我了解：允许列表为空时，任何发件人都能让该代理运行。",
     "apply": "应用发件人更改",
     "discard": "放弃"
+  },
+  "emailRoles": {
+    "loading": "正在加载发件人角色…",
+    "invalidJson": "角色必须是包含 senderRoles 和 rolePolicies 的 JSON 对象。",
+    "saved": "发件人角色已保存为版本 {{version}}。",
+    "nothingChanged": "没有任何更改。",
+    "conflict": "在此期间有人更改了此集成。角色已重新加载，请检查后再次应用。",
+    "title": "发件人角色",
+    "none": "没有角色：每个允许的发件人都可以使用代理自己的工具访问每个目标，但目标自身的允许发件人将其排除的除外。",
+    "summary": "{{senders}} → 目标：{{targets}}；工具：{{tools}}",
+    "agentTools": "代理的工具",
+    "noPolicy": "没有策略：该角色的邮件会被拦截",
+    "unappliedBlocksSave": "请先应用或放弃对发件人角色的更改：保存渠道会丢失这些更改。",
+    "trust": "角色信任发件人的域签名（DKIM）：这取决于您的邮件服务商阻止一个人以他人身份发信（别名、共享邮箱、“代表发送”）。请运行自检以检查该域。",
+    "editLabel": "角色和策略（JSON）",
+    "hint": "第一个匹配的角色生效。角色只授予经过身份验证的发件人；配置角色后，未经验证的邮件为 'anonymous'，不获得任何工具。角色只能收窄：目标、工具和更低的 maxTurnsPerSenderPerDay。由电子邮件发起的对话永远无法更改这些角色。",
+    "saveFirst": "请先保存或放弃您的其他更改；发件人角色会单独应用。",
+    "reason": "原因（用于审计日志）",
+    "apply": "应用角色更改",
+    "discard": "放弃",
+    "unauthenticated": "未经身份验证的邮件",
+    "otherSenders": "其他经过身份验证的发件人"
   },
   "feedback": {
     "title": "反馈",
@@ -6380,5 +6630,148 @@
     "approved": "更改已批准并应用",
     "rejected": "更改已拒绝；未应用任何内容",
     "approveBlockedDirty": "请先保存您对配额的编辑，或重新加载页面以放弃这些编辑：在批准后再保存会覆盖已批准的配额。"
+  },
+  "emailLog": {
+    "title": "邮件日志",
+    "description": "此集成在日志保留期内（默认 30 天，除非部署另行配置）收到或发送的每封邮件，以及某封邮件未被处理的原因。邮件日志不保存主题和正文。",
+    "lookupLabel": "查找 Message-ID",
+    "lookupAction": "查找",
+    "lookupHint": "邮件的 Message-ID 标头，可在邮件客户端的“显示原始邮件”或“查看源代码”中找到。",
+    "lookupNotFound": "日志中没有此 Message-ID 的邮件。它从未被获取（在其他文件夹或垃圾邮件中），或已超过日志的保留期限。",
+    "directionIn": "收",
+    "directionOut": "发",
+    "allDirections": "所有方向",
+    "allStates": "所有状态",
+    "allReasons": "所有原因",
+    "colTime": "时间",
+    "colDirection": "方向",
+    "colCounterpart": "发件人 / 收件人",
+    "colState": "状态",
+    "colReason": "原因",
+    "colConversation": "会话",
+    "empty": "日志中没有邮件",
+    "emptyHint": "没有符合这些筛选条件的邮件，或该集成尚未获取任何邮件。",
+    "loadMore": "加载更多"
+  },
+  "teamsChannel": {
+    "appId": "Microsoft 应用 ID",
+    "appIdHint": "必填。Azure 机器人的 Microsoft 应用 ID。",
+    "tenantId": "租户 ID",
+    "tenantIdHint": "必填。机器人单租户应用注册所在的 Entra 租户。",
+    "connection": "连接",
+    "connectionHint": "必填。同一应用 ID 的 SERVICE OAuth 客户端凭据连接，使用该租户的令牌 URL 和作用域 https://api.botframework.com/.default。保存时会获取一个令牌以作证明。",
+    "allowedTenantIds": "其他允许的租户",
+    "allowedTenantIdsHint": "可选，以逗号分隔。为空表示仅限机器人自己的租户。",
+    "conversationId": "频道或群聊 ID",
+    "conversationIdHint": "可选。此集成在其中回复的 19:… 会话。留空则服务个人聊天。",
+    "downloadFailed": "无法下载应用包（HTTP {{status}}）。",
+    "saveBeforeDownload": "请先将频道保存为 Teams 集成，然后再下载其应用包。",
+    "packageVersion": "包版本",
+    "packageVersionHint": "每次更新已安装的应用时都要提高它：Teams 会拒绝版本未提高的更新。三个数字，例如 1.0.1。",
+    "endpointHint": "将此 URL 粘贴到 Azure 机器人的“配置 → 消息传递终结点”字段。所有 Teams 集成共用此地址。",
+    "appPackageHint": "在 Teams 中上传应用包（应用 → 管理你的应用 → 上传应用）或在 Teams 管理中心上传。",
+    "downloadAppPackage": "下载应用包"
+  },
+  "heldEmail": {
+    "loadFailed": "无法读取被扣留的邮件：",
+    "retry": "重试",
+    "moreWaiting": "还有更多被扣留的邮件：仅列出最早的。处理这些后即可看到其余邮件。",
+    "title": "暂扣的邮件",
+    "subtitle": "邮件集成本会丢弃的邮件：发件人不在允许列表中，或未通过身份验证。请决定是否处理。",
+    "integration": "集成",
+    "sender": "发件人",
+    "reason": "暂扣原因",
+    "expires": "丢弃时间",
+    "review": "审核",
+    "unauthenticated": "未验证",
+    "reasonNotAllowlisted": "不在允许列表中",
+    "reasonUnauthenticated": "发件人未验证",
+    "discarded": "已丢弃。",
+    "releasedAllowed": "已放行，发件人现已在允许列表中。将在下次轮询时运行。",
+    "released": "已放行。将在下次轮询时运行。",
+    "dialogTitle": "暂扣的邮件",
+    "from": "发件人",
+    "loadingPreview": "正在从邮箱读取邮件…",
+    "previewUnavailable": "无法从邮箱读取邮件：",
+    "noSubject": "(无主题)",
+    "attachments": "附件",
+    "truncated": "仅显示正文开头。",
+    "untrusted": "邮件是不可信的输入。放行意味着“处理它”，而不是“照它说的做”：目标的审批策略仍然适用。",
+    "anonymousWarning": "该发件人未通过验证，因此发件人地址可能是伪造的。如果运行它，它将匿名运行，只能使用目标的只读工具，并且绝不会因此向任何人发送任何内容。不能允许该发件人。",
+    "note": "备注(用于审计日志)",
+    "discard": "丢弃",
+    "runOnce": "运行一次",
+    "runAndAllow": "运行并允许此发件人"
+  },
+  "emailHeld": {
+    "title": "暂扣邮件：审核而非丢弃",
+    "hint": "本会被拒绝的邮件可以暂扣给人员处理：丢弃、运行一次，或运行并允许发件人。循环、退信、阻止列表和限额永远不可审核。",
+    "notAllowlisted": "发件人不在允许列表中",
+    "drop": "丢弃",
+    "review": "暂扣待审核",
+    "unauthenticated": "发件人未验证",
+    "unauthenticatedHint": "放行的未验证邮件将匿名运行，仅能使用只读工具，且绝不会产生外发邮件。",
+    "expiry": "未决邮件丢弃期限",
+    "expiryHint": "ISO-8601 时长，PT1H 到 P90D，最多为台账保留期减一天。",
+    "maxPerDay": "每天最多暂扣邮件数",
+    "maxPerDomain": "每个发件域每天最多",
+    "reviewers": "审核人",
+    "reviewersHint": "除本集成的编辑者外：role:eddi-approver、role:eddi-editor 或 role:eddi-admin，或拥有其中一个角色的用户 ID。留空：eddi-approver。运行并允许始终需要编辑权限。"
+  },
+  "ownerReport": {
+    "title": "智能体健康报告",
+    "loading": "正在加载报告…",
+    "noToken": {
+      "title": "此链接不完整",
+      "text": "请打开您收到的完整链接：它以 # 号后的一长串代码结尾。"
+    },
+    "notFound": {
+      "title": "此报告不可用",
+      "text": "链接已过期或已被撤销。请向发送者索取新链接。"
+    },
+    "busy": {
+      "title": "报告繁忙",
+      "text": "当前请求过多。请一分钟后重试。"
+    },
+    "error": {
+      "title": "无法加载报告",
+      "text": "服务器出现问题。请稍后重试。"
+    },
+    "retry": "重试",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "数据截至 {{date}}",
+    "reasons": "此状态的原因",
+    "checks": "检查",
+    "expires": "此链接有效期至 {{date}}。",
+    "column": {
+      "measure": "指标",
+      "value": "数值",
+      "band": "评级"
+    },
+    "status": {
+      "healthy": "健康",
+      "watch": "观察",
+      "needsAttention": "需要关注",
+      "notEnoughData": "数据不足"
+    },
+    "band": {
+      "green": "良好",
+      "amber": "观察",
+      "red": "较差",
+      "grey": "数据不足"
+    },
+    "section": {
+      "reliability": "可靠性",
+      "effectiveness": "有效性",
+      "quality": "质量",
+      "efficiency": "效率",
+      "adoption": "使用情况",
+      "business": "业务"
+    },
+    "check": {
+      "pass": "通过",
+      "fail": "失败",
+      "unknown": "尚未运行"
+    }
   }
 }

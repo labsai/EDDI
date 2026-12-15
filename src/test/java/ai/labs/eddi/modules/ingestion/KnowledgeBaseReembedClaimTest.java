@@ -281,8 +281,8 @@ class KnowledgeBaseReembedClaimTest {
         };
         return new VectorSpaceGuard(stateStore, variables) {
             @Override
-            public String markRebuilding(String ragConfigId, RagConfiguration config) {
-                String before = super.markRebuilding(ragConfigId, config);
+            public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+                String before = super.markRebuildingUnderClaim(ragConfigId, config, claim);
                 if ("mark".equals(step) && newHolder.get() == null) {
                     takeOver.run();
                 }
@@ -307,6 +307,33 @@ class KnowledgeBaseReembedClaimTest {
         source.setType(IngestionSource.TYPE_UPLOAD);
         config.setSources(List.of(source));
         return config;
+    }
+
+    @Test
+    @DisplayName("a re-embed whose claim is taken over between its last check and the mark commit leaves no mark behind")
+    void aMarkCommittedAfterTheTakeOverIsRefusedByTheStore() {
+        RagConfiguration knowledgeBase = withoutSources();
+        String key = VectorSpaceGuard.reembedClaimKey(ID);
+        VectorSpaceGuard otherNode = new VectorSpaceGuard(stateStore, variables);
+        AtomicReference<String> newHolder = new AtomicReference<>();
+        KnowledgeBaseReembedService stalled = serviceOn(new VectorSpaceGuard(stateStore, variables) {
+            @Override
+            public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+                // The claim passed its check, then stalled: it is reaped and taken over
+                // before the mark is committed.
+                stateStore.finishRun(new IngestionRun(claim, key, IngestionRun.Status.FAILED, null, Instant.now(), 0, 0, 0, 0, 0, 0,
+                        0.0, "reaped"));
+                newHolder.set(otherNode.claimReembed(ID).orElseThrow());
+                return super.markRebuildingUnderClaim(ragConfigId, config, claim);
+            }
+        });
+
+        assertThrows(IllegalStateException.class, () -> stalled.reembed(ID, knowledgeBase));
+
+        assertFalse(new VectorSpaceGuard(stateStore, variables).status(ID, knowledgeBase).rebuilding(),
+                "the stale mark was refused in the store, so a completed knowledge base is not left marked");
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        assertEquals(newHolder.get(), claim().orElseThrow().runId());
     }
 
     @Test

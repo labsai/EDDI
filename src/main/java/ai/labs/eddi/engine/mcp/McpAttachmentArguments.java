@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.mcp;
 
 import ai.labs.eddi.engine.api.IRestGroupConversation;
+import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.api.IRestGroupConversation.AttachmentRef;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentLimits;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -16,10 +17,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * The {@code attachments} argument of the MCP tools {@code talk_to_agent},
@@ -66,13 +69,17 @@ final class McpAttachmentArguments {
 
     private static final Set<String> FIELDS = Set.of(FIELD_STORAGE_REF, FIELD_DATA, FIELD_URL, FIELD_MIME_TYPE, FIELD_FILE_NAME);
 
+    /** What a store issues as a reference: a UUID or ObjectId hex. */
+    private static final Pattern STORAGE_REF = Pattern.compile("[A-Za-z0-9-]+");
+
     /** At most as many entries as a REST group discussion request may carry. */
     static final int MAX_ENTRIES = IRestGroupConversation.MAX_ATTACHMENTS_PER_REQUEST;
 
     /** The {@code @ToolArg} description of the one-to-one tools. */
     static final String ONE_TO_ONE_DESCRIPTION = "Files to send with the message (optional): a JSON array, at most "
             + IRestGroupConversation.MAX_ATTACHMENTS_PER_REQUEST + " entries. Each entry is ONE of "
-            + "{\"storageRef\":\"...\"} (an uploaded file this conversation can already read; a new conversation can read none), "
+            + "{\"storageRef\":\"...\"} (an uploaded file this conversation can already read; a new conversation can read none, "
+            + "so chat_with_agent refuses one without a conversationId), "
             + "{\"url\":\"https://...\",\"mimeType\":\"image/png\"} or {\"data\":\"<base64>\",\"mimeType\":\"application/pdf\"}, "
             + "each with an optional \"fileName\". Only eddi.attachments.max-per-turn (default 5) reach the agent; "
             + "a reference the conversation cannot read is skipped, not an error. "
@@ -119,6 +126,11 @@ final class McpAttachmentArguments {
     }
 
     private McpAttachmentArguments() {
+    }
+
+    /** Whether any entry names an uploaded blob. */
+    static boolean hasStorageRef(Parsed parsed) {
+        return parsed.entries().stream().anyMatch(entry -> entry.containsKey(FIELD_STORAGE_REF));
     }
 
     /**
@@ -205,12 +217,36 @@ final class McpAttachmentArguments {
         if (tooLong != null) {
             return tooLong;
         }
+        String storageRef = entry.get(FIELD_STORAGE_REF);
+        if (storageRef != null && !STORAGE_REF.matcher(storageRef).matches()) {
+            // The stores issue UUIDs and ObjectId hex; anything else names no file and
+            // would only travel into notes and the log.
+            return label + ".storageRef is not a storage reference (letters, digits and '-' only).";
+        }
         String data = entry.get(FIELD_DATA);
         if (data != null && maxFileBytes > 0) {
             long bytes = GroupAttachmentLimits.decodedLength(data);
             if (bytes > maxFileBytes) {
                 return label + " is too large: " + bytes + " bytes exceeds the limit of " + maxFileBytes
                         + " (eddi.attachments.max-size-bytes).";
+            }
+        }
+        if (data != null) {
+            // Checked here, as the turn and the group binder decode it: a file they
+            // cannot read used to be dropped later with a log line only the operator
+            // sees, while the discussion or turn ran without it.
+            byte[] decoded;
+            try {
+                decoded = Base64.getDecoder().decode(data);
+            } catch (IllegalArgumentException e) {
+                return label + ".data must be standard base64 without line breaks or a data: prefix.";
+            }
+            String mimeType = entry.get(FIELD_MIME_TYPE);
+            if (!allowStorageRef && !MimeValidator.isCompatibleContent(mimeType, decoded)) {
+                // A group stores the file, and the store refuses a declared type the
+                // content does not match.
+                return label + ".data does not match its mimeType '" + mimeType + "' (the content looks like '"
+                        + MimeValidator.detectMime(decoded) + "').";
             }
         }
         return null;

@@ -37,6 +37,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @ApplicationScoped
 public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Announcer {
+
+    /**
+     * Bot Connector activity de-duplication (Teams retries a delivery it saw no 2xx
+     * for).
+     */
+    public static final String TEAMS_ACTIVITY_DEDUP = "teams-activity-dedup";
+
     private final ConcurrentHashMap<String, Cache<?, ?>> caches = new ConcurrentHashMap<>();
 
     // ---- cluster mode (eddi.messaging.type=nats) ----
@@ -48,21 +55,25 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     /**
      * Caches that hold state rather than copies, and are therefore shared by every
      * node through a KV bucket (name → bucket): replay nonces, A2A task mappings,
-     * paginated tool responses, Slack and webhook event de-duplication, channel
-     * thread locks, and knowledge-base ingestion statuses, which a poll may ask any
-     * node for.
+     * paginated tool responses, Slack, webhook and Teams event de-duplication,
+     * channel thread locks, and knowledge-base ingestion statuses, which a poll may
+     * ask any node for.
      */
-    static final Map<String, String> SHARED_BUCKETS = Map.of(
-            "nonce-replay-protection", "NONCES",
-            "a2aTaskMapping", "A2A_TASKS",
-            "a2aTaskMapping:context", "A2A_CONTEXTS",
-            "a2aTaskMapping:erasing", "A2A_ERASING",
-            "a2aTaskMapping:index", "A2A_INDEX",
-            "paginated-tool-responses", "TOOL_PAGES",
-            "slack-event-dedup", "DEDUP",
-            "webhook-event-dedup", "DEDUP",
-            "channel-thread-locks", "CHANNEL",
-            "rag-ingestion-status", "RAG_INGESTION");
+    static final Map<String, String> SHARED_BUCKETS = Map.ofEntries(
+            Map.entry("nonce-replay-protection", "NONCES"),
+            Map.entry("a2aTaskMapping", "A2A_TASKS"),
+            Map.entry("a2aTaskMapping:context", "A2A_CONTEXTS"),
+            Map.entry("a2aTaskMapping:erasing", "A2A_ERASING"),
+            Map.entry("a2aTaskMapping:index", "A2A_INDEX"),
+            Map.entry("paginated-tool-responses", "TOOL_PAGES"),
+            Map.entry("slack-event-dedup", "DEDUP"),
+            Map.entry("webhook-event-dedup", "DEDUP"),
+            Map.entry(TEAMS_ACTIVITY_DEDUP, "DEDUP"),
+            Map.entry("channel-thread-locks", "CHANNEL"),
+            // The group discussion each Slack thread started: lives as long as the
+            // thread locks, so it shares their bucket; its keys are prefixed.
+            Map.entry("slack-thread-discussions", "CHANNEL"),
+            Map.entry("rag-ingestion-status", "RAG_INGESTION"));
 
     /**
      * Node-local copies of database state that the other nodes must drop when this
@@ -132,9 +143,11 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // and
             // generic-hmac schemes — a node-local fallback let a captured delivery be
             // replayed
-            // against another node while NATS was down.
-            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name))
-                    && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
+            // against another node while NATS was down. The Teams activity claim too: a
+            // Bot Connector redelivery reaching a node that could check only its own
+            // cache would run the same activity as a second agent turn.
+            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name)
+                    || TEAMS_ACTIVITY_DEDUP.equals(name)) && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
             return (ICache<K, V>) sharedWrappers.computeIfAbsent(localKey,
                     k -> new SharedKvCache<>(local, natsSharedState.get().bucket(new SharedBucket(bucket, bucketTtl, -1)), failClosed));
         }
@@ -306,7 +319,28 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // SlackEventHandler: "this user has no part in this thread", 5 minutes.
             // Keyed by channel, thread and user, so occupancy is the human threads
             // active in that window times their posters.
-            Map.entry("slack-thread-nonparticipants", 10_000L));
+            Map.entry("slack-thread-nonparticipants", 10_000L),
+
+            // ChannelTargetRouter's thread target locks, 24 hours (node-local outside
+            // cluster mode). A lock is written for every thread the bot handles,
+            // every top-level DM message included, and it is the only record that
+            // lets the bot answer an unmentioned reply from anyone but the thread's
+            // starter. At the 1,000 default a busy deployment dropped new locks
+            // within the day (the admission filter keeps the older keys), and
+            // colleagues' replies in a thread the bot was mentioned in were ignored.
+            Map.entry("channel-thread-locks", 50_000L),
+
+            // SlackEventHandler: the group discussion each Slack thread started, 24
+            // hours like the thread locks, so an unmentioned reply continues it. One
+            // entry per thread a group discussion was started in.
+            Map.entry("slack-thread-discussions", 50_000L),
+
+            // Floor only, like the Slack cache - the real capacity is derived from the
+            // TTL, see RATE_SIZED_CACHES. One key per verified Teams activity, shared by
+            // every Teams integration; within a Bot Connector token's lifetime it is the
+            // only replay control, so a key evicted early lets a captured request run
+            // again.
+            Map.entry(TEAMS_ACTIVITY_DEDUP, 10_000L));
 
     private static final long DEFAULT_MAX_SIZE = 1_000L;
 
@@ -333,6 +367,13 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
      * holds 120,000 keys.
      */
     public static final int SLACK_PEAK_DEDUP_KEYS_PER_SECOND = 100;
+
+    /**
+     * Peak sustained rate of verified Teams activities the dedup cache is sized to
+     * hold, per second across ALL Teams bots: one key per activity. At the
+     * 10-minute TTL the cache holds 120,000 keys.
+     */
+    public static final int TEAMS_PEAK_DEDUP_KEYS_PER_SECOND = 100;
 
     /**
      * Head-room multiplier applied on top of the steady-state occupancy of a
@@ -362,7 +403,8 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     private static final Map<String, Integer> RATE_SIZED_CACHES = Map.of(
             "nonce-replay-protection", NONCE_PEAK_SIGNED_RPS,
             "webhook-event-dedup", WEBHOOK_PEAK_DEDUP_KEYS_PER_SECOND,
-            "slack-event-dedup", SLACK_PEAK_DEDUP_KEYS_PER_SECOND);
+            "slack-event-dedup", SLACK_PEAK_DEDUP_KEYS_PER_SECOND,
+            TEAMS_ACTIVITY_DEDUP, TEAMS_PEAK_DEDUP_KEYS_PER_SECOND);
 
     /**
      * Maximum entry count for {@code cacheName} when built with {@code ttl}
@@ -463,9 +505,15 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     @ConfigProperty(name = TOOL_RESULTS_MAX_CHARS_PROPERTY, defaultValue = "67108864")
     long toolResultsMaxChars = DEFAULT_TOOL_RESULTS_MAX_CHARS;
 
-    /** The weight bound of {@code cacheName}, or 0 when it is bounded by count. */
+    /**
+     * The weight bound of {@code cacheName}, or 0 when it is bounded by count. The
+     * paginated tool responses hold the same kind of content as the tool results,
+     * whole (up to 500,000 characters each), so they get the same character bound
+     * of their own; counted, their 1,000 entries could pin about half a billion
+     * characters for their 15-minute TTL.
+     */
     long maximumWeightFor(String cacheName) {
-        if (!"tool-results".equals(cacheName)) {
+        if (!"tool-results".equals(cacheName) && !"paginated-tool-responses".equals(cacheName)) {
             return 0;
         }
         return toolResultsMaxChars > 0 ? toolResultsMaxChars : DEFAULT_TOOL_RESULTS_MAX_CHARS;

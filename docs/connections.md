@@ -939,11 +939,18 @@ already attach an integration to a `SERVICE` connection's shared mailbox. The gr
 *who* may configure such an integration. Restrict integration authoring where that matters.
 
 **Refresh re-checks the account.** Every refresh that mints a new access token runs the
-account check before the token is used. A mismatch deletes the grant, logs `[SECURITY]`,
-counts `eddi.connection.token.refresh.count{outcome="account_mismatch"}`, and the poll fails
-`NOT_CONNECTED`. A profile that cannot be read is not proof of anything: the grant and a
-rotated refresh token are kept, but the new access token is stored already expired, so it is
-never served unverified and the next request refreshes and checks again.
+account check before the token is used. Until the check passes, the new tokens are stored
+unbound and with an expiry at the Unix epoch, so no replica serves them, a replica of an
+earlier version included, whatever its clock says. A mismatch deletes the grant, logs
+`[SECURITY]`, counts `eddi.connection.token.refresh.count{outcome="account_mismatch"}`, and the
+poll fails `NOT_CONNECTED`. The delete is fenced by the refresh's claim as well as by the
+version and the access token it stored: if the check stalled past the claim's lease and
+another replica claimed the grant meanwhile, or the mailbox was linked again, nothing is
+deleted, the token is withheld (`503`, still logged `[SECURITY]` and counted), and the claimant
+that holds the grant checks the account itself. A profile that cannot be read is not proof of
+anything: the grant and a rotated refresh token are kept, but the new access token stays
+stored expired, so it is never served unverified and the next request refreshes and checks
+again.
 
 **When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
 grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
@@ -968,9 +975,52 @@ the first and a user who did nothing wrong is silently logged out.
 The fix is a claim taken **before** the network call:
 
 1. **Claim** — one atomic conditional update on the grant row. Cross-replica gate.
+   It also advances the row's version, which therefore doubles as the claim
+   generation: the claimant reads the row after claiming, and every later write
+   of its refresh is guarded by the version it read.
 2. The claimant refreshes; non-claimants poll for its result rather than
-   refreshing blind.
-3. **Write**, guarded by a version CAS, clearing the lease.
+   refreshing blind. Immediately before it sends the refresh token, the claimant
+   **renews its lease**, in one conditional write that lands only while the claim
+   is still its own at the version it read. Reading the grant, opening the refresh
+   token and resolving the client credential from the vault all happen after the
+   claim and can stall; a claimant whose lease was taken over meanwhile sends
+   nothing (`503`, the grant unchanged), because its successor presents the same
+   refresh token, and a rotating provider would reject one of the two or revoke
+   the grant. A renewal that lands leaves a fresh lease, longer than the longest
+   token-endpoint timeout, and the request goes out at once, so the provider has
+   it long before anybody else could claim. What this cannot rule out is a
+   claimant that stalls for a whole lease between the renewal and the request
+   leaving the machine, or a provider that handles a request only after the lease
+   ran out.
+3. **Keep** the provider's answer at once — the new refresh token, unbound — guarded
+   by a version CAS, holding the claim and renewing its lease. A provider that
+   rotates refresh tokens has retired the stored one by the time it answers, so the
+   checks that still follow (the client credential's fingerprint, a mailbox's
+   account) run with the live token already stored: a claimant that stalls or dies
+   there leaves its successor that token rather than a dead one.
+4. **Bind and release** — a second write binds the grant to the confirmed
+   credential and clears the lease. It lands only while the claim is still this
+   claimant's with its lease unexpired (by the database's clock), the version is the
+   one the keep left, and the stored access token is still the one kept; a DEK
+   re-seal in between does not advance the version, and the bind must not write the
+   pre-re-seal ciphertext back. A bind that misses writes nothing: the kept pair
+   stays unbound and is renewed on its next use.
+
+Every write and the release are **fenced by the claim's own id** (each claim gets a
+fresh one, so two claims of the same replica are told apart too) **and by the version
+read after the claim**. Once a successor has claimed, a former claimant writes
+nothing: not its answer, not a binding, not a `REFRESH_FAILED` mark, and its release
+leaves the successor's claim alone. The successor read the row at its own claim's
+version, so its keep cannot lose to a late write of the claimant it replaced. A keep
+whose lease merely ran out with nobody claiming still lands, and renews the lease.
+
+One case is left to the provider. A claimant that stalls for a whole lease **between
+the provider's answer and its keep** loses that answer to the successor that claimed
+meanwhile. If the provider rotates refresh tokens, it has already retired the one the
+successor presents, so the successor's refresh is rejected and the grant is marked
+`REFRESH_FAILED`: the user reconnects. Letting the stalled answer land instead would
+make the successor's own answer the one that is dropped whenever the provider
+answered both, so one writer per claim is the rule.
 
 The ordering is the design. A version CAS alone is checked at *write* time, by
 which point both replicas have already called the endpoint and the provider has
@@ -1029,27 +1079,44 @@ an expiry:
 
 The fingerprint is taken in the same resolution as the credential sent to the
 provider: the value is read from the vault, not from this node's plaintext cache,
-between two reads of the secret's stored state, and the fingerprint names the
-revision the value was read from. It is read again after the token request. If the
+in one read of the secret's stored record, and the fingerprint is computed from that
+record's checksum and grant. Two reads of the stored state on either side of the
+value would not do: a value replaced and then restored within the read leaves both
+equal while the value read in between is the other one, and a token minted with it
+would be stored under the restored state's fingerprint. It is read again after the token request. If the
 credential changed while the request was in flight, the token is not handed out
 (`503`, `SECRET_CHANGING`; retry): a service token is discarded, and a refreshed
-grant is stored unbound, so the refresh token a provider may have rotated is not
-lost and the next use renews it again. A refreshed grant whose fingerprint cannot be
-read after the provider answered (the vault briefly unavailable) is stored unbound
-the same way and the request fails with `503`. An authorization-code callback whose
+grant stays unbound (its new tokens were stored, unbound, as soon as the provider
+answered; see [Refresh](#refresh-and-what-happens-when-it-fails)), so the refresh
+token a provider may have rotated is not lost and the next use renews it again. The
+one exception is a refresh whose claim was taken over before it could store the
+answer (it stalled for a whole lease): it stored nothing, the grant is the
+successor's, and if that successor's refresh was rejected because the provider had
+rotated the token for the stalled one, the next request finds the grant
+`REFRESH_FAILED` and the user reconnects. A
+refreshed grant whose fingerprint cannot be read after the provider answered (the
+vault briefly unavailable) stays unbound the same way and the request fails with
+`503`. A request that joins a token acquisition already under way on its node takes
+that token only when it is bound to the credential the connection names now, in
+every grant-enforcement mode; otherwise it acquires one under the current credential.
+An authorization-code callback whose
 credential changed during the exchange, or could not be read after it, completes the
 link and stores the grant unbound, provided the provider issued a refresh token: an
 unbound grant is renewed on its first use, and without a refresh token it could not
 be, so the link is refused instead (`error=exchange_failed`) and the user links again.
 A refreshed mailbox grant whose account could not be verified is stored unbound as
-well as already expired, so no replica serves it before it is checked again, whatever
-its clock says.
+well as expired (at the Unix epoch), so no replica serves it before it is checked again,
+whatever its clock says and whatever its version.
 
-The secret's `allowedHosts` is checked on the same reads: on the stored state read
-before the value, so nothing is decrypted for a token endpoint the list refuses, and
-on the state read after it, so a list narrowed while the value was read is not
-missed (the revision checksum does not cover the list). A list that cannot be read
-there is a vault outage (`503`, retried), not a refusal.
+The secret's `allowedHosts` is checked on the same record, before its value is
+decrypted: nothing is decrypted for a token endpoint the list refuses, and the list
+checked is the one stored with the value sent (the revision checksum does not cover
+the list). A record that cannot be read is a vault outage (`503`, retried), not a
+refusal. The agent grant is not part of this read: the credential is resolved for
+the token endpoint, outside agent grants, because one token serves every agent of
+the connection. The asking agent's grant is checked separately by the connection
+resolver, before the token is acquired and again, against the token's fingerprint,
+before it is released (below).
 
 The check made after the token is obtained compares the token's fingerprint with the
 fingerprint of the credential whose grant it has just checked, expanded once for
@@ -1059,9 +1126,18 @@ token was minted, and pointed back before the check, would pass it with a token
 minted from the other secret. A token whose fingerprint differs is withheld and
 obtained once more (the token service renews a token whose credential is no longer
 the current one); a credential that keeps changing fails with `503`
-(`SECRET_CHANGING`). A token bound to a state newer than this node's cached one has
-its grant checked again on that state. This applies
+(`SECRET_CHANGING`). The token is released only on one snapshot of the secret's
+state, this node's cached one or else one read fresh from the vault, whose
+fingerprint is the token's **and** whose grant admits the agent: a grant check and a
+separate fingerprint lookup could disagree, a grant narrowed between them passing
+the check on the wider grant and matching the narrower state's token. A snapshot
+with the token's fingerprint that leaves the agent out refuses it (`403`,
+`SECRET_NOT_GRANTED`). This applies
 under `eddi.vault.grant-enforcement=enforce`, for an access the grant governs.
+With grants `off` the binding still decides whether a stored token is served: it
+names the credential that minted the token, so a token of a rotated or replaced
+client secret is renewed in every mode, and a renewal of a credential that no longer
+names a vault secret is refused.
 
 The binding is stored tied to the access token it was written with (the fingerprint
 followed by that token's seal IV). A node that replaces the tokens without writing a
@@ -1083,15 +1159,56 @@ old one while the vault already reports the new revision, and the token minted w
 it would be stored as the new revision's.
 
 **Upgrading.** A grant stored before this release has no binding (MongoDB: no
-`credentialBinding` field; PostgreSQL: `credential_binding` is `NULL` — the column
-is added to an existing `connection_grants` table at startup with
-`ADD COLUMN IF NOT EXISTS`). Each such grant is renewed **once**, on its next use: a
-service account mints a new token, a per-user grant refreshes. Nothing has to be
-re-linked, except a per-user grant that holds no refresh token, which could not have
-been renewed at its expiry either, and one whose renewal the provider rejects: if the
-connection now uses another client credential than the one the grant was obtained
-with, the provider can refuse the refresh (`invalid_client`, `invalid_grant`), the
-grant is marked `REFRESH_FAILED`, and the user authorizes again. A DEK rotation sweep that upgrades a secret's
+`credentialBinding` field; PostgreSQL: `credential_binding` is `NULL`). On PostgreSQL
+the column is added to an existing `connection_grants` table on the store's first use
+(`ALTER TABLE … ADD COLUMN IF NOT EXISTS`), **when the database role EDDI runs as may
+run DDL**. A role without DDL rights is served only while the table already has every
+column the store needs, so the schema owner adds this one **before** a replica of this
+release serves traffic:
+
+```sql
+ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+```
+
+Until then every grant read and write of the new replicas fails (`Failed to create the
+connection_grants schema`), and every connection call with them. Replicas of the
+previous release name their columns explicitly and are unaffected by the added column,
+so it can be added while they still serve traffic. MongoDB needs nothing.
+
+Each grant stored before this release is renewed **once**, on its next use: a service
+account mints a new token, a per-user grant refreshes. Nothing has to be re-linked,
+except:
+
+- **An authorization-code grant that holds no refresh token.** Its access token cannot
+  be served (nothing says which client credential obtained it), cannot be bound to the
+  current credential for the same reason, and cannot be renewed under it. On its
+  **first use after the upgrade**, even while its access token is still valid, it is
+  marked `REFRESH_FAILED` and the user (or, for a mailbox, the administrator) links the
+  account again. Find these grants before the upgrade, so their users can re-link right
+  after it and the workflows that depend on them do not stop unannounced:
+
+  ```sql
+  -- PostgreSQL
+  SELECT tenant_id, connection_name, principal, expires_at FROM connection_grants
+   WHERE encrypted_refresh_token IS NULL AND status = 'ACTIVE';
+  ```
+
+  ```javascript
+  // MongoDB
+  db.connection_grants.find({ encryptedRefreshToken: null, status: "ACTIVE" },
+                            { tenantId: 1, connectionName: 1, principal: 1, expiresAt: 1 })
+  ```
+
+  Keep the rows whose connection is `OAUTH2_AUTHORIZATION_CODE`; a service account
+  (`OAUTH2_CLIENT_CREDENTIALS`, `OAUTH2_JWT_BEARER`) has no refresh token by design and
+  simply mints again. The same happens after the upgrade to a grant without a refresh
+  token whose client credential changes.
+- **A grant whose renewal the provider rejects.** If the connection now uses another
+  client credential than the one the grant was obtained with, the provider can refuse
+  the refresh (`invalid_client`, `invalid_grant`), the grant is marked `REFRESH_FAILED`,
+  and the user authorizes again.
+
+A DEK rotation sweep that upgrades a secret's
 legacy checksum changes its fingerprint the same way, and costs the same one renewal.
 A binding written by an earlier build of this release, before it was tied to its
 access token, reads as unbound and costs the same one renewal.
@@ -1182,7 +1299,9 @@ On import, a connection is created only when the target holds **no connection of
 name**. An existing one is **never overwritten** — it is a live credential configuration,
 possibly with linked accounts filed under that name — whatever the import strategy. The
 create runs through the same gate as `POST /connectionstore/connections`: the `eddi-admin`
-role (an `eddi-editor` may run an import, but its connections are skipped), structural
+role (an `eddi-editor` may run an import, but connections it would create are skipped;
+one that already exists is relied on like any skip, below, and while another request's
+create of the name is still in flight the editor's import fails with **409**), structural
 validation, the deployment checks (`PER_USER` and `CALLER_SUPPLIED` need OIDC, OAuth needs
 an active vault, a remote `http://` origin needs `allowPlaintextRemoteOrigins`)
 and the name claim. A document the deployment refuses is
@@ -1195,6 +1314,82 @@ strategy including `upgrade`: if a later resource or the upgrade fails, it is re
 again. So is a create the import cannot account for — a create answer carrying no
 resource URI, or a descriptor that cannot be written (without one the name never
 resolves) — which fails the import rather than leaving a connection behind it.
+
+**A rollback never removes a connection another import relies on.** Two imports of
+archives carrying the same connection can overlap: the first creates `jira`, the
+second finds the name taken, skips its own create and writes configs referencing
+`${connection:jira}` — and then the first fails and rolls back. Deleting `jira` there
+would leave the second agent with a credential reference that resolves to nothing, and
+a scan for references at rollback time cannot see configs the second import has not
+written yet. The [name claim](#security-rules) arbitrates instead, with two marks that
+exclude each other, each a single conditional write on the claim's row:
+
+* An import that **skips** a connection marks its claim as **relied on** before it goes
+  on, under a token of its own. The reliance is provisional: once the import has landed
+  (a `207` upgrade included — part of it landed) it becomes permanent; if the import
+  rolls back instead, its rollback takes the reliance back — but only once nothing of it
+  references the connection any more: after it restored what it updated and deleted the
+  configs it created. If one of those steps fails, a config of the import may still
+  reference the connection, so the reliance stays and the connection is kept, with a
+  `WARN` per connection; once nothing references it, delete it by hand if it is not
+  wanted. An import that crashes in between leaves it provisional — its configs may have
+  been written — so the connection is kept. No reliance ever affects an explicit delete.
+* A rollback **withdraws** a connection it created before deleting it, which succeeds
+  only while nobody relies on it. Then the document and its descriptor are deleted and
+  the claim released. A relied-on connection is **kept**, and the rollback says so at
+  `WARN` — but the claim records that its creator gave it up: if every import relying
+  on it rolls back too, the last one to take its reliance back withdraws and deletes it
+  in the creator's place (and keeps it, with a `WARN`, if that delete fails). One that
+  landed keeps it for good. A connection whose claim is missing or names another
+  connection, or whose claim store cannot be written, is kept too. A delete that fails
+  after the withdrawal takes it back, and keeps the descriptor: the descriptor is deleted
+  only after the document, so a connection that could not be deleted still resolves by
+  name.
+* An import that finds the connection it would rely on **being withdrawn** fails with
+  **409**, writes nothing of its own and rolls back what it created — retrying creates
+  the connection from the archive. An import whose create is refused with 409 because
+  another request created the name a moment earlier relies on that connection like any
+  skip — once the name lookup resolves it: a claim alone is not a finished create, since
+  the creator records the connection on its claim before it writes the descriptor, and a
+  descriptor write that fails removes the connection again. While the create is still in
+  flight, the import asks again a few times and then fails with 409 for the caller to
+  retry; it never skips without the mark. A name lookup or claim store that fails fails
+  the import too. The same holds for a connection
+  whose document exists but whose claim does not name it yet (its create has not
+  finished recording it): the import waits briefly and decides again, and fails with 409
+  if it is still unrecorded. If the claim store cannot record a reliance, the import fails
+  rather than skip unprotected.
+* A connection that predates name claims has no claim to mark and is skipped as
+  before. No rollback removes it: a rollback only removes connections it created, and
+  those always have a claim.
+
+What this does not cover: a hand-written config, or one saved through the API, that
+references a connection an import created while that import is still running —
+nothing marks those, so a rollback can still remove the connection under them. And
+during a rolling upgrade, a node of an earlier release neither marks the connections
+its imports skip nor withdraws before it deletes, so imports on those nodes behave as
+before. A takeover of a claim, by any release, leaves no mark behind to the next
+holder: each mark names the connection it applies to, and counts only while the claim
+holds that connection. A reliance that a rolling-back import cannot take back (the claim
+store is unreachable) stays, and keeps the connection; so does that of an import that
+crashed. A **withdrawal** whose rollback crashed before it finished stays too, and what
+it leaves depends on how far it got:
+
+* **The connection is still live** (the rollback stopped before deleting it): every later
+  import that references the name fails with 409, and retrying does not help, since
+  nothing finishes the withdrawal on its own. Check that nothing references
+  `${connection:<name>}` (or that the configurations that do are the failed import's
+  leftovers), then delete the connection explicitly
+  (`DELETE /connectionstore/connections/{id}` with its current `version`), which releases
+  its claim; the next import creates it from its archive.
+* **The connection is already gone** (the rollback deleted it but stopped before
+  releasing the claim): an explicit delete has nothing left to delete and cannot release
+  the claim. Nothing is needed: the claim names a connection that no longer exists, so
+  the next create of the name — an administrator's, or a rerun of the import — takes it
+  over. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
+`withdrawing_connection_id`, `reliants` — the provisional reliances, `TEXT[]` — and
+`abandoned_connection_id`) the store adds to `connection_name_claims` on its first
+start; a database role without DDL rights needs them added by hand.
 
 ## Security rules
 
@@ -1338,7 +1533,7 @@ who can read the endpoint.
 | `eddi.connection.grant.missing.count` | `binding` | — (incremented alongside a `not_connected` resolve: the per-user "not connected yet" signal) |
 | `eddi.connection.oauth.authorize.count` | `outcome`, `authType` | `issued` |
 | `eddi.connection.oauth.callback.count` | `outcome`, `authType` | `success`, `bad_state`, `binding_mismatch`, `provider_error`, `exchange_failed`, and for mailbox links `account_mismatch`, `account_unverified`, `own_mailbox` |
-| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `account_mismatch` (a refreshed mailbox grant of another account, deleted) |
+| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `credential_changed` (the client credential changed while a token was obtained with it), `account_mismatch` (a refreshed mailbox grant of another account: deleted, or its token withheld when the refresh no longer held the grant) |
 | `eddi.connection.token.refresh.claim.count` | `outcome` | `claimed`, `awaited`, `lease_released`, `lease_expired` |
 
 All seven carry the `eddi.` prefix (scraped as `eddi_connection_…_total`), which is

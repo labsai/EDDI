@@ -5,6 +5,9 @@
 package ai.labs.eddi.engine.gdpr.mongo;
 
 import ai.labs.eddi.engine.gdpr.IErasedSubjectStore;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
+import com.mongodb.WriteConcern;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.UpdateOptions;
@@ -26,6 +29,15 @@ import static com.mongodb.client.model.Updates.max;
  * {@code gdpr_erased_subjects}, {@code _id} = the token, {@code erasedAt} in
  * epoch milliseconds. The write is an upsert with {@code $max}, so it is
  * idempotent and two concurrent erasures of one person keep the later time.
+ * <p>
+ * <b>Read from the primary with majority read concern, written with majority
+ * write concern</b>, whatever the client defaults are. The client is built with
+ * {@code ReadPreference.nearest()} ({@code PersistenceModule}), and a write's
+ * after-append check ({@code ConfigChangeRecorder}) runs right after the
+ * erasure may have recorded the person: a lagging secondary would answer "not
+ * erased" for a record the erasure has already committed, and the row would
+ * keep the actor and the note with nothing counted or logged. As
+ * {@code ErasureTombstoneStore} does.
  *
  * @since 6.7.0
  */
@@ -41,7 +53,8 @@ public class MongoErasedSubjectStore implements IErasedSubjectStore {
 
     @Inject
     public MongoErasedSubjectStore(MongoDatabase database) {
-        this.collection = database.getCollection(COLLECTION);
+        this.collection = database.getCollection(COLLECTION).withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
+                .withWriteConcern(WriteConcern.MAJORITY);
     }
 
     @Override

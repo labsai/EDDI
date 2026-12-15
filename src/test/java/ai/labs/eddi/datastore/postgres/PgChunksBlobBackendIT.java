@@ -14,6 +14,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 
 import javax.sql.DataSource;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -24,6 +25,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link PgChunksBlobBackend} against a real PostgreSQL (Testcontainers): the
@@ -118,6 +120,34 @@ class PgChunksBlobBackendIT extends PostgresTestBase implements BlobBackendContr
         backend.delete(key);
 
         assertEquals(0, storedRecordCount());
+    }
+
+    @Test
+    void aFenceThatRefusesAChunkFailsTheWriteAndRemovesWhatItWrote() throws Exception {
+        String key = BlobKeys.random();
+        int[] chunks = {0};
+        long length = 5L * CHUNK_BYTES;
+
+        assertThrows(IOException.class, () -> backend.put(key, new ByteArrayInputStream(new byte[(int) length]), length, length,
+                conn -> ++chunks[0] <= 2));
+
+        assertEquals(3, chunks[0], "the third chunk was the one refused");
+        assertTrue(backend.stat(key).isEmpty(), "the two chunks written before it are gone");
+    }
+
+    @Test
+    void aFenceThatHoldsWritesEveryChunkInATransactionOfItsOwn() throws Exception {
+        String key = BlobKeys.random();
+        int[] chunks = {0};
+        long length = 3L * CHUNK_BYTES + 5;
+
+        backend.put(key, new ByteArrayInputStream(new byte[(int) length]), length, length, conn -> {
+            chunks[0]++;
+            return true;
+        });
+
+        assertEquals(4, chunks[0]);
+        assertEquals(length, backend.stat(key).orElseThrow().sizeBytes());
     }
 
     @Test

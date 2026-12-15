@@ -374,3 +374,57 @@ describe("SchedulesPage — dead-letter panel beyond the listed page", () => {
   });
 });
 
+
+// ── A $0 per-fire cap is no cap ────────────────────────────────────────────
+//
+// The server reads any maxCostPerFire of 0 or less as unlimited
+// (ScheduleConfiguration). A form that saved 0 under "Unlimited" unticked
+// promised a ceiling the fires never had.
+
+describe("SchedulesPage — max cost per fire", () => {
+  it("will not save a $0 cap, and saves the amount once it is above zero", async () => {
+    let putBody: Record<string, unknown> | null = null;
+    server.use(
+      http.get("*/schedulestore/schedules", () =>
+        HttpResponse.json([scheduleRow({ id: "chat-3", name: "Nightly", maxCostPerFire: 2 })]),
+      ),
+      http.put("*/schedulestore/schedules/:id", async ({ request }) => {
+        putBody = (await request.json()) as Record<string, unknown>;
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSchedules();
+    await user.click(await screen.findByTestId("edit-chat-3"));
+    const dialog = await screen.findByRole("dialog");
+    const cost = within(dialog).getByTestId("maxcost-input");
+    expect(cost).toHaveValue(2);
+
+    await user.clear(cost);
+    expect(within(dialog).getByTestId("maxcost-error")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("schedule-submit-btn")).toBeDisabled();
+    await user.type(cost, "0");
+    expect(within(dialog).getByTestId("schedule-submit-btn")).toBeDisabled();
+    await user.click(within(dialog).getByTestId("schedule-submit-btn"));
+    expect(putBody).toBeNull();
+
+    await user.clear(cost);
+    await user.type(cost, "0.5");
+    await user.click(within(dialog).getByTestId("schedule-submit-btn"));
+    await waitFor(() => expect(putBody).not.toBeNull());
+    expect(putBody!.maxCostPerFire).toBe(0.5);
+  });
+
+  it("shows a stored $0 cap as Unlimited, which is what the server does with it", async () => {
+    server.use(
+      http.get("*/schedulestore/schedules", () =>
+        HttpResponse.json([scheduleRow({ id: "chat-4", name: "Nightly", maxCostPerFire: 0 })]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderSchedules();
+    await user.click(await screen.findByTestId("edit-chat-4"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("maxcost-unlimited")).toBeChecked();
+  });
+});

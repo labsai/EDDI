@@ -823,6 +823,23 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         historyCollection.deleteMany(historyRowsOf(id));
     }
 
+    /**
+     * Checks the current collection on the primary, then removes the history rows.
+     * Two steps without a transaction: see
+     * {@link IResourceStorage#removeHistoryIfNoCurrentVersion}.
+     */
+    @Override
+    public boolean removeHistoryIfNoCurrentVersion(String id) {
+        if (!isStorableId(id)) {
+            return true;
+        }
+        if (primaryReads().getCurrentVersion(id) != -1) {
+            return false;
+        }
+        historyCollection.deleteMany(historyRowsOf(id));
+        return true;
+    }
+
     @Override
     public IHistoryResource<T> readHistory(String id, Integer version) {
         if (!isStorableId(id)) {

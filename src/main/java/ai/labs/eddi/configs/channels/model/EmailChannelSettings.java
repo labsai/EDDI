@@ -8,6 +8,8 @@ import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.mail.PublicSuffixList;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -72,8 +74,13 @@ public record EmailChannelSettings(
         ThreadParticipants threadParticipants,
         int maxRepliesPerThreadPerHour,
         boolean honorReplyTo,
+        boolean dailyOwnerDigest,
         ActWhen actWhen,
         List<String> aliases,
+        ReplyAudience replyAudience,
+        List<String> replyAllowedRecipients,
+        int maxReplyRecipients,
+        List<String> listAddresses,
         EmailControl emailControl) {
 
     /** The channel type this applies to. */
@@ -109,14 +116,22 @@ public record EmailChannelSettings(
     public static final String KEY_THREAD_PARTICIPANTS = "threadParticipants";
     public static final String KEY_MAX_REPLIES_PER_THREAD_PER_HOUR = "maxRepliesPerThreadPerHour";
     public static final String KEY_HONOR_REPLY_TO = "honorReplyTo";
+    public static final String KEY_OWNER_DIGEST = "ownerDigest";
+    /** {@code ownerDigest} values: no digest (the default), or one per UTC day. */
+    public static final String OWNER_DIGEST_OFF = "off";
+    public static final String OWNER_DIGEST_DAILY = "daily";
     public static final String KEY_ACT_WHEN = "actWhen";
     public static final String KEY_ALIASES = "aliases";
+    public static final String KEY_REPLY_AUDIENCE = "replyAudience";
+    public static final String KEY_REPLY_ALLOWED_RECIPIENTS = "replyAllowedRecipients";
+    public static final String KEY_MAX_REPLY_RECIPIENTS = "maxReplyRecipients";
+    public static final String KEY_LIST_ADDRESSES = "listAddresses";
 
     /** Every key both modes read. */
     public static final Set<String> COMMON_KEYS = Set.of(KEY_MODE, KEY_TRANSPORT, KEY_CONNECTION, KEY_HOST, KEY_PORT, KEY_ADDRESS, KEY_FOLDER,
             KEY_PROCESSED_ACTION, KEY_POLL_SECONDS, KEY_REQUIRE_AUTHENTICATION, KEY_SENDER_ALLOWLIST, KEY_SENDER_BLOCKLIST, KEY_IDENTITY_MODE,
             KEY_ATTACHMENTS, KEY_ATTACHMENT_MIME_TYPES, KEY_MAX_MESSAGE_BYTES, KEY_STRIP_QUOTED_HISTORY, KEY_INPUT_TEMPLATE,
-            KEY_MAX_TURNS_PER_SENDER_PER_DAY, KEY_DAILY_COST_BUDGET_USD, KEY_OWNER_NOTIFY_ADDRESSES, KEY_SMTP_HOST, KEY_SMTP_PORT,
+            KEY_MAX_TURNS_PER_SENDER_PER_DAY, KEY_DAILY_COST_BUDGET_USD, KEY_OWNER_NOTIFY_ADDRESSES, KEY_OWNER_DIGEST, KEY_SMTP_HOST, KEY_SMTP_PORT,
             KEY_FROM_NAME, KEY_ACT_WHEN, KEY_ALIASES);
 
     /**
@@ -135,7 +150,8 @@ public record EmailChannelSettings(
      * through its SMTP relay.
      */
     public static final Set<String> CONVERSATION_KEYS = Set.of(KEY_REPLY_TEMPLATE, KEY_AI_DISCLOSURE, KEY_THREAD_PARTICIPANTS,
-            KEY_MAX_REPLIES_PER_THREAD_PER_HOUR, KEY_HONOR_REPLY_TO);
+            KEY_MAX_REPLIES_PER_THREAD_PER_HOUR, KEY_HONOR_REPLY_TO, KEY_REPLY_AUDIENCE, KEY_REPLY_ALLOWED_RECIPIENTS, KEY_MAX_REPLY_RECIPIENTS,
+            KEY_LIST_ADDRESSES);
 
     /** Every key trigger mode reads. */
     public static final Set<String> TRIGGER_KEYS = union(COMMON_KEYS, TRIGGER_ONLY_KEYS);
@@ -158,6 +174,13 @@ public record EmailChannelSettings(
     public static final int MAX_REPLY_TEMPLATE_LENGTH = 4000;
     public static final int MAX_AI_DISCLOSURE_LENGTH = 500;
     public static final int MAX_FROM_NAME_LENGTH = 100;
+    /** Cc recipients of one thread reply, by default and at most. */
+    public static final int DEFAULT_MAX_REPLY_RECIPIENTS = 10;
+    public static final int MAX_MAX_REPLY_RECIPIENTS = 50;
+    /**
+     * Entries of {@code replyAllowedRecipients} or {@code listAddresses}, at most.
+     */
+    public static final int MAX_REPLY_RECIPIENT_PATTERNS = 50;
 
     /** The only transport of this phase. */
     public static final String TRANSPORT_IMAP = "imap";
@@ -296,6 +319,46 @@ public record EmailChannelSettings(
         }
     }
 
+    /**
+     * Who reads a conversation-mode reply (email v2 plan §9). The {@code To} is
+     * always the authenticated sender; {@code thread} only adds {@code Cc}
+     * recipients, each bounded by {@code replyAllowedRecipients}.
+     */
+    public enum ReplyAudience {
+        /** The authenticated sender only (the default). */
+        SENDER("sender"),
+        /**
+         * Also the answered mail's other {@code To}/{@code Cc} recipients that match
+         * {@code replyAllowedRecipients} and no {@code listAddresses} entry. Every
+         * conversation of the integration then runs as an {@code email-thread:}
+         * identity, which has no long-term memory: the sender's memory must not reach
+         * the colleagues who read the answer.
+         */
+        THREAD("thread");
+
+        private final String id;
+
+        ReplyAudience(String id) {
+            this.id = id;
+        }
+
+        public String id() {
+            return id;
+        }
+
+        public static ReplyAudience fromId(String value) {
+            if (value == null || value.isBlank()) {
+                return SENDER;
+            }
+            for (ReplyAudience audience : values()) {
+                if (audience.id.equalsIgnoreCase(value.trim())) {
+                    return audience;
+                }
+            }
+            return null;
+        }
+    }
+
     /** Whose user id a turn runs as (email plan §9). */
     public enum IdentityMode {
         /** {@code email:<integrationId>:<address>}, one per authenticated sender. */
@@ -417,6 +480,114 @@ public record EmailChannelSettings(
         return smime == null ? null : connectionName(blankToNull(smime.getConnection()));
     }
 
+    /** Default of {@code emailControl.review.expiry}. */
+    public static final Duration DEFAULT_REVIEW_EXPIRY = Duration.ofDays(7);
+    /** The shortest {@code emailControl.review.expiry}. */
+    public static final Duration MIN_REVIEW_EXPIRY = Duration.ofHours(1);
+    /**
+     * The longest {@code emailControl.review.expiry} the document may name; the
+     * deployment's ledger retention minus one day caps it further at runtime.
+     */
+    public static final Duration MAX_REVIEW_EXPIRY = Duration.ofDays(90);
+    public static final int DEFAULT_MAX_HELD_PER_DAY = 50;
+    public static final int MAX_MAX_HELD_PER_DAY = 1000;
+    public static final int DEFAULT_MAX_HELD_PER_SENDER_DOMAIN_PER_DAY = 5;
+    public static final int MAX_MAX_HELD_PER_SENDER_DOMAIN_PER_DAY = 100;
+    public static final int MAX_REVIEWERS = 20;
+    /** Prefix of a {@code reviewers} entry that names a role. */
+    public static final String REVIEWER_ROLE_PREFIX = "role:";
+    /**
+     * The roles a {@code role:} reviewer entry may name: exactly those the
+     * held-mail endpoints admit ({@code @RolesAllowed}, MCP {@code HELD_MAIL}).
+     */
+    public static final Set<String> REVIEWER_ROLES = Set.of("eddi-admin", "eddi-editor", "eddi-approver");
+
+    /** Whether mail refused as not allowlisted is held for review. */
+    public boolean reviewsNotAllowlisted() {
+        EmailControl.OnRefused onRefused = emailControl == null ? null : emailControl.getOnRefused();
+        return onRefused != null && EmailControl.OnRefused.REVIEW.equalsIgnoreCase(String.valueOf(onRefused.getNotAllowlisted()).trim());
+    }
+
+    /**
+     * Whether mail refused as unauthenticated is held for review. Only meaningful
+     * while {@code requireAuthentication} is true (otherwise it is not refused).
+     */
+    public boolean reviewsUnauthenticated() {
+        EmailControl.OnRefused onRefused = emailControl == null ? null : emailControl.getOnRefused();
+        return onRefused != null && EmailControl.OnRefused.REVIEW.equalsIgnoreCase(String.valueOf(onRefused.getUnauthenticated()).trim());
+    }
+
+    /**
+     * {@code emailControl.review.expiry}, default 7 days; a value that does not
+     * parse reads as the default ({@link #validate} reports it).
+     */
+    public Duration reviewExpiry() {
+        EmailControl.Review review = emailControl == null ? null : emailControl.getReview();
+        Duration parsed = review == null ? null : parseDuration(review.getExpiry());
+        return parsed == null || parsed.compareTo(MIN_REVIEW_EXPIRY) < 0 || parsed.compareTo(MAX_REVIEW_EXPIRY) > 0 ? DEFAULT_REVIEW_EXPIRY : parsed;
+    }
+
+    /** {@code emailControl.review.maxHeldPerDay}, default 50. */
+    public int maxHeldPerDay() {
+        EmailControl.Review review = emailControl == null ? null : emailControl.getReview();
+        Integer value = review == null ? null : review.getMaxHeldPerDay();
+        return value == null || value < 1 || value > MAX_MAX_HELD_PER_DAY ? DEFAULT_MAX_HELD_PER_DAY : value;
+    }
+
+    /** {@code emailControl.review.maxHeldPerSenderDomainPerDay}, default 5. */
+    public int maxHeldPerSenderDomainPerDay() {
+        EmailControl.Review review = emailControl == null ? null : emailControl.getReview();
+        Integer value = review == null ? null : review.getMaxHeldPerSenderDomainPerDay();
+        return value == null || value < 1 || value > MAX_MAX_HELD_PER_SENDER_DOMAIN_PER_DAY ? DEFAULT_MAX_HELD_PER_SENDER_DOMAIN_PER_DAY : value;
+    }
+
+    /**
+     * {@code emailControl.review.reviewers}, trimmed; empty means the default (EDIT
+     * holders and {@code eddi-approver}).
+     */
+    public List<String> reviewers() {
+        EmailControl.Review review = emailControl == null ? null : emailControl.getReview();
+        if (review == null || review.getReviewers() == null) {
+            return List.of();
+        }
+        List<String> reviewers = new ArrayList<>();
+        for (String reviewer : review.getReviewers()) {
+            if (reviewer != null && !reviewer.isBlank()) {
+                reviewers.add(reviewer.trim());
+            }
+        }
+        return List.copyOf(reviewers);
+    }
+
+    /**
+     * The folder held mail is moved to when processed mail is moved: a sibling
+     * named {@code Held} of the move folder ({@code EDDI/Processed} →
+     * {@code EDDI/Held}), with the same separator; {@code EDDI/Held} next to a
+     * top-level move folder. Null when processed mail is only flagged.
+     */
+    public String heldFolder() {
+        String moveTo = moveToFolder();
+        if (moveTo == null) {
+            return null;
+        }
+        int slash = Math.max(moveTo.lastIndexOf('/'), moveTo.lastIndexOf('.'));
+        if (slash <= 0) {
+            return "EDDI/Held";
+        }
+        return moveTo.substring(0, slash + 1) + "Held";
+    }
+
+    static Duration parseDuration(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Duration.parse(value.trim().toUpperCase(Locale.ROOT));
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
     /**
      * Whether mail this integration sends is to be signed: {@code sign} is
      * {@code true} and a signing connection is named, or {@code sign} is
@@ -426,6 +597,66 @@ public record EmailChannelSettings(
         EmailControl.SignMode sign = smimeSign();
         return sign == EmailControl.SignMode.REQUIRED || (sign == EmailControl.SignMode.TRUE && smimeConnection() != null);
     }
+
+    /**
+     * {@code emailControl.replyReview} (plan §8.2), default
+     * {@link EmailControl.ReplyReview#NEVER}. Trigger mode never replies, so it is
+     * always {@code NEVER} there.
+     */
+    public EmailControl.ReplyReview replyReview() {
+        EmailControl.ReplyReview mode = emailControl == null ? null : emailControl.getReplyReview();
+        return mode == null || !replies() ? EmailControl.ReplyReview.NEVER : mode;
+    }
+
+    /**
+     * {@code emailControl.internalDomains}, normalised (lower case, blanks
+     * dropped).
+     */
+    public List<String> internalDomains() {
+        List<String> domains = new ArrayList<>();
+        if (emailControl != null && emailControl.getInternalDomains() != null) {
+            for (String entry : emailControl.getInternalDomains()) {
+                if (entry != null && !entry.isBlank()) {
+                    domains.add(entry.strip().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return domains;
+    }
+
+    /**
+     * Whether {@code address} is internal: its domain is one of
+     * {@code internalDomains}, or below a {@code *.domain} entry. Null, an address
+     * without a domain and every address when no internal domain is configured are
+     * external.
+     */
+    public boolean isInternal(String address) {
+        if (address == null) {
+            return false;
+        }
+        int at = address.lastIndexOf('@');
+        if (at < 0 || at == address.length() - 1) {
+            return false;
+        }
+        String domain = address.substring(at + 1).strip().toLowerCase(Locale.ROOT);
+        for (String pattern : internalDomains()) {
+            if (pattern.startsWith("*.")) {
+                if (domain.endsWith(pattern.substring(1))) {
+                    return true;
+                }
+            } else if (domain.equals(pattern)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Most {@code emailControl.internalDomains} entries. */
+    public static final int MAX_INTERNAL_DOMAINS = 100;
+
+    /** {@code example.com} or {@code *.example.com}: labels of a host name. */
+    private static final Pattern INTERNAL_DOMAIN = Pattern
+            .compile("^(\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$");
 
     /**
      * Reads the settings of an email integration document: its
@@ -511,9 +742,49 @@ public record EmailChannelSettings(
                 replyTemplate == null || replyTemplate.isBlank() ? DEFAULT_REPLY_TEMPLATE : replyTemplate, disclosure,
                 ThreadParticipants.fromId(pc.get(KEY_THREAD_PARTICIPANTS)),
                 (int) longValue(pc.get(KEY_MAX_REPLIES_PER_THREAD_PER_HOUR), DEFAULT_MAX_REPLIES_PER_THREAD_PER_HOUR),
-                bool(pc.get(KEY_HONOR_REPLY_TO), false), actWhenOrDefault(pc.get(KEY_ACT_WHEN)),
+                bool(pc.get(KEY_HONOR_REPLY_TO), false),
+                OWNER_DIGEST_DAILY.equalsIgnoreCase(orDefault(blankToNull(pc.get(KEY_OWNER_DIGEST)), "").trim()),
+                actWhenOrDefault(pc.get(KEY_ACT_WHEN)),
                 normalizedAddresses(list(pc.get(KEY_ALIASES)), normalizedAddress),
+                conversation ? effectiveAudience(pc) : ReplyAudience.SENDER, list(pc.get(KEY_REPLY_ALLOWED_RECIPIENTS)),
+                (int) Math.max(1, Math.min(MAX_MAX_REPLY_RECIPIENTS, longValue(pc.get(KEY_MAX_REPLY_RECIPIENTS), DEFAULT_MAX_REPLY_RECIPIENTS))),
+                list(pc.get(KEY_LIST_ADDRESSES)),
                 emailControl == null ? new EmailControl() : emailControl);
+    }
+
+    /**
+     * {@code thread} only when everything it requires holds at read time too —
+     * {@code actWhen: addressed}, a non-empty {@code replyAllowedRecipients}, the
+     * default {@code identityMode} — not only at save: a document written around
+     * the validation replies to the sender alone.
+     */
+    private static ReplyAudience effectiveAudience(Map<String, String> pc) {
+        if (replyAudienceOrDefault(pc.get(KEY_REPLY_AUDIENCE)) != ReplyAudience.THREAD) {
+            return ReplyAudience.SENDER;
+        }
+        boolean addressed = actWhenOrDefault(pc.get(KEY_ACT_WHEN)) == ActWhen.ADDRESSED;
+        boolean allowlisted = !list(pc.get(KEY_REPLY_ALLOWED_RECIPIENTS)).isEmpty();
+        boolean perSender = IdentityMode.fromId(pc.get(KEY_IDENTITY_MODE)) == IdentityMode.PER_SENDER;
+        return addressed && allowlisted && perSender ? ReplyAudience.THREAD : ReplyAudience.SENDER;
+    }
+
+    /**
+     * An unknown value reads as {@code sender}, the narrower audience: validate()
+     * refuses it at save time, and a document written around the validation must
+     * not mail more people than its author meant.
+     */
+    private static ReplyAudience replyAudienceOrDefault(String value) {
+        ReplyAudience parsed = ReplyAudience.fromId(value);
+        return parsed == null ? ReplyAudience.SENDER : parsed;
+    }
+
+    /**
+     * Whether replies may copy the thread (email v2 plan §9): {@code replyAudience:
+     * thread} in conversation mode. Every conversation of such an integration runs
+     * as an {@code email-thread:} identity.
+     */
+    public boolean repliesToThread() {
+        return replies() && replyAudience == ReplyAudience.THREAD;
     }
 
     /**
@@ -658,7 +929,7 @@ public record EmailChannelSettings(
         if (conversation) {
             validateConversation(errors, pc);
         }
-        validateEmailControl(errors, emailControl);
+        validateEmailControl(errors, emailControl, conversation);
         booleanCheck(errors, pc, KEY_CORRELATE_THREADS);
         booleanCheck(errors, pc, KEY_STRIP_QUOTED_HISTORY);
         for (String key : List.of(KEY_SENDER_ALLOWLIST, KEY_SENDER_BLOCKLIST)) {
@@ -708,6 +979,10 @@ public record EmailChannelSettings(
             } catch (NumberFormatException e) {
                 errors.add("platformConfig.dailyCostBudgetUsd must be a decimal number of US dollars, e.g. 20 or 2.50.");
             }
+        }
+        String digest = blankToNull(pc.get(KEY_OWNER_DIGEST));
+        if (digest != null && !OWNER_DIGEST_OFF.equalsIgnoreCase(digest.trim()) && !OWNER_DIGEST_DAILY.equalsIgnoreCase(digest.trim())) {
+            errors.add("platformConfig.ownerDigest must be 'off' or 'daily'.");
         }
         String actWhen = pc.get(KEY_ACT_WHEN);
         if (ActWhen.fromId(actWhen) == null) {
@@ -762,13 +1037,51 @@ public record EmailChannelSettings(
     }
 
     /**
+     * Whether {@code entry} can match a normalized mail recipient domain: the
+     * pattern, and the mail-domain rules of {@link AddressNormalizer} (an entry
+     * like {@code 192.0.2.1} has a numeric top-level label no recipient has).
+     */
+    private static boolean validInternalDomain(String entry) {
+        if (!INTERNAL_DOMAIN.matcher(entry).matches()) {
+            return false;
+        }
+        try {
+            AddressNormalizer.normalizeDomain(entry.startsWith("*.") ? entry.substring(2) : entry);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
      * {@code emailControl}: what can be judged without the deployment. Whether the
      * named connection exists, is {@code SMIME_SIGNING} and holds a usable
      * certificate for {@code address} is checked against the deployment
      * ({@code EmailChannelSupport}).
      */
-    private static void validateEmailControl(List<String> errors, EmailControl emailControl) {
-        if (emailControl == null || emailControl.getSmime() == null) {
+    private static void validateEmailControl(List<String> errors, EmailControl emailControl, boolean conversation) {
+        if (emailControl == null) {
+            return;
+        }
+        validateReview(errors, emailControl);
+        EmailControl.ReplyReview replyReview = emailControl.getReplyReview();
+        if (!conversation && replyReview != null && replyReview != EmailControl.ReplyReview.NEVER) {
+            errors.add("emailControl.replyReview belongs to email conversation mode: a trigger-mode integration never replies, so there is "
+                    + "no reply to review. Remove it, or set mode 'conversation'.");
+        }
+        List<String> domains = emailControl.getInternalDomains();
+        if (domains != null) {
+            if (domains.size() > MAX_INTERNAL_DOMAINS) {
+                errors.add("emailControl.internalDomains holds at most " + MAX_INTERNAL_DOMAINS + " entries.");
+            }
+            for (int i = 0; i < domains.size(); i++) {
+                String entry = domains.get(i);
+                if (entry == null || !validInternalDomain(entry.strip().toLowerCase(Locale.ROOT))) {
+                    errors.add("emailControl.internalDomains entry " + (i + 1) + " must be a domain ('example.com') or '*.example.com'.");
+                }
+            }
+        }
+        if (emailControl.getSmime() == null) {
             return;
         }
         EmailControl.Smime smime = emailControl.getSmime();
@@ -779,6 +1092,67 @@ public record EmailChannelSettings(
         if (smime.getSign() == EmailControl.SignMode.REQUIRED && connection == null) {
             errors.add("emailControl.smime.sign 'required' needs emailControl.smime.connection: the name of an SMIME_SIGNING connection "
                     + "holding the mailbox's certificate. Without one every outgoing mail would be held.");
+        }
+    }
+
+    /**
+     * {@code emailControl.onRefused} and {@code emailControl.review} (plan §7.1).
+     */
+    private static void validateReview(List<String> errors, EmailControl emailControl) {
+        EmailControl.OnRefused onRefused = emailControl.getOnRefused();
+        if (onRefused != null) {
+            refusalAction(errors, "notAllowlisted", onRefused.getNotAllowlisted());
+            refusalAction(errors, "unauthenticated", onRefused.getUnauthenticated());
+            String notAddressed = blankToNull(onRefused.getNotAddressed());
+            if (notAddressed != null && !EmailControl.OnRefused.DROP.equalsIgnoreCase(notAddressed.trim())) {
+                errors.add("emailControl.onRefused.notAddressed can only be 'drop' for now: holding mail that does not address the "
+                        + "integration needs addressing (email channel v2 phase 3), which this version does not have.");
+            }
+        }
+        EmailControl.Review review = emailControl.getReview();
+        if (review == null) {
+            return;
+        }
+        String expiry = blankToNull(review.getExpiry());
+        if (expiry != null) {
+            Duration parsed = parseDuration(expiry);
+            if (parsed == null || parsed.compareTo(MIN_REVIEW_EXPIRY) < 0 || parsed.compareTo(MAX_REVIEW_EXPIRY) > 0) {
+                errors.add("emailControl.review.expiry must be an ISO-8601 duration between PT1H and P90D, e.g. P7D.");
+            }
+        }
+        if (review.getMaxHeldPerDay() != null && (review.getMaxHeldPerDay() < 1 || review.getMaxHeldPerDay() > MAX_MAX_HELD_PER_DAY)) {
+            errors.add("emailControl.review.maxHeldPerDay must be between 1 and " + MAX_MAX_HELD_PER_DAY + ".");
+        }
+        if (review.getMaxHeldPerSenderDomainPerDay() != null
+                && (review.getMaxHeldPerSenderDomainPerDay() < 1
+                        || review.getMaxHeldPerSenderDomainPerDay() > MAX_MAX_HELD_PER_SENDER_DOMAIN_PER_DAY)) {
+            errors.add("emailControl.review.maxHeldPerSenderDomainPerDay must be between 1 and " + MAX_MAX_HELD_PER_SENDER_DOMAIN_PER_DAY + ".");
+        }
+        List<String> reviewers = review.getReviewers();
+        if (reviewers != null) {
+            if (reviewers.size() > MAX_REVIEWERS) {
+                errors.add("emailControl.review.reviewers holds at most " + MAX_REVIEWERS + " entries.");
+            }
+            for (int i = 0; i < reviewers.size(); i++) {
+                String reviewer = reviewers.get(i);
+                if (reviewer == null || reviewer.isBlank() || reviewer.length() > 255 || hasControl(reviewer)) {
+                    errors.add("emailControl.review.reviewers entry " + (i + 1) + " must be an EDDI user id or 'role:<name>'.");
+                } else if (reviewer.trim().startsWith(REVIEWER_ROLE_PREFIX)
+                        && !REVIEWER_ROLES.contains(reviewer.trim().substring(REVIEWER_ROLE_PREFIX.length()).trim())) {
+                    // The held-mail endpoints admit only these roles: any other would be
+                    // refused at the door, so naming it would silently do nothing.
+                    errors.add("emailControl.review.reviewers entry " + (i + 1) + " names a role the held-mail endpoints do not admit: use "
+                            + "role:eddi-admin, role:eddi-editor or role:eddi-approver, or a user id of someone who holds one of them.");
+                }
+            }
+        }
+    }
+
+    private static void refusalAction(List<String> errors, String field, String value) {
+        String action = blankToNull(value);
+        if (action != null && !EmailControl.OnRefused.DROP.equalsIgnoreCase(action.trim())
+                && !EmailControl.OnRefused.REVIEW.equalsIgnoreCase(action.trim())) {
+            errors.add("emailControl.onRefused." + field + " must be 'drop' or 'review'.");
         }
     }
 
@@ -798,6 +1172,56 @@ public record EmailChannelSettings(
         }
         rangeCheck(errors, pc, KEY_MAX_REPLIES_PER_THREAD_PER_HOUR, 1, MAX_MAX_REPLIES_PER_THREAD_PER_HOUR);
         booleanCheck(errors, pc, KEY_HONOR_REPLY_TO);
+        validateAudience(errors, pc);
+    }
+
+    /**
+     * {@code replyAudience} and its keys (email v2 plan §9.1). A thread audience
+     * needs {@code actWhen: addressed} (EDDI must not answer a whole thread it was
+     * only copied on), a non-empty {@code replyAllowedRecipients} (who may be
+     * copied is an explicit, internal list) and the default {@code identityMode}
+     * (every conversation runs as an {@code email-thread:} identity, so the key
+     * would read as if it did something).
+     */
+    private static void validateAudience(List<String> errors, Map<String, String> pc) {
+        String value = pc.get(KEY_REPLY_AUDIENCE);
+        ReplyAudience audience = ReplyAudience.fromId(value);
+        if (audience == null) {
+            errors.add("Unknown platformConfig.replyAudience '" + value + "'. Supported: sender, thread.");
+        }
+        for (String key : List.of(KEY_REPLY_ALLOWED_RECIPIENTS, KEY_LIST_ADDRESSES)) {
+            List<String> entries = list(pc.get(key));
+            if (entries.size() > MAX_REPLY_RECIPIENT_PATTERNS) {
+                errors.add("platformConfig." + key + " has more than " + MAX_REPLY_RECIPIENT_PATTERNS + " entries.");
+            }
+            for (int i = 0; i < entries.size(); i++) {
+                if (!SenderPatternSyntax.isValid(entries.get(i))) {
+                    errors.add("platformConfig." + key + " entry " + (i + 1) + " must be 'user@domain', '*@domain' or '*@*.domain'.");
+                }
+            }
+        }
+        rangeCheck(errors, pc, KEY_MAX_REPLY_RECIPIENTS, 1, MAX_MAX_REPLY_RECIPIENTS);
+        if (audience != ReplyAudience.THREAD) {
+            for (String key : List.of(KEY_REPLY_ALLOWED_RECIPIENTS, KEY_MAX_REPLY_RECIPIENTS, KEY_LIST_ADDRESSES)) {
+                if (blankToNull(pc.get(key)) != null) {
+                    errors.add("platformConfig." + key + " only applies with platformConfig.replyAudience 'thread'; remove it, or set the "
+                            + "audience to 'thread'.");
+                }
+            }
+            return;
+        }
+        if (ActWhen.fromId(pc.get(KEY_ACT_WHEN)) != ActWhen.ADDRESSED) {
+            errors.add("platformConfig.replyAudience 'thread' requires platformConfig.actWhen 'addressed': EDDI must not answer a whole "
+                    + "thread it was only copied on.");
+        }
+        if (list(pc.get(KEY_REPLY_ALLOWED_RECIPIENTS)).isEmpty()) {
+            errors.add("platformConfig.replyAudience 'thread' requires platformConfig.replyAllowedRecipients (e.g. *@company.com): only "
+                    + "recipients matching one of them are copied on a reply.");
+        }
+        if (IdentityMode.fromId(pc.get(KEY_IDENTITY_MODE)) != IdentityMode.PER_SENDER) {
+            errors.add("platformConfig.identityMode must stay perSender with platformConfig.replyAudience 'thread': every conversation then runs "
+                    + "as the thread's own identity, without long-term memory.");
+        }
     }
 
     private static boolean hasControl(String value) {
@@ -822,6 +1246,9 @@ public record EmailChannelSettings(
         if (settings.mode() == Mode.TRIGGER && !settings.requireAuthentication() && settings.senderAllowlist().isEmpty()) {
             warnings.add(WARNING_OPEN_TRIGGER);
         }
+        if (settings.mode() == Mode.TRIGGER && !settings.requireAuthentication()) {
+            warnings.add(WARNING_ANONYMOUS_TOOLS);
+        }
         if (allowlistIsBroad(settings.senderAllowlist(), settings.address())) {
             warnings.add(WARNING_ALLOWLIST_BROAD);
         }
@@ -831,6 +1258,12 @@ public record EmailChannelSettings(
             }
             if (settings.honorReplyTo()) {
                 warnings.add(WARNING_HONOR_REPLY_TO);
+            }
+            if (settings.replyAudience() == ReplyAudience.THREAD) {
+                warnings.add(WARNING_REPLY_AUDIENCE_THREAD);
+            }
+            if (settings.replyReview() == EmailControl.ReplyReview.EXTERNAL && settings.internalDomains().isEmpty()) {
+                warnings.add(WARNING_REPLY_REVIEW_NO_INTERNAL_DOMAINS);
             }
         }
         if (settings.hasSmtp() && settings.smimeSign() == EmailControl.SignMode.TRUE && settings.smimeConnection() == null) {
@@ -870,14 +1303,51 @@ public record EmailChannelSettings(
      * a mail authenticated by an allowed domain decides where the reply goes.
      */
     public static final String WARNING_HONOR_REPLY_TO = "email.honor-reply-to";
+    /**
+     * Replies are copied to the thread's internal recipients: whatever a turn
+     * fetches reaches them too, and the integration keeps no per-person long-term
+     * memory.
+     */
+    public static final String WARNING_REPLY_AUDIENCE_THREAD = "email.reply-audience-thread";
+
+    /**
+     * {@code replyReview: external} without {@code internalDomains}: every
+     * recipient is external, so every reply waits for review (plan §8.2).
+     */
+    public static final String WARNING_REPLY_REVIEW_NO_INTERNAL_DOMAINS = "email.reply-review-no-internal-domains";
 
     /**
      * Anyone on the internet can make the agent run: no allowlist, no
      * authentication.
      */
     public static final String WARNING_OPEN_TRIGGER = "email.open-trigger";
+    /**
+     * Trigger mode with {@code requireAuthentication: false}: unauthenticated mail
+     * runs anonymously with every tool its target's agent has (today's behaviour,
+     * kept for existing integrations). Mail released from review never does: it
+     * runs with the target's {@code readOnlyTools} only (plan §7.3).
+     */
+    public static final String WARNING_ANONYMOUS_TOOLS = "email.anonymous-tools";
     /** An agent the integration targets has tools and no tool approvals. */
     public static final String WARNING_TOOLS_WITHOUT_APPROVALS = "email.tools-without-approvals";
+    /**
+     * A target whose agent can act has {@code approvalPolicy: none}: mail turns run
+     * its tools under the agent's own {@code toolApprovals} only (email plan v3
+     * §8.1).
+     */
+    public static final String WARNING_APPROVAL_POLICY_NONE = "email.approval-policy-none";
+    /**
+     * A target with an approval policy has rule-driven {@code httpcalls} or
+     * {@code mcpcalls}: a mail turn refuses them unless {@code readOnlyTools} names
+     * them.
+     */
+    public static final String WARNING_RULE_CALLS_REFUSED = "email.rule-calls-refused";
+    /**
+     * A target with an approval policy names a {@code readOnlyTools} pattern that
+     * matches every tool ({@code *}): its mail turns' tool calls never wait, so the
+     * gate does nothing for tools (email plan v3 §8.1).
+     */
+    public static final String WARNING_READ_ONLY_EVERYTHING = "email.read-only-everything";
     /**
      * The integration's connection is bound {@code MAILBOX} and the mailbox address
      * has no usable grant yet: polling fails as not connected until an

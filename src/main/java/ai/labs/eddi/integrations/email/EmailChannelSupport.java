@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
+import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionResolver;
@@ -17,17 +18,21 @@ import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -61,6 +66,10 @@ public class EmailChannelSupport {
     @Inject
     Instance<IEmailSuppressionStore> suppressions;
 
+    /** The message ledger, for the mail log. Field-injected like the above. */
+    @Inject
+    Instance<IEmailMessageLedger> ledger;
+
     /** The sender-list audit; field-injected for the same reason. */
     @Inject
     Instance<EmailSenderListAudit> senderListAudit;
@@ -87,6 +96,13 @@ public class EmailChannelSupport {
     /** The sending-health self-test (v3 plan §6.5). */
     @Inject
     Instance<EmailSelfTest> selfTest;
+
+    /**
+     * The ledger retention: held mail cannot wait longer than its row lives
+     * ({@code emailControl.review.expiry}, plan §7.1).
+     */
+    @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d")
+    Duration ledgerRetention = Duration.ofDays(30);
 
     @Inject
     public EmailChannelSupport(SafeSocketConnector connector, Instance<ConnectionResolver> connectionResolver, EmailIntegrationDirectory directory,
@@ -162,6 +178,7 @@ public class EmailChannelSupport {
             }
         }
         validateSmime(settings, errors);
+        validateReviewExpiry(configuration, errors);
         List<EmailIntegration> others;
         try {
             others = directory.scan();
@@ -170,11 +187,23 @@ public class EmailChannelSupport {
             LOGGER.warn("Could not list email integrations to check address uniqueness", e);
             throw new ServiceUnavailableException("Could not verify that the mailbox address is unique. Please retry.");
         }
+        boolean passwordLogin = isPasswordLogin(settings);
         for (EmailIntegration other : others) {
-            if (!other.id().equals(excludeId) && settings.address() != null && settings.address().equals(other.settings().address())) {
+            if (other.id().equals(excludeId)) {
+                continue;
+            }
+            if (settings.address() != null && settings.address().equals(other.settings().address())) {
                 // Not naming the other integration: no enumeration oracle.
                 errors.add("Another email integration already polls the address in platformConfig.address. A mailbox address is unique "
                         + "per deployment, or every mail would be processed twice.");
+                break;
+            }
+            if (passwordLogin && sameLogin(settings, other.settings())) {
+                // A password connection logs in as its own user name, whatever
+                // platformConfig.address says: another address on the same connection and
+                // host is the same mailbox (o30-1).
+                errors.add("Another email integration already polls this folder through the connection in platformConfig.connection "
+                        + "and the same host. A folder is polled by one integration, or every mail would be processed twice.");
                 break;
             }
         }
@@ -214,6 +243,43 @@ public class EmailChannelSupport {
     }
 
     /**
+     * Whether the integration's connection logs in with a user name and password
+     * (BASIC), so its login is the connection's user, not
+     * {@code platformConfig.address}. An OAuth connection logs in as the address,
+     * and one connection may legitimately open several mailboxes. Unknown (no
+     * resolver, a lookup failure) counts as not, and the address check alone
+     * applies — as before.
+     */
+    private boolean isPasswordLogin(EmailChannelSettings settings) {
+        if (settings.connection() == null || connectionResolver == null || !connectionResolver.isResolvable()) {
+            return false;
+        }
+        try {
+            return connectionResolver.get().authTypeOf("${connection:" + settings.connection() + "}").filter(AuthType.BASIC::equals).isPresent();
+        } catch (RuntimeException e) {
+            // Fail closed: an unknown auth type must not pass as non-BASIC, or the
+            // duplicate-login refusal is skipped.
+            LOGGER.warn("Could not look up the email connection's auth type to check mailbox uniqueness", e);
+            throw new ServiceUnavailableException("Could not verify that the mailbox login is unique. Please retry.");
+        }
+    }
+
+    private static boolean sameLogin(EmailChannelSettings settings, EmailChannelSettings other) {
+        // The folder too: two integrations polling different folders of one account
+        // never see the same mail.
+        return settings.connection() != null && settings.connection().equals(other.connection()) && settings.host() != null
+                && settings.host().equalsIgnoreCase(other.host()) && canonicalFolder(settings.folder()).equals(canonicalFolder(other.folder()));
+    }
+
+    /**
+     * IMAP defines {@code INBOX} as case-insensitive (RFC 9051); other folder names
+     * depend on the server and stay case-sensitive. An absent folder is the INBOX.
+     */
+    private static String canonicalFolder(String folder) {
+        return folder == null || "INBOX".equalsIgnoreCase(folder) ? "INBOX" : folder;
+    }
+
+    /**
      * The targets of {@code targets} whose type and target id {@code previous} did
      * not already have.
      */
@@ -245,6 +311,40 @@ public class EmailChannelSupport {
         if (senderListAudit != null && senderListAudit.isResolvable()) {
             senderListAudit.get().changed(integrationId, previousVersion, newVersion, added, removed, reason, allowlistEmptied);
         }
+    }
+
+    /**
+     * A pattern made only of wildcards ({@code *}, {@code **}) matches every tool
+     * name. A prefix such as {@code eddi*} does not: it is restricted, so it is not
+     * reported as universal.
+     */
+    static boolean isUniversalPattern(String pattern) {
+        return !pattern.isEmpty() && pattern.chars().allMatch(c -> c == '*');
+    }
+
+    /**
+     * Names of the gated targets whose {@code readOnlyTools} hold a pattern that
+     * matches every tool — {@code *} and the like — which leaves the gate nothing
+     * to gate.
+     */
+    static List<String> targetsWithEverythingReadOnly(List<ChannelTarget> targets) {
+        List<String> names = new ArrayList<>();
+        if (targets == null) {
+            return names;
+        }
+        for (ChannelTarget target : targets) {
+            if (target == null || target.getType() == ChannelTarget.TargetType.GROUP || !target.effectiveApprovalPolicy().gatesTools()
+                    || target.getReadOnlyTools() == null) {
+                continue;
+            }
+            for (String pattern : target.getReadOnlyTools()) {
+                if (pattern != null && isUniversalPattern(pattern.trim())) {
+                    names.add(target.getName());
+                    break;
+                }
+            }
+        }
+        return names;
     }
 
     /**
@@ -286,6 +386,22 @@ public class EmailChannelSupport {
             errors.add("emailControl.smime.sign is 'required', but the signing certificate cannot be used: " + outcome.unavailable() + ".");
         } else if (outcome.result() != null && !outcome.result().usable()) {
             errors.add("emailControl.smime.sign is 'required', but " + outcome.result().describe());
+        }
+    }
+
+    /**
+     * {@code emailControl.review.expiry} at most the ledger retention minus one
+     * day: a held row must outlive its review.
+     */
+    void validateReviewExpiry(ChannelIntegrationConfiguration configuration, List<String> errors) {
+        var control = configuration.getEmailControl();
+        if (control == null || control.getReview() == null || control.getReview().getExpiry() == null) {
+            return;
+        }
+        Duration max = ledgerRetention == null ? Duration.ofDays(29) : ledgerRetention.minusDays(1);
+        if (EmailChannelSettings.from(configuration).reviewExpiry().compareTo(max) > 0) {
+            errors.add("emailControl.review.expiry must be at most the ledger retention (eddi.email.ledger-retention) minus one day: "
+                    + max + ".");
         }
     }
 
@@ -352,6 +468,17 @@ public class EmailChannelSupport {
         return selfTest.get();
     }
 
+    /**
+     * Records a change of the integration's sender roles in the audit ledger
+     * ({@link EmailSenderListAudit#rolesChanged}). Never throws.
+     */
+    public void auditSenderRolesChange(String integrationId, Integer previousVersion, Integer newVersion, List<String> changes,
+                                       String reason) {
+        if (senderListAudit != null && senderListAudit.isResolvable()) {
+            senderListAudit.get().rolesChanged(integrationId, previousVersion, newVersion, changes, reason);
+        }
+    }
+
     /** Stable warning codes for a saved email integration (never a refusal). */
     public List<String> warnings(ChannelIntegrationConfiguration configuration) {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration);
@@ -372,6 +499,25 @@ public class EmailChannelSupport {
             LOGGER.warnf("Email integration '%s': target(s) %s run an agent with tools but no toolApprovals. Mail is untrusted input; "
                     + "consider hitlConfig.toolApprovals for tools that change things.", sanitize(configuration.getName()),
                     sanitize(String.join(", ", ungated)));
+        }
+        // Email plan v3 §8.1: a target that can act but has no email approval gate,
+        // and a gated target whose rule-driven calls a mail turn will refuse.
+        List<String> noPolicy = toolsInspector.targetsActingWithoutApprovalPolicy(configuration.getTargets());
+        if (!noPolicy.isEmpty()) {
+            warnings.add(EmailChannelSettings.WARNING_APPROVAL_POLICY_NONE);
+        }
+        List<String> everything = targetsWithEverythingReadOnly(configuration.getTargets());
+        if (!everything.isEmpty()) {
+            warnings.add(EmailChannelSettings.WARNING_READ_ONLY_EVERYTHING);
+            LOGGER.warnf("Email integration '%s': target(s) %s have an approvalPolicy, but a readOnlyTools pattern matches every tool, so no tool "
+                    + "call of a mail turn waits for approval. Name the read-only tools instead.", sanitize(configuration.getName()),
+                    sanitize(String.join(", ", everything)));
+        }
+        List<String> ruleCalls = toolsInspector.targetsWithRefusedRuleCalls(configuration.getTargets());
+        if (!ruleCalls.isEmpty()) {
+            warnings.add(EmailChannelSettings.WARNING_RULE_CALLS_REFUSED);
+            LOGGER.infof("Email integration '%s': target(s) %s have an approvalPolicy and rule-driven httpcalls/mcpcalls; a mail turn refuses "
+                    + "those calls unless readOnlyTools names them.", sanitize(configuration.getName()), sanitize(String.join(", ", ruleCalls)));
         }
         return warnings;
     }
@@ -454,6 +600,56 @@ public class EmailChannelSupport {
         LOGGER.infof("Email integration %s: suppression of %s %s by an administrator", sanitize(integrationId), addressPseudonym(normalized),
                 removed ? "cleared" : "not found");
         return removed;
+    }
+
+    /**
+     * One page of the integration's mail log (its ledger rows, newest first).
+     */
+    public IEmailMessageLedger.LedgerPage mailLog(String integrationId, IEmailMessageLedger.LedgerQuery query) {
+        return requireLedger().findByIntegration(integrationId, query);
+    }
+
+    /**
+     * The integration's ledger rows of one Message-ID, inbound first: a mail it
+     * received, or a reply or notice it sent (EDDI mints its own Message-IDs, so
+     * the two directions rarely share one; {@code conversationId} links a mail to
+     * its reply). {@code <left@right>}, a bare {@code left@right}, and the
+     * synthetic keys the ledger gives a mail without a Message-ID are accepted.
+     * Signature marker rows ({@link IEmailMessageLedger#MARKER_REASON}) are never
+     * returned.
+     *
+     * @throws BadRequestException
+     *             when {@code messageId} is blank, too long or contains a NUL
+     *             (which PostgreSQL refuses in a text parameter)
+     */
+    public List<IEmailMessageLedger.LedgerEntry> lookup(String integrationId, String messageId) {
+        if (messageId == null || messageId.isBlank() || messageId.length() > 2 * MessageIds.MAX_ID_LENGTH) {
+            throw new BadRequestException("The body must name the Message-ID to look up: {\"messageId\": \"<...@...>\"}.");
+        }
+        if (messageId.indexOf('\0') >= 0) {
+            throw new BadRequestException("'messageId' must not contain a NUL character.");
+        }
+        String trimmed = messageId.trim();
+        String key = MessageIds.parseFirst(trimmed).orElse(trimmed);
+        IEmailMessageLedger ledger = requireLedger();
+        List<IEmailMessageLedger.LedgerEntry> rows = new ArrayList<>();
+        // A signature marker row (a replay guard's dedup record keyed by the DKIM
+        // signature) is not a mail: hidden here as in the list, so its key finds
+        // nothing.
+        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.IN, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
+        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.OUT, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
+        return rows;
+    }
+
+    private static boolean isMarker(IEmailMessageLedger.LedgerEntry row) {
+        return IEmailMessageLedger.MARKER_REASON.equals(row.lastError());
+    }
+
+    private IEmailMessageLedger requireLedger() {
+        if (ledger == null || !ledger.isResolvable()) {
+            throw new ServiceUnavailableException("The email message ledger is not available on this node.");
+        }
+        return ledger.get();
     }
 
     /**

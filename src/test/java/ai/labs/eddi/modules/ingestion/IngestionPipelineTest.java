@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
@@ -48,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -57,9 +59,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -100,6 +104,7 @@ class IngestionPipelineTest {
 
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any()))
                 .thenReturn(embeddingModel);
         when(embeddingModel.embedAll(any())).thenAnswer(invocation -> {
@@ -307,7 +312,7 @@ class IngestionPipelineTest {
             // Refused only once the new chunks are in the store: the re-check before the
             // superseded chunks are removed is the one that fails.
             AtomicBoolean revoked = new AtomicBoolean(true);
-            doAnswer(invocation -> {
+            doAnswer(_ -> {
                 if (revoked.get() && embeddingStore.textsOf(SITE).stream().anyMatch(text -> text.contains("25 euro"))) {
                     throw new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
                 }
@@ -318,6 +323,7 @@ class IngestionPipelineTest {
             assertEquals(IngestionReport.Outcome.FAILED, refused.outcome());
             assertTrue(embeddingStore.textsOf(SITE).stream().anyMatch(text -> text.contains("10 euro")),
                     "pins the path: the superseded chunks were not removed");
+            assertTrue(refused.segmentsStored() > 0, "the chunks that were published are counted as stored, not discarded");
 
             // The grant comes back, and so does the old text.
             revoked.set(false);
@@ -767,6 +773,75 @@ class IngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("a replacement whose superseded chunks could not be removed is reported as incomplete, not as an ingested document")
+        void incompleteReplacementIsNotCountedAsIngested() {
+            var armed = new boolean[1];
+            var passesLeft = new int[1];
+            var flaky = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+                    if (armed[0]) {
+                        if (passesLeft[0]-- <= 0) {
+                            throw new IngestionStateStoreException("database is unwell", new RuntimeException());
+                        }
+                    }
+                    return super.activeRun(sourceId);
+                }
+            };
+            FakeSite first = new FakeSite().page(SITE + "/", seedPage("First version."));
+            new IngestionPipeline(new WebCrawler(first), new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory,
+                    storeFactory, new SimpleMeterRegistry()).run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
+            // The page changed. The ownership checks after the embedding and before the
+            // publication pass; the one before the superseded chunks are removed cannot
+            // be answered.
+            doAnswer(invocation -> {
+                armed[0] = true;
+                passesLeft[0] = 2;
+                List<TextSegment> segments = invocation.getArgument(0);
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
+            }).when(embeddingModel).embedAll(any());
+
+            IngestionReport report = new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", seedPage("Second version."))),
+                    new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory, storeFactory, new SimpleMeterRegistry())
+                    .run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
+
+            assertEquals(0, report.documentsIngested(), "the replacement did not finish");
+            assertTrue(report.segmentsStored() > 0, "the new chunks are stored and kept in the count");
+            assertTrue(report.message() != null && report.message().contains("run again"), report.message());
+            assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome());
+        }
+
+        @Test
+        @DisplayName("ownership is asked again after the grant lookup and before the publication, so a claim lost meanwhile publishes nothing")
+        void ownershipIsRecheckedRightBeforePublishing() {
+            var armed = new boolean[1];
+            var passesLeft = new int[1];
+            var flaky = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+                    if (armed[0] && passesLeft[0]-- <= 0) {
+                        throw new IngestionStateStoreException("database is unwell", new RuntimeException());
+                    }
+                    return super.activeRun(sourceId);
+                }
+            };
+            doAnswer(invocation -> {
+                armed[0] = true;
+                passesLeft[0] = 1; // the check after the embedding passes, the one before addAll cannot be
+                                   // answered
+                List<TextSegment> segments = invocation.getArgument(0);
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
+            }).when(embeddingModel).embedAll(any());
+
+            IngestionReport report = new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", seedPage("First version."))),
+                    new HtmlToMarkdownConverter(), flaky, fileStore, extractors(), modelFactory, storeFactory, new SimpleMeterRegistry())
+                    .run(KB_RESOURCE_ID, knowledgeBase(), leafSource(), Mode.INGEST);
+
+            assertEquals(0, report.segmentsStored(), "nothing was published on an ownership that could not be verified");
+            assertEquals(0, report.documentsIngested());
+        }
+
+        @Test
         @DisplayName("embeddings discarded for lost ownership still count against the segment budget")
         void discardedEmbeddingsAreCharged() {
             var armed = new boolean[1];
@@ -1179,6 +1254,28 @@ class IngestionPipelineTest {
             var history = stateStore.listRuns(sourceKey, 10);
             assertEquals(1, history.size());
             assertEquals(1, history.getFirst().documentsFailed(), "the real run, with its failure, is still on top");
+            assertTrue(stateStore.activeRun(sourceKey).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a held claim is renewed a full lease ahead; a reaped one is not, and is reported lost (#1179)")
+        void aClaimIsRenewedOnlyWhileHeld() {
+            var pipeline = uploadPipeline();
+            var source = uploadSource();
+            String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+            String claim = pipeline.claimForMaintenance(KB_RESOURCE_ID, source).orElseThrow();
+            // The lease ran out and nobody reaped the claim yet: only a renewal that really
+            // writes the new deadline keeps it from being reaped below.
+            stateStore.expireClaimDeadlines(sourceKey);
+            Instant before = Instant.now();
+
+            Instant renewed = pipeline.renewClaim(KB_RESOURCE_ID, source, claim).orElseThrow();
+
+            assertFalse(renewed.isBefore(before.plus(pipeline.claimLease(source))), "a full lease ahead");
+            assertEquals(0, stateStore.reapStaleRuns(sourceKey, Instant.now().plusSeconds(3600)), "the renewed deadline was not stored");
+
+            pipeline.releaseClaim(KB_RESOURCE_ID, source, claim);
+            assertTrue(pipeline.renewClaim(KB_RESOURCE_ID, source, claim).isEmpty(), "a released claim is not revived");
             assertTrue(stateStore.activeRun(sourceKey).isEmpty());
         }
     }
@@ -1764,6 +1861,37 @@ class IngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("a deleted file whose removal the vault grant refuses keeps its row live and its content version (#1179)")
+        void aRefusedRemovalRestoresTheClearedRow() {
+            var stored = fileStore.store(SOURCE_KEY, "gone.md", "text/markdown",
+                    "Temporary".getBytes(StandardCharsets.UTF_8));
+            var source = uploadSource();
+            source.setSettings(tombstoneAfter(1));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+            String before = stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().contentHash();
+            assertNotNull(before);
+
+            fileStore.deleteAll(SOURCE_KEY);
+            doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                    .when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            IngestionReport refused = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+            assertTrue(String.valueOf(refused.message()).contains("is not resolved for"), refused.message());
+            assertEquals(0, refused.documentsTombstoned());
+            assertFalse(embeddingStore.segmentsOf(stored.fileId()).isEmpty(), "not removed without the grant");
+            var row = stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow();
+            assertFalse(row.tombstoned(), "stays reportable");
+            assertEquals(before, row.contentHash(), "the row describes the chunks that stay");
+
+            doNothing().when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            IngestionReport granted = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+            assertEquals(1, granted.documentsTombstoned());
+            assertTrue(embeddingStore.segmentsOf(stored.fileId()).isEmpty());
+        }
+
+        @Test
         @DisplayName("a replacement that cannot be read takes the old version's text out of retrieval")
         void anUnreadableReplacementRetiresTheOldText() {
             // The old version was kept — the error was recorded as "could not look" —
@@ -1940,11 +2068,57 @@ class IngestionPipelineTest {
         @DisplayName("forgetting a source rethrows a refusal from the store lookup's own check, so the caller keeps the files (#1179)")
         void forgetSourceRethrowsTheLookupsRefusal() {
             // The grant-only pre-check passes; the lookup's check, a moment later, refuses.
-            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any()))
+            var binding = Map.of("host", "qdrant.internal");
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenReturn(binding);
+            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), eq(binding), any()))
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
 
             assertThrows(SecretResolver.SecretNotGrantedException.class,
                     () -> uploadPipeline().forgetSource(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+        }
+
+        @Test
+        @DisplayName("a purge that fails after the chunks were deleted leaves no content hash vouching for them")
+        void failedPurgeAfterDeleteLeavesNoVouchingHash() {
+            stateStore = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized void purgeSource(String sourceId) {
+                    throw new IngestionStateStoreException("database is unwell", new RuntimeException());
+                }
+            };
+            var stored = fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Body".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            assertFalse(embeddingStore.segments().isEmpty());
+            assertNotNull(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().contentHash());
+
+            assertThrows(IngestionStateStoreException.class, () -> pipeline.forgetSource(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+
+            assertTrue(embeddingStore.segments().isEmpty(), "the chunks were deleted");
+            assertNull(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().contentHash(),
+                    "state that still vouches for deleted chunks makes a re-added source skip its documents");
+        }
+
+        @Test
+        @DisplayName("a refused removal carries the destination it addressed, whatever the variables expand to afterwards (#1179)")
+        void refusedForgetCarriesTheAddressedDestination() {
+            var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
+            var atB = Map.of("host", "qdrant-b.internal", "collectionName", "docs");
+            // The first expansion is the refused attempt's; every later one points
+            // elsewhere.
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenReturn(atA, atB);
+            doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                    .when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+            var pipeline = uploadPipeline();
+
+            var refusal = assertThrows(IngestionPipeline.ForgetRefusedException.class,
+                    () -> pipeline.forgetSource(KB_RESOURCE_ID, config, uploadSource()));
+
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atA), refusal.destination());
+            assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atB), refusal.destination());
         }
 
         @Test
@@ -1974,7 +2148,8 @@ class IngestionPipelineTest {
             pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
             assertFalse(embeddingStore.segments().isEmpty());
 
-            assertTrue(pipeline.removeSourceVectors(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+            assertTrue(pipeline.removeSourceVectors(KB_RESOURCE_ID, knowledgeBase(), pipeline.pinDestination(KB_RESOURCE_ID, knowledgeBase()),
+                    uploadSource()));
 
             assertTrue(embeddingStore.segments().isEmpty());
             assertTrue(stateStore.lookup(SOURCE_KEY, stored.fileId()).isPresent(), "the state is not this removal's");
@@ -2026,6 +2201,250 @@ class IngestionPipelineTest {
             renamed.setStoreParameters(Map.of("host", "qdrant.internal"));
             assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, named), pipeline.destinationOf(KB_RESOURCE_ID, renamed),
                     "in the name layout the name picks the collection");
+        }
+
+        private RagConfiguration pgvector(String host, String table) {
+            var config = knowledgeBase();
+            config.setStoreType("pgvector");
+            config.setStoreParameters(Map.of("host", host, "table", table));
+            return config;
+        }
+
+        @Test
+        @DisplayName("a pgvector table named with and without a schema is not taken for one table, nor for two (#1179)")
+        void anUnqualifiedTableIsAmbiguous() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            String bare = pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "docs"));
+            String inPublic = pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "public.docs"));
+            String inTenant = pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "tenant.docs"));
+
+            // Which schema "docs" is depends on the login's search_path: tenant.docs for a
+            // login whose own schema has one.
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(bare, inPublic));
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(inTenant, bare));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(inTenant, inPublic),
+                    "two explicit schemas are two tables");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(bare,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", " DOCS "))), "spelled alike, it is the same table");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(inPublic,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "Public.Docs"))));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(bare,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg-other.internal", "public.docs"))), "another server");
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(bare,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "public.other_docs"))), "another table");
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(null, bare),
+                    "an unknown destination is never the same one");
+        }
+
+        private RagConfiguration pgvectorAs(String user, String table) {
+            var config = knowledgeBase();
+            config.setStoreType("pgvector");
+            config.setStoreParameters(user == null
+                    ? Map.of("host", "pg.internal", "table", table)
+                    : Map.of("host", "pg.internal", "table", table, "user", user));
+            return config;
+        }
+
+        @Test
+        @DisplayName("one bare pgvector name under two logins may be two tables: never the same destination (#1179)")
+        void aBareTableUnderAnotherLoginIsAmbiguous() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            // tenant_a's search_path starts with its own schema, tenant_b's too: "docs"
+            // is tenant_a.docs for one and tenant_b.docs for the other.
+            String asTenantA = pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_a", "docs"));
+            String asTenantB = pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_b", "docs"));
+
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(asTenantA, asTenantB));
+            assertEquals(IngestionPipeline.DestinationMatch.SAME,
+                    IngestionPipeline.compareDestinations(asTenantA, pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_a", "docs"))),
+                    "the same login and the same bare name: the same table");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME,
+                    IngestionPipeline.compareDestinations(pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs(null, "docs")),
+                            pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("eddi", "docs"))),
+                    "no user is the factory's default login");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME,
+                    IngestionPipeline.compareDestinations(pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_a", "public.docs")),
+                            pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_b", "public.docs"))),
+                    "a schema-qualified table is that table for every login");
+        }
+
+        @Test
+        @DisplayName("Qdrant and Atlas collections keep their case: Facts and facts are two destinations (#1179)")
+        void caseSensitiveCollectionsAreTwoDestinations() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            for (String type : List.of("qdrant", "mongodb-atlas")) {
+                var upper = knowledgeBase();
+                upper.setStoreType(type);
+                upper.setStoreParameters(Map.of("collectionName", "Facts"));
+                var lower = knowledgeBase();
+                lower.setStoreType(type);
+                lower.setStoreParameters(Map.of("collectionName", "facts"));
+
+                assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT,
+                        IngestionPipeline.compareDestinations(pipeline.destinationOf(KB_RESOURCE_ID, upper),
+                                pipeline.destinationOf(KB_RESOURCE_ID, lower)),
+                        type);
+            }
+            var upper = knowledgeBase();
+            upper.setStoreType("elasticsearch");
+            upper.setStoreParameters(Map.of("indexName", "Facts"));
+            var lower = knowledgeBase();
+            lower.setStoreType("elasticsearch");
+            lower.setStoreParameters(Map.of("indexName", "facts"));
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(
+                    pipeline.destinationOf(KB_RESOURCE_ID, upper), pipeline.destinationOf(KB_RESOURCE_ID, lower)),
+                    "an Elasticsearch index name is lower case");
+        }
+
+        private RagConfiguration atlas(String connectionString) {
+            var config = knowledgeBase();
+            config.setStoreType("mongodb-atlas");
+            config.setStoreParameters(Map.of("connectionString", connectionString, "databaseName", "rag", "collectionName", "docs"));
+            return config;
+        }
+
+        @Test
+        @DisplayName("an Atlas collection reached with other credentials or driver options is the same destination (#1179)")
+        void atlasCredentialsDoNotMakeAnotherDestination() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            String asAlice = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://alice:pw-a@Cluster0.example.net/?retryWrites=true"));
+            String asBob = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://bob:pw-b@cluster0.example.net/admin?w=majority"));
+
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(asAlice, asBob));
+            assertFalse(asAlice.contains("pw-a"));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(asAlice,
+                    pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://alice:pw-a@cluster1.example.net/"))), "another cluster");
+            assertEquals("mongodb://h1:27017,h2:27017", KnowledgeBaseStorage.mongoHosts("mongodb://u:p@w@H1:27017,h2:27017/db?x=1"));
+        }
+
+        @Test
+        @DisplayName("an SRV service name on the same host is another cluster; an omitted name is the explicit default")
+        void srvServiceNameIsPartOfTheDestination() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            String plain = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://u:p@cluster0.example.net/?retryWrites=true"));
+            String explicit = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://u:p@cluster0.example.net/?srvServiceName=mongodb"));
+            String other = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://u:p@cluster0.example.net/?srvServiceName=other"));
+
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(plain, explicit));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(plain, other));
+        }
+
+        @Test
+        @DisplayName("a run at another destination than its state was written at embeds everything again, under a new generation (#1179)")
+        void aRunAtAnotherDestinationStartsANewGeneration() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            var first = stateStore.stateGeneration(SOURCE_KEY).orElseThrow();
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, knowledgeBase()), first.destination());
+
+            // The knowledge base now writes elsewhere (in the name layout, its name picks
+            // the location), and nothing cleared the state that describes the old place.
+            var moved = knowledgeBase();
+            moved.setName("product-docs-2024");
+            IngestionReport atB = pipeline.run(KB_RESOURCE_ID, moved, uploadSource(), Mode.INGEST);
+
+            assertEquals(1, atB.documentsIngested(), "the hash describes vectors at the old location, not here");
+            assertEquals(0, atB.documentsUnchanged());
+            var second = stateStore.stateGeneration(SOURCE_KEY).orElseThrow();
+            assertNotEquals(first.generation(), second.generation());
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, moved), second.destination());
+
+            // From now on the new generation's state is trusted there.
+            IngestionReport again = pipeline.run(KB_RESOURCE_ID, moved, uploadSource(), Mode.INGEST);
+            assertEquals(1, again.documentsUnchanged());
+            assertEquals(second, stateStore.stateGeneration(SOURCE_KEY).orElseThrow());
+        }
+
+        @Test
+        @DisplayName("state from before generations is adopted where it is, without embedding it again")
+        void stateWithoutAGenerationIsAdopted() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            stateStore.forgetStateGeneration(SOURCE_KEY);
+
+            IngestionReport report = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+
+            assertEquals(1, report.documentsUnchanged());
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, knowledgeBase()),
+                    stateStore.stateGeneration(SOURCE_KEY).orElseThrow().destination());
+        }
+
+        @Test
+        @DisplayName("state from before generations is not trusted while a removal of its source is owed elsewhere (#1179)")
+        void stateWithoutAGenerationIsNotTrustedWhileARemovalIsOwedElsewhere() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            stateStore.forgetStateGeneration(SOURCE_KEY);
+            // The source was removed while the knowledge base was at another location, and
+            // that removal is still owed: the state may describe vectors there.
+            stateStore.recordPendingCleanup(new IIngestionStateStore.PendingCleanup(SOURCE_KEY + "@elsewhere", KB_RESOURCE_ID, "{}", "{}",
+                    Instant.now(), "sha256:elsewhere", 0, null, false, "record-1", null));
+
+            IngestionReport report = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+
+            assertEquals(1, report.documentsIngested());
+            assertEquals(0, report.documentsUnchanged());
+            assertTrue(stateStore.stateGeneration(SOURCE_KEY).isPresent());
+        }
+
+        @Test
+        @DisplayName("the generation records the destination of the store the run acquired, not of a later expansion (#1179)")
+        void theGenerationDescribesTheAcquiredStore() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
+            var atB = Map.of("host", "qdrant-b.internal", "collectionName", "docs");
+            // The store was built from binding A; by the time anything else expands the
+            // parameters again, a variable points them at B.
+            when(storeFactory.bindingOf(embeddingStore)).thenReturn(atA);
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenReturn(atB);
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+            var pipeline = uploadPipeline();
+
+            pipeline.run(KB_RESOURCE_ID, config, uploadSource(), Mode.INGEST);
+
+            String recorded = stateStore.stateGeneration(SOURCE_KEY).orElseThrow().destination();
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atA), recorded);
+            assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atB), recorded);
+        }
+
+        @Test
+        @DisplayName("a conflicting removal owed where the acquired store is refuses the run before it writes (#1179)")
+        void theRemovalGateIsAskedForTheAcquiredStore() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
+            when(storeFactory.bindingOf(embeddingStore)).thenReturn(atA);
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenReturn(Map.of("host", "qdrant-b.internal", "collectionName", "docs"));
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+            var pipeline = uploadPipeline();
+            var asked = new AtomicReference<String>();
+            pipeline.useRemovalGate((ragConfigId, source, destination) -> {
+                asked.set(destination);
+                throw new SourceCleanupPendingException("a removal is owed there");
+            });
+
+            IngestionReport report = pipeline.run(KB_RESOURCE_ID, config, uploadSource(), Mode.INGEST);
+
+            assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atA), asked.get(), "the destination the run writes to");
+            assertTrue(embeddingStore.segments().isEmpty(), "nothing was written");
         }
 
         @Test
@@ -2296,6 +2715,22 @@ class IngestionPipelineTest {
             assertTrue(report.message().contains("replaced or removed"), report.message());
             assertEquals(0, segmentsIn(storeFactory));
         }
+    }
+
+    @Test
+    @DisplayName("a cleanup is matched by its exact source id: one owed for docs@archive is not one owed for docs")
+    void cleanupIsMatchedByExactSourceId() {
+        String digest = "sha256:" + "a".repeat(64) + ":" + "b".repeat(64) + ":q";
+        String docsPrefix = IngestionPipeline.stateKeyForSourceId("kb", "docs") + "@";
+
+        assertTrue(IngestionPipeline.isCleanupOf("kb:docs@" + digest, docsPrefix));
+        assertFalse(IngestionPipeline.isCleanupOf("kb:docs@archive@" + digest, docsPrefix), "another source whose id extends this one's");
+        assertTrue(IngestionPipeline.isCleanupOf("kb:docs@archive@" + digest, IngestionPipeline.stateKeyForSourceId("kb", "docs@archive") + "@"));
+        assertFalse(IngestionPipeline.isCleanupOf("kb:other@" + digest, docsPrefix));
+        assertFalse(IngestionPipeline.isCleanupOf(null, docsPrefix));
+        // An unpinned record names its location: matched by prefix (the safe
+        // direction).
+        assertTrue(IngestionPipeline.isCleanupOf("kb:docs@mongodb-atlas|id|coll", docsPrefix));
     }
 
     private static IngestionSource.IngestionSettings tombstoneAfter(int runs) {

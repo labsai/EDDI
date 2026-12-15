@@ -5,14 +5,20 @@
 package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.attachments.DerivedCaps;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
+import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.utils.LogCaptureSupport;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -113,6 +119,108 @@ class DocumentSettingsDefaultsTest {
         } finally {
             System.clearProperty("eddi.documents.sharing.max-depth");
             System.clearProperty("eddi.documents.sharing.max-files-per-share");
+        }
+    }
+
+    @Test
+    @DisplayName("a mistyped bound is reported once, not on every read; a new mistake is reported again")
+    void aBadBoundWarnsOnce() {
+        String property = "eddi.documents.sharing.max-shares-per-turn";
+        System.setProperty(property, "a-few");
+        try {
+            var first = LogCaptureSupport.captureRecordsOf(DocumentBounds.class, () -> {
+                DocumentBounds.current();
+                DocumentBounds.current();
+                DocumentBounds.current();
+            });
+            assertEquals(1, first.stream().filter(record -> record.message().contains(property)).count(), first.toString());
+
+            System.setProperty(property, "several");
+            var changed = LogCaptureSupport.captureRecordsOf(DocumentBounds.class, DocumentBounds::current);
+            assertEquals(1, changed.stream().filter(record -> record.message().contains(property)).count(), changed.toString());
+        } finally {
+            System.clearProperty(property);
+        }
+    }
+
+    // --- WP-4b.1 ---
+
+    @Test
+    @DisplayName("daily document spend: no ceiling by default, buckets kept 35 days")
+    void spendLimits() {
+        var expected = new DocumentSpendLimits(OptionalDouble.empty(), OptionalDouble.empty(), 35);
+        assertEquals(expected, DocumentSettings.none().spendLimits());
+        assertEquals(expected, new DocumentSettings().spendLimits(), "no ceiling set in the test configuration");
+        assertEquals("eddi.documents.spend.max-per-user-per-day-usd", DocumentSpendLimits.MAX_PER_USER_PER_DAY);
+        assertEquals("eddi.documents.spend.max-per-team-per-day-usd", DocumentSpendLimits.MAX_PER_TEAM_PER_DAY);
+        assertEquals("eddi.documents.spend.retention-days", DocumentSpendLimits.RETENTION_DAYS);
+    }
+
+    @Test
+    @DisplayName("daily document spend: explicit settings with null bounds ignore the deployment's properties")
+    void explicitSettingsWithNullBoundsReturnBuiltInSpendLimits() {
+        String property = DocumentSpendLimits.RETENTION_DAYS;
+        String before = System.getProperty(property);
+        System.setProperty(property, "7");
+        try {
+            var expected = new DocumentSpendLimits(OptionalDouble.empty(), OptionalDouble.empty(), 35);
+            assertEquals(expected, DocumentSettings.of(Map.of(), null).spendLimits());
+            assertEquals(7, new DocumentSettings().spendLimits().retentionDays(), "the CDI instance reads the deployment");
+        } finally {
+            if (before == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, before);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("daily document spend: a malformed retention falls back to 35 days and leaves the ceilings alone; a malformed ceiling still throws")
+    void aMalformedRetentionDoesNotTouchTheCeilings() {
+        var config = new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.RETENTION_DAYS, "35d")
+                .withDefaultValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, "2.5").build();
+        var limits = DocumentSettings.spendLimits(config);
+        assertEquals(OptionalDouble.of(2.5), limits.maxPerUserPerDayUsd());
+        assertEquals(35, limits.retentionDays());
+        assertEquals(10, DocumentSettings.spendLimits(
+                new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.RETENTION_DAYS, "10").build()).retentionDays());
+
+        var badCeiling = new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, "two dollars").build();
+        assertThrows(RuntimeException.class, () -> DocumentSettings.spendLimits(badCeiling));
+    }
+
+    @Test
+    @DisplayName("daily document spend: a negative ceiling means none, 0 is a ceiling, retention is at least one day")
+    void spendLimitsNormalised() {
+        var limits = new DocumentSpendLimits(OptionalDouble.of(-1.0), OptionalDouble.of(0.0), 0);
+        assertTrue(limits.maxPerUserPerDayUsd().isEmpty());
+        assertEquals(OptionalDouble.of(0.0), limits.maxPerTeamPerDayUsd());
+        assertEquals(1, limits.retentionDays());
+        assertTrue(new DocumentSpendLimits(OptionalDouble.of(Double.NaN), null, 35).maxPerUserPerDayUsd().isEmpty());
+    }
+
+    // --- WP-2b.2a ---
+
+    @Test
+    @DisplayName("WP-2b.2a: images.max-pixels is 40 MP unless the operator sets a positive number")
+    void imagesMaxPixels() {
+        assertEquals(40_000_000L, DocumentSettings.none().imagesMaxPixels());
+        assertEquals(ImageLimits.DEFAULT_MAX_PIXELS, DocumentSettings.DEFAULT_IMAGES_MAX_PIXELS);
+        var cdi = new DocumentSettings();
+        assertEquals(40_000_000L, cdi.imagesMaxPixels());
+        try {
+            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "1000000");
+            assertEquals(1_000_000L, cdi.imagesMaxPixels());
+            // explicit settings never read the deployment, even with null bounds
+            assertEquals(40_000_000L, DocumentSettings.of(Map.of(), null).imagesMaxPixels());
+            assertEquals(40_000_000L, DocumentSettings.none().imagesMaxPixels());
+            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "0");
+            assertEquals(40_000_000L, cdi.imagesMaxPixels());
+            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "lots");
+            assertEquals(40_000_000L, cdi.imagesMaxPixels());
+        } finally {
+            System.clearProperty(DocumentSettings.IMAGES_MAX_PIXELS);
         }
     }
 }

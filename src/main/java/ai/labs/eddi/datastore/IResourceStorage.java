@@ -124,6 +124,28 @@ public interface IResourceStorage<T> {
 
     void removeAllPermanently(String id);
 
+    /**
+     * Removes {@code id}'s version history, but only while {@code id} has no
+     * current version — unlike {@link #removeAllPermanently}, it never removes a
+     * current version. For finishing a permanent delete that removed the current
+     * version and then failed: a retry that runs after the id was written again
+     * must not erase what was written.
+     * <p>
+     * The check reads the authoritative copy (the replica-set primary on MongoDB).
+     * PostgreSQL makes the check and the removal one statement; MongoDB, which has
+     * no transaction here, checks and then removes, so a write of the same id from
+     * another node between the two is not excluded. On one node the per-id lock of
+     * {@code HistorizedResourceStore} keeps them apart.
+     * <p>
+     * The default refuses: only the MongoDB and PostgreSQL backends implement it.
+     *
+     * @return {@code true} when the id has no current version (its history, if any,
+     *         is now gone); {@code false} when it has one, and nothing was removed
+     */
+    default boolean removeHistoryIfNoCurrentVersion(String id) {
+        throw new UnsupportedOperationException("removeHistoryIfNoCurrentVersion is not supported by " + getClass().getSimpleName());
+    }
+
     IHistoryResource<T> readHistory(String id, Integer version);
 
     IHistoryResource<T> readHistoryLatest(String id);

@@ -81,6 +81,15 @@ public class GroupConversation {
      * tasks to the next run while that leg still works; v6 makes every released
      * deployment (v5) refuse the document instead. Identity hop for both: a v5
      * document is no cadence run of this shape and was not closed by this code.
+     * <p>
+     * {@code taskList.tasks[].attachments} (WP 3.1, a task's resolved file parts)
+     * takes no version of its own, deliberately, on the tombstones' reasoning: it
+     * fails soft, so it rides whatever version is current (v6 now) and needs no
+     * bump. A document written before the field reads an empty list (identity hop).
+     * A pod that predates the field and re-saves a paused document drops it, after
+     * which the task runs as it did before the field existed — its member gets the
+     * discussion's files, which every member may read anyway. That does not corrupt
+     * the document.
      */
     // v4: the 2026-08 release shape — adds I11's negotiationState, I12's
     // runtimePhases, I6's pausedRepeatSliceBase and the teardown tombstone set
@@ -107,6 +116,14 @@ public class GroupConversation {
      * documents it exists for.
      */
     public static final int LEGACY_SCHEMA_VERSION = 1;
+
+    /**
+     * Speaker id prefix of a reviewer's transcript entry (a SYNTHESIS edit made
+     * while approving a phase); the reviewer's id follows. Written by
+     * {@code GroupReviewEditor} and read back by the GDPR export, which keeps the
+     * subject's own edit as theirs.
+     */
+    public static final String REVIEWER_SPEAKER_PREFIX = "hitl:";
     /**
      * The shape this specific document was last written in. Checked before a
      * resume: newer than {@link #CURRENT_SCHEMA_VERSION} refuses (this deployment
@@ -1739,8 +1756,15 @@ public class GroupConversation {
         return origin;
     }
 
+    /**
+     * Sets the taint once: a set value is never cleared nor replaced (like
+     * {@code ConversationMemory#setOrigin}), so a caller that passes {@code null} —
+     * an untainted follow-up, a stale copy — cannot untaint the discussion.
+     */
     public void setOrigin(String origin) {
-        this.origin = origin;
+        if (this.origin == null) {
+            this.origin = origin;
+        }
     }
 
     public int getRound() {

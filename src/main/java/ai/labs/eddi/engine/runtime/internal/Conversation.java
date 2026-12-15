@@ -21,10 +21,16 @@ import ai.labs.eddi.engine.lifecycle.model.HitlRevisionPolicy;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
 import ai.labs.eddi.engine.memory.*;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.EmailReplyReview;
+import ai.labs.eddi.engine.hitl.audit.EditMetrics;
+import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.PropertyValues;
@@ -36,6 +42,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.ArrayList;
 
 import static ai.labs.eddi.engine.memory.ContextUtilities.storeContextLanguageInLongTermMemory;
@@ -153,6 +160,14 @@ public class Conversation implements IConversation {
      * onto the next one, so the bound holds across pauses and reloads.
      */
     private int revisionRoundsUsed;
+    /**
+     * Whether this run starts a new step of an existing conversation (not a rerun,
+     * not the start): only such a turn inherits the email gate's {@code everyTurn}
+     * pause from the conversation (EmailApprovalGate#preRunRequested).
+     */
+    private boolean newTurn;
+    /** Whether this run is the conversation's {@code CONVERSATION_START} turn. */
+    private boolean startTurn;
 
     /**
      * Agent Health: the execution ids of the undone steps this turn's new step
@@ -316,10 +331,12 @@ public class Conversation implements IConversation {
         // enableMemoryTools)
         loadUserProperties(conversationMemory, context);
 
+        startTurn = true;
         try {
             var lifecycleData = prepareLifecycleData("", context, null);
             executeConversationStep(lifecycleData, null);
         } finally {
+            startTurn = false;
             TurnExecutions.stamp(conversationMemory.getCurrentStep(), discardedExecutions);
             recordAgentVersion();
             checkActionsForConversationEnd();
@@ -447,9 +464,20 @@ public class Conversation implements IConversation {
             // A member that requires peer verification is shown no agent text that no
             // signature covers: a group- or global-visible memory whose value another
             // agent wrote is such text. The store leaves those out before the limit.
-            List<UserMemoryEntry> visible = memory.isPeerVerificationRequired()
-                    ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
-                    : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+            // A conversation no mail started is shown no entry a mail-started one wrote
+            // (UserMemoryEntry#origin); the store leaves those out before the limit
+            // too. A tainted conversation reads everything: it can be tainted no more.
+            boolean tainted = TurnOrigin.ofConversation(memory.getOrigin(), userId) != null;
+            List<UserMemoryEntry> visible;
+            if (tainted) {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
+            } else {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+            }
             List<UserMemoryEntry> entries = mostSpecificPerKey(visible);
 
             Map<String, Object> contested = new LinkedHashMap<>();
@@ -539,27 +567,182 @@ public class Conversation implements IConversation {
      */
     private static final List<String> RERUN_RESTART_TASK_TYPES = List.of("langchain", "output", "quickReplies");
 
-    @Override
-    public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
-        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_RESTART_TASK_TYPES);
+    /**
+     * Step data a rerun drops before re-executing that is not a rendered result:
+     * the model's own claim of how the conversation went
+     * ({@code report_conversation_outcome}). The rerun replaces the run that made
+     * it, so the claim must come from the new run or not at all — else Agent Health
+     * would record the old run's claim on the replacement turn.
+     */
+    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME,
+            MemoryKeys.RERUN_FAILED_TASKS.key());
+
+    /**
+     * Where the turn being rerun failed, per workflow id: the absolute index and
+     * type of the earliest failed task, from the step's {@code taskErrors}. Set for
+     * the duration of {@link #rerun} only; empty otherwise.
+     */
+    private Map<String, FailedTask> rerunFailedTasks = Map.of();
+
+    /**
+     * A failed task's position in its workflow, as {@code taskErrors} records it.
+     */
+    record FailedTask(int index, String type) {
     }
 
     @Override
+    public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
+        // The turn being rerun failed in a task before the restart point (an httpcall,
+        // an MCP call, a property setter): restart at that task too. Restarting at the
+        // model alone answered without the data the failed task should have fetched,
+        // reported the turn READY, and left its failure record on the step.
+        // Nothing is read or cleared for a rerun that runStep refuses anyway.
+        if (getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+            throw new ConversationNotReadyException(
+                    "The last turn was interrupted: a rerun would repeat the turn before it, so send the message again");
+        }
+        // Only a turn that failed (ERROR): a turn that continued past a failed task and
+        // completed keeps the ordinary restart point. Checked before anything is
+        // cleared, so a refused rerun changes nothing.
+        checkIfConversationInProgress();
+        // The failed task is located by its position, not by its type: a workflow
+        // with two tasks of one type (two httpcalls steps) must not run the first
+        // again when the second failed. A failure recorded without a position (before
+        // taskErrors carried one) restarts where every rerun does.
+        Map<String, FailedTask> failedTasks = getConversationState() == ConversationState.ERROR ? failedTasksOfCurrentStep() : Map.of();
+        // A position in a workflow this agent no longer has means nothing.
+        if (!failedTasks.isEmpty()) {
+            failedTasks.keySet().retainAll(executableWorkflows.stream().map(IExecutableWorkflow::getWorkflowId).collect(Collectors.toSet()));
+        }
+        if (failedTasks.isEmpty()) {
+            runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+            return;
+        }
+        clearFailureRecord();
+        rerunFailedTasks = failedTasks;
+        try {
+            // The tasks before the failed one keep what they produced (and the workflows
+            // before it are not run again), so no result type is cleared: a result is
+            // dropped only when the task that wrote it runs again.
+            runStep("", contexts, false, List.of(), RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+        } finally {
+            rerunFailedTasks = Map.of();
+        }
+    }
+
+    /**
+     * The earliest failed task per workflow that the current step records
+     * ({@code taskErrors}, written by the lifecycle for every failed task). An
+     * entry without a position is left out. The index is read as any number: the
+     * stores hand back what their JSON mapping decoded.
+     */
+    private Map<String, FailedTask> failedTasksOfCurrentStep() {
+        IWritableConversationStep step = conversationMemory.getCurrentStep();
+        Map<String, FailedTask> failed = new HashMap<>();
+        if (step == null) {
+            return failed;
+        }
+        // The position the lifecycle recorded for every failure that stopped the turn,
+        // whatever the onFailure policy left in the caller-facing digest.
+        IData<List<Map<String, Object>>> recorded = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
+        if (recorded != null && recorded.getResult() != null && !recorded.getResult().isEmpty()) {
+            // Only the tasks that stopped the turn: the digest also lists a failure the
+            // pipeline continued past (continueOnFailure), which is not where it stopped.
+            collectFailedTasks(recorded.getResult(), failed);
+            return failed;
+        }
+        // Legacy fallback: a turn recorded before the stop position was kept apart.
+        ConversationOutput output = step.getConversationOutput();
+        Object errors = output == null ? null : output.get(MemoryKeys.TASK_ERRORS);
+        if (errors instanceof List<?> list) {
+            collectFailedTasks(list, failed);
+        }
+        return failed;
+    }
+
+    private static void collectFailedTasks(List<?> entries, Map<String, FailedTask> failed) {
+        for (Object error : entries) {
+            if (error instanceof Map<?, ?> digest && digest.get(ILifecycleManager.KEY_FAILED_WORKFLOW_ID) instanceof String workflowId
+                    && digest.get(ILifecycleManager.KEY_FAILED_TASK_INDEX) instanceof Number index && digest.get("taskType") instanceof String type
+                    && !type.isBlank() && index.intValue() >= 0) {
+                failed.merge(workflowId, new FailedTask(index.intValue(), type), (a, b) -> a.index() <= b.index() ? a : b);
+            }
+        }
+    }
+
+    /**
+     * Removes the failure the rerun is about to retry: the {@code taskErrors}
+     * output and, under strict write, the {@code task_failed_<id>} actions. Left in
+     * place they kept saying the turn failed after it succeeded, and the next
+     * turn's rules still saw the failure actions.
+     */
+    private void clearFailureRecord() {
+        IWritableConversationStep step = conversationMemory.getCurrentStep();
+        // Removed, not reset: a reset leaves an empty list, which still reads as
+        // "this turn reported task errors" to a client that checks for the key.
+        ConversationOutput output = step.getConversationOutput();
+        if (output != null) {
+            output.remove(MemoryKeys.TASK_ERRORS);
+        }
+        IData<List<String>> actions = step.getLatestData(MemoryKeys.ACTIONS);
+        if (actions != null && actions.getResult() != null && actions.getResult().stream().anyMatch(Conversation::isFailureAction)) {
+            List<String> kept = actions.getResult().stream().filter(action -> !isFailureAction(action)).toList();
+            var replaced = new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(kept));
+            replaced.setPublic(actions.isPublic());
+            step.storeData(replaced);
+        }
+        // injectFailureAction also appended the action to the conversation output,
+        // which
+        // is what the returned "actions" list reads: a retry that adds no action would
+        // otherwise still report the failure it has just handled.
+        if (output != null && output.get(MemoryKeys.ACTIONS.key()) instanceof List<?> outputActions
+                && outputActions.stream().anyMatch(action -> action instanceof String name && isFailureAction(name))) {
+            List<Object> keptOutput = outputActions.stream().filter(action -> !(action instanceof String name && isFailureAction(name)))
+                    .collect(Collectors.toCollection(ArrayList::new));
+            if (keptOutput.isEmpty()) {
+                output.remove(MemoryKeys.ACTIONS.key());
+            } else {
+                output.put(MemoryKeys.ACTIONS.key(), keptOutput);
+            }
+        }
+    }
+
+    private static boolean isFailureAction(String action) {
+        return action != null && action.startsWith(TASK_FAILED_ACTION_PREFIX);
+    }
+
+    /**
+     * The prefix of the action the lifecycle adds for a failed task under strict
+     * write.
+     */
+    static final String TASK_FAILED_ACTION_PREFIX = "task_failed_";
+
+    @Override
     public void say(final String message, final Map<String, Context> contexts) throws LifecycleException, ConversationNotReadyException {
-        runStep(message, contexts, true, new LinkedList<>(), new LinkedList<>());
+        runStep(message, contexts, true, new LinkedList<>(), List.of(), new LinkedList<>());
     }
 
     /**
      * @param clearedResultTypes
      *            task-type results to drop from the current step before executing
+     * @param clearedStepKeys
+     *            further step data to drop from the current step before executing
      * @param restartTaskTypes
      *            the pipeline restarts at the first task matching one of these;
      *            empty means "run every task"
      */
     private void runStep(String message, Map<String, Context> contexts, boolean startNewStep,
-                         List<String> clearedResultTypes, List<String> restartTaskTypes)
+                         List<String> clearedResultTypes, List<String> clearedStepKeys, List<String> restartTaskTypes)
             throws ConversationNotReadyException, LifecycleException {
 
+        // No rerun after an interruption: an interrupted turn usually stored no step,
+        // so the current one is the turn before it.
+        // Refused at admission too (ConversationService); this is the backstop for a
+        // state that changed while the rerun was queued.
+        if (!startNewStep && getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+            throw new ConversationNotReadyException(
+                    "The last turn was interrupted: a rerun would repeat the turn before it, so send the message again");
+        }
         // Auto-recover from transient interrupted state
         if (getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
             LOGGER.infof("Auto-recovering conversation %s from EXECUTION_INTERRUPTED",
@@ -569,14 +752,30 @@ public class Conversation implements IConversation {
 
         checkIfConversationInProgress();
 
+        // A step the email gate rejected keeps its input away from every model: a rerun
+        // would rebuild the request from that very step, with no new approval asked.
+        // The sender's next mail is a new step and is gated on its own.
+        if (!startNewStep && conversationMemory.getCurrentStep() != null && conversationMemory.getCurrentStep()
+                .getData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY) != null) {
+            throw new ConversationNotReadyException("The last step was rejected by the email approval gate and cannot be re-run.");
+        }
+
         try {
             setConversationState(ConversationState.IN_PROGRESS);
+            newTurn = startNewStep;
 
             if (startNewStep) {
+                // What a stopped turn kept for its rerun (keepStepPropertiesForRerun) ends
+                // here, with the turn it belonged to.
+                var failedStep = conversationMemory.getCurrentStep();
+                if (failedStep != null && failedStep.getData(MemoryKeys.RERUN_FAILED_TASKS.key()) != null) {
+                    removeOldInvalidProperties();
+                }
                 startNextStep();
                 // The turn's starting point for undo — see recordPropertyChanges.
                 propertiesAtTurnStart = conversationMemory instanceof ConversationMemory cm ? cm.serializedProperties() : null;
             }
+            clearedStepKeys.forEach(conversationMemory.getCurrentStep()::removeData);
             var lifecycleData = prepareLifecycleData(message, contexts, clearedResultTypes);
             executeConversationStep(lifecycleData, restartTaskTypes);
 
@@ -672,11 +871,25 @@ public class Conversation implements IConversation {
             storePropertiesPermanently(owed);
             return;
         }
-        // The keys the deferred write rewrites are no longer contested (it records them
-        // as ACCEPTED); decided now so the stored document agrees. The owed markers
-        // stay
-        // in the stored document until the write has succeeded (S5).
-        liftContestedMarkers(longTermKeysToWrite(owed));
+        // The keys this turn rewrites are no longer contested (the write records them
+        // as ACCEPTED); decided now so the stored document agrees. A make-up write is
+        // not: the store may still refuse it (the slot changed or was removed), and
+        // then
+        // nothing was accepted, so the marker is lifted only when the write confirms it
+        // (see storePropertiesPermanently). The owed markers stay in the stored
+        // document
+        // until the write has succeeded (S5).
+        Set<String> rewritten = longTermKeysToWrite(owed);
+        rewritten.removeIf(key -> isMakeUp(owed, key, conversationMemory.getConversationProperties().get(key)));
+        liftContestedMarkers(rewritten);
+    }
+
+    /**
+     * Whether the write of {@code key} is a make-up write: owed by an earlier turn
+     * and not changed by this one.
+     */
+    private boolean isMakeUp(Set<String> owed, String key, Property property) {
+        return owed.contains(key) && property != null && property.equals(longTermAtTurnStart.get(key));
     }
 
     /**
@@ -728,9 +941,22 @@ public class Conversation implements IConversation {
      * earlier task set.
      */
     private void clearStepScopedPropertiesUnlessPaused(boolean paused) {
-        if (!paused) {
+        if (!paused && !keepStepPropertiesForRerun()) {
             removeOldInvalidProperties();
         }
+    }
+
+    /**
+     * A turn that stopped at a recorded task keeps its step-scoped properties: a
+     * rerun restarts at that task, and a request template of the task may read what
+     * an earlier property setter of the same turn set, which the rerun does not run
+     * again. A new turn drops them before it starts ({@link #runStep}), so they
+     * never reach another turn.
+     */
+    private boolean keepStepPropertiesForRerun() {
+        var step = conversationMemory.getCurrentStep();
+        // Not asked of the state: on the say path it turns ERROR only after this runs.
+        return step != null && step.getData(MemoryKeys.RERUN_FAILED_TASKS.key()) != null;
     }
 
     private void startNextStep() {
@@ -777,19 +1003,34 @@ public class Conversation implements IConversation {
         if (!parsedAttachments.isEmpty()) {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
-                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn());
+                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
+                    propertiesHandler.getAttachmentPartResolver());
 
-            if (!extraction.errors().isEmpty()) {
+            // Supplied attachments replace a rerun's earlier ones, even when every one is
+            // refused: a refused replacement must not leave the previous run's file, or its
+            // notes, readable by this run's tasks. Overwritten by exact key, since
+            // removeData is a prefix match and would also drop attachments:shared etc.
+            boolean replacesEarlier = currentStep.getData(MemoryKeys.ATTACHMENTS.key()) != null
+                    || currentStep.getData(MemoryKeys.ATTACHMENT_ERRORS.key()) != null;
+            if (!extraction.errors().isEmpty() || replacesEarlier) {
                 extraction.errors().forEach(err -> LOGGER.warnv("Attachment issue in conversation {0}: {1}",
-                        conversationMemory.getConversationId(), err));
+                        conversationMemory.getConversationId(), sanitize(err)));
                 var errorData = new Data<>(MemoryKeys.ATTACHMENT_ERRORS.key(), extraction.errors());
                 errorData.setPublic(false);
                 currentStep.storeData(errorData);
             }
-            if (!extraction.attachments().isEmpty()) {
+            if (!extraction.attachments().isEmpty() || replacesEarlier) {
                 var data = new Data<>(MemoryKeys.ATTACHMENTS.key(), extraction.attachments());
                 data.setPublic(true);
                 currentStep.storeData(data);
+            }
+            // The text extracted from the earlier run's files goes with them: the history
+            // and the conversation log read it from this step, so a replacement whose files
+            // are refused (or yield no text) would otherwise still hand it to the model.
+            if (currentStep.getData(MemoryKeys.ATTACHMENT_EXTRACTS.key()) != null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of());
+                extracts.setPublic(false);
+                currentStep.storeData(extracts);
             }
         }
 
@@ -869,7 +1110,15 @@ public class Conversation implements IConversation {
                 eventSink.onGenerationFinished();
             }
         } catch (ConversationStopException unused) {
-            endConversation();
+            // STOP_CONVERSATION ends the conversation, but a reply it still owes waits
+            // for its review first; the decision ends the conversation.
+            try {
+                pauseForReplyReviewIfAsked(true);
+                endConversation();
+            } catch (ConversationPauseException review) {
+                pauseConversation(review);
+                paused = true;
+            }
         } catch (ConversationPauseException e) {
             if (conversationMemory.isCancelled()) {
                 // A cancel that landed while the pausing task ran wins over the
@@ -953,6 +1202,12 @@ public class Conversation implements IConversation {
     }
 
     private void checkActionsForConversationEnd() {
+        if (EmailReplyReview.pending(conversationMemory)) {
+            // A reply waits for review (pauseForReplyReviewIfAsked): ending now would
+            // leave a pause no one can decide and drop the reply. The decision's resume
+            // runs this check again and ends the conversation then.
+            return;
+        }
         IData<List<String>> actionData = conversationMemory.getCurrentStep().getLatestData(ACTIONS);
         if (actionData != null) {
             List<String> result = actionData.getResult();
@@ -1054,6 +1309,9 @@ public class Conversation implements IConversation {
         String userId = conversationMemory.getUserId();
         String agentId = conversationMemory.getAgentId();
         String conversationId = conversationMemory.getConversationId();
+        // Every value this conversation writes carries its taint, so a conversation no
+        // mail started is not shown it (UserMemoryEntry#origin).
+        String origin = TurnOrigin.ofConversation(conversationMemory.getOrigin(), userId);
 
         AgentConfiguration.UserMemoryConfig config = conversationMemory.getUserMemoryConfig();
 
@@ -1099,7 +1357,8 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
-                if (writeOwed && property.equals(longTermAtTurnStart.get(propertyEntry.getKey()))) {
+                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
+                if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been
                     // written since by another conversation of this user — then that newer
@@ -1124,8 +1383,24 @@ public class Conversation implements IConversation {
                 // value another agent last wrote, which it was not shown: the property may
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
-                UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
-                store.upsert(entry);
+                UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds).withOrigin(origin);
+                if (makeUp) {
+                    // Only if the slot still holds what was read (null: it was empty): a value
+                    // another conversation wrote between the read and this write is newer
+                    // than the owed one, so it stands — a plain upsert here overwrote it. An
+                    // entry deleted in between (by the user, an erasure, retention) stays
+                    // deleted: writing it back could restore erased data. The slot is looked
+                    // up by the entry's own key, the one the store checks.
+                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
+                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
+                        propertiesHandler.countLongTermWrite("skipped_newer");
+                        pending.remove(propertyEntry.getKey());
+                        continue;
+                    }
+                } else {
+                    store.upsert(entry);
+                }
                 pending.remove(propertyEntry.getKey());
                 written.add(propertyEntry.getKey());
             }
@@ -1162,16 +1437,8 @@ public class Conversation implements IConversation {
             return false;
         }
         long since = changedAt != null ? changedAt : 0L;
-        for (UserMemoryEntry entry : stored) {
-            if (entry == null || !key.equals(entry.key())) {
-                continue;
-            }
-            boolean sameSlot = visibility == Visibility.global
-                    ? entry.visibility() == Visibility.global
-                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
-            if (!sameSlot) {
-                continue;
-            }
+        UserMemoryEntry entry = slotEntry(stored, key, visibility, agentId);
+        if (entry != null) {
             // Scalars are compared as text (the stores decode numbers to whatever type
             // they like); lists and maps as decoded values, since ["a, b"] and
             // ["a", "b"] print alike.
@@ -1190,6 +1457,30 @@ public class Conversation implements IConversation {
             return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;
         }
         return false;
+    }
+
+    /**
+     * The entry among {@code stored} that a write of {@code key} with
+     * {@code visibility} by {@code agentId} replaces — the shared global one for a
+     * global write, the agent's own non-global one otherwise (the stores' upsert
+     * identity) — or {@code null} if there is none.
+     */
+    static UserMemoryEntry slotEntry(List<UserMemoryEntry> stored, String key, Visibility visibility, String agentId) {
+        if (stored == null) {
+            return null;
+        }
+        for (UserMemoryEntry entry : stored) {
+            if (entry == null || !key.equals(entry.key())) {
+                continue;
+            }
+            boolean sameSlot = visibility == Visibility.global
+                    ? entry.visibility() == Visibility.global
+                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
+            if (sameSlot) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1292,7 +1583,7 @@ public class Conversation implements IConversation {
 
     /** Spend and usage records the secret-context scrub leaves alone. */
     private static final Set<String> ACCOUNTING_KEYS = Set.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_METERED_COST,
-            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
+            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
 
     private boolean isSecretContextKey(String dataKey) {
         return dataKey.startsWith(KEY_CONTEXT + ":") && secretContextKeys.contains(dataKey.substring(KEY_CONTEXT.length() + 1));
@@ -1519,7 +1810,10 @@ public class Conversation implements IConversation {
                     || MemoryKeys.PROPERTIES_EXTRACTED.key().equals(key)) {
                 writable.setResult(List.of());
                 writable.setPossibleResults(null);
-            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":")) {
+            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":") && !ACCOUNTING_KEYS.contains(key)) {
+                // Accounting records are numbers the engine wrote, not client text: a
+                // secret that happens to read "0.125" must not turn a recorded cost into
+                // a placeholder every spend reader then skips.
                 Object cleaned = scrubSecretInputFrom(datum.getResult(), needles, tokens);
                 if (cleaned != null) {
                     writable.setResult(cleaned);
@@ -1657,7 +1951,11 @@ public class Conversation implements IConversation {
                 // Persisted copy is scrubbed of inline base64 payloads; the live payload
                 // has already been captured into ATTACHMENTS memory for this turn.
                 Context persistedCopy = AttachmentContextExtractor.scrubInlinePayload(key, context.get(key));
-                contextData.add(new Data<>(KEY_CONTEXT + ":" + key, persistedCopy));
+                // No possibleResults: the two-argument constructor repeats the value there
+                // as a one-element list, which nothing reads for a context entry and which
+                // stored every context value twice in the step (and a third time in the
+                // turn's output, the copy clients read).
+                contextData.add(new Data<>(KEY_CONTEXT + ":" + key, persistedCopy, List.of()));
             }
         }
         return contextData;
@@ -1666,6 +1964,7 @@ public class Conversation implements IConversation {
     private void executeWorkflows(List<IData<?>> data, List<String> lifecycleTaskTypes)
             throws LifecycleException, ConversationStopException, ConversationPauseException {
         boolean first = true;
+        boolean reachedFailedWorkflow = false;
         for (IExecutableWorkflow executableWorkflow : executableWorkflows) {
             var step = conversationMemory.getCurrentStep();
             step.setCurrentWorkflowId(executableWorkflow.getWorkflowId());
@@ -1680,10 +1979,212 @@ public class Conversation implements IConversation {
                 IData<?> current = keepReplacements ? step.getData(datum.getKey()) : null;
                 step.storeData(current != null ? current : datum);
             });
+            if (first) {
+                // The gate a mail turn carries is recorded on the conversation, so its
+                // later turns without one (a self-continuation, a scheduled check-back)
+                // are gated as it was (EmailApprovalGate#of).
+                EmailApprovalGate.record(conversationMemory, data);
+                pauseBeforeRunIfEmailGateAsks(data, executableWorkflow.getWorkflowId());
+            }
             first = false;
             ILifecycleManager lifecycleManager = executableWorkflow.getLifecycleManager();
-            lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
+            String workflowId = executableWorkflow.getWorkflowId();
+            FailedTask failed = workflowId == null ? null : rerunFailedTasks.get(workflowId);
+            if (failed != null) {
+                lifecycleManager.rerunFromFailedTask(conversationMemory, failed.index(), failed.type(), lifecycleTaskTypes);
+                reachedFailedWorkflow = true;
+            } else if (reachedFailedWorkflow) {
+                // The failure stopped the turn before this workflow started: it has run
+                // nothing yet, so it runs in full, not from the output restart point.
+                lifecycleManager.executeLifecycle(conversationMemory, new LinkedList<>());
+            } else if (!rerunFailedTasks.isEmpty()) {
+                // A workflow before the one that failed completed in the failed turn.
+                continue;
+            } else {
+                lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
+            }
         }
+        pauseForReplyReviewIfAsked();
+    }
+
+    /**
+     * Reply review (email plan v3 §8.2): a mail turn the email channel armed
+     * ({@link EmailReplyReview#armed}) pauses once its whole pipeline has run and
+     * before the channel queues the reply — a RULE pause after the last workflow,
+     * with the draft (the whole text the reply would carry) on the step. Its
+     * decision runs no task ({@link #decideReplyReview}). A turn with nothing to
+     * send does not wait.
+     */
+    private void pauseForReplyReviewIfAsked() throws ConversationPauseException {
+        pauseForReplyReviewIfAsked(false);
+    }
+
+    /**
+     * As {@link #pauseForReplyReviewIfAsked()}; {@code endAfter} when the turn
+     * stopped the conversation ({@code STOP_CONVERSATION}): the decision ends it.
+     */
+    private void pauseForReplyReviewIfAsked(boolean endAfter) throws ConversationPauseException {
+        if (executableWorkflows.isEmpty() || !EmailReplyReview.armed(conversationMemory)) {
+            return;
+        }
+        var step = conversationMemory.getCurrentStep();
+        if (step.getData(EmailReplyReview.MARKER) != null || step.getData(EmailReplyReview.DECISION_KEY) != null) {
+            return;
+        }
+        var outputs = conversationMemory.getConversationOutputs();
+        String draft = outputs == null || outputs.isEmpty() ? "" : EmailReplyThread.replyText(outputs, outputs.size() - 1);
+        if (draft.isBlank()) {
+            return;
+        }
+        step.storeData(new Data<>(EmailReplyReview.MARKER, EmailReplyReview.marker(draft, endAfter)));
+        // What the email channel reads: no notice to the sender, no reply yet.
+        step.addConversationOutputString(EmailReplyReview.OUTPUT_KEY, EmailReplyReview.PENDING);
+        String lastWorkflowId = executableWorkflows.get(executableWorkflows.size() - 1).getWorkflowId();
+        throw new ConversationPauseException(lastWorkflowId, -1, EmailReplyReview.reasonOf(conversationMemory),
+                ConversationPauseException.PauseOrigin.RULE);
+    }
+
+    /**
+     * What later turns read of an edited reply is what was sent. The draft was
+     * every output the reply joins ({@link EmailReplyThread#replyText}: for a
+     * conversation's first mail, what {@code CONVERSATION_START} said too), and the
+     * edit replaces all of it: the mail step's output becomes the approver's text —
+     * the conversation output {@code output} (what the model's history and the
+     * conversation log are built from) and the {@code output} datum
+     * ({@code {memory.last.output}}) — and the earlier outputs of that range lose
+     * theirs, as does every {@code output:text:*} item. Otherwise the model, or a
+     * later unreviewed reply (under {@code firstContact} or {@code external}),
+     * could repeat what the reviewer removed.
+     */
+    private void replaceReplyOutputWithEdit(IWritableConversationStep step, String edited) {
+        clearOutput(step);
+        step.addConversationOutputList(MemoryKeys.OUTPUT_PREFIX, List.of(edited));
+        var outputData = new Data<>(MemoryKeys.OUTPUT_PREFIX, List.of(edited));
+        outputData.setPublic(true);
+        step.storeData(outputData);
+        var steps = conversationMemory.getAllSteps();
+        int count = steps.size();
+        if (count < 2 || steps.get(0) != step) {
+            return;
+        }
+        // Forward order (0 = oldest), the same outputs replyText reads.
+        List<IConversationMemory.IConversationStep> forward = new ArrayList<>(count);
+        List<ConversationOutput> outputs = new ArrayList<>(count);
+        for (int i = count - 1; i >= 0; i--) {
+            forward.add(steps.get(i));
+            outputs.add(steps.get(i).getConversationOutput());
+        }
+        for (int i = EmailReplyThread.replyStart(outputs, count - 1); i < count - 1; i++) {
+            if (forward.get(i) instanceof IWritableConversationStep earlier) {
+                clearOutput(earlier);
+            }
+        }
+    }
+
+    /**
+     * Drops what a step said: its {@code output} and {@code output:text:*}
+     * conversation outputs and data.
+     */
+    private static void clearOutput(IWritableConversationStep step) {
+        var conversationOutput = step.getConversationOutput();
+        if (conversationOutput != null) {
+            for (String key : new ArrayList<>(conversationOutput.keySet())) {
+                if (key != null && (key.equals(MemoryKeys.OUTPUT_PREFIX) || key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:"))) {
+                    step.removeConversationOutput(key);
+                }
+            }
+        }
+        for (String key : new ArrayList<>(step.getAllKeys())) {
+            if (key != null && (key.equals(MemoryKeys.OUTPUT_PREFIX) || key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:"))) {
+                step.removeData(key);
+            }
+        }
+    }
+
+    /**
+     * The decision of a reply review: nothing of the pipeline runs again. An
+     * approval records {@link EmailReplyReview#APPROVED}, or with a changed
+     * {@code editedAnswer} {@link EmailReplyReview#EDITED}; either way the text
+     * approved is recorded as {@link EmailReplyReview#TEXT_OUTPUT_KEY}, which is
+     * the only text the email channel then sends — the approval is bound to it, so
+     * a later rerun of the step, which re-renders its output but keeps the
+     * decision, cannot put unreviewed text into the reply. A rejection (an expiry
+     * too) records {@link EmailReplyReview#REJECTED}, and nothing is sent. The edit
+     * is data: never a template, a property or a model message; the step keeps
+     * digests and sizes of both texts.
+     */
+    private void decideReplyReview(HitlDecision decision, IWritableConversationStep step, IData<Object> marker) {
+        String draft = EmailReplyReview.draftOf(marker.getResult());
+        step.removeData(EmailReplyReview.MARKER);
+        // A candidate the agent's own review policy kept is not what this pause
+        // reviews: the whole reply is.
+        takeRevisionCandidate(step);
+        String outcome;
+        var record = new LinkedHashMap<String, Object>();
+        if (decision.getVerdict() == HitlDecision.HitlVerdict.APPROVED) {
+            String edited = decision.getEditedAnswer();
+            if (edited != null && !edited.equals(draft)) {
+                outcome = EmailReplyReview.EDITED;
+                step.addConversationOutputString(EmailReplyReview.TEXT_OUTPUT_KEY, edited);
+                replaceReplyOutputWithEdit(step, edited);
+                // The draft stays in the step's own decision record (never in the audit
+                // ledger, which keeps digests): what the model wrote, for the reviewer.
+                record.put("draft", draft);
+                record.put("originalSha256", EditMetrics.sha256Hex(draft));
+                record.put("editedSha256", EditMetrics.sha256Hex(edited));
+                record.put("originalChars", draft == null ? 0 : draft.codePointCount(0, draft.length()));
+                record.put("editedChars", edited.codePointCount(0, edited.length()));
+            } else {
+                outcome = EmailReplyReview.APPROVED;
+                if (draft != null && !draft.isBlank()) {
+                    // The approval is bound to the text approved: a rerun keeps the decision
+                    // but renders the step's output again, which nobody approved.
+                    step.addConversationOutputString(EmailReplyReview.TEXT_OUTPUT_KEY, draft);
+                }
+            }
+        } else {
+            outcome = EmailReplyReview.REJECTED;
+        }
+        record.put("decision", outcome);
+        if (decision.getDecidedBy() != null) {
+            record.put("decidedBy", decision.getDecidedBy());
+        }
+        step.storeData(new Data<>(EmailReplyReview.DECISION_KEY, record));
+        step.addConversationOutputString(EmailReplyReview.OUTPUT_KEY, outcome);
+        clearHitlStatusMarker(step);
+        clearHitlBookmark();
+        stripPauseAction(step);
+        if (EmailReplyReview.endsAfter(marker.getResult())) {
+            // The turn had stopped the conversation (STOP_CONVERSATION).
+            endConversation();
+        }
+        LOGGER.infof("Reply review of conversation '%s' decided: %s", sanitize(conversationMemory.getConversationId()), outcome);
+    }
+
+    /**
+     * The email approval gate's pause before the agent runs (email plan v3 §8.1,
+     * {@code firstContact} / {@code everyTurn}): once the turn's input and context
+     * are on the step and before its first task — for a new conversation before
+     * {@code CONVERSATION_START}, so nothing of the agent runs and no model is
+     * called. A RULE pause on the first workflow at task index {@code -1}: the
+     * resume continues at index 0, i.e. runs the whole turn. The marker tells the
+     * resume (and the timeout bookmark) that this was the email gate's pause.
+     */
+    private void pauseBeforeRunIfEmailGateAsks(List<IData<?>> data, String firstWorkflowId) throws ConversationPauseException {
+        EmailApprovalGate.Policy gate = EmailApprovalGate.preRunRequested(conversationMemory, data, newTurn);
+        if (gate == null) {
+            return;
+        }
+        // The marker says whether the held turn is the conversation's start: a rejected
+        // start ends the conversation (rejectBeforeRun).
+        conversationMemory.getCurrentStep()
+                .storeData(new Data<>(EmailApprovalGate.PRE_RUN_MARKER, startTurn
+                        ? EmailApprovalGate.PRE_RUN_START
+                        : EmailApprovalGate.INHERITED_PRE_RUN_REASON.equals(gate.pauseReason())
+                                ? EmailApprovalGate.PRE_RUN_INHERITED
+                                : Boolean.TRUE));
+        String reason = gate.pauseReason() != null && !gate.pauseReason().isBlank() ? gate.pauseReason() : EmailApprovalGate.DEFAULT_PRE_RUN_REASON;
+        throw new ConversationPauseException(firstWorkflowId, -1, reason, ConversationPauseException.PauseOrigin.RULE);
     }
 
     /**
@@ -1889,6 +2390,7 @@ public class Conversation implements IConversation {
                 executable.getLifecycleManager().executeLifecycle(conversationMemory, null);
             }
         }
+        pauseForReplyReviewIfAsked();
         return true;
     }
 
@@ -2224,6 +2726,33 @@ public class Conversation implements IConversation {
             // gracefully (Task 9). Only RULE pauses short-circuit on REJECTED.
             boolean toolPause = "TOOL_CALL".equals(conversationMemory.getHitlPauseType());
 
+            // Reply review (pauseForReplyReviewIfAsked): the whole turn has run, so the
+            // decision only says what the email channel sends.
+            IData<Object> replyReviewMarker = toolPause ? null : currentStep.getData(EmailReplyReview.MARKER);
+            if (replyReviewMarker != null) {
+                decideReplyReview(decision, currentStep, replyReviewMarker);
+                return;
+            }
+
+            // The email gate's pause before the agent ran (pauseBeforeRunIfEmailGateAsks):
+            // nothing of the turn has run, so there is no draft to revise or edit. A
+            // rejection answers with the target's rejectedReply (none in trigger mode);
+            // an approval runs the whole turn from its first task.
+            IData<Object> emailPreRunMarker = toolPause ? null : currentStep.getData(EmailApprovalGate.PRE_RUN_MARKER);
+            boolean emailPreRun = emailPreRunMarker != null;
+            if (emailPreRun) {
+                currentStep.removeData(EmailApprovalGate.PRE_RUN_MARKER);
+                if (decision.getVerdict() == HitlDecision.HitlVerdict.REJECTED) {
+                    rejectBeforeRun(currentStep, EmailApprovalGate.PRE_RUN_START.equals(emailPreRunMarker.getResult()));
+                    return;
+                }
+                // The pre-run decision under its own key: hitlDecision is rewritten by every
+                // later resume of this step (a tool pause of the approved turn), and the
+                // mail channel must still read this approval as the one of the mail.
+                currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.APPROVED_OUTPUT_VALUE);
+                decision.setEditedAnswer(null);
+            }
+
             // onRejection: REVISE — the answer a rule pause kept for revision. Taken
             // off the step on every decision; its round count carries over to any
             // later pause of this turn.
@@ -2320,6 +2849,9 @@ public class Conversation implements IConversation {
                 setConversationState(ConversationState.ERROR);
                 throw new LifecycleException("Paused workflow '" + pausedWorkflowId + "' no longer exists (config drift)");
             }
+            // The turn ran to its end after an earlier pause (a tool call, the email
+            // gate before the agent ran): its reply waits for review now.
+            pauseForReplyReviewIfAsked();
             // The answer exists, as in executeConversationStep: a streaming client that
             // leaves from now on must not cancel (and so discard) a turn that is only
             // being stored — its approved tool calls have already run.
@@ -2328,7 +2860,12 @@ public class Conversation implements IConversation {
                 eventSink.onGenerationFinished();
             }
         } catch (ConversationStopException unused) {
-            endConversation();
+            try {
+                pauseForReplyReviewIfAsked(true);
+                endConversation();
+            } catch (ConversationPauseException review) {
+                pauseConversation(review);
+            }
         } catch (ConversationPauseException e) {
             if (conversationMemory.isCancelled()) {
                 endConversation(); // cancel wins over a re-pause (see executeConversationStep)
@@ -2391,6 +2928,38 @@ public class Conversation implements IConversation {
             }
             if (outputProvider != null)
                 outputProvider.renderOutput(conversationMemory);
+        }
+    }
+
+    /**
+     * A rejected email pre-run pause: the turn ends without running, answered with
+     * the target's {@code rejectedReply} when it has one, and marked so the email
+     * reply path sends that text rather than a generic one.
+     * <p>
+     * A rejected <em>start</em> — the conversation was held before
+     * {@code CONVERSATION_START} — also ends the conversation: its start never ran,
+     * so it must not stay READY for a later mail of the thread (or the sender's
+     * correlation) to continue as if it had. The next mail starts a fresh one.
+     */
+    private void rejectBeforeRun(IWritableConversationStep currentStep, boolean heldStart) {
+        EmailApprovalGate.Policy gate = EmailApprovalGate.of(conversationMemory);
+        String reply = gate != null ? gate.rejectedReply() : null;
+        if (reply != null && !reply.isBlank()) {
+            var rejectionData = new Data<>(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
+            rejectionData.setPublic(true);
+            currentStep.storeData(rejectionData);
+            currentStep.addConversationOutputList(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
+        }
+        currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.REJECTED_OUTPUT_VALUE);
+        // A person (or the expiry) kept this turn's input away from the agent, so no
+        // later turn may hand it to a model as history either: the step is withheld
+        // exactly like an input a guardrail refused (the LLM history, the rolling
+        // summary and the recall tool all read this flag).
+        currentStep.storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY, Boolean.TRUE));
+        clearHitlStatusMarker(currentStep);
+        clearHitlBookmark();
+        if (heldStart) {
+            endConversation();
         }
     }
 

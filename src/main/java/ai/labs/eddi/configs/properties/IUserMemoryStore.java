@@ -173,9 +173,22 @@ public interface IUserMemoryStore {
     /**
      * Upserts each pair as a {@code global} entry. Refuses a
      * {@linkplain #isReservedKey reserved key} with
-     * {@link ReservedMemoryKeyException} before writing anything.
+     * {@link ReservedMemoryKeyException} before writing anything. The entries are
+     * untainted ({@link UserMemoryEntry#origin()} cleared).
      */
     void mergeProperties(String userId, Properties properties) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #mergeProperties(String, Properties)} by a writer of {@code origin}
+     * ({@code null}: untainted). A store that cannot record origins refuses a
+     * tainted write rather than store it as untainted.
+     */
+    default void mergeProperties(String userId, Properties properties, String origin) throws IResourceStore.ResourceStoreException {
+        if (origin != null) {
+            throw new IResourceStore.ResourceStoreException(getClass().getSimpleName() + " cannot record the origin of a property write");
+        }
+        mergeProperties(userId, properties);
+    }
 
     /**
      * Deletes the user's {@code global} entries, <strong>except</strong>
@@ -347,6 +360,85 @@ public interface IUserMemoryStore {
     }
 
     /**
+     * Writes {@code entry} at its upsert identity (see {@link #upsert}) only if
+     * that identity still holds what the caller read: nothing at all when
+     * {@code expected} is {@code null}, otherwise the entry {@code expected} — the
+     * same id with the same {@code updatedAt}. The compare-and-set counterpart of
+     * {@link #upsert}, for a writer that decided from a read that its value may be
+     * written and must lose to anything written after that read.
+     * <p>
+     * The owed long-term make-up write of a conversation is such a writer: it reads
+     * the user's entries, finds nothing newer than its change, and writes. With a
+     * plain {@link #upsert} another conversation's value written between the read
+     * and the write was overwritten by the older one.
+     * <p>
+     * An empty slot is filled with {@link #insertIfAbsent}, an occupied one through
+     * {@link #replaceIfUnchanged}, so the write is atomic in every store that
+     * overrides both — the MongoDB and PostgreSQL stores do. On MongoDB, filling an
+     * empty slot is atomic only under its unique identity indexes
+     * ({@code UserMemoryIdentityIndexes}), which a deployment still holding
+     * duplicate entries it could not merge runs without. A {@code null}
+     * {@code updatedAt} on {@code expected} matches an entry stored without one.
+     * Refuses a {@linkplain #isRefusedWriteKey reserved key} like {@link #upsert}.
+     *
+     * @param expected
+     *            the entry read at {@code entry}'s identity, or {@code null} if the
+     *            read found none
+     * @return true if the entry was written; false if the identity changed since
+     *         the read (an entry appeared, was rewritten, or was deleted) and
+     *         nothing was written
+     * @throws IllegalArgumentException
+     *             if {@code expected} is not at {@code entry}'s identity
+     */
+    default boolean upsertIfUnchanged(UserMemoryEntry entry, UserMemoryEntry expected) throws IResourceStore.ResourceStoreException {
+        checkConditionalUpsert(entry, expected);
+        if (expected == null) {
+            return insertIfAbsent(entry) != null;
+        }
+        return replaceIfUnchanged(expected.id(), entry, expected.updatedAt());
+    }
+
+    /**
+     * Argument checks of {@link #upsertIfUnchanged}: {@code expected}, when given,
+     * must be the entry an {@link #upsert} of {@code entry} would replace — same
+     * user and key, and the shared global entry for a global write or the writing
+     * agent's own non-global entry otherwise.
+     */
+    static void checkConditionalUpsert(UserMemoryEntry entry, UserMemoryEntry expected) {
+        if (entry == null) {
+            throw new IllegalArgumentException("entry must not be null");
+        }
+        if (entry.userId() == null || entry.key() == null) {
+            throw new IllegalArgumentException("upsertIfUnchanged needs a userId and a key");
+        }
+        rejectReservedKey(entry.key());
+        if (expected == null) {
+            return;
+        }
+        if (expected.id() == null) {
+            throw new IllegalArgumentException("upsertIfUnchanged: the expected entry has no id");
+        }
+        if (!atUpsertIdentity(entry, expected)) {
+            throw new IllegalArgumentException("upsertIfUnchanged: the expected entry is not at the entry's upsert identity");
+        }
+    }
+
+    /**
+     * Whether {@code other} is the entry an {@link #upsert} of {@code entry} would
+     * replace: same user and key, and the shared global entry for a global write or
+     * the writing agent's own non-global entry otherwise.
+     */
+    static boolean atUpsertIdentity(UserMemoryEntry entry, UserMemoryEntry other) {
+        if (entry == null || other == null || entry.userId() == null || entry.key() == null) {
+            return false;
+        }
+        boolean global = entry.visibility() == Visibility.global;
+        return entry.userId().equals(other.userId()) && entry.key().equals(other.key()) && (global
+                ? other.visibility() == Visibility.global
+                : other.visibility() != Visibility.global && Objects.equals(entry.sourceAgentId(), other.sourceAgentId()));
+    }
+
+    /**
      * Sets the {@linkplain UserMemoryEntry#assessment() assessment} (and
      * {@code supersededBy}) of the entry {@code entryId} only if its
      * {@code updatedAt} still equals {@code expectedUpdatedAt}; {@code conflicted}
@@ -397,9 +489,26 @@ public interface IUserMemoryStore {
      *            DESC)
      * @param maxEntries
      *            maximum entries to return
+     *            <p>
+     *            Leaves out every {@linkplain UserMemoryEntry#isTainted() tainted}
+     *            entry, in the query and before {@code maxEntries}: the view of a
+     *            reader no mail started. A tainted reader, an administrator's view
+     *            and the engine's own bookkeeping use
+     *            {@link #getVisibleEntries(String, String, List, String, int, boolean)}.
      */
     List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #getVisibleEntries}, with the tainted entries too when
+     * {@code includeTainted}. A store that cannot filter by origin answers the
+     * untainted view: a reader shown too little is safe, one shown too much is not.
+     */
+    default List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                    boolean includeTainted)
+            throws IResourceStore.ResourceStoreException {
+        return getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+    }
 
     /**
      * {@link #getVisibleEntries} for an agent that requires peer verification:
@@ -407,11 +516,22 @@ public interface IUserMemoryStore {
      * ({@link UserMemoryEntry#writtenByAgentOtherThan}), since no signature covers
      * them. The team's lessons are kept. The entries are left out in the query,
      * before {@code maxEntries} is applied, so other agents' entries do not take
-     * the places of the ones the reader is shown.
+     * the places of the ones the reader is shown. Tainted entries are left out as
+     * well, as {@link #getVisibleEntries} does.
      */
     List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                               int maxEntries)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #getVisibleEntriesForVerifyingReader}, with the tainted entries too
+     * when {@code includeTainted}; the untainted view where a store cannot filter.
+     */
+    default List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
+                                                                      int maxEntries, boolean includeTainted)
+            throws IResourceStore.ResourceStoreException {
+        return getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries);
+    }
 
     /**
      * Owner prefix for TEAM-OWNED memory (I8): a group's retro lessons are stored

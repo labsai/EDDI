@@ -247,6 +247,20 @@ public interface IRestAgentStore extends IRestVersionInfo {
      */
     String signingKeyProblem(String id);
 
+    /**
+     * Not an endpoint (no HTTP method). Moves the agent's descriptor from
+     * {@code fromVersion} to {@code toVersion} after a caller inside the process
+     * saved the agent through {@link #updateAgent}.
+     * <p>
+     * A {@code PUT} over HTTP needs no such call: {@code DocumentDescriptorFilter}
+     * moves the descriptor when it sees the response. A call made in process never
+     * passes that filter, and an agent whose descriptor stays a version behind
+     * cannot be saved again, cannot start a conversation on the new version and
+     * breaks the deployment status listing once that version is deployed. Throws a
+     * 500 naming both versions when the descriptor cannot be moved.
+     */
+    void advanceDescriptor(String id, int fromVersion, int toVersion);
+
     @POST
     @Path("/{id}")
     @Operation(description = "Duplicate this agent. The copy gets no identity and signInterAgentMessages off: its signing keys "

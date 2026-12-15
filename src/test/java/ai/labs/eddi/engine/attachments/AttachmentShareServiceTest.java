@@ -150,7 +150,10 @@ class AttachmentShareServiceTest {
             assertTrue(r.resolved().isEmpty());
             String reason = r.refused().get(0).reason();
             assertTrue(reason.startsWith("ambiguous"), reason);
-            assertTrue(reason.contains("1, 2"), reason);
+            // Numbered with the type and size listAttachments shows, so they can be told
+            // apart.
+            assertTrue(reason.contains("(1: application/pdf, 1 bytes; 2: application/pdf, 2 bytes)")
+                    || reason.contains("(1: application/pdf, 2 bytes; 2: application/pdf, 1 bytes)"), reason);
             assertFalse(reason.contains(REF_PDF) || reason.contains(REF_TXT), reason);
             assertEquals(1, refused(Refusal.AMBIGUOUS));
         }
@@ -166,7 +169,7 @@ class AttachmentShareServiceTest {
             String reason = r.refused().get(0).reason();
             assertTrue(reason.startsWith("ambiguous"), reason);
             assertFalse(reason.contains("2,") || reason.contains("(2"), reason);
-            assertTrue(reason.contains("3"), reason);
+            assertTrue(reason.contains("(3: application/pdf"), reason);
             // and the bare number really does select the file with that name
             assertEquals(1, service.resolveNames(l, List.of("2")).resolved().size());
         }
@@ -176,7 +179,8 @@ class AttachmentShareServiceTest {
             var r = service.resolveNames(listing, List.of("report.pdf#u3", "report.pdf#p1-2"));
             assertTrue(r.resolved().isEmpty());
             r.refused().forEach(x -> assertEquals(Refusal.PART.text(), x.reason()));
-            assertTrue(Refusal.PART.text().startsWith("parts of a file cannot be shared yet"));
+            // This service has no document structure, so it cannot resolve parts.
+            assertTrue(Refusal.PART.text().startsWith("parts of this file cannot be shared"));
         }
 
         @Test

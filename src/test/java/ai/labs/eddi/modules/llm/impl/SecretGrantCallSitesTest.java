@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
@@ -21,6 +22,7 @@ import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.SingleRecordReads;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -55,8 +57,10 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -88,6 +92,7 @@ class SecretGrantCallSitesTest {
     @BeforeEach
     void setUp() throws Exception {
         provider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(provider);
         when(provider.isAvailable()).thenReturn(true);
         when(provider.resolve(KEY)).thenReturn("sk-plaintext");
         when(provider.getMetadata(KEY))
@@ -324,6 +329,30 @@ class SecretGrantCallSitesTest {
         }
 
         @Test
+        @DisplayName("an MCP tool tells the result cache whether the calling agent is still granted, without calling the server")
+        void mcpToolReportsTheGrantToTheCache() {
+            var manager = new McpToolProviderManager(variables, secretResolver);
+            var config = new McpServerConfig();
+            config.setName("weather");
+            config.setUrl("https://mcp.example.com/mcp");
+            config.setApiKey(REF);
+            var calls = new AtomicInteger();
+            Map<String, ToolExecutor> executors = Map.of("weather_now", (request, memoryId) -> {
+                calls.incrementAndGet();
+                return "sunny";
+            });
+
+            var forA = assertInstanceOf(GrantCheckedToolExecutor.class,
+                    manager.grantChecked(executors, config, SecretAccess.agent(AGENT_A)).get("weather_now"));
+            var forB = assertInstanceOf(GrantCheckedToolExecutor.class,
+                    manager.grantChecked(executors, config, SecretAccess.agent(AGENT_B)).get("weather_now"));
+
+            assertDoesNotThrow(forA::requireGrant);
+            assertThrows(IllegalArgumentException.class, forB::requireGrant);
+            assertEquals(0, calls.get(), "the grant check never reaches the server");
+        }
+
+        @Test
         @DisplayName("in the LLM tool loop a refused MCP call reaches the model as text, is not cached, and the loop goes on")
         void llmToolLoopTellsTheModel() throws Exception {
             var manager = new McpToolProviderManager(variables, secretResolver);
@@ -397,6 +426,20 @@ class SecretGrantCallSitesTest {
             peer.setUrl("https://peer.example.com");
             peer.setApiKey("${vars:outer}");
             assertEquals(REF, a2a.bindCredential(peer).getApiKey());
+            var files = new A2AFilesConfig();
+            peer.setFiles(files);
+            assertSame(files, a2a.bindCredential(peer).getFiles(), "the attachment policy survives the expansion");
+        }
+
+        @Test
+        @DisplayName("the vault revisions of a cache partition are not part of the connection fingerprint a call is bound to")
+        void revisionsStayOutOfTheConnectionFingerprint() {
+            String apiKey = "${connection:crm}";
+            String partition = apiKey + "|v1:abc" + McpToolProviderManager.REVISIONS_MARKER + "${vault:k}=r1\n";
+
+            assertEquals("v1:abc", McpToolProviderManager.checkedFingerprint(apiKey, partition));
+            assertEquals("v1:abc", McpToolProviderManager.checkedFingerprint(apiKey, apiKey + "|v1:abc"));
+            assertNull(McpToolProviderManager.checkedFingerprint(apiKey, "${connection:other}|v1:abc"));
         }
 
         @Test

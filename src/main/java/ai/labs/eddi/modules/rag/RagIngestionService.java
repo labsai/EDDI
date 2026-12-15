@@ -16,12 +16,14 @@ import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.DocumentSplitter;
 import dev.langchain4j.data.document.Metadata;
@@ -50,6 +52,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -85,6 +88,12 @@ public class RagIngestionService {
     public static final SecretAccess KNOWLEDGE_BASE_INGESTION = SecretAccess.withoutAgent("knowledge base ingestion");
 
     private static final Logger LOGGER = Logger.getLogger(RagIngestionService.class);
+
+    /**
+     * How long one direct ingestion may wait out the embedding provider's rate
+     * limit, in total, before it fails as throttled.
+     */
+    static final Duration DIRECT_INGESTION_MAX_WAIT = Duration.ofMinutes(10);
 
     private final EmbeddingModelFactory embeddingModelFactory;
     private final EmbeddingStoreFactory embeddingStoreFactory;
@@ -256,7 +265,10 @@ public class RagIngestionService {
         String ingestionId = UUID.randomUUID().toString();
         ingestionState.put(statusKey(ragConfigId, ingestionId), "pending");
 
-        Thread.startVirtualThread(() -> processIngestion(ragConfigId, kbId, ingestionId, documentContent, documentName, ragConfig, replace));
+        // The ingestion writes the knowledge base's stores under the org of the request
+        // that started it, not on the virtual thread's own (unbound) one.
+        Thread.startVirtualThread(OrgPropagation
+                .wrap(() -> processIngestion(ragConfigId, kbId, ingestionId, documentContent, documentName, ragConfig, replace)));
 
         return ingestionId;
     }
@@ -295,11 +307,18 @@ public class RagIngestionService {
             // 3. Embed + Store
             // DOCUMENT: these vectors are being stored. An asymmetric model embeds a
             // document differently from a query, and gets to know which.
-            EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT, KNOWLEDGE_BASE_INGESTION);
-            clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
-            Embedder ingestor = new Embedder(splitter, model, ragConfigId, ragConfig);
+            EmbeddingModel built = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT, KNOWLEDGE_BASE_INGESTION);
+            clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, built));
+            // Bound to a deadline of its own: this runs on its own virtual thread, not a
+            // request thread, so it may wait out a provider's rate limit for longer than
+            // an unbound caller is allowed to.
+            EmbeddingModel model = ThrottledEmbeddingModel.boundTo(built, Instant.now().plus(DIRECT_INGESTION_MAX_WAIT));
+            Embedder ingestor = new Embedder(splitter, model, built, ragConfigId, ragConfig);
+
             if (replace) {
-                Map<String, String> modelBinding = embeddingModelFactory.bindingOf(model);
+                // The factory records its binding against the model it built, not against the
+                // deadline-bound copy of it.
+                Map<String, String> modelBinding = embeddingModelFactory.bindingOf(built);
                 // The lease is held from before embedding until the cleanup is done, so
                 // a delete arriving meanwhile — on any instance — waits and then removes
                 // these chunks too, instead of answering "deleted" and being undone by
@@ -356,6 +375,11 @@ public class RagIngestionService {
     private final class Embedder {
         private final DocumentSplitter splitter;
         private final EmbeddingModel model;
+        /**
+         * The model as the factory built it: the one its binding and space are recorded
+         * for.
+         */
+        private final EmbeddingModel built;
         private final String ragConfigId;
         private final RagConfiguration ragConfig;
         /**
@@ -366,12 +390,13 @@ public class RagIngestionService {
          */
         private final VectorSpace embeddedWith;
 
-        private Embedder(DocumentSplitter splitter, EmbeddingModel model, String ragConfigId, RagConfiguration ragConfig) {
+        private Embedder(DocumentSplitter splitter, EmbeddingModel model, EmbeddingModel built, String ragConfigId, RagConfiguration ragConfig) {
             this.splitter = splitter;
             this.model = model;
+            this.built = built;
             this.ragConfigId = ragConfigId;
             this.ragConfig = ragConfig;
-            this.embeddedWith = embeddingModelFactory != null ? embeddingModelFactory.spaceOf(model) : null;
+            this.embeddedWith = embeddingModelFactory != null ? embeddingModelFactory.spaceOf(built) : null;
         }
 
         void ingest(Document document, EmbeddingStore<TextSegment> store, Map<String, String> storeBinding, LeaseHandle lease,
@@ -380,6 +405,9 @@ public class RagIngestionService {
             if (segments.isEmpty()) {
                 return;
             }
+            // The held model's grant, right before the document text reaches the provider:
+            // the model was taken before the store was opened, which can take a while.
+            embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(built), KNOWLEDGE_BASE_INGESTION);
             List<Embedding> embeddings = model.embedAll(segments).content();
             // The store's grant, against the binding it was built with, before anything
             // below records the knowledge base's model or vector size: a refusal must
@@ -406,12 +434,12 @@ public class RagIngestionService {
             if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
                 vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), true);
             }
-            requireHeld(lease, documentName, "storing the new version");
-            // And once more right before the write, so the reads above and the lease
-            // check do not widen the window between check and write. A refusal here
-            // stores nothing and keeps the previous version; it can no longer undo the
-            // records above, which only narrows the window the first check closes.
+            // The grant lookup can wait (a metadata read), so it comes BEFORE the lease
+            // check: a lease that lapsed during the lookup is seen immediately before
+            // the write, not after it. A refusal here stores nothing and keeps the
+            // previous version.
             embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+            requireHeld(lease, documentName, "storing the new version");
             store.addAll(embeddings, segments);
             if (vectorSpaceGuard != null) {
                 verifyAfterWrite(store, segments);
@@ -473,10 +501,12 @@ public class RagIngestionService {
         // isNotEqualTo matches them too, so they are superseded as well.
         if (lease != null) {
             try {
-                requireHeld(lease, documentName, "removing the previous version");
-                // And again before the removal: a large addAll takes time too. A refusal
-                // leaves both versions retrievable, which the warning below reports.
+                // The grant lookup first, the lease check right before the removal: a
+                // lease lost during the lookup must stop the delete, which would match a
+                // successor's chunks. A refusal leaves both versions retrievable, which
+                // the warning below reports.
                 embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+                requireHeld(lease, documentName, "removing the previous version");
                 store.removeAll(metadataKey(METADATA_SOURCE).isEqualTo(documentName)
                         .and(metadataKey(METADATA_KB_ID).isEqualTo(kbId))
                         .and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
@@ -866,17 +896,25 @@ public class RagIngestionService {
             List<TextSegment> textSegments = splitter.splitAll(documents);
             TokenUsage tokenUsage = null;
             if (!textSegments.isEmpty()) {
+                embeddingModelFactory.requireGranted(ragConfig, modelBinding, KNOWLEDGE_BASE_INGESTION);
                 Response<List<Embedding>> embedded = model.embedAll(textSegments);
                 tokenUsage = embedded.tokenUsage();
-                requireHeld(lease, documentId, "storing its chunks");
                 // The store's grant again, against the binding it was built with: the
                 // embedding call can take long enough for the grant to be narrowed (#1179).
+                // Before the lease check, which stays immediately ahead of the write: the
+                // lookup can wait on a metadata read, and a lease lost meanwhile must stop
+                // the write, not be discovered after it.
                 embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+                requireHeld(lease, documentId, "storing its chunks");
                 store.addAll(embedded.content(), textSegments);
             }
             IngestionResult result = new IngestionResult(tokenUsage);
-            requireHeld(lease, documentId, "removing its previous chunks");
+            // The grant first, then the lease right before the delete: a lease lost while
+            // the
+            // lookup waited would otherwise let this delete match a successor's chunks (its
+            // filter excludes only this ingestion's id).
             embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+            requireHeld(lease, documentId, "removing its previous chunks");
             try {
                 store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
             } catch (UnsupportedOperationException | UnsupportedFeatureException e) {

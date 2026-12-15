@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.shared.CallCancelledException;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
+import ai.labs.eddi.configs.shared.MutableTestClock;
+import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
@@ -140,5 +142,46 @@ class CascadingModelExecutorCancelTest {
         verify(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
         verify(currentStep).storeData(argThat((IData<?> data) -> data.getKey().startsWith(MemoryKeys.LLM_PARTIAL_OUTPUT_PREFIX)
                 && "half an ans".equals(data.getResult())));
+    }
+
+    /** A last step whose second grant lookup is slow: runs {@code duringLookup}. */
+    private void finalStepWithSlowLookup(IConversationMemory memory, Runnable duringLookup, StreamingChatModel streaming) throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(eq("only"), anyMap(), any())).thenAnswer(inv -> {
+            duringLookup.run();
+            return mock(ChatModel.class);
+        });
+        when(registry.getOrCreateStreaming(eq("only"), anyMap(), any())).thenReturn(streaming);
+        when(memory.getEventSink()).thenReturn(mock(ConversationEventSink.class));
+        assertThrows(LifecycleException.LifecycleInterruptedException.class,
+                () -> executor(registry).execute(cascade(step("only", null)), messages(), "sys", Map.of("apiKey", "k"), task(), memory,
+                        mock(AgentOrchestrator.class), Map.of(), false, false, true));
+    }
+
+    @Test
+    @DisplayName("a turn cancelled while the grant lookups wait never reaches the provider")
+    void cancelledDuringGrantLookupSendsNothing() throws Exception {
+        var cancelled = new AtomicBoolean();
+        StreamingChatModel streaming = mock(StreamingChatModel.class);
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.isCancelled()).thenAnswer(inv -> cancelled.get());
+
+        finalStepWithSlowLookup(memory, () -> cancelled.set(true), streaming);
+
+        verify(streaming, never()).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+    }
+
+    @Test
+    @DisplayName("a turn whose deadline passes while the grant lookups wait never reaches the provider")
+    void deadlinePassedDuringGrantLookupSendsNothing() throws Exception {
+        var clock = new MutableTestClock();
+        var deadline = TurnDeadline.of(clock, clock.millis(), 1_000, 0L);
+        StreamingChatModel streaming = mock(StreamingChatModel.class);
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.getTurnDeadline()).thenReturn(deadline);
+
+        finalStepWithSlowLookup(memory, () -> clock.advance(2_000), streaming);
+
+        verify(streaming, never()).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
     }
 }

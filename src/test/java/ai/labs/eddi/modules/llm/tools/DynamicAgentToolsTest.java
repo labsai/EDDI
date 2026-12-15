@@ -6,11 +6,14 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService.CapabilityMatch;
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -18,13 +21,19 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.AgentSetupService.AgentSetupException;
 import ai.labs.eddi.engine.setup.SetupAgentRequest;
@@ -34,8 +43,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.*;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,6 +56,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -84,8 +96,15 @@ class DynamicAgentToolsTest {
                     conversationService, "parent-agent-1", "user-1", config, createdAgentIds, retainedAgentIds);
         }
 
+        private void stubParentsOnRequestedModel() {
+            when(agentSetupService.resolveParentLlmProfile(anyString()))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+        }
+
         @Test
         void createSubAgent_success() throws Exception {
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
                     .thenReturn(new SetupResult("created", "sub-agent-1", "parent-agent-1/DataAnalyst",
                             "anthropic", "claude-sonnet-4-6", true, "ready", null, null, null, null, null, null));
@@ -103,6 +122,8 @@ class DynamicAgentToolsTest {
         void createSubAgent_stampsDynamicOrigin() throws Exception {
             var stampingTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
                     createdAgentIds, retainedAgentIds, "conv-parent", "gc-7");
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
                     .thenReturn(new SetupResult("created", "sub-agent-1", "parent-agent-1/DataAnalyst",
                             "anthropic", "claude-sonnet-4-6", true, "ready", null, null, null, null, null, null));
@@ -134,6 +155,8 @@ class DynamicAgentToolsTest {
         @Test
         @DisplayName("a named OpenAI-compatible provider without a model gets its own default, not the Claude one")
         void createSubAgent_compatibleProviderDefaultModel() throws Exception {
+            // Another provider than the parent's needs an allowedModels entry.
+            config.setAllowedModels(Map.of("xai", List.of("grok-4.7")));
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
                     .thenReturn(new SetupResult("created", "sub-agent-1", "parent-agent-1/Test",
                             "xai", "grok-4.7", true, "ready", null, null, null, null, null, null));
@@ -184,6 +207,9 @@ class DynamicAgentToolsTest {
         @Test
         @DisplayName("parallel members share one discussion-wide cap, not a dispatch-time snapshot each")
         void createSubAgent_parallelMembersShareTheDiscussionCap() throws Exception {
+            // Without allowedModels a sub-agent may only use its parent's model: every
+            // parent here runs the anthropic model these creations ask for.
+            stubParentsOnRequestedModel();
             config.setMaxCreatedAgentsPerDiscussion(2);
             var gc = new GroupConversation();
             gc.setId("gc-7");
@@ -209,6 +235,9 @@ class DynamicAgentToolsTest {
         @Test
         @DisplayName("a creation still in setup holds its slot: an overlapping one is refused without entering setup")
         void createSubAgent_overlappingCreationIsRefusedWhileTheFirstIsInSetup() throws Exception {
+            // Without allowedModels a sub-agent may only use its parent's model: every
+            // parent here runs the anthropic model these creations ask for.
+            stubParentsOnRequestedModel();
             config.setMaxCreatedAgentsPerDiscussion(1);
             var gc = new GroupConversation();
             gc.setId("gc-7");
@@ -245,6 +274,9 @@ class DynamicAgentToolsTest {
         @Test
         @DisplayName("a retained creation reaches the live discussion together with its id, before the member turn merges")
         void createSubAgent_retainReachesTheLiveDiscussionWithTheId() throws Exception {
+            // Without allowedModels a sub-agent may only use its parent's model: every
+            // parent here runs the anthropic model these creations ask for.
+            stubParentsOnRequestedModel();
             var gc = new GroupConversation();
             gc.setId("gc-7");
             var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
@@ -266,6 +298,9 @@ class DynamicAgentToolsTest {
         @Test
         @DisplayName("a failed creation gives its reserved slot back")
         void createSubAgent_failedCreationReleasesTheSlot() throws Exception {
+            // Without allowedModels a sub-agent may only use its parent's model: every
+            // parent here runs the anthropic model these creations ask for.
+            stubParentsOnRequestedModel();
             config.setMaxCreatedAgentsPerDiscussion(1);
             var gc = new GroupConversation();
             gc.setId("gc-7");
@@ -291,13 +326,14 @@ class DynamicAgentToolsTest {
             gc.setId("gc-7");
             var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
                     createdAgentIds, retainedAgentIds, "conv-1", "gc-7", gc);
+            stubParentsOnRequestedModel();
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any())).thenThrow(new AssertionError("setup broke"));
 
-            try {
-                memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null);
-            } catch (AssertionError expected) {
-                // the Error propagates; what matters is the slot
-            }
+            // Reaches setup (the parent runs on the requested model), and the Error
+            // propagates; what matters is the slot.
+            assertThrows(AssertionError.class,
+                    () -> memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null));
+            verify(agentSetupService).setupAgent(any(SetupAgentRequest.class), any());
 
             assertTrue(gc.tryReserveAgentCreation(1), "no agent was committed, so the only slot is free again");
         }
@@ -455,6 +491,7 @@ class DynamicAgentToolsTest {
         @Test
         @DisplayName("the parent's vault reference is not handed to a different provider")
         void createSubAgent_credentialDoesNotCrossProviders() throws Exception {
+            config.setAllowedModels(Map.of("openai", List.of("gpt-4o")));
             // A vault reference names ONE provider's secret. Passing the parent's
             // anthropic reference into an openai config both breaks the sub-agent at
             // model load and stores a reference to the parent's secret in an unrelated
@@ -503,6 +540,7 @@ class DynamicAgentToolsTest {
 
         @Test
         void createSubAgent_withInitialMessage_success() throws Exception {
+            config.setAllowedModels(Map.of("openai", List.of("gpt-4o-mini")));
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
                     .thenReturn(new SetupResult("created", "sub-agent-1", "parent-agent-1/Test",
                             "openai", "gpt-4o-mini", true, "ready", null, null, null, null, null, null));
@@ -593,6 +631,8 @@ class DynamicAgentToolsTest {
         void createSubAgent_emptyProviderAllowList() throws Exception {
             // Empty (not null) allow list should not restrict
             config.setAllowedProviders(List.of());
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
 
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
                     .thenReturn(new SetupResult("created", "sub-agent-1", "parent-agent-1/Test",
@@ -604,15 +644,264 @@ class DynamicAgentToolsTest {
 
         @Test
         void createSubAgent_emptyModelAllowList() throws Exception {
-            // Empty (not null) model allow list should not restrict
+            // BEHAVIOUR CHANGE (deliberate). An empty model allow-list is no policy, and
+            // without a policy a sub-agent runs on the parent's model only — it used to
+            // accept any model, so a steered model could pick the provider's most
+            // expensive one on the parent's key.
             config.setAllowedModels(Map.of());
-
-            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
-                    .thenReturn(new SetupResult("created", "sub-agent-1", "parent-agent-1/Test",
-                            null, "any-model", true, "ready", null, null, null, null, null, null));
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
 
             String result = tool.createSubAgent("Test", "prompt", null, "any-model", null, null);
-            assertTrue(result.contains("✅"));
+            assertTrue(result.contains("⚠️"), result);
+            assertTrue(result.contains("parent's own model"), result);
+            verify(agentSetupService, never()).setupAgent(any(), any());
+        }
+
+        @Test
+        @DisplayName("without allowedModels, an omitted model is the parent's model and a different one is refused")
+        void createSubAgent_noModelPolicy_defaultsToParentModel() throws Exception {
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+
+            String expensive = tool.createSubAgent("Test", "prompt", "anthropic", "claude-opus-4-1", null, null);
+            assertTrue(expensive.contains("⚠️"), expensive);
+            assertTrue(expensive.contains("allowedModels"), expensive);
+            String otherProvider = tool.createSubAgent("Test", "prompt", "openai", null, null, null);
+            assertTrue(otherProvider.contains("⚠️"), otherProvider);
+            verify(agentSetupService, never()).setupAgent(any(), any());
+
+            tool.createSubAgent("Test", "prompt", null, null, null, null);
+
+            var captor = ArgumentCaptor.forClass(SetupAgentRequest.class);
+            verify(agentSetupService).setupAgent(captor.capture(), any());
+            assertEquals("anthropic", captor.getValue().provider());
+            assertEquals("claude-sonnet-4-6", captor.getValue().model());
+        }
+
+        @Test
+        @DisplayName("without allowedModels and an unreadable parent, an explicit model is refused")
+        void createSubAgent_noModelPolicy_unreadableParentRefusesExplicitModel() throws Exception {
+            String result = tool.createSubAgent("Test", "prompt", "openai", "some-large-model", null, null);
+
+            assertTrue(result.contains("⚠️"), result);
+            assertTrue(result.contains("could not be read"), result);
+            verify(agentSetupService, never()).setupAgent(any(), any());
+        }
+
+        @Test
+        @DisplayName("a model-chosen restricted provider is refused, even when allowedModels lists it; the parent's own passes")
+        void createSubAgent_restrictedProviderOnlyAsParents() throws Exception {
+            config.setAllowedModels(Map.of("bedrock", List.of("big-model"), "Bedrock", List.of("big-model")));
+
+            String chosen = tool.createSubAgent("Test", "prompt", " Bedrock ", "big-model", null, null);
+            assertTrue(chosen.contains("restricted"), chosen);
+            verify(agentSetupService, never()).setupAgent(any(), any());
+
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("bedrock", "big-model", null));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+            String inherited = tool.createSubAgent("Test", "prompt", null, null, null, null);
+            assertTrue(inherited.contains("✅"), inherited);
+        }
+
+        @Test
+        @DisplayName("an explicit allowedModels entry still permits another model")
+        void createSubAgent_explicitAllowListStillWorks() throws Exception {
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            config.setAllowedModels(Map.of("anthropic", List.of("claude-sonnet-4-6", "claude-haiku-4-5")));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+
+            String result = tool.createSubAgent("Test", "prompt", "anthropic", "claude-haiku-4-5", null, null);
+
+            assertTrue(result.contains("✅"), result);
+        }
+
+        @Test
+        @DisplayName("inheritParentModel=false hands over no key, even for the parent's provider")
+        void createSubAgent_noInheritance_noKey() throws Exception {
+            config.setInheritParentModel(false);
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+
+            tool.createSubAgent("Test", "prompt", "anthropic", "claude-sonnet-4-6", null, null);
+
+            var captor = ArgumentCaptor.forClass(SetupAgentRequest.class);
+            verify(agentSetupService).setupAgent(captor.capture(), any());
+            assertNull(captor.getValue().apiKey(), "the parent's key must not be inherited when inheritance is off");
+            assertEquals("claude-sonnet-4-6", captor.getValue().model());
+        }
+
+        @Test
+        @DisplayName("the initial message carries the creator's remaining allowance and its spend is charged back")
+        void createSubAgent_initialMessage_ceilingAndChargeBack() throws Exception {
+            var budget = new RecordingBudget(0.25);
+            var budgeted = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-parent", null, budget);
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-agent-1").build());
+            when(conversationService.startConversation(any(Environment.class), eq("sub-agent-1"), eq("user-1"), anyMap()))
+                    .thenReturn(new ConversationResult("conv-123", null));
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            snapshot.setConversationCost(0.1);
+            var input = ArgumentCaptor.forClass(InputData.class);
+            doAnswer(invocation -> {
+                IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+                handler.onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+
+            budgeted.createSubAgent("Test", "prompt", null, null, "hi", null);
+
+            assertEquals("0.25", input.getValue().getContext().get(ClientContextGuard.KEY_DELEGATION_MAX_COST).getValue());
+            assertEquals(0.1, budget.charged, 1e-9);
+        }
+
+        @Test
+        @DisplayName("settling a timed-out delegation: $10 allowance, $2 start, $3 recorded — $3 charged, $7 held")
+        void settleUnfinishedHoldsOriginalAllowanceMinusCharged() throws Exception {
+            var budget = new RecordingBudget(10.0);
+            double[] kept = {-1};
+            var hold = new DelegationBudget.Hold() {
+                @Override
+                public OptionalDouble allowance() {
+                    return OptionalDouble.of(10.0);
+                }
+
+                @Override
+                public void release() {
+                    kept[0] = 0.0;
+                }
+
+                @Override
+                public void keep(double usd) {
+                    kept[0] = usd;
+                }
+            };
+            var started = new ConversationMemory("abcdef0123456789abcdef01", "sub-agent-1", 1, "user-1");
+            started.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 3.0));
+            when(conversationService.getConversationMemorySnapshot("conv-123"))
+                    .thenReturn(ConversationMemoryUtilities.convertConversationMemory(started));
+
+            // The start ($2) is part of the $3 recorded: the ORIGINAL $10 is settled, not
+            // the $8 message allowance.
+            DelegationBudget.settleUnfinished(budget, hold, conversationService, "conv-123", 0.0, OptionalDouble.of(10.0), true);
+
+            assertEquals(3.0, budget.charged, 1e-9);
+            assertEquals(7.0, kept[0], 1e-9);
+        }
+
+        @Test
+        @DisplayName("retain=true is stamped on the created agent's own origin")
+        void createSubAgent_retainStampedOnOrigin() throws Exception {
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+
+            tool.createSubAgent("Keeper", "prompt", null, null, null, true);
+
+            var origin = ArgumentCaptor.forClass(DynamicOrigin.class);
+            verify(agentSetupService).setupAgent(any(SetupAgentRequest.class), origin.capture());
+            assertTrue(origin.getValue().isRetained());
+        }
+
+        @Test
+        @DisplayName("a start turn that spent before the initial message failed is still charged")
+        void createSubAgent_failedMessageChargesTheStart() throws Exception {
+            var budget = new RecordingBudget(0.5);
+            var budgeted = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-parent", null, budget);
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-agent-1").build());
+            when(conversationService.startConversation(any(Environment.class), eq("sub-agent-1"), eq("user-1"), anyMap()))
+                    .thenReturn(new ConversationResult("conv-123", null));
+            var started = new ConversationMemory("abcdef0123456789abcdef01", "sub-agent-1", 1, "user-1");
+            started.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.2));
+            when(conversationService.getConversationMemorySnapshot("conv-123"))
+                    .thenReturn(ConversationMemoryUtilities.convertConversationMemory(started));
+            doThrow(new IllegalStateException("message failed")).when(conversationService)
+                    .say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+            String result = budgeted.createSubAgent("Test", "prompt", null, null, "hi", null);
+
+            assertTrue(result.contains("Initial message failed"), result);
+            assertEquals(0.2, budget.charged, 1e-9);
+        }
+
+        @Test
+        @DisplayName("a start turn that spent before the initial message failed is charged even when the settlement read fails")
+        void createSubAgent_failedMessageAndFailedSettlementReadChargeTheStart() throws Exception {
+            var budget = new RecordingBudget(0.5);
+            var budgeted = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-parent", null, budget);
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-agent-1").build());
+            when(conversationService.startConversation(any(Environment.class), eq("sub-agent-1"), eq("user-1"), anyMap()))
+                    .thenReturn(new ConversationResult("conv-123", null));
+            var started = new ConversationMemory("abcdef0123456789abcdef01", "sub-agent-1", 1, "user-1");
+            started.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.2));
+            when(conversationService.getConversationMemorySnapshot("conv-123"))
+                    .thenReturn(ConversationMemoryUtilities.convertConversationMemory(started))
+                    .thenThrow(new IllegalStateException("store down"));
+            doThrow(new IllegalStateException("message failed")).when(conversationService)
+                    .say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+            String result = budgeted.createSubAgent("Test", "prompt", null, null, "hi", null);
+
+            assertTrue(result.contains("Initial message failed"), result);
+            assertEquals(0.2, budget.charged, 1e-9);
+        }
+
+        @Test
+        @DisplayName("an unreadable start-turn cost is not charged: the initial message is not sent and nothing is charged")
+        void createSubAgent_unreadableStartCostIsNotCharged() throws Exception {
+            var budget = new RecordingBudget(0.5);
+            var budgeted = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-parent", null, budget);
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-agent-1").build());
+            when(conversationService.startConversation(any(Environment.class), eq("sub-agent-1"), eq("user-1"), anyMap()))
+                    .thenReturn(new ConversationResult("conv-123", null));
+            when(conversationService.getConversationMemorySnapshot("conv-123")).thenThrow(new IllegalStateException("store down"));
+
+            String result = budgeted.createSubAgent("Test", "prompt", null, null, "hi", null);
+
+            assertTrue(result.contains("could not be read"), result);
+            assertEquals(0.0, budget.charged, 1e-9, "unknown is not charged");
+            verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        }
+
+        @Test
+        @DisplayName("with the creator's ceiling reached, the initial message is not sent")
+        void createSubAgent_initialMessage_notSentPastCeiling() throws Exception {
+            var budgeted = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-parent", null, new RecordingBudget(0.0));
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-agent-1").build());
+
+            String result = budgeted.createSubAgent("Test", "prompt", null, null, "hi", null);
+
+            assertTrue(result.contains("cost ceiling"), result);
+            verify(conversationService, never()).startConversation(any(), any(), any(), anyMap());
         }
 
         @Test
@@ -1231,6 +1520,7 @@ class DynamicAgentToolsTest {
         void setUp() throws Exception {
             agentFactory = mock(IAgentFactory.class);
             agentStore = mock(IAgentStore.class);
+            AgentStorePrimaryReads.fromStubs(agentStore);
             deploymentStore = mock(IDeploymentStore.class);
             createdAgentIds = new CopyOnWriteArrayList<>(List.of("created-1", "created-2"));
             retainedAgentIds = ConcurrentHashMap.newKeySet();
@@ -1244,10 +1534,17 @@ class DynamicAgentToolsTest {
 
         private static final String TEARDOWN_CONVERSATION_ID = "conv-teardown";
 
+        private static DynamicOrigin originHere(boolean retained) {
+            var origin = new DynamicOrigin("parent", TEARDOWN_CONVERSATION_ID, null, "user");
+            origin.setRetained(retained);
+            return origin;
+        }
+
         private void stubOrigin(String agentId, DynamicOrigin origin) throws Exception {
             IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
             when(current.getVersion()).thenReturn(1);
             when(agentStore.getCurrentResourceId(agentId)).thenReturn(current);
+            when(agentStore.hasCurrentVersionOnPrimary(agentId)).thenReturn(true);
             var configuration = new AgentConfiguration();
             configuration.setDynamicOrigin(origin);
             when(agentStore.read(agentId, 1)).thenReturn(configuration);
@@ -1269,8 +1566,25 @@ class DynamicAgentToolsTest {
 
             assertTrue(result.contains("✅"));
             assertTrue(result.contains("deleted"));
-            verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+            // Once before the delete, once after it (dropFromRuntimeAfterDelete).
+            verify(agentFactory, times(2)).undeployAgent(any(Environment.class), eq("created-1"), isNull());
             verify(agentStore).deleteAllPermanently("created-1");
+        }
+
+        @Test
+        @DisplayName("an agent a deployment sweep publishes while its configuration is being deleted is dropped from the runtime afterwards")
+        void teardownAgent_deleteDropsAnAgentPublishedDuringTheDelete() throws Exception {
+            Set<String> served = new HashSet<>(Set.of("created-1"));
+            doAnswer(inv -> served.remove((String) inv.getArgument(1))).when(agentFactory).undeployAgent(any(Environment.class), eq("created-1"),
+                    isNull());
+            // A sweep that claimed its slot after the undeploy and loaded the config just
+            // before it was deleted publishes the agent while the delete runs.
+            doAnswer(inv -> served.add("created-1")).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deleted"), result);
+            assertFalse(served.contains("created-1"), "a deleted agent must not stay served");
         }
 
         @Test
@@ -1291,6 +1605,440 @@ class DynamicAgentToolsTest {
 
             assertTrue(result.contains("deletion failed"));
             verify(deploymentStore, never()).deleteDeploymentInfos(any());
+        }
+
+        private TeardownAgentTool toolWithPendingDeletes(PendingSubAgentDeletes pending) {
+            return toolWithPendingDeletes(pending, null);
+        }
+
+        private TeardownAgentTool toolWithPendingDeletes(PendingSubAgentDeletes pending, IConversationLeaseManager leases) {
+            when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+            when(pending.clearRestoreRecords(anyString())).thenReturn(true);
+            return new TeardownAgentTool(agentFactory, agentStore, deploymentStore, createdAgentIds, retainedAgentIds,
+                    ConcurrentHashMap.newKeySet(), TEARDOWN_CONVERSATION_ID, null, leases, pending);
+        }
+
+        /**
+         * A clustered lease manager whose fenced lease is lost once {@code lost} is
+         * set.
+         */
+        private IConversationLeaseManager leasesLostWhen(AtomicBoolean lost) {
+            IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+            when(leases.isClustered()).thenReturn(true);
+            LeaseHandle handle = mock(LeaseHandle.class);
+            when(handle.fence()).thenReturn(7L);
+            when(handle.isLost()).thenAnswer(invocation -> lost.get());
+            when(leases.acquireKey(anyString(), any(Duration.class))).thenReturn(CompletableFuture.completedFuture(handle));
+            return leases;
+        }
+
+        @Test
+        @DisplayName("a delete that removed the configuration but not the history is reported deleted, forgotten, and leaves a pending delete")
+        void teardownAgent_partialDeleteRecordsAPendingDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            when(pending.record("created-1", true, false)).thenReturn(true);
+            doAnswer(invocation -> {
+                // MongoDB: the current version went, the history delete failed.
+                when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
+                throw new IllegalStateException("history delete failed");
+            }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("permanently deleted"), result);
+            assertTrue(result.contains("background cleanup"), result);
+            verify(pending).record("created-1", true, false);
+            verify(pending, never()).clearIntent(anyString(), anyString());
+            // Configuration gone: the records are cleared and the id is no longer tracked.
+            verify(deploymentStore).deleteDeploymentInfos("created-1");
+            assertFalse(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a partial delete whose retry succeeds leaves nothing pending: the intent is cleared")
+        void teardownAgent_partialDeleteWhoseRetrySucceeds() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doAnswer(invocation -> {
+                when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
+                throw new IllegalStateException("history delete failed");
+            }).doNothing().when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertEquals("✅ Agent 'created-1' has been undeployed and permanently deleted.", result);
+            verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+            verify(pending).clearIntent(eq("created-1"), anyString());
+        }
+
+        @Test
+        @DisplayName("a partial delete is recognised from the primary even while the nearest member still shows the configuration")
+        void teardownAgent_partialDeleteIsJudgedFromThePrimary() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doAnswer(invocation -> {
+                // A lagging secondary still answers getCurrentResourceId; the primary has the
+                // delete.
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
+                throw new IllegalStateException("history delete failed");
+            }).doNothing().when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertEquals("✅ Agent 'created-1' has been undeployed and permanently deleted.", result);
+            verify(deploymentStore).deleteDeploymentInfos("created-1");
+            assertFalse(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a delete whose deployment records cannot be cleared leaves a pending delete for the records, owned by the sweep")
+        void teardownAgent_failedRecordClearRecordsAPendingDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doThrow(new IllegalStateException("records down")).when(deploymentStore).deleteDeploymentInfos("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            verify(pending).record("created-1", false, true);
+            // Even if that update fails (the mock answers false), the intent written before
+            // the delete hands it to the sweep.
+            assertTrue(result.contains("background cleanup"), result);
+        }
+
+        @Test
+        @DisplayName("the intent is written before the delete, superseding what an earlier teardown left to put back")
+        void teardownAgent_intentIsWrittenAheadAndSupersedes() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            InOrder order = inOrder(pending, agentStore);
+            order.verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            order.verify(agentStore).deleteAllPermanently("created-1");
+            order.verify(pending).clearIntent(eq("created-1"), anyString());
+        }
+
+        @Test
+        @DisplayName("an intent that cannot be written changes nothing: not undeployed, no record flipped, not deleted, still tracked")
+        void teardownAgent_intentFailureChangesNothing() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending);
+            when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(false);
+            DeploymentInfo deployed = new DeploymentInfo();
+            deployed.setAgentId("created-1");
+            deployed.setAgentVersion(1);
+            deployed.setEnvironment(Environment.production);
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed));
+
+            String result = teardown.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("nothing was changed"), result);
+            assertTrue(result.startsWith("❌"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            // Nothing of this call's for an earlier teardown's restore records to undo.
+            verify(pending, never()).clearRestoreRecords(anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("the intent is written before the undeploy: the restore records it supersedes never outlive an undeploy")
+        void teardownAgent_intentIsWrittenBeforeTheUndeploy() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            InOrder order = inOrder(pending, agentFactory, agentStore);
+            order.verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+            order.verify(agentStore).deleteAllPermanently("created-1");
+        }
+
+        @Test
+        @DisplayName("an undeploy that fails after the intent was written withdraws the intent and deletes nothing")
+        void teardownAgent_undeployFailureWithdrawsTheIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doThrow(new RuntimeException("registry down")).when(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("Failed to undeploy"), result);
+            ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+            verify(pending).recordIntent(eq("created-1"), intent.capture(), eq(List.of()), eq(true));
+            verify(pending).withdrawIntent("created-1", intent.getValue());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a guard lost during the undeploy starts no delete and withdraws the intent")
+        void teardownAgent_guardLostAfterTheUndeployStartsNoDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            AtomicBoolean lost = new AtomicBoolean();
+            doAnswer(invocation -> {
+                lost.set(true);
+                return null;
+            }).when(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+
+            String result = toolWithPendingDeletes(pending, leasesLostWhen(lost)).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deletion was not started"), result);
+            ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+            verify(pending).recordIntent(eq("created-1"), intent.capture(), eq(List.of()), eq(true));
+            verify(pending).withdrawIntent("created-1", intent.getValue());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a guard already lost when the teardown starts changes nothing")
+        void teardownAgent_guardLostBeforeAnythingChangesNothing() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            String result = toolWithPendingDeletes(pending, leasesLostWhen(new AtomicBoolean(true))).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("not torn down"), result);
+            verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+        }
+
+        @Test
+        @DisplayName("a failed delete with the configuration intact withdraws the intent and keeps the agent tracked")
+        void teardownAgent_keptAgentWithdrawsTheIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently("created-1");
+            when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(true);
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deletion failed"), result);
+            verify(pending).withdrawIntent(eq("created-1"), anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("an undeploy-only teardown cancels any redeploy an earlier failed teardown left for the sweep")
+        void teardownAgent_undeployOnlySupersedesEarlierRestores() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", false);
+
+            assertTrue(result.contains("undeployed successfully"), result);
+            InOrder order = inOrder(pending, agentFactory);
+            order.verify(pending).clearRestoreRecords("created-1");
+            order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+            verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("an explicit teardown clears an earlier teardown's restore tokens before it undeploys")
+        void teardownAgent_clearsEarlierRestoreTokensOnUndeployedRecords() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", false);
+
+            assertTrue(result.contains("undeployed successfully"), result);
+            InOrder order = inOrder(pending, deploymentStore, agentFactory);
+            order.verify(pending).clearRestoreRecords("created-1");
+            // A sweep that read the marker before the cancellation finds no token left.
+            order.verify(deploymentStore).clearWriteTokensOfUndeployed("created-1");
+            order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+        }
+
+        @Test
+        @DisplayName("a delete supersedes earlier restores the same way, after its intent")
+        void teardownAgent_deleteClearsEarlierRestoreTokensAfterItsIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            InOrder order = inOrder(pending, deploymentStore, agentFactory);
+            order.verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            order.verify(deploymentStore).clearWriteTokensOfUndeployed("created-1");
+            // Undeployed, then dropped from the runtime once more after the delete.
+            order.verify(agentFactory, atLeastOnce()).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+        }
+
+        @Test
+        @DisplayName("a guard lost while the intent is written changes no deployment record and withdraws the intent")
+        void teardownAgent_guardLostAfterTheIntentChangesNothing() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            AtomicBoolean lost = new AtomicBoolean();
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending, leasesLostWhen(lost));
+            when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenAnswer(invocation -> {
+                lost.set(true);
+                return true;
+            });
+
+            String result = teardown.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("not torn down"), result);
+            ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+            verify(pending).recordIntent(eq("created-1"), intent.capture(), eq(List.of()), eq(true));
+            verify(pending).withdrawIntent("created-1", intent.getValue());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+        }
+
+        @Test
+        @DisplayName("the stored retain flag is read under the guard, from the primary: a retain the turn has not seen is refused")
+        void teardownAgent_retainStoredByAnotherTurnIsRefused() throws Exception {
+            // The nearest read (and this turn's list) still say not retained.
+            stubOrigin("created-1", originHere(false));
+            var onPrimary = new AgentConfiguration();
+            onPrimary.setDynamicOrigin(originHere(true));
+            doReturn(new IAgentStore.CurrentAgent(2, onPrimary)).when(agentStore).readCurrentOnPrimary("created-1");
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("retained"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+        }
+
+        @Test
+        @DisplayName("an agent the primary cannot answer for is not torn down")
+        void teardownAgent_unreadablePrimaryIsRefused() throws Exception {
+            doThrow(new IResourceStore.ResourceStoreException("primary unreachable")).when(agentStore).readCurrentOnPrimary("created-1");
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("could not be verified"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an un-retain stored on the agent wins over this turn's stale retained list")
+        void teardownAgent_storedUnretainWinsOverTheTurnList() throws Exception {
+            stubOrigin("created-1", originHere(false));
+            retainedAgentIds.add("created-1");
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("undeployed successfully"), result);
+        }
+
+        @Test
+        @DisplayName("an agent without a stored retain flag falls back to this turn's retained list")
+        void teardownAgent_legacyAgentUsesTheTurnList() throws Exception {
+            retainedAgentIds.add("created-1");
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("retained"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an undeploy-only teardown whose earlier restores cannot be cancelled changes nothing and says so")
+        void teardownAgent_undeployOnlyRefusedWhenRestoresCannotBeCancelled() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending);
+            when(pending.clearRestoreRecords("created-1")).thenReturn(false);
+
+            String result = teardown.teardownAgent("created-1", false);
+
+            assertTrue(result.startsWith("❌"), result);
+            assertTrue(result.contains("nothing was changed"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a teardown whose agent guard is held elsewhere is refused: nothing undeployed, nothing deleted")
+        void teardownAgent_guardHeldElsewhereIsRefused() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending);
+            CountDownLatch locked = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            Thread holder = new Thread(() -> {
+                SubAgentLocks.lockFor("created-1").lock();
+                try {
+                    locked.countDown();
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    SubAgentLocks.lockFor("created-1").unlock();
+                }
+            });
+            holder.start();
+            String result;
+            try {
+                assertTrue(locked.await(5, TimeUnit.SECONDS));
+                result = teardown.teardownAgent("created-1", true);
+            } finally {
+                release.countDown();
+                holder.join();
+            }
+
+            assertTrue(result.contains("being changed elsewhere"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a failed delete whose outcome cannot be read leaves the intent for the sweep, keeps the agent tracked and reports it")
+        void teardownAgent_unreadableOutcomeLeavesTheIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doAnswer(invocation -> {
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenThrow(new IllegalStateException("primary unreachable"));
+                throw new IllegalStateException("delete failed");
+            }).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("could not be confirmed"), result);
+            // The undeploy was asked for: nothing to put back if the agent survived.
+            verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+            verify(pending, never()).clearIntent(anyString(), anyString());
+            verify(pending, never()).withdrawIntent(anyString(), anyString());
+            verify(deploymentStore, never()).deleteDeploymentInfos(any());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), eq("created-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+            assertTrue(createdAgentIds.contains("created-1"), "still tracked, so the end-of-discussion cleanup retries it");
+        }
+
+        @Test
+        @DisplayName("without a pending-delete recorder, a failed delete whose outcome cannot be read is reported as a failed delete")
+        void teardownAgent_unreadableOutcomeWithoutARecorder() throws Exception {
+            doAnswer(invocation -> {
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenThrow(new IllegalStateException("primary unreachable"));
+                throw new IllegalStateException("delete failed");
+            }).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deletion failed"), result);
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a tracked agent confirmed gone on the primary is no longer tracked, so it frees its creation slot")
+        void teardownAgent_goneAgentIsForgotten() throws Exception {
+            when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("no such agent"), result);
+            assertFalse(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a tracked agent not found on a lagging member but present on the primary stays tracked")
+        void teardownAgent_notFoundOnlyOnASecondaryStaysTracked() throws Exception {
+            when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("lagging"));
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("no such agent"), result);
+            assertTrue(createdAgentIds.contains("created-1"));
         }
 
         @Test
@@ -1381,6 +2129,54 @@ class DynamicAgentToolsTest {
         }
 
         @Test
+        @DisplayName("retain_agent and unretain_agent write the flag on the agent itself — the authority cleanup reads")
+        void retainAndUnretainWriteTheAgentsFlag() throws Exception {
+            // The flag as each update carried it, captured at the call: the configuration
+            // object is mutable, so a captor would show only its latest state.
+            List<Boolean> writtenFlags = new ArrayList<>();
+            doAnswer(invocation -> {
+                writtenFlags.add(invocation.<AgentConfiguration>getArgument(2).getDynamicOrigin().getRetained());
+                return 2;
+            }).when(agentStore).update(eq("created-1"), eq(1), any(AgentConfiguration.class), eq(true));
+
+            tool.retainAgent("created-1");
+            tool.unretainAgent("created-1");
+
+            assertEquals(List.of(true, false), writtenFlags, "retained, then un-retained on the agent too");
+            assertFalse(retainedAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("retain while teardown holds the agent: refused as being torn down, nothing claims it retained")
+        void retainAgent_whileTearingDown() throws Exception {
+            var lock = SubAgentLocks.lockFor("created-1");
+            lock.lock();
+            SubAgentLocks.markTearingDown("created-1");
+            try {
+                String result = tool.retainAgent("created-1");
+
+                assertTrue(result.contains("being torn down"), result);
+                assertFalse(retainedAgentIds.contains("created-1"));
+                verify(agentStore, never()).update(anyString(), anyInt(), any(AgentConfiguration.class), anyBoolean());
+            } finally {
+                SubAgentLocks.clearTearingDown("created-1");
+                lock.unlock();
+            }
+        }
+
+        @Test
+        @DisplayName("a retain flag that cannot be stored is reported, and nothing claims the agent retained")
+        void retainAgent_flagWriteFailure() throws Exception {
+            when(agentStore.update(eq("created-1"), eq(1), any(AgentConfiguration.class), eq(true)))
+                    .thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("could not be stored"), result);
+            assertFalse(retainedAgentIds.contains("created-1"));
+        }
+
+        @Test
         void retainAgent_notCreatedByUs() {
             String result = tool.retainAgent("external-agent");
 
@@ -1396,6 +2192,52 @@ class DynamicAgentToolsTest {
             String result = tool.retainAgent("created-1");
 
             assertTrue(result.contains("already"));
+        }
+
+        @Test
+        @DisplayName("retain on a stale retained set writes the agent's own flag when it says un-retained, so cleanup does not delete the agent")
+        void retainAgent_staleRetainedSetRewritesTheStoredFlag() throws Exception {
+            // An unretain_agent stored retained=false, but its turn was never saved: the
+            // next turn restored the set that still names the agent.
+            stubOrigin("created-1", originHere(false));
+            retainedAgentIds.add("created-1");
+            List<Boolean> writtenFlags = new ArrayList<>();
+            doAnswer(invocation -> {
+                writtenFlags.add(invocation.<AgentConfiguration>getArgument(2).getDynamicOrigin().getRetained());
+                return 2;
+            }).when(agentStore).update(eq("created-1"), eq(1), any(AgentConfiguration.class), eq(true));
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("already"), result);
+            assertEquals(List.of(true), writtenFlags);
+            assertTrue(retainedAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("retain on a retained set whose agent already says retained writes nothing")
+        void retainAgent_alreadyRetainedOnTheAgentWritesNothing() throws Exception {
+            stubOrigin("created-1", originHere(true));
+            retainedAgentIds.add("created-1");
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("already"), result);
+            verify(agentStore, never()).update(anyString(), anyInt(), any(AgentConfiguration.class), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("retain on a stale retained set whose flag cannot be stored reports the failure instead of claiming retention")
+        void retainAgent_staleRetainedSetFlagWriteFailure() throws Exception {
+            stubOrigin("created-1", originHere(false));
+            retainedAgentIds.add("created-1");
+            when(agentStore.update(eq("created-1"), eq(1), any(AgentConfiguration.class), eq(true)))
+                    .thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("could not be stored"), result);
+            assertFalse(result.contains("already"), result);
         }
 
         @Test
@@ -1637,6 +2479,26 @@ class DynamicAgentToolsTest {
             gc.setRetainedAgentIds(null);
             assertNotNull(gc.getRetainedAgentIds());
             assertTrue(gc.getRetainedAgentIds().isEmpty());
+        }
+    }
+
+    /** A budget with a fixed remainder that records what is charged to it. */
+    static final class RecordingBudget implements DelegationBudget {
+        private final double remaining;
+        double charged;
+
+        RecordingBudget(double remaining) {
+            this.remaining = remaining;
+        }
+
+        @Override
+        public OptionalDouble remainingUsd() {
+            return OptionalDouble.of(remaining);
+        }
+
+        @Override
+        public void charge(double usd) {
+            charged += usd;
         }
     }
 }

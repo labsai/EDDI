@@ -433,7 +433,6 @@
     "onCapEvict": "Eliminar el más antiguo",
     "onCapReject": "Rechazar",
     "recallMostRecent": "Más reciente",
-    "recallMostRelevant": "Más relevante",
     "channels": "Conectores de canal",
     "channelsDesc": "Conecta este agente a canales de Slack. Cada conector se configura de forma independiente con sus propias credenciales, soportando configuraciones multi-workspace.",
     "noChannels": "No hay canales configurados",
@@ -584,7 +583,13 @@
       "tagPlaceholder": "p. ej. Respuesta incorrecta",
       "disclosure": "El chat indica que la valoración y el comentario llegan al equipo que gestiona este asistente. Los comentarios los ve quien pueda editar el agente; solo los administradores ven quién valoró.",
       "invalid": "Corrige los campos marcados en Valoraciones antes de guardar."
-    }
+    },
+    "recallMostAccessed": "Más consultado",
+    "visibilityGroup": "Grupo",
+    "storedValueUnknown": "{{value}} (valor desconocido)",
+    "recallOrderUnknownHint": "{{productName}} no conoce el orden de recuperación guardado, así que recupera las entradas más recientes. Elija uno de los dos órdenes.",
+    "hitlTimeoutFixBeforeSave": "Introduzca el tiempo de espera de aprobación como duración ISO-8601 (por ejemplo PT15M), o elija una política sin tiempo de espera, antes de guardar.",
+    "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar."
   },
   "wizard": {
     "title": "Asistente de Agent"
@@ -785,7 +790,8 @@
     "createdDeleteFailed_other": "No se pudieron eliminar {{count}} configuraciones creadas durante esta edición",
     "discardDeleteCreated_one": "Eliminar también la configuración creada durante esta edición ({{count}})",
     "discardDeleteCreated_many": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
-    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición"
+    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
+    "searchExisting": "Buscar configuraciones existentes por nombre o id"
   },
   "conversations": {
     "confirmDeleteSoft": "De forma predeterminada, es un borrado lógico: la conversación se oculta de las listas, pero sus datos se conservan en el servidor.",
@@ -961,7 +967,10 @@
     "count_many": "{{count}} recursos",
     "descriptionPlaceholder": "Describe esta configuración de {{type}}…",
     "viewingOldVersion": "Estás viendo la versión {{current}}. La más reciente es la versión {{latest}}.",
-    "switchToLatest": "Cambiar a la más reciente"
+    "switchToLatest": "Cambiar a la más reciente",
+    "mcpServerUrlHint": "La dirección del servidor MCP, que empieza por http:// o https://. Sin ella no se puede crear una configuración MCP.",
+    "oldVersionReadOnly": "Una versión anterior no se puede cambiar: cambie a la más reciente para editar.",
+    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente."
   },
   "editor": {
     "compare": "Comparar",
@@ -1716,7 +1725,7 @@
     "temperatureBlocksSave": "La temperatura debe ser un número de 0 o más: corrígela antes de guardar.",
     "grPatternBlocksSave": "Un guardrail regex-filter tiene un patrón no válido (línea {{line}}): corrígelo antes de guardar.",
     "grPatternInvalid": "La línea {{line}} no es una expresión regular válida: {{detail}}",
-    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar ni al desplegar: una línea que no puede compilar se ignora en tiempo de ejecución."
+    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar, pero se niega a desplegar un agente con una línea que no puede compilar."
   },
   "outputEditor": {
     "labelPlaceholder": "Etiqueta del enlace...",
@@ -2163,7 +2172,14 @@
     "keyExists": "Ya existe un secreto llamado «{{key}}». Añadirlo de nuevo reemplazaría su valor: usa Rotar para cambiar el valor y mantener quién puede usarlo.",
     "keyExistsRotate": "Rotar este secreto en su lugar",
     "rotateKeepsGrantAll": "Todos los agentes mantienen el acceso, como ahora.",
-    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}"
+    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}",
+    "grantConflict": "Alguien cambió quién puede usar esta clave desde que la abrió, así que no se guardó nada. Ahora está concedida a: {{agents}}.",
+    "grantConflictHostsSaved": "Desde que la abriste, alguien cambió quién puede usar esta clave. La lista de hosts se guardó, pero la concesión no. Ahora está concedida a: {{agents}}.",
+    "grantConflictAllAgents": "todos los agentes",
+    "grantConflictReload": "Empezar de nuevo desde el acceso actual",
+    "grantHostsConflict": "Alguien cambió a dónde se puede enviar esta clave desde que la abrió, así que no se guardó nada. Ahora se puede enviar a: {{hosts}}.",
+    "grantHostsConflictAny": "cualquier host",
+    "grantHostsConflictReload": "Empezar de nuevo desde los hosts actuales"
   },
   "audit": {
     "title": "Registro de auditoría",
@@ -2403,7 +2419,8 @@
     "oneTimeHelpZone": "Se ejecuta una sola vez en este momento y luego finaliza. Se interpreta en la hora de {{zone}} (la zona horaria de abajo).",
     "openKnowledgeBase": "Abrir la base de conocimiento",
     "serverOwnedHint": "La ejecuta el propio {{productName}} (reintentos de alertas, resúmenes y retención). No se puede cambiar, desactivar ni eliminar.",
-    "typeFollowUp": "Seguimiento del agente"
+    "typeFollowUp": "Seguimiento del agente",
+    "maxCostMustBePositive": "Introduzca un importe superior a 0 $ o marque Ilimitado. Un límite de 0 $ se interpreta como ningún límite."
   },
   "promptPreview": {
     "preview": "Vista previa",
@@ -2578,6 +2595,41 @@
       "typeUpload": "Archivos",
       "typeWebHint": "Rastrear un sitio web",
       "typeUploadHint": "Leer los archivos que subas aquí",
+      "typeGoogleDrive": "Google Drive",
+      "typeGoogleDriveHint": "Leer una unidad compartida de Google con una cuenta de servicio",
+      "driveConnection": "Conexión",
+      "driveConnectionHint": "Una conexión vinculada a SERVICE con la clave de la cuenta de servicio (OAUTH2_JWT_BEARER)",
+      "driveId": "ID de la unidad compartida",
+      "driveIdHint": "De la URL de la unidad: drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "Archivos que lee como máximo una ejecución",
+      "driveIncludeSubfolders": "Incluir subcarpetas",
+      "driveScope": {
+        "folders": "Carpetas que leer",
+        "wholeDrive": "Toda la unidad",
+        "remove": "Quitar {{folder}}",
+        "excluded": "Carpetas que omitir",
+        "noneExcluded": "Ninguna",
+        "pathLabel": "Ruta de la carpeta",
+        "include": "Incluir",
+        "exclude": "Excluir",
+        "browse": "Explorar la unidad",
+        "hint": "Una ruta se lee desde la raíz de la unidad, un nombre de carpeta por nivel. Se omite todo el subárbol de una carpeta excluida, incluso dentro de una carpeta que leer. Cambiar después el nombre de una carpeta en Drive no cambia lo que se lee.",
+        "saveToBrowse": "Guarde la fuente para explorar su unidad: la lista de carpetas se lee con la conexión guardada.",
+        "pickerTitle": "Elegir carpetas",
+        "loading": "Cargando carpetas…",
+        "loadFailed": "No se pudieron listar las carpetas: {{error}}",
+        "noSubfolders": "Sin subcarpetas",
+        "more": "Mostrar más carpetas",
+        "expand": "Mostrar las subcarpetas de {{folder}}",
+        "included": "Se lee",
+        "isExcluded": "Omitida"
+      },
+      "driveFormats": "Formatos",
+      "driveFormatsHint": "Separados por comas. Vacío lee todos: {{formats}}",
+      "driveExcludeHint": "Patrones de nombre de archivo que se omiten, separados por comas y sin distinguir mayúsculas — por ejemplo *DRAFT*",
+      "driveAudienceWarning": "Cualquier conversación de un agente que use esta base de conocimiento puede recuperar lo que indexa esta fuente, sea cual sea el uso compartido de cada archivo. Limítela a carpetas destinadas a ese público.",
+      "switchTypeDriveTitle": "¿Convertir esto en una fuente de Google Drive?",
+      "switchTypeDriveConfirm": "Cambiar a Google Drive",
       "cronHintUpload": "Déjalo vacío: los archivos subidos se leen al ejecutar la fuente",
       "maxFiles": "Máx. archivos",
       "maxFilesHint": "Cuántos archivos puede contener esta fuente",
@@ -2658,6 +2710,17 @@
       "chunks": "Fragmentos almacenados",
       "triggerScheduled": "Programada",
       "triggerManual": "Manual",
+      "triggerContinuation": "Continuada",
+      "workTitle": "Cola de trabajo",
+      "workQueued": "{{n}} en cola",
+      "workDeferred": "{{n}} en espera",
+      "workInFlight": "{{n}} en curso",
+      "workDone": "{{n}} hechos",
+      "workFailed": "{{n}} fallidos",
+      "workNextAttempt": "próximo intento {{time}}",
+      "workHint": "Los documentos que encontró el último listado se incrustan en segundo plano. Un límite de tasa solo hace esperar a un documento. Un error cuenta un intento; tras 5, el documento queda fallido hasta que cambie o se reintente.",
+      "workRetryFailed": "Reintentar fallidos",
+      "workRetryFailedError": "No se pudieron volver a poner en cola los documentos fallidos.",
       "failedCount": "{{failed}} fallidos",
       "stopCompleted": "Cubrió toda la fuente",
       "stopPageLimit": "Se detuvo en el límite de páginas: nada se consideró eliminado",
@@ -2665,6 +2728,10 @@
       "stopByteLimit": "Se detuvo en el límite de tamaño: nada se consideró eliminado",
       "stopTimeLimit": "Se detuvo en su presupuesto de tiempo: nada se consideró eliminado",
       "stopCancelled": "Se detuvo antes: cancelada, reemplazada o alcanzó su presupuesto de fragmentos",
+      "throttled": "En espera (límite de frecuencia)",
+      "throttledCount": "{{waiting}} en espera",
+      "stopThrottled": "En pausa por la cuota del proveedor. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
+      "stopThrottledUntil": "En pausa por el límite de tasa del proveedor — acepta solicitudes de nuevo desde {{time}}. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s"
@@ -3637,6 +3704,9 @@
     "selectGroup": "Selecciona un grupo…",
     "unknownGroup": "{{id}} (no encontrado)",
     "plaintextSecret": "Guarda {{fields}} en la bóveda de secretos y haz referencia con ${vault:…}: las credenciales en texto plano no se guardan.",
+    "confirmOpenTitle": "¿Quitar el último remitente permitido?",
+    "confirmOpenDesc": "Con una lista de permitidos vacía, cualquier remitente puede hacer que el agente se ejecute, limitado solo por la autenticación del remitente, y solo si está activada. El cambio queda registrado en el registro de auditoría.",
+    "confirmOpenConfirm": "Guardar y abrir",
     "plaintextStored": "Este canal guarda {{fields}} en texto plano. Muévelo a la bóveda de secretos y guarda para sustituirlo por una referencia.",
     "triggerReserved": "«help» está reservado: el bot responde con la lista de destinos, así que no puede ser un disparador.",
     "triggerDuplicate": "Este disparador ya está en este destino.",
@@ -3661,7 +3731,8 @@
       "newer": "Más reciente",
       "same": "Elige dos versiones distintas.",
       "olderWindow": "Últimos días de la versión anterior",
-      "needTwo": "Este agente solo tiene una versión, así que aún no hay nada que comparar."
+      "needTwo": "Este agente solo tiene una versión, así que aún no hay nada que comparar.",
+      "noTurns": "v{{version}} no tiene turnos en su ventana, así que no tiene valores."
     },
     "profile": {
       "open": "Perfil",
@@ -3688,6 +3759,7 @@
       "overrideReason": "Motivo",
       "overrideReasonPlaceholder": "¿Por qué se ignora esta medida?",
       "removeOverride": "Quitar excepción",
+      "removeThreshold": "Quitar el umbral de {{measure}}",
       "addOverride": "Añadir excepción",
       "green": "{{measure}}: umbral verde",
       "red": "{{measure}}: umbral rojo",
@@ -3750,7 +3822,8 @@
       "worse": "peor",
       "vsBaseline": "frente al periodo anterior",
       "significant": "significativo",
-      "notSignificant": "dentro de la variación normal"
+      "notSignificant": "no significativo, o pocos datos",
+      "untested": "sin prueba de significancia"
     },
     "critical": "Medida crítica: determina el estado del agente",
     "informational": "Solo informativa",
@@ -3781,7 +3854,8 @@
       "selfReported": "Autoinformado",
       "selfReportedHint": "El propio modelo del agente informó de que el problema estaba resuelto. Evidencia débil.",
       "shareNote": "De dónde proceden las sesiones resueltas",
-      "whatMeans": "¿Qué significan?"
+      "whatMeans": "¿Qué significan?",
+      "withheld": "El desglose se retiene mientras muy pocas sesiones tengan un resultado conocido. Sesiones por fuente:"
     },
     "restricted": "No tienes acceso a esta sección.",
     "noMeasures": "Esta sección aún no tiene medidas.",
@@ -3790,9 +3864,9 @@
     "coverage": "Cobertura de resultados {{value}}",
     "sessions": {
       "reviewDisabledTitle": "La revisión de conversaciones está desactivada en esta versión",
-      "reviewDisabledBody": "Las cifras de salud no la necesitan, pero listar las sesiones que hay detrás sí. Activa la revisión de conversaciones en la configuración del agente y despliega una nueva versión.",
-      "forbiddenTitle": "No puedes leer las conversaciones de este agente",
-      "forbiddenBody": "Listar sesiones requiere permiso para leer las conversaciones del agente. Pide acceso al propietario del agente.",
+      "reviewDisabledBody": "Las cifras de salud no lo necesitan, pero listar las sesiones que las respaldan sí. Activa la revisión de conversaciones en la configuración del agente y despliega una nueva versión, o elige una versión que la tenga activada.",
+      "forbiddenTitle": "Solo quienes mantienen este agente pueden listar sus sesiones",
+      "forbiddenBody": "Listar sesiones requiere permiso de edición sobre el agente, igual que revisar sus conversaciones. Las cifras de salud están abiertas a quien pueda ver el agente. Pide acceso al propietario del agente.",
       "title": "Sesiones",
       "empty": "Ninguna sesión coincide.",
       "started": "Inicio",
@@ -3805,11 +3879,14 @@
       "open": "Abrir",
       "more": "Página siguiente",
       "evidence": "Evidencia: {{list}}",
-      "previous": "Página anterior"
+      "previous": "Página anterior",
+      "notJudged": "Los resultados no se evalúan para este origen",
+      "provisionalHint": "Aún dentro de su ventana de inactividad: un turno posterior puede cambiar este resultado.",
+      "reviewScope": "Solo se listan las sesiones de versiones con la revisión de conversaciones activada."
     },
     "noTrend": "No hay suficientes días con datos para una tendencia.",
     "seriesError": "No se pudieron cargar algunas tendencias.",
-    "sparklineLabel": "{{label}} durante el periodo, de {{min}} a {{max}}",
+    "sparklineLabel": "{{label}} durante el periodo, entre {{min}} y {{max}}",
     "noReasons": "Ninguna medida requiere atención.",
     "overview": {
       "noStatus": "Estado aún no disponible",
@@ -3820,13 +3897,15 @@
       "incidentTitle": "Un incidente de la plataforma afectó a varios agentes",
       "incidentBody": "Estos fallos proceden de los proveedores de modelos o de la plataforma, no de la configuración de los agentes, así que no se cuentan en su contra.",
       "empty": "Ningún agente coincide.",
+      "agentsTruncated": "Hay más agentes de los que abarca una vista general: los que superan el límite no se muestran ni se cuentan en los incidentes.",
       "sortAttention": "Lo urgente primero",
       "sortName": "Nombre",
       "sortTraffic": "Tráfico",
       "incident_one": "{{failureClass}}: {{count}} agente, de {{from}} a {{to}}",
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
-      "loadMore": "Cargar más"
+      "loadMore": "Cargar más",
+      "emptyStatus": "Los estados de los agentes aún no se calculan en este despliegue, por lo que ningún agente coincide con un filtro de estado."
     },
     "measures": {
       "agentFailureRate": "Fallos causados por el agente",
@@ -3839,7 +3918,7 @@
       "abandonmentRate": "Abandono",
       "deflectionRate": "Desvío",
       "outcomeCoverage": "Cobertura de resultados",
-      "ratingScore": "Valoración",
+      "ratingScore": "Valoración (límite inferior de confianza)",
       "ratingResponseRate": "Tasa de respuesta a valoraciones",
       "replyThumbsUp": "Respuestas valoradas como útiles",
       "guardrailTripRate": "Activaciones de guardarraíles",
@@ -3850,7 +3929,8 @@
       "engagedSessions": "Sesiones con interacción",
       "distinctUsers": "Usuarios distintos",
       "returningUserShare": "Usuarios recurrentes",
-      "turnsPerSession": "Turnos por sesión"
+      "turnsPerSession": "Turnos por sesión",
+      "apdexWithT": "Tiempo de respuesta (Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "Fiabilidad",
@@ -4037,7 +4117,9 @@
     "noReason": "Sin motivo",
     "reasonLabel": "Motivo (de un rechazo o un cambio)",
     "reviewerEdit": "Cambio del revisor",
-    "showOriginal": "Mostrar el original"
+    "showOriginal": "Mostrar el original",
+    "replyReviewTitle": "Respuesta por correo pendiente de revisión",
+    "replyReviewHint": "Este es el borrador de la respuesta que {{productName}} enviará. La integración de correo elige el destinatario, y el correo final puede añadir su plantilla y un aviso. Apruébelo, edítelo y apruébelo, o recházelo; una revisión rechazada o caducada no envía nada. El destinatario y el asunto no se pueden cambiar."
   },
   "chatDrawer": {
     "deploying": "Desplegando agente…",
@@ -4967,7 +5049,8 @@
       "thumbprintFormat": "No es una huella de la longitud correcta: x5t#S256 necesita la huella SHA-256 y x5t la SHA-1 — en hexadecimal o base64url.",
       "thumbprintRequiredEntra": "Microsoft Entra solo identifica la clave por la huella de su certificado. Pegue la huella del certificado que subió al registro de la aplicación.",
       "accountCheckRequired": "Una conexión de buzón dedicado debe indicar cómo se verifica que la cuenta vinculada es el buzón.",
-      "accountCheckOriginRequired": "Añada https://gmail.googleapis.com a los orígenes permitidos: la cuenta del buzón se lee desde la API de Gmail."
+      "accountCheckOriginRequired": "Añada https://gmail.googleapis.com a los orígenes permitidos: la cuenta del buzón se lee desde la API de Gmail.",
+      "originNotSmtp": "Un certificado de firma enumera los relés SMTP cuyo correo firma: smtps://host o smtp://host:587."
     },
     "backToList": "Volver a Conexiones",
     "headerSecret": "Secreto guardado",
@@ -5040,7 +5123,11 @@
       "unlinkTitle": "¿Desvincular este buzón?",
       "unlinkBody": "{{address}} dejará de poder leerse mediante esta conexión, y su integración de correo fallará como no conectada hasta que se vuelva a vincular.",
       "linked": "Buzón vinculado a «{{name}}». Su integración de correo lee el correo desde el próximo sondeo."
-    }
+    },
+    "smimeHint": "Guarde primero el certificado en la bóveda: un almacén de claves PKCS#12 (.p12/.pfx) en base64, o texto PEM con la clave privada seguida de la cadena de certificados. El certificado debe estar emitido para la dirección del buzón que firma con él.",
+    "smimeCertificate": "Certificado y clave privada",
+    "smimePassword": "Contraseña del almacén de claves o de la clave (opcional)",
+    "smimeOriginsHint": "Indique los relés SMTP cuyo correo puede firmar este certificado, p. ej. smtp://smtp.office365.com:587 o smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "Todos los espacios",
@@ -5139,7 +5226,8 @@
       "warning": "Esto sustituye al propietario actual ({{owner}}). Perderá el control de este recurso.",
       "cascade_one": "Propietario cambiado en {{count}} recurso",
       "cascade_other": "Propietario cambiado en {{count}} recursos",
-      "cascade_many": "Propietario cambiado en {{count}} recursos"
+      "cascade_many": "Propietario cambiado en {{count}} recursos",
+      "reach": "Todo lo que aparece aquí también cambia de propietario, sea quien sea ahora. Su propietario actual pierde el control sobre ello."
     },
     "notifications": {
       "granted": "Acceso concedido a {{name}}",
@@ -5710,7 +5798,28 @@
       "title": "Ejecución de prueba",
       "turn": "Turno {{index}}",
       "repetition": "Repetición {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} superadas (se necesitan {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} superadas (se necesitan {{needed}})",
+      "callArguments": "Argumentos",
+      "approvals": "Aprobaciones",
+      "captured": "Capturado",
+      "argumentsOmitted": "(argumentos no registrados)",
+      "argumentsTruncated": "(recortado)",
+      "approvalUndecided": "sin decidir",
+      "value": {
+        "APPROVED": "Aprobado",
+        "REJECTED": "Rechazado",
+        "TIMEOUT": "Tiempo agotado",
+        "MOCKED": "Simulado",
+        "LIVE": "Real",
+        "NOT_EXECUTED": "No ejecutado",
+        "BLOCKED": "Bloqueado",
+        "TOOL_CALL": "Llamada a herramienta",
+        "RULE": "Regla",
+        "WAIT_INDEFINITELY": "Esperar indefinidamente",
+        "AUTO_APPROVE": "Aprobar automáticamente",
+        "AUTO_REJECT": "Rechazar automáticamente",
+        "ABORT": "Cancelar"
+      }
     },
     "suiteVersion": "versión {{version}} de la suite",
     "status": {
@@ -6034,6 +6143,12 @@
       "replyTemplateTooLong": "La plantilla de respuesta puede tener como máximo {{max}} caracteres.",
       "aiDisclosureTooLong": "El aviso de IA puede tener como máximo {{max}} caracteres.",
       "maxRepliesPerThreadPerHour": "El límite de respuestas debe ser un número entero de 1 a 1000.",
+      "replyAudienceNeedsAddressed": "Responder al hilo requiere «Actuar sobre: solo correos dirigidos a {{productName}}»: no debe responder a un hilo entero en el que solo estaba en copia.",
+      "replyAllowedRecipientsRequired": "Indique quién puede recibir copia de una respuesta, p. ej. *@example.com: solo esos destinatarios.",
+      "replyAllowedRecipientsInvalid": "Como máximo {{max}} entradas, cada una user@domain, *@domain o *@*.domain (no *@*).",
+      "listAddressesInvalid": "Como máximo {{max}} entradas, cada una user@domain, *@domain o *@*.domain.",
+      "maxReplyRecipients": "El máximo de copias debe ser un número entero de 1 a 50.",
+      "replyAudienceIdentityMode": "Al responder al hilo, cada conversación usa la identidad propia del hilo: vuelva a poner la identidad en una por remitente.",
       "aliasesTooMany": "Indica como máximo {{max}} alias.",
       "aliasesInvalid": "Cada alias debe ser una dirección de correo válida.",
       "aliasIsAddress": "La dirección del buzón no es un alias; indica solo direcciones adicionales.",
@@ -6043,16 +6158,28 @@
       "targetAddressInvalid": "Cada dirección de destino debe ser una dirección de correo válida.",
       "targetAddressNotReceived": "Una dirección de destino debe ser uno de los alias o una dirección con + del buzón, para que el buzón la reciba.",
       "targetAddressDuplicate": "Cada dirección de destino solo puede dirigirse a un destino.",
-      "targetAllowedSendersInvalid": "Cada remitente permitido de un destino debe ser user@domain, *@domain o *@*.domain."
+      "targetAllowedSendersInvalid": "Cada remitente permitido de un destino debe ser user@domain, *@domain o *@*.domain.",
+      "smimeConnectionRequired": "La firma 'required' necesita una conexión de firma: sin ella se retendría todo el correo saliente.",
+      "smimeConnectionInvalid": "Un nombre de conexión solo tiene letras, dígitos, '.', '_' y '-'."
     },
     "warning": {
       "openTrigger": "Guardado, pero cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo no autenticado.",
       "toolsWithoutApprovals": "Guardado, pero un agente al que apunta esta integración tiene herramientas sin aprobaciones. El contenido del correo es entrada no fiable: añada hitlConfig.toolApprovals para las herramientas que cambian cosas.",
       "aiDisclosureDisabled": "Guardado, pero las respuestas ya no dicen que las escribió una IA. Normas de transparencia como la Ley de IA de la UE esperan que las personas sepan que hablan con una IA.",
       "honorReplyTo": "Guardado, pero las respuestas van a la dirección Reply-To, que DMARC no autentica: quien pueda enviar correo autenticado desde un dominio permitido decide adónde va la respuesta.",
-      "allowlistEmptied": "Guardado, pero la lista de permitidos está vacía: cualquier remitente puede hacer que el agente actúe, limitado solo por la autenticación del remitente.",
+      "allowlistEmptied": "Guardado, pero la lista de permitidos está vacía: cualquier remitente puede hacer que el agente actúe, limitado solo por la autenticación del remitente, y solo si está activada.",
       "allowlistBroad": "Guardado, pero una entrada de la lista de permitidos admite todo un sufijo público (como *@*.co.uk) o el propio dominio de esta integración. Prefiera direcciones exactas.",
-      "mailboxNotLinked": "Guardado, pero el buzón aún no está vinculado a su conexión de buzón dedicado, así que no se puede leer. Un administrador lo vincula en Conexiones → Concesiones de buzón."
+      "approvalPolicyNone": "Guardado, pero un destino cuyo agente puede actuar no tiene política de aprobación: el correo usa sus herramientas solo bajo las aprobaciones propias del agente. Considere «Aprobar cada acción».",
+      "ruleCallsRefused": "Guardado. Un destino con política de aprobación tiene llamadas HTTP o MCP guiadas por reglas: un turno de correo las rechaza salvo que Herramientas de solo lectura las nombre.",
+      "readOnlyEverything": "Guardado, pero un patrón de Herramientas de solo lectura de un destino con política de aprobación coincide con todas las herramientas (como *): ninguna llamada a herramienta de un turno de correo espera la aprobación de la compuerta de correo. Nombre en su lugar las herramientas de solo lectura. Las aprobaciones de herramientas del propio agente siguen vigentes.",
+      "mailboxNotLinked": "Guardado, pero el buzón aún no está vinculado a su conexión de buzón dedicado, así que no se puede leer. Un administrador lo vincula en Conexiones → Concesiones de buzón.",
+      "smimeNoCertificate": "Guardado, pero el correo sale sin firmar: la firma S/MIME está activada y no se indica ninguna conexión SMIME_SIGNING. Añada una en Firma S/MIME o desactive la firma.",
+      "smimeCertificateUnusable": "Guardado, pero el certificado S/MIME no puede firmar el correo de este buzón (dirección incorrecta, falta el uso de clave, caducado o cadena incompleta), así que el correo sale sin firmar.",
+      "smimeCertificateExpiring": "Guardado. El certificado S/MIME caduca en menos de 30 días: renuévelo y actualice la conexión SMIME_SIGNING.",
+      "smimeUntrustedChain": "Guardado, pero el certificado S/MIME no conduce a una raíz de confianza pública, así que los clientes de correo de los destinatarios mostrarán la firma como no fiable.",
+      "replyReviewNoInternalDomains": "Guardado. La revisión se aplica a respuestas externas, pero no hay ningún dominio interno: cada respuesta espera revisión.",
+      "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo no autenticado liberado desde revisión nunca: se limita a herramientas de solo lectura.",
+      "replyAudienceThread": "Guardado. Las respuestas se copian a los destinatarios permitidos del hilo: lo que consulte el agente también les llega, y esta integración no guarda memoria a largo plazo por persona."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -6062,6 +6189,7 @@
     "modeTrigger": "Disparador: el correo inicia turnos del agente, no se devuelve nada",
     "modeConversation": "Conversación: el agente responde en el hilo",
     "modeNoteConversation": "Modo conversación: el agente responde en el hilo de correo por SMTP al remitente cuya dirección autenticó DKIM/DMARC (con «Responder a la dirección Reply-To» activado: en su lugar, a la única dirección Reply-To del correo, que DMARC no cubre); nunca en Cc, nunca a quien el modelo nombre.",
+    "modeNoteConversationThread": "Modo conversación: el agente responde en el hilo de correo por SMTP al remitente cuya dirección autenticó DKIM/DMARC (con «Responder a la dirección Reply-To» activado: en su lugar, a la única dirección Reply-To del correo, que DMARC no cubre). Con el hilo como audiencia, se copia a los demás destinatarios Para y Cc del correo respondido que coincidan con los destinatarios permitidos, nunca a alguien que indique el modelo.",
     "requireAuthenticationConversationHint": "Siempre activo en modo conversación: {{productName}} nunca responde a un remitente cuya dirección pueda estar falsificada.",
     "repliesSection": "Respuestas",
     "smtpHost": "Host SMTP",
@@ -6078,6 +6206,17 @@
     "honorReplyTo": "Responder a la dirección Reply-To",
     "honorReplyToHint": "Solo para un formulario web que envía en nombre de sus visitantes. De lo contrario, las respuestas siempre van al From autenticado.",
     "honorReplyToWarning": "DMARC no autentica el Reply-To: cualquiera que pueda enviar correo autenticado desde un dominio permitido decide adónde va la respuesta del agente.",
+    "replyAudience": "Quién lee una respuesta",
+    "replyAudienceSender": "Solo el remitente",
+    "replyAudienceThread": "El remitente y los destinatarios internos del hilo",
+    "replyAudienceHint": "La respuesta va (Para) al remitente autenticado, o a la única dirección Reply-To cuando «Responder a la dirección Reply-To» está activado. Con el hilo, se copia a los demás destinatarios Para y Cc del correo respondido que coincidan con los destinatarios permitidos, nunca a una dirección que indique el modelo.",
+    "replyAudienceWarning": "Todos los que reciben copia leen lo que responde el agente, incluido lo que consultaron sus herramientas. Estas conversaciones no tienen memoria a largo plazo: lo que una persona contó al agente en una conversación anterior no llega a sus compañeros. Dentro del hilo, en cambio, el agente responde a partir de la conversación compartida, así que una respuesta con copia puede incluir lo que dijo un mensaje anterior.",
+    "replyAllowedRecipients": "Destinatarios permitidos",
+    "replyAllowedRecipientsHint": "Obligatorio. Solo se copia a los destinatarios que coincidan con alguna entrada; limítelo a sus propios dominios.",
+    "listAddresses": "Nunca copiar",
+    "listAddressesHint": "Listas de distribución y grupos: nunca se copian, aunque coincidan con los destinatarios permitidos.",
+    "maxReplyRecipients": "Máximo de copias",
+    "maxReplyRecipientsHint": "1–50. Un correo con más destinatarios permitidos se responde solo al remitente.",
     "aiDisclosureEnabled": "Indicar en cada respuesta que la escribió una IA",
     "aiDisclosure": "Aviso de IA",
     "aiDisclosureHint": "Se añade después de la respuesta. Vacío usa el valor predeterminado mostrado.",
@@ -6086,6 +6225,10 @@
     "replyTemplateHint": "Envuelve la respuesta del agente, que se inserta como texto y nunca se ejecuta como plantilla. Variables:",
     "noteDkim": "Las respuestas necesitan un servidor de correo que firme el correo saliente con DKIM para el dominio del buzón, y un registro DMARC para ese dominio — {{productName}} no firma. Sin ellos, las respuestas acaban en spam o se rechazan. Exchange Online y la mayoría de los proveedores firman el correo enviado en cuanto DKIM está activado para el dominio.",
     "noteBounces": "Una respuesta que rebota de forma permanente pone la dirección en la lista de supresión de esta integración, y {{productName}} no le envía nada más hasta que un administrador la borre (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "ownerDigest": "Resumen diario de correo",
+    "ownerDigestOff": "Desactivado",
+    "ownerDigestDaily": "Diario",
+    "ownerDigestHint": "Diario: las direcciones de responsables permitidas reciben un correo al día con el recuento de correos entrantes del día UTC anterior por resultado (sin direcciones ni contenido). Solo se envía si el remitente del sistema está configurado, una dirección de responsable cumple la política de dominios de destinatarios y el día anterior hubo correo entrante distinto de rechazos por bucle.",
     "addressingSection": "Direccionamiento",
     "actWhen": "Actuar sobre",
     "actWhenAddressed": "Solo correos dirigidos a {{productName}}",
@@ -6099,8 +6242,93 @@
     "targetAddressesHint": "El correo a una de estas en Para o Cc se envía aquí primero. Cada una debe ser un alias de la integración o una dirección con + de su buzón (invoices+finance@…).",
     "targetAllowedSenders": "Remitentes permitidos para este destino",
     "targetAllowedSendersHint": "Si se define, solo los remitentes autenticados que coincidan con alguno llegan a este destino, sin importar cómo se enrutó el correo. Los demás se rechazan; nunca se envían al destino predeterminado en su lugar.",
+    "approval": {
+      "policyLabel": "Aprobación antes de actuar",
+      "policy": {
+        "none": "Sin aprobación (solo las aprobaciones de herramientas del agente)",
+        "actions": "Aprobar cada acción",
+        "firstContact": "Aprobar acciones y el primer correo de un remitente",
+        "everyTurn": "Aprobar cada correo antes de que actúe el agente"
+      },
+      "hint": {
+        "none": "El correo usa las herramientas del agente solo bajo sus propias aprobaciones de herramientas.",
+        "actions": "El agente lee y responde; cada llamada a herramienta que no figure como de solo lectura espera a un aprobador.",
+        "firstContact": "Como «Aprobar cada acción», y el primer correo de un remitente a este destino espera antes de que actúe el agente.",
+        "everyTurn": "Cada correo espera a un aprobador antes de que actúe el agente; el correo rechazado recibe la respuesta de abajo."
+      },
+      "readOnlyLabel": "Herramientas de solo lectura",
+      "readOnlyHint": "Patrones de aprobación de herramientas que un correo puede usar sin la aprobación de la compuerta de correo, como http.get:* o lookup_order. {{productName}} no sabe qué cambia algo: indique solo herramientas que no cambian nada. Las aprobaciones de herramientas del propio agente siguen vigentes.",
+      "rejectedReplyLabel": "Respuesta si se rechaza",
+      "rejectedReplyPlaceholder": "Su solicitud no fue aprobada.",
+      "rejectedReplyHint": "Solo se envía en modo conversación; el modo disparador nunca responde."
+    },
     "mailboxLinked": "Este buzón está vinculado a la conexión.",
-    "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón."
+    "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM firma para su dominio",
+        "dkimUnaligned": "DKIM firma para otro dominio",
+        "dkimMissing": "Sin firma DKIM",
+        "dkimInconclusive": "DKIM: no concluyente dentro de Microsoft 365",
+        "dkimFailed": "La firma DKIM no se verifica",
+        "dkimDnsTemporary": "Falló una consulta DNS",
+        "smimeVerified": "Firma S/MIME verificada",
+        "smimeMissing": "Se esperaba una firma S/MIME y no llegó ninguna",
+        "smimeOff": "Sin firma S/MIME",
+        "smimeInvalid": "La firma S/MIME no se verifica",
+        "smimeWrongSigner": "El certificado S/MIME es de otra dirección",
+        "smimeUntrustedRoot": "Firma S/MIME verificada; la raíz no es de confianza pública",
+        "smimeChainBroken": "Firma S/MIME verificada, pero la cadena de certificados está rota",
+        "dmarcPresent": "Registro DMARC publicado",
+        "dmarcAbsent": "Sin registro DMARC",
+        "dmarcUnknown": "No se pudo comprobar DMARC",
+        "sendFailed": "No se pudo enviar el correo de prueba",
+        "testExpired": "El correo de prueba no volvió"
+      },
+      "rateLimited": "Como máximo 5 autopruebas por hora. Inténtelo más tarde.",
+      "hint": "Envía un correo breve del buzón a sí mismo a través de su relé SMTP, lo lee en el siguiente sondeo e indica cómo lo firma su proveedor (DKIM, DMARC) y si la firma S/MIME se verifica. Nunca inicia una conversación con un agente.",
+      "noSmtp": "Configure primero un host SMTP y guarde: la prueba se envía a través de él.",
+      "unsaved": "La prueba usa la configuración guardada; guarde primero sus cambios para probarlos.",
+      "run": "Ejecutar autoprueba",
+      "waiting": "Correo de prueba enviado. Esperando al siguiente sondeo del buzón para leerlo…",
+      "done": "El correo de prueba ha vuelto.",
+      "expired": "El correo de prueba no volvió en 15 minutos.",
+      "sendFailed": "No se pudo enviar el correo de prueba.",
+      "sentSigned": "(enviado con firma S/MIME)",
+      "sentUnsigned": "(enviado sin firmar)",
+      "title": "Autoprueba del estado de envío"
+    },
+    "sendingSection": "Envío (SMTP)",
+    "smtpTriggerHint": "Opcional en el modo disparador, que nunca responde: el relé solo se usa para la autoprueba del estado de envío.",
+    "smimeSection": "Firma S/MIME",
+    "smimeSign": "Firmar el correo saliente",
+    "smimeSignOn": "Activada — firmar cuando haya un certificado configurado (predeterminado)",
+    "smimeSignRequired": "Obligatoria — nunca enviar correo sin firmar",
+    "smimeSignOff": "Desactivada",
+    "smimeSignRequiredHint": "Un certificado ausente, caducado o que no coincide retiene el correo saliente y avisa a los responsables; nada sale sin firmar.",
+    "smimeSignHint": "Los clientes de correo de los destinatarios muestran el correo firmado como procedente de este buzón. El correo del remitente del sistema (avisos a responsables) no se firma.",
+    "smimeConnection": "Conexión del certificado de firma",
+    "smimeConnectionHint": "El nombre de una conexión SMIME_SIGNING con un certificado emitido para la dirección del buzón; su lista de permitidos debe contener el origen SMTP.",
+    "replyReview": {
+      "title": "Revisión de respuestas",
+      "triggerNote": "El modo disparador nunca responde, así que no hay respuesta que revisar.",
+      "modeLabel": "Revisar las respuestas antes de enviarlas",
+      "mode": {
+        "never": "Nunca",
+        "always": "Cada respuesta",
+        "firstContact": "La respuesta al primer correo de un remitente",
+        "external": "Respuestas a direcciones externas"
+      },
+      "hint": {
+        "never": "Las respuestas se envían tal como las escribió el agente.",
+        "always": "Cada respuesta espera en la página Aprobaciones hasta que una persona la apruebe, la edite o la rechace.",
+        "firstContact": "La respuesta al primer correo de un remitente a un destino espera revisión; las siguientes se envían directamente.",
+        "external": "Una respuesta a una dirección fuera de los dominios internos espera revisión."
+      },
+      "internalDomainsLabel": "Dominios internos",
+      "internalDomainsHint": "Dominios cuyas direcciones cuentan como internas, como contoso.com o *.contoso.com (solo subdominios). Sin ninguno, todo destinatario es externo.",
+      "internalDomainInvalid": "Introduzca un dominio como contoso.com, o *.contoso.com para sus subdominios."
+    }
   },
   "emailSenders": {
     "loading": "Cargando las listas de remitentes…",
@@ -6122,6 +6350,28 @@
     "confirmOpen": "Entiendo: con una lista de permitidos vacía, cualquier remitente puede hacer que el agente actúe.",
     "apply": "Aplicar cambios de remitentes",
     "discard": "Descartar"
+  },
+  "emailRoles": {
+    "loading": "Cargando los roles de remitente…",
+    "invalidJson": "Los roles deben ser un objeto JSON con senderRoles y rolePolicies.",
+    "saved": "Roles de remitente guardados como versión {{version}}.",
+    "nothingChanged": "No ha cambiado nada.",
+    "conflict": "Alguien cambió esta integración mientras tanto. Los roles se recargaron; revíselos y aplíquelos de nuevo.",
+    "title": "Roles de remitente",
+    "none": "Sin roles: cada remitente permitido llega a cada destino con las herramientas del agente, salvo donde los remitentes permitidos del propio destino lo excluyan.",
+    "summary": "{{senders}} → destinos: {{targets}}; herramientas: {{tools}}",
+    "agentTools": "las herramientas del agente",
+    "noPolicy": "sin política: el correo de este rol se bloquea",
+    "unappliedBlocksSave": "Aplique o descarte primero sus cambios en los roles de remitente: guardar el canal los perdería.",
+    "trust": "Un rol confía en la firma del dominio del remitente (DKIM): depende de que su proveedor de correo impida que una persona envíe como otra (alias, buzones compartidos, «enviar como»). Ejecute la autoprueba para comprobar el dominio.",
+    "editLabel": "Roles y políticas (JSON)",
+    "hint": "Gana el primer rol que coincide. Un rol solo se asigna a un remitente autenticado; una vez definidos roles, el correo no autenticado es 'anonymous' y no recibe herramientas. Un rol solo puede restringir: destinos, herramientas y un maxTurnsPerSenderPerDay menor. Una conversación iniciada por un correo nunca puede cambiar estos roles.",
+    "saveFirst": "Guarde o descarte primero sus otros cambios; los roles de remitente se aplican por separado.",
+    "reason": "Por qué (para el registro de auditoría)",
+    "apply": "Aplicar cambios de roles",
+    "discard": "Descartar",
+    "unauthenticated": "correo no autenticado",
+    "otherSenders": "otros remitentes autenticados"
   },
   "feedback": {
     "title": "Valoraciones",
@@ -6435,5 +6685,148 @@
     "approved": "Cambio aprobado y aplicado",
     "rejected": "Cambio rechazado; no se aplicó nada",
     "approveBlockedDirty": "Guarda primero tus cambios de la cuota o recarga la página para descartarlos: guardarlos después de una aprobación sobrescribiría la cuota aprobada."
+  },
+  "emailLog": {
+    "title": "Registro de correo",
+    "description": "Cada correo que esta integración recibió o envió dentro del periodo de retención del registro (30 días, salvo que el despliegue lo haya cambiado), y por qué no se atendió un correo. El registro de correo no guarda asuntos ni cuerpos.",
+    "lookupLabel": "Buscar Message-ID",
+    "lookupAction": "Buscar",
+    "lookupHint": "La cabecera Message-ID del correo, desde «Mostrar original» o «Ver código fuente» del cliente de correo.",
+    "lookupNotFound": "No hay ningún correo con este Message-ID en el registro. Nunca se recuperó (otra carpeta, spam) o es más antiguo que la retención del registro.",
+    "directionIn": "Entrada",
+    "directionOut": "Salida",
+    "allDirections": "Todas las direcciones",
+    "allStates": "Todos los estados",
+    "allReasons": "Todos los motivos",
+    "colTime": "Hora",
+    "colDirection": "Dirección",
+    "colCounterpart": "Remitente / destinatario",
+    "colState": "Estado",
+    "colReason": "Motivo",
+    "colConversation": "Conversación",
+    "empty": "No hay correo en el registro",
+    "emptyHint": "Nada coincide con estos filtros, o la integración aún no ha recuperado ningún correo.",
+    "loadMore": "Cargar más"
+  },
+  "teamsChannel": {
+    "appId": "ID de aplicación de Microsoft",
+    "appIdHint": "Obligatorio. El ID de aplicación de Microsoft del bot de Azure.",
+    "tenantId": "ID de inquilino",
+    "tenantIdHint": "Obligatorio. El inquilino de Entra del registro de aplicación de un solo inquilino del bot.",
+    "connection": "Conexión",
+    "connectionHint": "Obligatorio. Una conexión SERVICE OAuth client credentials para el mismo ID de aplicación, con la URL de token del inquilino y el scope https://api.botframework.com/.default. Al guardar se obtiene un token para demostrarlo.",
+    "allowedTenantIds": "Otros inquilinos permitidos",
+    "allowedTenantIdsHint": "Opcional, separados por comas. Vacío significa solo el inquilino del bot.",
+    "conversationId": "ID de canal o chat de grupo",
+    "conversationIdHint": "Opcional. Una conversación 19:… en la que responde esta integración. Déjelo vacío para chats personales.",
+    "downloadFailed": "No se pudo descargar el paquete de la aplicación (HTTP {{status}}).",
+    "saveBeforeDownload": "Guarde el canal como integración de Teams para descargar su paquete de aplicación.",
+    "packageVersion": "Versión del paquete",
+    "packageVersionHint": "Auméntela en cada actualización de una aplicación instalada: Teams rechaza una actualización cuya versión no ha aumentado. Tres números, p. ej. 1.0.1.",
+    "endpointHint": "Pegue esta URL en Configuración → Punto de conexión de mensajería del bot de Azure. Todas las integraciones de Teams la comparten.",
+    "appPackageHint": "Cargue el paquete de la aplicación en Teams (Aplicaciones → Administrar sus aplicaciones → Cargar una aplicación) o en el centro de administración de Teams.",
+    "downloadAppPackage": "Descargar paquete de aplicación"
+  },
+  "heldEmail": {
+    "loadFailed": "No se pudo leer el correo retenido:",
+    "retry": "Reintentar",
+    "moreWaiting": "Hay más correo retenido esperando: solo se listan los más antiguos. Decida estos para ver el resto.",
+    "title": "Correo retenido",
+    "subtitle": "Correo que una integración de correo habría descartado: el remitente no está en su lista de permitidos o no se autenticó. Decida si se procesa.",
+    "integration": "Integración",
+    "sender": "Remitente",
+    "reason": "Retenido porque",
+    "expires": "Se descarta el",
+    "review": "Revisar",
+    "unauthenticated": "no autenticado",
+    "reasonNotAllowlisted": "no está en la lista de permitidos",
+    "reasonUnauthenticated": "remitente no autenticado",
+    "discarded": "Descartado.",
+    "releasedAllowed": "Liberado, y el remitente ya está en la lista de permitidos. Se ejecuta en el próximo sondeo.",
+    "released": "Liberado. Se ejecuta en el próximo sondeo.",
+    "dialogTitle": "Correo retenido",
+    "from": "De",
+    "loadingPreview": "Leyendo el correo del buzón…",
+    "previewUnavailable": "No se pudo leer el correo del buzón:",
+    "noSubject": "(sin asunto)",
+    "attachments": "Adjuntos",
+    "truncated": "Solo se muestra el inicio del texto.",
+    "untrusted": "El correo es una entrada no confiable. Liberarlo significa «procesarlo», no «hacer lo que pide»: la política de aprobación del destino sigue aplicándose.",
+    "anonymousWarning": "Este remitente no se autenticó, así que el From puede estar falsificado. Si lo ejecuta, se ejecuta de forma anónima, solo puede usar las herramientas de solo lectura del destino y nunca se envía nada a nadie por su causa. No se puede permitir.",
+    "note": "Nota (para el registro de auditoría)",
+    "discard": "Descartar",
+    "runOnce": "Ejecutar una vez",
+    "runAndAllow": "Ejecutar y permitir este remitente"
+  },
+  "emailHeld": {
+    "title": "Correo retenido: revisar en lugar de descartar",
+    "hint": "El correo que se rechazaría puede retenerse para una persona, que lo descarta, lo ejecuta una vez o lo ejecuta y permite al remitente. Los bucles, rebotes, la lista de bloqueo y los límites nunca son revisables.",
+    "notAllowlisted": "Remitente fuera de la lista de permitidos",
+    "drop": "Descartar",
+    "review": "Retener para revisión",
+    "unauthenticated": "Remitente no autenticado",
+    "unauthenticatedHint": "Un correo no autenticado liberado se ejecuta de forma anónima, solo con herramientas de solo lectura, y nunca provoca correo saliente.",
+    "expiry": "Descartar el correo sin decidir tras",
+    "expiryHint": "Una duración ISO-8601 de PT1H a P90D, como máximo la retención del registro menos un día.",
+    "maxPerDay": "Correo retenido por día como máximo",
+    "maxPerDomain": "Como máximo por dominio remitente y día",
+    "reviewers": "Revisores",
+    "reviewersHint": "Además de los editores de esta integración: role:eddi-approver, role:eddi-editor o role:eddi-admin, o IDs de usuarios que tengan uno de esos roles. Vacío: eddi-approver. Ejecutar y permitir siempre requiere permiso de edición."
+  },
+  "ownerReport": {
+    "title": "Informe de salud del agente",
+    "loading": "Cargando el informe…",
+    "noToken": {
+      "title": "Este enlace está incompleto",
+      "text": "Abre el enlace completo que recibiste: termina con un código largo después de un signo #."
+    },
+    "notFound": {
+      "title": "Este informe no está disponible",
+      "text": "El enlace ha caducado o se ha revocado. Pide uno nuevo a la persona que te lo envió."
+    },
+    "busy": {
+      "title": "El informe está ocupado",
+      "text": "Demasiadas solicitudes en este momento. Vuelve a intentarlo en un minuto."
+    },
+    "error": {
+      "title": "No se pudo cargar el informe",
+      "text": "Algo salió mal en el servidor. Vuelve a intentarlo más tarde."
+    },
+    "retry": "Reintentar",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Datos hasta el {{date}}",
+    "reasons": "Por qué este estado",
+    "checks": "Comprobaciones",
+    "expires": "Este enlace funciona hasta el {{date}}.",
+    "column": {
+      "measure": "Indicador",
+      "value": "Valor",
+      "band": "Valoración"
+    },
+    "status": {
+      "healthy": "Saludable",
+      "watch": "En observación",
+      "needsAttention": "Requiere atención",
+      "notEnoughData": "Datos insuficientes"
+    },
+    "band": {
+      "green": "Bueno",
+      "amber": "En observación",
+      "red": "Malo",
+      "grey": "Datos insuficientes"
+    },
+    "section": {
+      "reliability": "Fiabilidad",
+      "effectiveness": "Eficacia",
+      "quality": "Calidad",
+      "efficiency": "Eficiencia",
+      "adoption": "Adopción",
+      "business": "Negocio"
+    },
+    "check": {
+      "pass": "Superado",
+      "fail": "Fallido",
+      "unknown": "Aún no ejecutado"
+    }
   }
 }

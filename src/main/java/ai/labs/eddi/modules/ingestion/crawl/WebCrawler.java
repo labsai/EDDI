@@ -308,6 +308,7 @@ public class WebCrawler {
             }
             counters.errors++;
             counters.unreachable++;
+            linksUnread(linksWanted, candidate, candidate.canonicalId(), sink, counters);
             // A transport failure says nothing about the page: it was never read.
             sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(), describe(e), 0, true));
             return;
@@ -324,10 +325,12 @@ public class WebCrawler {
         }
         if (!page.isOk()) {
             counters.errors++;
+            String failedId = storedIdOf(candidate, page, sink);
             if (saysNothingAboutContent(page.statusCode())) {
                 counters.unreachable++;
+                linksUnread(linksWanted, candidate, failedId, sink, counters);
             }
-            sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(),
+            sink.onError(new CrawlError(failedId, candidate.fetchUrl(),
                     "HTTP " + page.statusCode(), page.statusCode(), saysNothingAboutContent(page.statusCode())));
             return;
         }
@@ -345,9 +348,11 @@ public class WebCrawler {
         Document document = parse(page, finalUrl);
         if (document == null) {
             counters.errors++;
+            String failedId = storedIdOf(candidate, page, sink);
+            linksUnread(linksWanted, candidate, failedId, sink, counters);
             // The server answered, but nothing could be made of it. That is a fact
             // about this response, not evidence that the page is gone.
-            sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(),
+            sink.onError(new CrawlError(failedId, candidate.fetchUrl(),
                     "Could not parse response as HTML", page.statusCode(), true));
             return;
         }
@@ -1167,7 +1172,62 @@ public class WebCrawler {
          * The queue emptied — the whole scope was covered. Also the reason reported for
          * an unusable seed URL (see {@link CrawlSummary#coveredWholeSource()}).
          */
-        COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED
+        COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED,
+        /**
+         * Never set by the crawler: the pipeline reports it when the embedding
+         * provider's rate limit stopped the run. Kept here so the two stop-reason enums
+         * stay one list.
+         */
+        THROTTLED
+    }
+
+    /**
+     * The id a failed page's state is kept under: the URL the response came from
+     * after redirects, when an earlier run stored the page there, else the URL it
+     * was requested by. Reported under the requested id, a redirected page's own
+     * row was not marked unreachable, so it too counted as missed.
+     */
+    private static String storedIdOf(Candidate candidate, FetchedPage page, CrawlSink sink) {
+        if (page.finalUrl() == null) {
+            return candidate.canonicalId();
+        }
+        String finalId;
+        try {
+            finalId = CrawlUrls.canonicalize(page.finalUrl());
+        } catch (RuntimeException e) {
+            return candidate.canonicalId();
+        }
+        return finalId != null && !finalId.equals(candidate.canonicalId()) && sink.isKnown(finalId) ? finalId : candidate.canonicalId();
+    }
+
+    /**
+     * Records that a page's links stayed unread although the crawl follows them.
+     * <p>
+     * A page that fails without saying anything about its content adds no links, so
+     * every page reachable only through it is never queued. The crawl still ends
+     * {@code COMPLETED}, and read as full coverage that reports the whole subtree
+     * missing: after {@code tombstoneAfterMissedRuns} runs its vectors are removed
+     * although the pages still exist. It is the reason a non-leaf page is not
+     * revalidated with a 304 either.
+     * <p>
+     * Only for a page an earlier run stored. A link that has never answered - a
+     * login page that always refuses - has never contributed a page that could now
+     * be lost, and counting it would keep the source from ever reconciling a
+     * deletion.
+     * <p>
+     * Asked under the id the page is stored with: after a redirect that is where it
+     * ended up, not the URL it was requested by. A page stored only under an id the
+     * crawl cannot see at this point - reached by a redirect the failing fetch did
+     * not follow, or a page deferring to its canonical - is not recognised; that
+     * would take a record of requested ids per source.
+     */
+    private static void linksUnread(boolean linksWanted, Candidate candidate, String storedId, CrawlSink sink, Counters counters) {
+        if (linksWanted && !counters.discoveryIncomplete && (sink.isKnown(storedId) || sink.isKnown(candidate.canonicalId()))) {
+            counters.discoveryIncomplete = true;
+            LOGGER.warnf("Crawl could not read %s, a page stored by an earlier run whose links it follows; pages reachable "
+                    + "only through it were not looked for, so this run reconciles no deletions",
+                    LogSanitizer.sanitize(candidate.fetchUrl()));
+        }
     }
 
     /**

@@ -693,7 +693,28 @@ export async function getEnrichedGroupDescriptors(
   index = 0,
   filter = ""
 ): Promise<EnrichedGroupDescriptor[]> {
+  return (await getEnrichedGroupDescriptorsPage(limit, index, filter)).groups;
+}
+
+/** One enriched page plus the resources of the raw (ungrouped) descriptors it came from. */
+export interface EnrichedGroupPage {
+  groups: EnrichedGroupDescriptor[];
+  /**
+   * The raw descriptors' resource URIs, one per version. Paging decides from
+   * these, not from `groups`: a group with several versions is several raw
+   * descriptors, and a full raw page may hold nothing but versions of groups
+   * an earlier page already showed.
+   */
+  rawResources: string[];
+}
+
+export async function getEnrichedGroupDescriptorsPage(
+  limit = 20,
+  index = 0,
+  filter = ""
+): Promise<EnrichedGroupPage> {
   const descriptors = await getGroupDescriptors(limit, index, filter);
+  const rawResources = descriptors.map((d) => d.resource);
   const grouped = groupGroupsByName(descriptors);
 
   // Batch-fetch full configs for groups with empty names
@@ -723,7 +744,7 @@ export async function getEnrichedGroupDescriptors(
     })
   );
 
-  return enriched;
+  return { groups: enriched, rawResources };
 }
 
 // ─── Bulk Operations ─────────────────────────────────────────────

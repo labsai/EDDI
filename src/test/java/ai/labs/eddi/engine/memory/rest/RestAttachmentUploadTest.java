@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
@@ -18,6 +19,7 @@ import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -26,6 +28,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -74,7 +78,7 @@ class RestAttachmentUploadTest {
 
         doAnswer(inv -> {
             latch.countDown();
-            return null;
+            return true;
         }).when(asyncResponse).resume(captor.capture());
 
         call.invoke(asyncResponse);
@@ -171,7 +175,7 @@ class RestAttachmentUploadTest {
             // A pre-v5.1.6 descriptor records no owner; the guard resolves it from memory.
             when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("legacy-owner");
             var attachment = new Attachment("ref-789", "data.bin", "application/octet-stream", 10, "conv-1");
-            when(attachmentStore.store(any(byte[].class), anyString(), anyString(), eq("conv-1"), any(), any())).thenReturn(attachment);
+            when(attachmentStore.store(any(byte[].class), isNull(), anyString(), eq("conv-1"), any(), any())).thenReturn(attachment);
             Path tempFile = Files.createTempFile("test-upload", ".bin");
             Files.write(tempFile, new byte[10]);
             FileUpload file = mock(FileUpload.class);
@@ -181,17 +185,21 @@ class RestAttachmentUploadTest {
             Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
 
             assertEquals(201, response.getStatus());
-            verify(attachmentStore).store(any(byte[].class), anyString(), anyString(), eq("conv-1"), any(), eq("legacy-owner"));
+            verify(attachmentStore).store(any(byte[].class), isNull(), anyString(), eq("conv-1"), any(), eq("legacy-owner"));
             Files.deleteIfExists(tempFile);
         }
 
         @Test
-        void shouldDefaultMimeTypeToOctetStream() throws Exception {
+        void shouldPassNoDeclaredTypeForAPartWithoutOne() throws Exception {
+            // A part without a Content-Type used to be handed on as
+            // application/octet-stream, which the store compared with the detected type
+            // like any specific one: a PNG was refused as a "MIME type mismatch".
+            // Null lets the store record the type it detects.
             var attachment = new Attachment(
                     "ref-456", "data.bin",
-                    "application/octet-stream", 10, "conv-1");
+                    "image/png", 10, "conv-1");
             when(attachmentStore.store(any(byte[].class),
-                    eq("application/octet-stream"), eq("data.bin"),
+                    isNull(), eq("data.bin"),
                     eq("conv-1"), isNull(), any()))
                     .thenReturn(attachment);
 
@@ -207,8 +215,30 @@ class RestAttachmentUploadTest {
 
             assertEquals(201, response.getStatus());
             verify(attachmentStore).store(any(byte[].class),
-                    eq("application/octet-stream"), eq("data.bin"),
+                    isNull(), eq("data.bin"),
                     eq("conv-1"), isNull(), any());
+
+            Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void shouldPassNoDeclaredTypeForTheGenericOne() throws Exception {
+            var attachment = new Attachment("ref-457", "photo.png", "image/png", 10, "conv-1");
+            when(attachmentStore.store(any(byte[].class), isNull(), eq("photo.png"), eq("conv-1"), isNull(), any()))
+                    .thenReturn(attachment);
+
+            Path tempFile = Files.createTempFile("test-upload", ".png");
+            Files.write(tempFile, new byte[10]);
+
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("photo.png");
+            when(file.contentType()).thenReturn("Application/Octet-Stream; name=photo.png");
+            when(file.uploadedFile()).thenReturn(tempFile);
+
+            Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+
+            assertEquals(201, response.getStatus());
+            verify(attachmentStore).store(any(byte[].class), isNull(), eq("photo.png"), eq("conv-1"), isNull(), any());
 
             Files.deleteIfExists(tempFile);
         }
@@ -447,6 +477,42 @@ class RestAttachmentUploadTest {
             assertInstanceOf(byte[].class, response.getEntity());
             assertEquals("application/pdf", response.getHeaderString("Content-Type"));
             assertTrue(response.getHeaderString("Content-Disposition").contains("doc.pdf"));
+        }
+
+        @Test
+        void shouldStreamAFileAboveALoweredMemoryGuard() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3, 4}));
+
+            Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            assertEquals(200, response.getStatus());
+            var body = new ByteArrayOutputStream();
+            ((StreamingOutput) response.getEntity()).write(body);
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray());
+        }
+
+        @Test
+        void shouldCloseAStreamTheResponseNeverSends() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            var closed = new CountDownLatch(1);
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1}) {
+                @Override
+                public void close() {
+                    closed.countDown();
+                }
+            });
+            AsyncResponse asyncResponse = mock(AsyncResponse.class);
+            // The request is gone (timed out or cancelled): the response is not accepted.
+            when(asyncResponse.resume(any(Object.class))).thenReturn(false);
+
+            endpoint.downloadAttachment("conv-1", "ref-1", asyncResponse);
+
+            assertTrue(closed.await(5, TimeUnit.SECONDS), "the stream opened for a response that was never sent must be closed");
         }
 
         @Test

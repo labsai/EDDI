@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
@@ -470,7 +471,7 @@ public class AgentSetupService {
         descriptor.setLastModifiedOn(new Date());
         descriptor.setResource(descriptor.getResource() != null ? URI.create(withVersion(descriptor.getResource().toString(), markedVersion)) : null);
         DescriptorAccess.rebuildIndex(descriptor);
-        documentDescriptorStore.updateDescriptor(agentId, agentVersion, descriptor);
+        documentDescriptorStore.updateDescriptor(agentId, agentVersion, descriptor, ChangeKind.UPDATE);
         return markedVersion;
     }
 

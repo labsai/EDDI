@@ -10,16 +10,21 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.mongodb.ConnectionString;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -367,6 +372,63 @@ class EmbeddingStoreFactoryBranchTest {
                     () -> guarded(policy).getOrCreate("kb-mongo-proxy", config, SecretAccess.outsideAgentGrants("test")));
             assertTrue(e.getMessage().contains("mongodb-atlas"), e.getMessage());
             verify(policy).validateHost("203.0.113.10:27017");
+        }
+
+        /**
+         * ssrf-outbound-2: the host check passed any public server, and the rest of the
+         * string went to the driver unchanged — including a credential mechanism that
+         * makes the driver present the EDDI host's own cloud identity there.
+         */
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {
+                "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-OIDC&authMechanismProperties=ENVIRONMENT:azure,TOKEN_RESOURCE:x",
+                "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-AWS",
+                "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-X509",
+                "mongodb://u@203.0.113.10:27017/?authMechanism=GSSAPI",
+                "mongodb://u:p@203.0.113.10:27017/?authMechanism=SCRAM-SHA-256&authMechanismProperties=SERVICE_NAME:x"})
+        void identityMechanismsAreRefused(String connectionString) {
+            var policy = mock(OutboundTargetPolicy.class);
+            var config = new RagConfiguration();
+            config.setStoreNamespace("id");
+            config.setStoreType("mongodb-atlas");
+            config.setStoreParameters(Map.of("connectionString", connectionString));
+
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> guarded(policy).getOrCreate("kb-mongo-auth", config, SecretAccess.outsideAgentGrants("test")));
+
+            assertTrue(e.getMessage().contains("mongodb-atlas connectionString refused"), e.getMessage());
+        }
+
+        /**
+         * Branch review B-d5: the refusal also ended deployments that chose MONGODB-AWS
+         * or X.509 on purpose; an operator can allow them again.
+         */
+        @Test
+        @DisplayName("an operator-allowed mechanism passes the credential check; the default still refuses it")
+        void operatorAllowedMechanismPasses() {
+            var factory = guarded(mock(OutboundTargetPolicy.class));
+            String aws = "mongodb://AKIAFIXTURE:fixture@203.0.113.10:27017/?authMechanism=MONGODB-AWS";
+
+            assertThrows(IllegalArgumentException.class, () -> factory.requirePasswordCredential(new ConnectionString(aws), aws));
+
+            factory.extraAtlasAuthMechanisms = Optional.of(List.of(" mongodb-aws "));
+            assertDoesNotThrow(() -> factory.requirePasswordCredential(new ConnectionString(aws), aws));
+            String x509 = "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-X509";
+            assertThrows(IllegalArgumentException.class, () -> factory.requirePasswordCredential(new ConnectionString(x509), x509),
+                    "only the listed mechanism");
+        }
+
+        @Test
+        @DisplayName("authMechanismProperties is refused as an option, not as text in a password or another option's value")
+        void authMechanismPropertiesIsMatchedByOptionName() {
+            var factory = guarded(mock(OutboundTargetPolicy.class));
+            String appName = "mongodb://u:p@203.0.113.10:27017/?appName=authMechanismProperties";
+            String password = "mongodb://u:authMechanismProperties@203.0.113.10:27017/";
+            String option = "mongodb://u:p@203.0.113.10:27017/?retryWrites=true&authMechanismProperties=SERVICE_NAME:x";
+
+            assertDoesNotThrow(() -> factory.requirePasswordCredential(new ConnectionString(appName), appName));
+            assertDoesNotThrow(() -> factory.requirePasswordCredential(new ConnectionString(password), password));
+            assertThrows(IllegalArgumentException.class, () -> factory.requirePasswordCredential(new ConnectionString(option), option));
         }
 
         @Test

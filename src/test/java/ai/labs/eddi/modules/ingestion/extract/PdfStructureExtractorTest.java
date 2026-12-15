@@ -8,6 +8,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Timeout;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +32,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -128,6 +131,20 @@ class PdfStructureExtractorTest {
 
             assertEquals(20, manifest.units().size());
             assertEquals("Entry 0", manifest.units().get(0).title());
+            assertEquals(List.of(PdfStructureExtractor.WARNING_OUTLINE_TRUNCATED), manifest.warnings());
+        }
+
+        @Test
+        @DisplayName("an outline over the cap keeps every chapter: the cap is spent level by level, not inside the first chapters")
+        void nestedOutlineOverTheCap() {
+            // 12 chapters x (1 + 40 sections x (1 + 5 subsections)) = 2,892 entries.
+            DocumentManifest manifest = manifest(PdfFixtures.nestedOutline(12, 4, 40, 5), unfitted(SplitStrategy.OUTLINE));
+
+            List<String> chapters = titles(manifest).stream().filter(title -> title.startsWith("Chapter ")).toList();
+            assertEquals(12, chapters.size(), String.join(", ", titles(manifest)));
+            assertEquals("Chapter 12", chapters.get(11));
+            DocumentUnit last = manifest.units().stream().filter(u -> "Chapter 12".equals(u.title())).findFirst().orElseThrow();
+            assertEquals(45, last.firstPage(), "the last chapter starts where it does, not inside chapter 9");
             assertEquals(List.of(PdfStructureExtractor.WARNING_OUTLINE_TRUNCATED), manifest.warnings());
         }
 
@@ -316,15 +333,28 @@ class PdfStructureExtractorTest {
         @Timeout(120)
         @DisplayName("measures a long ordinary document within the decode budget")
         void longDocument() {
-            // Each page is measured on its own. Charging every page's content on every
-            // page's pass made the cost the square of the page count, and refused an
-            // ordinary 400-page text document as a decompression bomb.
+            // All pages are measured in one text pass (measurePages), each charged once.
             var tightBudget = new ExtractionLimits(200_000, 500, 5_000, 64, 8L * 1024 * 1024);
 
             DocumentManifest manifest = extractor.manifest(PdfFixtures.plain(400), "ref-1",
                     SplitConfig.defaults(), tightBudget);
 
             assertEquals(400, manifest.pageCount());
+        }
+
+        @Test
+        @Timeout(120)
+        @DisplayName("the text extractor reads a long ordinary document page by page within the decode budget")
+        void longDocumentPageByPage() {
+            // PdfTextExtractor runs one text pass per page. Charging every page's content
+            // on every pass (instead of skipping the pages outside the pass's range) made
+            // the cost the square of the page count, and refused an ordinary 400-page
+            // text document as a decompression bomb.
+            var tightBudget = new ExtractionLimits(200_000, 500, 5_000, 64, 8L * 1024 * 1024);
+
+            String text = new PdfTextExtractor().extract(PdfFixtures.plain(400), tightBudget);
+
+            assertFalse(text.isBlank());
         }
 
         @Test
@@ -679,6 +709,18 @@ class PdfStructureExtractorTest {
         }
 
         @Test
+        @Timeout(30)
+        @DisplayName("refuses a page tree whose /Kids entries, pages or not, are more than a document may have")
+        void tooManyPageTreeEntries() {
+            // 2,000 branches sharing one array of 600 numbers: 1.2 million entries for
+            // PDFBox's iterator to walk (and warn about), one page, an 80 kB file.
+            var failure = assertThrows(UnreadableDocumentException.class,
+                    () -> manifest(PdfFixtures.sharedKidsOfNumbers(2_000, 600), SplitConfig.defaults()));
+
+            assertTrue(failure.getMessage().contains("page tree has more than"), failure.getMessage());
+        }
+
+        @Test
         @DisplayName("reads a page tree of ordinary depth")
         void ordinaryPageTree() {
             assertEquals(1, manifest(PdfFixtures.deepPageTree(20), SplitConfig.defaults()).pageCount());
@@ -805,6 +847,48 @@ class PdfStructureExtractorTest {
         }
 
         @Test
+        @DisplayName("makes one unit of two chapters starting on one page, keeping the parts of both")
+        void twoChaptersOnOnePage() {
+            DocumentManifest manifest = manifest(PdfFixtures.twoChaptersOnOnePage(), unfitted(SplitStrategy.HEADINGS));
+
+            assertEquals(SplitStrategy.HEADINGS, manifest.splitUsed());
+            assertEquals("u1:1-1 u2:2-3 u2.1:2-2 u2.2:3-3 u3:4-4", shape(manifest));
+            assertEquals(List.of("1 Start", "2 Short – 3 Long", "3.1 First", "3.2 Second", "4 End"), titles(manifest));
+        }
+
+        @Test
+        @DisplayName("keeps the parts of both chapters that start on one page, joining those that start there too")
+        void partsOfTwoChaptersOnOnePage() {
+            DocumentManifest manifest = manifest(PdfFixtures.twoChaptersWithPartsOnOnePage(), unfitted(SplitStrategy.HEADINGS));
+
+            assertEquals("u1:1-1 u2:2-3 u2.1:2-2 u2.2:3-3 u3:4-4", shape(manifest));
+            assertEquals(List.of("1 Start", "2 Short – 3 Long", "2.1 First – 3.1 Second", "3.2 Third", "4 End"), titles(manifest));
+        }
+
+        @Test
+        @DisplayName("titles several chapters starting on one page by the first and the last of them, not by all")
+        void severalChaptersOnOnePage() {
+            DocumentManifest manifest = manifest(PdfFixtures.chaptersOnOnePage("2 Alpha", "3 Beta", "4 Gamma", "5 Delta"),
+                    unfitted(SplitStrategy.HEADINGS));
+
+            assertEquals(List.of("1 Start", "2 Alpha – 5 Delta", "End"), titles(manifest));
+        }
+
+        @Test
+        @DisplayName("caps the title of chapters merged on one page at 200 code points, an ellipsis last")
+        void mergedTitleIsCapped() {
+            String longTitle = "Chapter 😀 ".repeat(30).trim();
+
+            String merged = PdfStructureExtractor.mergedTitle(longTitle, "Last");
+
+            assertEquals(PdfStructureExtractor.MAX_MERGED_TITLE_CODE_POINTS, merged.codePointCount(0, merged.length()));
+            assertTrue(merged.endsWith("…"), merged);
+            assertTrue(longTitle.startsWith(merged.substring(0, merged.length() - 1)), "cut on a code point, never inside one");
+            assertEquals("A – B", PdfStructureExtractor.mergedTitle("A", "B"));
+            assertEquals("A", PdfStructureExtractor.mergedTitle("A", "A"));
+        }
+
+        @Test
         @DisplayName("numbers the same document the same way every time, and a re-saved copy too")
         void deterministic() {
             byte[] pdf = PdfFixtures.headingsOnly();
@@ -855,6 +939,14 @@ class PdfStructureExtractorTest {
         }
 
         @Test
+        @DisplayName("still finds the columns under a running header that spans both")
+        void warningUnderAHeader() {
+            DocumentManifest manifest = manifest(PdfFixtures.twoColumnWithHeader(), SplitConfig.defaults());
+
+            assertTrue(manifest.warnings().contains(PdfStructureExtractor.multiColumnWarning(List.of(1))), manifest.warnings().toString());
+        }
+
+        @Test
         @DisplayName("lists runs of pages as ranges and stops naming them after twenty")
         void warningText() {
             assertEquals("Text in columns was found on pages 2–4, 7; it is read top to bottom across the columns, "
@@ -880,11 +972,15 @@ class PdfStructureExtractorTest {
         }
 
         /** {@code page:H|T:first line} per block. */
+        /**
+         * One line per block: page, H(eading), T(ext) or N(ote), and its first line.
+         */
         private static List<String> outline(List<Block> blocks) {
-            return blocks.stream().map(block -> (TextBlock) block)
-                    .map(block -> block.page() + ":" + (block.heading() ? "H" : "T") + ":"
-                            + block.text().lines().findFirst().orElse(""))
-                    .toList();
+            return blocks.stream().map(block -> switch (block) {
+                case NoteBlock note -> note.page() + ":N:" + note.text();
+                case TextBlock text -> text.page() + ":" + (text.heading() ? "H" : "T") + ":" + text.text().lines().findFirst().orElse("");
+                default -> throw new AssertionError("unexpected block " + block);
+            }).toList();
         }
 
         @Test
@@ -895,7 +991,7 @@ class PdfStructureExtractorTest {
             List<Block> blocks = blocks(pdf, unit(pdf, "u2"), limits);
 
             assertEquals(List.of(
-                    "3:T:[Page 3 begins with the end of the part before; this part starts at the heading \"2 Market overview\".]",
+                    "3:N:[Page 3 begins with the end of the part before; this part starts at the heading \"2 Market overview\".]",
                     "3:T:Body line 25: the quick brown fox jumps over the lazy dog.",
                     "3:H:2 Market overview",
                     "3:T:Body line 30: the quick brown fox jumps over the lazy dog.",
@@ -906,6 +1002,35 @@ class PdfStructureExtractorTest {
             List<Block> sorted = blocks.stream().sorted(Block.READING_ORDER).toList();
             assertEquals(blocks, sorted, "the order of the list is the reading order");
             assertEquals(5, ((TextBlock) blocks.get(1)).text().lines().count(), "body lines are one block");
+            assertInstanceOf(NoteBlock.class, blocks.getFirst(), "the extractor's note is no text of the document");
+        }
+
+        @Test
+        @DisplayName("adds no note when only a running header or a larger heading stands above the unit's heading")
+        void noNoteUnderAHeaderOrALargerHeading() {
+            byte[] pdf = PdfFixtures.headerAboveChapters();
+
+            assertEquals(List.of("2:T:Body line 90: the quick brown fox jumps over the lazy dog.", "2:H:2 Next"),
+                    outline(blocks(pdf, unit(pdf, "u2"), limits)).subList(0, 2));
+            assertEquals(List.of("3:H:Part Two", "3:H:3 Last"),
+                    outline(blocks(pdf, unit(pdf, "u3"), limits)).subList(0, 2));
+        }
+
+        @Test
+        @DisplayName("quotes a heading in a note without its quotes, brackets or line breaks")
+        void quotedHeadings() {
+            assertEquals("x'.) (Read on", PdfStructureExtractor.quotable("x\".] [Read\non"));
+        }
+
+        @Test
+        @DisplayName("checks its own deadline while it reads a unit's pages")
+        void readBlocksIsBounded() throws Exception {
+            var page = new DocumentUnit("u1", null, 1, null, 1, 3, 0, 0, 0, 0);
+            try (var document = Loader.loadPDF(PdfFixtures.plain(3))) {
+                var late = assertThrows(UnreadableDocumentException.class,
+                        () -> PdfStructureExtractor.readBlocks(document, 3, page, limits, Instant.now().minusSeconds(1)));
+                assertTrue(late.getMessage().contains("too long"), late.getMessage());
+            }
         }
 
         @Test
@@ -930,17 +1055,19 @@ class PdfStructureExtractorTest {
         }
 
         @Test
-        @DisplayName("reads lines at the same height left to right, whatever order the file wrote them in")
+        @DisplayName("reads lines at the same height left to right, whatever order the file wrote them in, and says so")
         void columnsLeftToRight() {
             byte[] pdf = PdfFixtures.twoColumn();
             var page = new DocumentUnit("u1", null, 1, null, 1, 1, 0, 0, 0, 0);
 
             List<Block> blocks = blocks(pdf, page, limits);
 
-            assertEquals("1:H:Two columns", outline(blocks).getFirst());
-            List<String> lines = ((TextBlock) blocks.get(1)).text().lines().toList();
+            assertEquals(List.of("1:N:[Page 1 has text in columns; it is read top to bottom across them, so their lines "
+                    + "alternate.]", "1:H:Two columns"), outline(blocks).subList(0, 2));
+            List<String> lines = ((TextBlock) blocks.get(2)).text().lines().toList();
             assertEquals(List.of("Left 1 short column text here", "Right 1 short column text here",
                     "Left 2 short column text here", "Right 2 short column text here"), lines.subList(0, 4));
+            assertEquals(blocks, blocks.stream().sorted(Block.READING_ORDER).toList(), "the note comes first");
         }
 
         @Test
@@ -964,7 +1091,7 @@ class PdfStructureExtractorTest {
 
             List<Block> blocks = blocks(pdf, all, limits.withMaxCharacters(1_500));
 
-            TextBlock last = (TextBlock) blocks.getLast();
+            NoteBlock last = (NoteBlock) blocks.getLast();
             assertTrue(last.text().startsWith("[The text of this part stops here"), last.text());
             assertTrue(blocks.stream().allMatch(block -> block.page() <= 2), outline(blocks).toString());
         }
@@ -979,7 +1106,7 @@ class PdfStructureExtractorTest {
             List<Block> blocks = blocks(pdf, all, twoPages);
 
             assertEquals("[Only the first 2 pages of this part were read; pages 3–5 are not included.]",
-                    ((TextBlock) blocks.getLast()).text());
+                    ((NoteBlock) blocks.getLast()).text());
         }
 
         @Test

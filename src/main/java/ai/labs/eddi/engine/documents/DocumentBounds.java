@@ -12,6 +12,8 @@ import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The operator bounds on designer {@code documents} values: for a dotted
@@ -66,6 +68,14 @@ public final class DocumentBounds {
 
     private static final DocumentBounds NONE = new DocumentBounds(Map.of());
 
+    /**
+     * The unusable bound values already reported. The bounds are read on every save
+     * and on every tool assembly, so a mistyped property would otherwise WARN many
+     * times a second; each mistake is reported once, and again when its value
+     * changes.
+     */
+    private static final Set<String> REPORTED = ConcurrentHashMap.newKeySet();
+
     /** Exact decimals: a byte bound above 2^53 must not round to its neighbour. */
     private final Map<String, BigDecimal> bounds;
 
@@ -99,12 +109,14 @@ public final class DocumentBounds {
                 var text = config != null ? configured(config, property) : Optional.<String>empty();
                 if (text.isPresent()) {
                     value = parseBound(text.get());
-                    if (value == null) {
+                    if (value == null && REPORTED.add(property + "=" + text.get())) {
                         LOGGER.warnf("%s must be a non-negative number; the built-in bound applies", property);
                     }
                 }
             } catch (RuntimeException e) {
-                LOGGER.warnf("%s cannot be read; the built-in bound applies", property);
+                if (REPORTED.add(property)) {
+                    LOGGER.warnf("%s cannot be read; the built-in bound applies", property);
+                }
             }
             if (value == null && BOUND_DEFAULTS.containsKey(path)) {
                 value = parseBound(BOUND_DEFAULTS.get(path));

@@ -37,6 +37,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -331,6 +333,44 @@ class RagIngestionServicePreparedTest {
 
         assertTrue(refused.getMessage().contains("lost the lease"), refused.getMessage());
         assertTrue(all().isEmpty(), "chunks were written after the lease was lost: " + all());
+    }
+
+    @Test
+    @DisplayName("a lease lost while the store grant is looked up before the delete stops it: a successor's chunks are not removed")
+    void leaseLostDuringTheGrantLookupBeforeTheDeleteRemovesNothing() {
+        var lost = new AtomicBoolean();
+        var embeddingModelFactory = mock(EmbeddingModelFactory.class);
+        when(embeddingModelFactory.getOrCreate(any(), any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION)))
+                .thenReturn(new EmbeddingModel() {
+                    @Override
+                    public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                        return Response.from(segments.stream().map(s -> Embedding.from(new float[]{1f, 0f})).toList());
+                    }
+                });
+        // The successor's chunks of the same document: not tagged with this ingestion's
+        // id.
+        store.add(Embedding.from(new float[]{1f, 0f}),
+                TextSegment.from("successor", Metadata.from(KnowledgeBaseStorage.METADATA_KB_ID, "doclib:" + INDEX_ID)
+                        .put(IngestionPipeline.METADATA_DOCUMENT_ID, ROOT).put(IngestionPipeline.METADATA_SOURCE_KEY, OWNER_A)
+                        .put(RagIngestionService.METADATA_INGESTION_ID, "successor")));
+        // The store grant is read before the write and again before the delete; the
+        // lease is
+        // lost while the second lookup waits.
+        var lookups = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (lookups.incrementAndGet() == 2) {
+                lost.set(true);
+            }
+            return null;
+        }).when(embeddingStoreFactory).requireGranted(any(RagConfiguration.class), ArgumentMatchers.<Map<String, String>>any(),
+                eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION));
+        var losing = new RagIngestionService(embeddingModelFactory, embeddingStoreFactory, new CacheFactory(), new LosingLeases(lost));
+
+        var refused = assertThrows(IllegalStateException.class,
+                () -> losing.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A", null)), OWNER_A, ROOT));
+
+        assertTrue(refused.getMessage().contains("lost the lease"), refused.getMessage());
+        assertTrue(all().stream().anyMatch(segment -> "successor".equals(segment.text())), "the successor's chunks were deleted: " + all());
     }
 
     /** Grants every lease at once; each reports lost once {@code lost} is set. */

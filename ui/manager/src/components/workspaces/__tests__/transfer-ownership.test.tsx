@@ -112,19 +112,80 @@ describe("ShareDialog — transfer ownership", () => {
     await waitFor(() => expect(screen.getByTestId("transfer-subject-input")).toBeInTheDocument());
     await user.type(screen.getByTestId("transfer-subject-input"), "user:bob");
 
-    let called = false;
+    const writes: string[] = [];
     server.use(
-      http.put(`${SHARES}/owner`, () => {
-        called = true;
-        return HttpResponse.json({ updated: [], skipped: [] });
+      http.put(`${SHARES}/owner`, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        if (params.get("dryRun") !== "true") writes.push(request.url);
+        return HttpResponse.json({ updated: [], skipped: [], dryRun: params.get("dryRun") === "true" });
       }),
     );
 
     await user.click(screen.getByTestId("transfer-submit"));
 
-    // First click arms rather than acts.
-    expect(called).toBe(false);
-    expect(screen.getByTestId("transfer-warning")).toHaveTextContent("alice");
+    // First click arms rather than acts: it only asks what the transfer would reach.
+    expect(await screen.findByTestId("transfer-warning")).toHaveTextContent("alice");
+    expect(writes).toEqual([]);
+  });
+
+  it("lists every other resource that changes owner before the transfer is confirmed", async () => {
+    // The transfer cascades over what the resource references, whoever owns it:
+    // Bob's LLM config, which Alice's agent merely uses, becomes Carol's too.
+    const requests: { dryRun: boolean; cascade: string | null }[] = [];
+    const reach = [
+      { id: RESOURCE_ID, name: "Test Agent" },
+      { id: "bbbbbbbbbbbbbbbbbbbbbbbb", name: "Bob's LLM config" },
+      { id: "cccccccccccccccccccccccc", name: "Shared rule set" },
+    ];
+    server.use(
+      http.put(`${SHARES}/owner`, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const dryRun = params.get("dryRun") === "true";
+        requests.push({ dryRun, cascade: params.get("cascade") });
+        return HttpResponse.json({ updated: reach, skipped: [], dryRun });
+      }),
+    );
+    renderWithProviders(<ShareDialog {...props} />);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("transfer-subject-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("transfer-subject-input"), "user:carol");
+
+    await user.click(screen.getByTestId("transfer-submit"));
+
+    const list = await screen.findByTestId("transfer-reach");
+    expect(list).toHaveTextContent("Bob's LLM config");
+    expect(list).toHaveTextContent("Shared rule set");
+    // The resource itself is what the dialog is about, not something "also" changed.
+    expect(list).not.toHaveTextContent("Test Agent");
+    // Nothing was written to get that list.
+    expect(requests).toEqual([{ dryRun: true, cascade: "true" }]);
+
+    await user.click(screen.getByTestId("transfer-submit"));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toEqual({ dryRun: false, cascade: "true" });
+  });
+
+  it("does not arm a transfer whose reach could not be read", async () => {
+    let writes = 0;
+    server.use(
+      http.put(`${SHARES}/owner`, ({ request }) => {
+        if (new URL(request.url).searchParams.get("dryRun") === "true") {
+          return new HttpResponse("boom", { status: 500 });
+        }
+        writes += 1;
+        return HttpResponse.json({ updated: [], skipped: [] });
+      }),
+    );
+    renderWithProviders(<ShareDialog {...props} />);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("transfer-subject-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("transfer-subject-input"), "user:bob");
+
+    await user.click(screen.getByTestId("transfer-submit"));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(screen.queryByTestId("transfer-warning")).not.toBeInTheDocument();
+    expect(writes).toBe(0);
   });
 
   it("transfers on the second click", async () => {
@@ -143,6 +204,7 @@ describe("ShareDialog — transfer ownership", () => {
     );
 
     await user.click(screen.getByTestId("transfer-submit"));
+    await screen.findByTestId("transfer-warning");
     await user.click(screen.getByTestId("transfer-submit"));
 
     // The principal, not the subject: "user:bob" stored as an owner matches
@@ -160,8 +222,9 @@ describe("ShareDialog — transfer ownership", () => {
     await waitFor(() => expect(screen.getByTestId("transfer-subject-input")).toBeInTheDocument());
     const input = screen.getByTestId("transfer-subject-input");
     await user.type(input, "user:bob");
+    server.use(http.put(`${SHARES}/owner`, () => HttpResponse.json({ updated: [], skipped: [], dryRun: true })));
     await user.click(screen.getByTestId("transfer-submit"));
-    expect(screen.getByTestId("transfer-warning")).toBeInTheDocument();
+    expect(await screen.findByTestId("transfer-warning")).toBeInTheDocument();
 
     await user.type(input, "x");
 

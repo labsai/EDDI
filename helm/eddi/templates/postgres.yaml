@@ -24,9 +24,17 @@ stringData:
   POSTGRES_PASSWORD: {{ $pgPassword | quote }}
   # Consumed by EDDI as a mounted config FILE (see the projected volume in
   # deployment.yaml), not as environment variables.
+  #
+  # eddi.propertyValue: this is a Java properties file that SmallRye Config then
+  # expands, so a backslash, a "$$" or a "${" in the raw value would reach EDDI
+  # changed while the postgres container above gets it as it is, and every
+  # connection would fail on "password authentication failed". Both sides are
+  # rendered here from the same value, so escaping this one only changes a
+  # password that failed before (or one written pre-escaped to match a role
+  # rotated by hand; see postgres.password in values.yaml).
   postgres-secrets.properties: |
-    quarkus.datasource.username={{ .Values.postgres.username }}
-    quarkus.datasource.password={{ $pgPassword }}
+    quarkus.datasource.username={{ include "eddi.propertyValue" .Values.postgres.username }}
+    quarkus.datasource.password={{ include "eddi.propertyValue" $pgPassword }}
 ---
 {{- end }}
 apiVersion: apps/v1

@@ -42,6 +42,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -233,6 +234,23 @@ class LessonConsolidationServiceTest {
         assertEquals("retro", merged.getValue().sourceAgentId(), "the idempotency identity of a retro lesson is kept");
         assertEquals(Visibility.group, merged.getValue().visibility());
         verify(memory, never()).deleteEntryIfUnchanged(eq("id-1"), any());
+        assertNull(merged.getValue().origin(), "two untainted lessons merge untainted");
+    }
+
+    @Test
+    @DisplayName("a lesson a mail-started discussion produced is kept out of the run: not in the prompt, not merged, not dropped")
+    void aTaintedLessonNeverReachesTheModelNorAMerge() throws Exception {
+        live.set(1, lesson(2).withOrigin("email"));
+        modelAnswers(MERGE_1_2);
+
+        service.run(GROUP, false);
+
+        ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
+        verify(llm).summarizeWithUsage(content.capture(), anyString(), anyString(), anyString(), anyMap(), any());
+        assertFalse(content.getValue().contains("retro:k2"), "the tainted lesson is not in the prompt: " + content.getValue());
+        assertTrue(content.getValue().contains("retro:k1"));
+        verify(memory, never()).replaceIfUnchanged(anyString(), any(), any());
+        verify(memory, never()).deleteEntryIfUnchanged(eq("id-2"), any());
     }
 
     @Test
@@ -492,7 +510,7 @@ class LessonConsolidationServiceTest {
     void aSecondRunOfTheSameTeamWhileOneIsRunningIsSkipped() throws Exception {
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        when(llm.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), anyMap(), any())).thenAnswer(i -> {
+        when(llm.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), anyMap(), any())).thenAnswer(_ -> {
             started.countDown();
             release.await();
             return new SummarizationResult("{}", 10, 10);

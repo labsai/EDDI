@@ -17,10 +17,12 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link PostgresConnectionGrantStore}'s credential binding against a real
@@ -92,7 +94,10 @@ class PostgresConnectionGrantStoreIT extends PostgresTestBase implements Connect
         assertNull(legacyRow.getCredentialBinding());
         assertEquals("cipher-legacy", legacyRow.getEncryptedAccessToken());
 
-        migrated.completeRefresh(ConnectionGrantCredentialBindingContract.grant("renewed", "v1:binding-renewed"), legacyRow.getVersion());
+        assertTrue(migrated.claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", Duration.ofSeconds(60)));
+        long claimed = migrated.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow().getVersion();
+        assertTrue(migrated.completeRefresh(ConnectionGrantCredentialBindingContract.grant("renewed", "v1:binding-renewed"), claimed, "iv-legacy",
+                "claim-1"));
         assertEquals("v1:binding-renewed", migrated.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow().getCredentialBinding());
 
         try (Connection connection = createDataSource().getConnection(); Statement statement = connection.createStatement()) {

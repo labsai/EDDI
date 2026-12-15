@@ -130,5 +130,6 @@
   "conversation.send.notStoredTooLarge": "⚠️ 智能体已执行这一轮，但对话已满，回复未能保存。你的消息保留在上方。请开始新的对话以继续。",
   "conversation.send.notStoredRejected": "⚠️ 智能体已执行这一轮，但对话不接受其数据，回复未能保存。重新发送也无济于事。",
   "conversation.send.notStoredConflict": "⚠️ 智能体已执行这一轮，但对话在此期间发生了变化，回复未能保存。请重新加载对话，然后再次发送你的消息。",
-  "conversation.send.conversationFull": "⚠️ 你的消息未发送——此对话已满。请开始新的对话以继续。"
+  "conversation.send.conversationFull": "⚠️ 你的消息未发送——此对话已满。请开始新的对话以继续。",
+  "conversation.stop.discarded": "这条消息和已收到的部分回复没有保存：这一轮在完成前被停止了。请重新发送或编辑后继续。"
 }

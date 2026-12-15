@@ -30,15 +30,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -95,6 +98,7 @@ class OAuthTokenServiceRefreshTest {
         connectionStore = mock(IConnectionStore.class);
         // The connection a mint is for exists, under one id, throughout.
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
+        lenient().when(connectionStore.readByName(anyString(), anyString())).thenAnswer(inv -> connection());
         secretProvider = mock(ISecretProvider.class);
         tokenRequests.set(0);
 
@@ -291,6 +295,77 @@ class OAuthTokenServiceRefreshTest {
     }
 
     @Test
+    @DisplayName("a rejection after a successor took the claim over and refreshed is transient: the grant is not marked, and its tokens stay")
+    void rejectionAfterTheRowMovedIsNotTerminal() {
+        seedExpiredGrant();
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenAnswer(invocation -> {
+            // This claimant's lease runs out while it is at the provider; a successor
+            // claims and refreshes with the refresh token the provider rotated to, and
+            // the one this claimant sent is the one that was replaced.
+            grantStore.takeOverClaim(TENANT, CONNECTION, PRINCIPAL, "successor", Duration.ofSeconds(60));
+            ConnectionGrant late = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+            late.setEncryptedRefreshToken("sealed:late-refresh");
+            late.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
+            assertTrue(grantStore.storeRefreshedHoldingClaim(late, late.getVersion(), "successor", Duration.ofSeconds(60)));
+            assertTrue(grantStore.completeRefresh(late, late.getVersion() + 1, late.getAccessTokenIv(), "successor"));
+            throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The provider rejected the grant");
+        });
+
+        var error = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, error.getReason(), "not 'reconnect required'");
+        ConnectionGrant after = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+        assertEquals(ConnectionGrant.Status.ACTIVE, after.getStatus());
+        assertEquals("sealed:late-refresh", after.getEncryptedRefreshToken());
+        assertNull(after.getRefreshInProgress(), "the successor released its claim, and the rejected claimant cleared nothing");
+    }
+
+    @Test
+    @DisplayName("a claim lost before the token request (the account linked again) requests no token and fails transiently")
+    void claimLostBeforeTheTokenRequestRequestsNothing() {
+        var claims = new AtomicInteger();
+        grantStore = new InMemoryConnectionGrantStore() {
+            @Override
+            public synchronized boolean claimRefresh(String tenantId, String connectionName, String principal, String claimantId,
+                                                     Duration lease) {
+                boolean claimed = super.claimRefresh(tenantId, connectionName, principal, claimantId, lease);
+                if (claims.incrementAndGet() == 1) {
+                    // Linked again right after the claim landed: the upsert clears the claim.
+                    seedExpiredGrant();
+                }
+                return claimed;
+            }
+        };
+        seedExpiredGrant();
+
+        var error = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, error.getReason());
+        verify(tokenClient, never()).refresh(any(), anyString(), anyString());
+        assertNull(grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow().getRefreshInProgress());
+    }
+
+    @Test
+    @DisplayName("a claim taken over while the provider answers writes nothing; the caller still gets the token it was issued")
+    void takeoverDuringTheProviderCallWritesNothing() {
+        seedExpiredGrant();
+        var atTakeover = new AtomicReference<ConnectionGrant>();
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenAnswer(invocation -> {
+            // This claimant stalls for a whole lease at the provider; a successor claims.
+            grantStore.takeOverClaim(TENANT, CONNECTION, PRINCIPAL, "successor", Duration.ofSeconds(60));
+            atTakeover.set(grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow());
+            return new TokenResponse("fresh-access", "rotated-refresh", Duration.ofHours(1), List.of());
+        });
+
+        assertEquals("fresh-access", service().accessToken(connection(), PRINCIPAL));
+
+        ConnectionGrant after = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+        assertEquals(atTakeover.get().getVersion(), after.getVersion(), "the successor's version must not move from under it");
+        assertEquals("sealed:old-refresh", after.getEncryptedRefreshToken(), "the row is the successor's to refresh");
+        assertEquals("successor", after.getRefreshInProgress());
+    }
+
+    @Test
     @DisplayName("a transport failure is NOT terminal — the grant survives a provider blip")
     void transientFailureLeavesGrantUsable() {
         seedExpiredGrant();
@@ -470,6 +545,77 @@ class OAuthTokenServiceRefreshTest {
         assertEquals(ConnectionException.Reason.NOT_FOUND, error.getReason());
         assertTrue(grantStore.find(TENANT, CONNECTION, ConnectionResolver.SERVICE_PRINCIPAL).isEmpty(),
                 "a token minted with the old connection's credentials must not survive for the new one");
+    }
+
+    private static ConnectionConfiguration serviceConnection(String clientId) {
+        var connection = connection();
+        connection.setAuthType(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        connection.setBinding(Binding.SERVICE);
+        connection.getOauth().setClientId(clientId);
+        return connection;
+    }
+
+    @Test
+    @DisplayName("a connection whose OAuth identity changes while its service token is minted: the grant just stored is discarded")
+    void mintDiscardsAGrantWhoseIdentityChangedMeanwhile() throws Exception {
+        // Before the exchange the stored connection is the minting identity, after the
+        // write it names another client: the edit's cleanup may already have run.
+        when(connectionStore.readByName(anyString(), anyString())).thenReturn(serviceConnection("client"), serviceConnection("new-client"));
+        when(tokenClient.clientCredentials(any(), anyString()))
+                .thenReturn(new TokenResponse("old-identity-access", null, Duration.ofHours(1), List.of()));
+
+        var error = assertThrows(ConnectionException.class,
+                () -> service().accessToken(serviceConnection("client"), ConnectionResolver.SERVICE_PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, error.getReason());
+        assertTrue(grantStore.find(TENANT, CONNECTION, ConnectionResolver.SERVICE_PRINCIPAL).isEmpty(),
+                "the old identity's token must not survive for the new one");
+    }
+
+    @Test
+    @DisplayName("a caller holding a copy from before an identity change mints nothing")
+    void staleCopyMintsNothing() throws Exception {
+        when(connectionStore.readByName(anyString(), anyString())).thenReturn(serviceConnection("new-client"));
+
+        assertThrows(ConnectionException.class, () -> service().accessToken(serviceConnection("client"), ConnectionResolver.SERVICE_PRINCIPAL));
+
+        verify(tokenClient, never()).clientCredentials(any(), anyString());
+        assertTrue(grantStore.find(TENANT, CONNECTION, ConnectionResolver.SERVICE_PRINCIPAL).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a caller for the new identity does not join a mint still running for the old one")
+    void newIdentityDoesNotJoinAnOldIdentityMint() throws Exception {
+        var stored = new AtomicReference<>(serviceConnection("client"));
+        when(connectionStore.readByName(anyString(), anyString())).thenAnswer(inv -> stored.get());
+        var oldMintStarted = new CountDownLatch(1);
+        var releaseOldMint = new CountDownLatch(1);
+        when(tokenClient.clientCredentials(any(), anyString())).thenAnswer(inv -> {
+            ConnectionConfiguration minting = inv.getArgument(0);
+            if ("client".equals(minting.getOauth().getClientId())) {
+                oldMintStarted.countDown();
+                assertTrue(releaseOldMint.await(10, TimeUnit.SECONDS));
+                return new TokenResponse("old-identity-access", null, Duration.ofHours(1), List.of());
+            }
+            return new TokenResponse("new-identity-access", null, Duration.ofHours(1), List.of());
+        });
+        OAuthTokenService service = service();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> oldCaller = pool.submit(() -> service.accessToken(serviceConnection("client"), ConnectionResolver.SERVICE_PRINCIPAL));
+            assertTrue(oldMintStarted.await(10, TimeUnit.SECONDS));
+            stored.set(serviceConnection("new-client"));
+
+            Future<String> newCaller = pool.submit(() -> service.accessToken(serviceConnection("new-client"), ConnectionResolver.SERVICE_PRINCIPAL));
+            assertEquals("new-identity-access", newCaller.get(10, TimeUnit.SECONDS));
+
+            releaseOldMint.countDown();
+            var failure = assertThrows(ExecutionException.class, () -> oldCaller.get(10, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof ConnectionException, String.valueOf(failure.getCause()));
+        } finally {
+            releaseOldMint.countDown();
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -742,7 +888,8 @@ class OAuthTokenServiceRefreshTest {
     void terminalVerdictSurvivesAStoreFailureWhileMarkingTheGrant() {
         grantStore = new InMemoryConnectionGrantStore() {
             @Override
-            public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
+            public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv,
+                                                        String claimantId) {
                 throw new IllegalStateException("Failed to write connection grant");
             }
         };

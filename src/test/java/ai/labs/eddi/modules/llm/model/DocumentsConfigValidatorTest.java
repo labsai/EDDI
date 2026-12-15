@@ -57,12 +57,21 @@ class DocumentsConfigValidatorTest {
 
     /** The design leaves whose key is not available in this version. */
     static Stream<List<String>> nonLiveDesignLeaves() throws Exception {
-        return designLeaves().filter(leaf -> !DocumentsConfigValidator.LIVE_KEYS.contains(leaf.get(0)));
+        // Live as a key, or with this value: structure=OFF is live, AUTO_EXPAND is not.
+        return designLeaves().filter(leaf -> !liveWithDesignValue(leaf));
     }
 
     /** The design leaves whose key is available in this version. */
     static Stream<List<String>> liveDesignLeaves() throws Exception {
-        return designLeaves().filter(leaf -> DocumentsConfigValidator.LIVE_KEYS.contains(leaf.get(0)));
+        return designLeaves().filter(DocumentsConfigValidatorTest::liveWithDesignValue);
+    }
+
+    private static boolean liveWithDesignValue(List<String> leaf) {
+        try {
+            return DocumentsConfigValidator.isLive(leaf.get(0), MAPPER.readTree(leaf.get(1)), DocumentsConfigValidator.LIVE_KEYS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.mcpcalls.impl;
 
+import ai.labs.eddi.configs.apicalls.model.PostResponse;
+import ai.labs.eddi.configs.apicalls.model.PreRequest;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.mcpcalls.model.McpCall;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
@@ -38,9 +40,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
 
@@ -159,6 +166,40 @@ class McpCallsTaskToolGateTest {
         assertEquals(0, rawExecutions.get(),
                 "an approval-gated tool must not be invocable from a behavior rule without human approval");
         assertEquals(0, meteredExecutions.get());
+    }
+
+    @Test
+    @DisplayName("an approval-gated call whose tool discovery failed is DENIED and runs no failure hook")
+    void approvalGatedCallRunsNoDiscoveryFailureHook() throws Exception {
+        var failure = new McpToolProviderManager.McpServerFailure("crm", "http://mcp.example.com/mcp",
+                McpToolProviderManager.McpFailureKind.INVALID_CONFIGURATION, "unreachable");
+        when(mcpToolProviderManager.discoverTools(any(), any()))
+                .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+        var config = configWithOneCall();
+        config.getMcpCalls().getFirst().setPostResponse(new PostResponse());
+        config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+        task.execute(memoryWith(requiring("mcp:wire_transfer")), config);
+
+        verify(prePostUtils).createMemoryEntry(any(), contains("requires human approval"), eq("transferResponseError"), eq("mcpCalls"));
+        verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+    }
+
+    @Test
+    @DisplayName("an ungated call whose tool discovery failed still runs its failure hook")
+    void ungatedCallStillRunsDiscoveryFailureHook() throws Exception {
+        var failure = new McpToolProviderManager.McpServerFailure("crm", "http://mcp.example.com/mcp",
+                McpToolProviderManager.McpFailureKind.INVALID_CONFIGURATION, "unreachable");
+        when(mcpToolProviderManager.discoverTools(any(), any()))
+                .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+        var config = configWithOneCall();
+        config.getMcpCalls().getFirst().setPostResponse(new PostResponse());
+        config.getMcpCalls().getFirst().setContinueOnError(true);
+
+        task.execute(memoryWith(requiring("mcp:delete_*")), config);
+
+        verify(prePostUtils).runPostResponse(any(), any(), anyMap(), eq(500), anyBoolean());
     }
 
     @Test

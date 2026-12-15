@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.shared.CallCancelledException;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
@@ -345,8 +346,10 @@ public class ToolResponseTruncator {
         // The task's type may be a ${vars:...} reference, as LlmTask allows; the
         // registry can build no model for the unresolved string, and the summary
         // then silently became a truncation. The parameters need no such step: the
-        // registry resolves variable and vault references in them itself.
-        String type = globalVariableResolver.resolveValue(taskType);
+        // registry resolves variable and vault references in them itself. Resolved as
+        // LlmTask resolves it: a variable that reaches a restricted provider is not
+        // followed (ProviderTypes), and the build below then fails into truncation.
+        String type = ProviderTypes.resolve(globalVariableResolver, taskType);
 
         // Guard 2: no parent task context (can't build model without provider + API
         // key)
@@ -381,14 +384,27 @@ public class ToolResponseTruncator {
             summarizerParams.remove("responseFormat");
 
             // Use the parent task's provider type — inherits API key, baseUrl, etc.
-            ChatModel model = chatModelRegistry.getOrCreate(type, summarizerParams, access);
-
             String systemPrompt = SUMMARIZER_SYSTEM_PROMPT.formatted(maxChars);
             List<ChatMessage> messages = List.of(
                     SystemMessage.from(systemPrompt),
                     UserMessage.from(result));
 
-            var response = RetryConfiguration.executeWithDefaultRetry(() -> model.chat(ChatRequest.builder().messages(messages).build()),
+            // Acquired inside each attempt: a retry after a backoff re-checks the
+            // caller's grant instead of sending with the instance held from the first.
+            var response = RetryConfiguration.executeWithDefaultRetry(
+                    () -> {
+                        ChatModel summarizer = chatModelRegistry.getOrCreate(type, summarizerParams, access);
+                        // Acquiring the model can wait on the vault's grant metadata, and a retry
+                        // starts after a backoff: a turn stopped (cancelled, past its deadline,
+                        // interrupted) or a spend ceiling reached meanwhile sends nothing. Thrown
+                        // as a cancellation, which the retry loop never repeats; the result is
+                        // then truncated locally.
+                        if (!spend.admit()) {
+                            throw new CallCancelledException("The turn stopped or its spend limit was reached while the summarizer model was "
+                                    + "acquired");
+                        }
+                        return summarizer.chat(ChatRequest.builder().messages(messages).build());
+                    },
                     "Tool response summarization");
             // Paid whatever happens to the summary below.
             if (response.tokenUsage() != null) {

@@ -851,6 +851,36 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    /**
+     * One statement: the history rows go only when no current row exists, and the
+     * same statement answers whether one existed. Its CTEs share one snapshot, so
+     * the answer is the very check the {@code DELETE} acted on — a separate read
+     * afterwards could see a current row removed meanwhile by another node and
+     * report history as gone that this statement kept.
+     */
+    @Override
+    public boolean removeHistoryIfNoCurrentVersion(String id) {
+        if (!PostgresIds.isStorableId(id)) {
+            return true;
+        }
+        String sql = "WITH current_row AS (SELECT EXISTS (SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?) AS present), "
+                + "removed AS (DELETE FROM resources_history WHERE id = ?::uuid AND collection_name = ? "
+                + "AND NOT (SELECT present FROM current_row) RETURNING 1) "
+                + "SELECT (SELECT present FROM current_row) AS present, (SELECT COUNT(*) FROM removed) AS removed";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.setString(2, collectionName);
+            ps.setString(3, id);
+            ps.setString(4, collectionName);
+            try (ResultSet rs = ps.executeQuery()) {
+                // No current row: the history, if any, is gone — also when there was none.
+                return rs.next() && !rs.getBoolean("present");
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to remove the resource's history", e);
+        }
+    }
+
     @Override
     public IHistoryResource<T> readHistory(String id, Integer version) {
         if (!PostgresIds.isStorableId(id)) {

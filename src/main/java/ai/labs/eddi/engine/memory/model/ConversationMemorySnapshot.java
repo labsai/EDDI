@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.model;
 
+import java.util.Set;
 import ai.labs.eddi.datastore.serialization.Id;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
@@ -163,6 +164,18 @@ public class ConversationMemorySnapshot {
      * conversation among those is still recognised by its user id.
      */
     private String origin;
+    /**
+     * The email approval gate the conversation's latest mail turn carried
+     * ({@code IConversationMemory#getEmailApprovalGate}), or {@code null}. Absent
+     * in documents written before it existed.
+     */
+    private Map<String, Object> emailApprovalGate;
+
+    /**
+     * The tool ceiling ({@code TurnToolCeiling}) of the conversation, or
+     * {@code null} for none. Absent in documents written before it existed.
+     */
+    private Set<String> toolCeiling;
     private Deployment.Environment environment;
     private ConversationState conversationState;
     /**
@@ -174,6 +187,13 @@ public class ConversationMemorySnapshot {
      * by a turn; absent in documents written before it existed.
      */
     private String endReason;
+    /**
+     * The self-continuation the latest committed step decided on and that may not
+     * be armed yet — the outbox record the recovery sweep arms from (see
+     * {@link PendingContinuation}). {@code null} when the latest step did not
+     * decide to continue; derived from that step on every write.
+     */
+    private PendingContinuation pendingContinuation;
     private String hitlPausedWorkflowId;
     private int hitlPausedAbsoluteTaskIndex = -1;
     private Instant hitlPausedAt;
@@ -638,6 +658,22 @@ public class ConversationMemorySnapshot {
         this.origin = origin;
     }
 
+    public Map<String, Object> getEmailApprovalGate() {
+        return emailApprovalGate;
+    }
+
+    public void setEmailApprovalGate(Map<String, Object> emailApprovalGate) {
+        this.emailApprovalGate = emailApprovalGate;
+    }
+
+    public Set<String> getToolCeiling() {
+        return toolCeiling;
+    }
+
+    public void setToolCeiling(Set<String> toolCeiling) {
+        this.toolCeiling = toolCeiling;
+    }
+
     public Deployment.Environment getEnvironment() {
         return environment;
     }
@@ -660,6 +696,14 @@ public class ConversationMemorySnapshot {
 
     public void setEndReason(String endReason) {
         this.endReason = endReason;
+    }
+
+    public PendingContinuation getPendingContinuation() {
+        return pendingContinuation;
+    }
+
+    public void setPendingContinuation(PendingContinuation pendingContinuation) {
+        this.pendingContinuation = pendingContinuation;
     }
 
     public String getHitlPausedWorkflowId() {

@@ -394,7 +394,11 @@ class MongoConnectionGrantStoreTest {
         List<BsonDocument> pipeline = capturedPipeline();
         assertEquals(1, pipeline.size());
         BsonDocument set = pipeline.get(0).getDocument("$set");
-        assertEquals(2, set.size(), "taking a lease is not a token write; nothing else may move");
+        assertEquals(3, set.size(), "taking a lease is not a token write; nothing but the claim and the version may move");
+        BsonArray version = set.getDocument("version").getArray("$add");
+        assertEquals("$version", version.get(0).asDocument().getArray("$ifNull").get(0).asString().getValue(),
+                "the claim advances the version, the claim generation; a document without one counts from 0");
+        assertEquals(1L, version.get(1).asInt64().getValue());
         assertEquals("replica-1", set.getDocument("refreshInProgress").getString("$literal").getValue(),
                 "a pipeline reads a '$'-prefixed string as a field path, so the claimant goes through $literal");
         BsonArray expiry = set.getDocument("refreshLeaseExpiresAt").getArray("$add");
@@ -424,47 +428,80 @@ class MongoConnectionGrantStoreTest {
         verify(grants, never()).updateOne(any(Bson.class), anyList());
     }
 
-    // ==================== completeRefresh ====================
+    // ==================== completeRefresh / storeRefreshedHoldingClaim
+    // ====================
+
+    private static final String CLAIM = "replica-1/claim-1";
+    private static final String KEPT_IV = "iv-kept";
+
+    /** The single $set stage of the pipeline update a refresh write sends. */
+    private BsonDocument capturedRefreshSet() {
+        List<BsonDocument> pipeline = capturedPipeline();
+        assertEquals(1, pipeline.size(), "one stage, so the claim is judged on the row the write lands on");
+        return pipeline.get(0).getDocument("$set");
+    }
+
+    private static BsonValue literalOf(BsonDocument set, String field) {
+        return set.getDocument(field).get("$literal");
+    }
 
     @Test
     @DisplayName("completeRefresh — guards the write on the version the claimant read")
     void completeRefreshGuardsOnTheVersion() {
-        updateOneMatches(1L);
+        pipelineUpdateMatches(1L);
 
-        assertTrue(store.completeRefresh(activeGrant(), 9L));
+        assertTrue(store.completeRefresh(activeGrant(), 9L, KEPT_IV, CLAIM));
 
-        Map<String, BsonValue> filter = capturedUpdateOneFilter();
-        assertEquals(4, filter.size());
+        Map<String, BsonValue> filter = capturedPipelineFilter();
+        assertEquals(7, filter.size());
         assertKeyedOnTheGrantTriple(filter);
         assertEquals(9L, filter.get("version").asInt64().getValue());
     }
 
     @Test
+    @DisplayName("completeRefresh — lands only under this claim, with its lease unexpired by $$NOW, on the access token the caller kept")
+    void completeRefreshIsFencedByTheLiveClaimAndTheKeptToken() {
+        pipelineUpdateMatches(1L);
+
+        store.completeRefresh(activeGrant(), 9L, KEPT_IV, CLAIM);
+
+        Map<String, BsonValue> filter = capturedPipelineFilter();
+        assertEquals(CLAIM, filter.get("refreshInProgress").asString().getValue(),
+                "a former claimant's bind must not land once a successor claimed");
+        BsonArray unexpired = filter.get("$expr").asDocument().getArray("$gt");
+        assertEquals("$refreshLeaseExpiresAt", unexpired.get(0).asString().getValue());
+        assertEquals("$$NOW", unexpired.get(1).asString().getValue(),
+                "nor once its lease ran out, judged by the clock that wrote it: a successor may claim at any moment");
+        assertEquals(KEPT_IV, filter.get("accessTokenIv").asString().getValue(),
+                "a DEK re-seal does not advance the version; the bind must not write the ciphertext it replaced back");
+    }
+
+    @Test
     @DisplayName("completeRefresh — writes the credential binding of the tokens it stores")
     void completeRefreshWritesTheCredentialBinding() {
-        updateOneMatches(1L);
-        assertTrue(store.completeRefresh(activeGrant(), 9L));
-        assertEquals("v1:binding", capturedUpdateOneUpdate().getDocument("$set").getString("credentialBinding").getValue());
+        pipelineUpdateMatches(1L);
+        assertTrue(store.completeRefresh(activeGrant(), 9L, KEPT_IV, CLAIM));
+        assertEquals("v1:binding", literalOf(capturedRefreshSet(), "credentialBinding").asString().getValue());
     }
 
     @Test
     @DisplayName("completeRefresh — an unbound refresh clears the binding rather than keeping the old one")
     void completeRefreshClearsTheCredentialBinding() {
-        updateOneMatches(1L);
+        pipelineUpdateMatches(1L);
         var unbound = activeGrant();
         unbound.setCredentialBinding(null);
-        assertTrue(store.completeRefresh(unbound, 10L));
+        assertTrue(store.completeRefresh(unbound, 10L, KEPT_IV, CLAIM));
         // set to null, not left alone: a token obtained while the credential changed
         // must not inherit the binding of the token it replaced
-        assertTrue(capturedUpdateOneUpdate().getDocument("$set").get("credentialBinding").isNull());
+        assertTrue(literalOf(capturedRefreshSet(), "credentialBinding").isNull());
     }
 
     @Test
     @DisplayName("completeRefresh — a version somebody else already spent means the write is refused")
     void completeRefreshLosesTheCas() {
-        updateOneMatches(0L);
+        pipelineUpdateMatches(0L);
 
-        assertFalse(store.completeRefresh(activeGrant(), 9L),
+        assertFalse(store.completeRefresh(activeGrant(), 9L, KEPT_IV, CLAIM),
                 "forcing it through would store a refresh token the provider has already rotated away");
     }
 
@@ -474,51 +511,101 @@ class MongoConnectionGrantStoreTest {
         UpdateResult result = mock(UpdateResult.class);
         when(result.getMatchedCount()).thenReturn(1L);
         when(result.getModifiedCount()).thenReturn(0L);
-        when(grants.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(grants.updateOne(any(Bson.class), anyList())).thenReturn(result);
 
-        assertTrue(store.completeRefresh(activeGrant(), 9L));
+        assertTrue(store.completeRefresh(activeGrant(), 9L, KEPT_IV, CLAIM));
         verify(result, never()).getModifiedCount();
     }
 
     @Test
-    @DisplayName("completeRefresh — clears the lease and bumps the version in the same write")
-    void completeRefreshClearsTheLeaseAndBumpsTheVersion() {
-        updateOneMatches(1L);
+    @DisplayName("completeRefresh — releases the claim its filter proved is its own, and bumps the version in the same write")
+    void completeRefreshReleasesOnlyItsOwnClaimAndBumpsTheVersion() {
+        pipelineUpdateMatches(1L);
 
-        store.completeRefresh(activeGrant(), 9L);
+        store.completeRefresh(activeGrant(), 9L, KEPT_IV, CLAIM);
 
-        BsonDocument update = capturedUpdateOneUpdate();
-        assertEquals(2, update.getDocument("$unset").size());
-        assertTrue(update.getDocument("$unset").containsKey("refreshInProgress"), "a lease left behind blocks the next refresh until it expires");
-        assertTrue(update.getDocument("$unset").containsKey("refreshLeaseExpiresAt"));
-        assertEquals(1L, update.getDocument("$inc").getInt64("version").getValue());
-        assertFalse(update.containsKey("$setOnInsert"), "this write has no insert branch — a grant that vanished mid-refresh must stay gone");
+        BsonDocument set = capturedRefreshSet();
+        for (String field : List.of("refreshInProgress", "refreshLeaseExpiresAt")) {
+            assertEquals("$$REMOVE", set.getString(field).getValue(), "its own lease is released: one left behind blocks the next refresh");
+        }
+        assertEquals(CLAIM, capturedPipelineFilter().get("refreshInProgress").asString().getValue(),
+                "only because the filter matched this claim: a successor's is never released");
+        assertEquals("$version", set.getDocument("version").getArray("$add").get(0).asString().getValue());
+        assertEquals(1L, set.getDocument("version").getArray("$add").get(1).asInt64().getValue());
+        verify(grants, never()).updateOne(any(Bson.class), anyList(), any(UpdateOptions.class));
+    }
+
+    @Test
+    @DisplayName("storeRefreshedHoldingClaim — lands only under its own claim, keeps it and renews its lease as $$NOW plus the lease")
+    void storeRefreshedHoldingClaimRenewsOnlyItsOwnLease() {
+        pipelineUpdateMatches(1L);
+
+        assertTrue(store.storeRefreshedHoldingClaim(activeGrant(), 9L, CLAIM, LEASE));
+
+        BsonDocument set = capturedRefreshSet();
+        assertFalse(set.containsKey("refreshInProgress"), "the claim is held, so the replicas waiting for it keep waiting");
+        BsonArray renewed = set.getDocument("refreshLeaseExpiresAt").getArray("$add");
+        assertEquals("$$NOW", renewed.get(0).asString().getValue(), "the store's clock, as the claim itself");
+        assertEquals(LEASE.toMillis(), renewed.get(1).asInt64().getValue());
+        Map<String, BsonValue> filter = capturedPipelineFilter();
+        assertEquals(5, filter.size());
+        assertEquals(9L, filter.get("version").asInt64().getValue());
+        assertEquals(CLAIM, filter.get("refreshInProgress").asString().getValue(),
+                "only the claim's holder: a former claimant whose lease was taken over writes nothing");
+    }
+
+    @Test
+    @DisplayName("storeRefreshedHoldingClaim — refuses an unusable lease and a missing claim before touching the row")
+    void storeRefreshedHoldingClaimValidatesFirst() {
+        assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(activeGrant(), 9L, CLAIM, null));
+        assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(activeGrant(), 9L, CLAIM, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(activeGrant(), 9L, null, LEASE));
+        assertThrows(IllegalArgumentException.class, () -> store.completeRefresh(activeGrant(), 9L, KEPT_IV, null));
+
+        verify(grants, never()).updateOne(any(Bson.class), anyList());
+    }
+
+    @Test
+    @DisplayName("completeRefresh — every written value goes through $literal, so a '$'-prefixed value is never read as a field path")
+    void completeRefreshWritesLiterals() {
+        pipelineUpdateMatches(1L);
+        ConnectionGrant grant = activeGrant();
+        grant.setScopes(List.of("$where", "read"));
+
+        store.completeRefresh(grant, 9L, KEPT_IV, CLAIM);
+
+        BsonDocument set = capturedRefreshSet();
+        for (String field : List.of("encryptedAccessToken", "accessTokenIv", "encryptedRefreshToken", "refreshTokenIv", "dekId", "expiresAt",
+                "scopes", "status", "credentialBinding", "updatedAt", "lastRefreshAt")) {
+            assertTrue(set.getDocument(field).containsKey("$literal"), field);
+        }
+        assertEquals(List.of("$where", "read"), literalOf(set, "scopes").asArray().stream().map(v -> v.asString().getValue()).toList());
     }
 
     @Test
     @DisplayName("completeRefresh — stamps lastRefreshAt from the clock, not from the grant it was handed")
     void completeRefreshStampsItsOwnRefreshTime() {
-        updateOneMatches(1L);
+        pipelineUpdateMatches(1L);
         ConnectionGrant grant = activeGrant();
         grant.setLastRefreshAt(null);
         long before = Instant.now().toEpochMilli();
 
-        store.completeRefresh(grant, 9L);
+        store.completeRefresh(grant, 9L, KEPT_IV, CLAIM);
 
-        assertTrue(capturedUpdateOneUpdate().getDocument("$set").getDateTime("lastRefreshAt").getValue() >= before,
+        assertTrue(literalOf(capturedRefreshSet(), "lastRefreshAt").asDateTime().getValue() >= before,
                 "a caller that left the field unset must not blank out when the token was last renewed");
     }
 
     @Test
     @DisplayName("completeRefresh — a provider that returned no expiry writes null")
     void completeRefreshWritesANullExpiry() {
-        updateOneMatches(1L);
+        pipelineUpdateMatches(1L);
         ConnectionGrant grant = activeGrant();
         grant.setExpiresAt(null);
 
-        store.completeRefresh(grant, 9L);
+        store.completeRefresh(grant, 9L, KEPT_IV, CLAIM);
 
-        assertTrue(capturedUpdateOneUpdate().getDocument("$set").get("expiresAt").isNull());
+        assertTrue(literalOf(capturedRefreshSet(), "expiresAt").isNull());
     }
 
     @Test
@@ -528,13 +615,13 @@ class MongoConnectionGrantStoreTest {
         // grant was storable through one write path and fatal through the other
         // — and this is the path that runs after a successful token refresh,
         // where throwing discards the token the provider just issued.
-        updateOneMatches(1L);
+        pipelineUpdateMatches(1L);
         ConnectionGrant grant = activeGrant();
         grant.setStatus(null);
 
-        assertTrue(store.completeRefresh(grant, 9L));
+        assertTrue(store.completeRefresh(grant, 9L, KEPT_IV, CLAIM));
 
-        assertEquals("ACTIVE", capturedUpdateOneUpdate().getDocument("$set").getString("status").getValue());
+        assertEquals("ACTIVE", literalOf(capturedRefreshSet(), "status").asString().getValue());
     }
 
     // ==================== releaseRefresh ====================
@@ -562,6 +649,69 @@ class MongoConnectionGrantStoreTest {
         assertEquals(2, update.getDocument("$unset").size());
         assertTrue(update.getDocument("$unset").containsKey("refreshInProgress"));
         assertTrue(update.getDocument("$unset").containsKey("refreshLeaseExpiresAt"));
+    }
+
+    // ==================== renewRefreshClaim ====================
+
+    @Test
+    @DisplayName("renewRefreshClaim — renews only its own claim at the version it read, as $$NOW plus the lease, and writes nothing else")
+    void renewRefreshClaimIsFencedAndTouchesOnlyTheLease() {
+        pipelineUpdateMatches(1L);
+
+        assertTrue(store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, LEASE));
+
+        Map<String, BsonValue> filter = capturedPipelineFilter();
+        assertEquals(5, filter.size());
+        assertKeyedOnTheGrantTriple(filter);
+        assertEquals(9L, filter.get("version").asInt64().getValue());
+        assertEquals(CLAIM, filter.get("refreshInProgress").asString().getValue(),
+                "a claimant whose lease was taken over must not send the refresh token its successor sends");
+        BsonDocument set = capturedRefreshSet();
+        assertEquals(Set.of("refreshLeaseExpiresAt"), set.keySet(), "no token, no version: nothing the row holds changed");
+        BsonArray renewed = set.getDocument("refreshLeaseExpiresAt").getArray("$add");
+        assertEquals("$$NOW", renewed.get(0).asString().getValue(), "the store's clock, as the claim itself");
+        assertEquals(LEASE.toMillis(), renewed.get(1).asInt64().getValue());
+    }
+
+    @Test
+    @DisplayName("renewRefreshClaim — reports a lost claim, and refuses an unusable lease or a missing claim before touching the row")
+    void renewRefreshClaimMissesAndValidates() {
+        pipelineUpdateMatches(0L);
+        assertFalse(store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, LEASE));
+
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, null));
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, null, 9L, LEASE));
+        verify(grants, times(1)).updateOne(any(Bson.class), anyList());
+    }
+
+    // ==================== deleteIfClaimed ====================
+
+    @Test
+    @DisplayName("deleteIfClaimed — keyed on the triple, the claim, the version and the IV, in one delete")
+    void deleteIfClaimedMatchesTheClaimTheVersionAndTheIv() {
+        deleteOneRemoves(1L);
+
+        assertTrue(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIM, 10L, KEPT_IV));
+
+        Map<String, BsonValue> filter = capturedDeleteOneFilter();
+        assertEquals(6, filter.size());
+        assertKeyedOnTheGrantTriple(filter);
+        assertEquals(CLAIM, filter.get("refreshInProgress").asString().getValue(),
+                "the IV alone would delete the row a successor claimed and has not written yet");
+        assertEquals(10L, filter.get("version").asInt64().getValue());
+        assertEquals(KEPT_IV, filter.get("accessTokenIv").asString().getValue());
+    }
+
+    @Test
+    @DisplayName("deleteIfClaimed — reports a miss, and a null claim or IV names nothing and sends no delete")
+    void deleteIfClaimedMissesAndRefusesNulls() {
+        deleteOneRemoves(0L);
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIM, 10L, KEPT_IV));
+
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, null, 10L, KEPT_IV));
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIM, 10L, null));
+        verify(grants, times(1)).deleteOne(any(Bson.class));
     }
 
     // ==================== delete ====================

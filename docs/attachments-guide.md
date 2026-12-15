@@ -94,7 +94,7 @@ Client sends context with attachment_* keys
 
 ### Path A: URL Reference (Recommended)
 
-Best for images already hosted somewhere. The URL is passed to the provider when it fetches URLs itself; otherwise EDDI downloads the bytes and inlines them (see [LLM Multimodal Support](#llm-multimodal-support)).
+Best for images already hosted somewhere. The URL is passed to the provider when it fetches URLs itself; otherwise EDDI downloads the bytes and inlines them (see [LLM Multimodal Support](#llm-multimodal-support)). Either way the URL is checked first, like every URL EDDI fetches for a user ([SSRF protection](security.md#ssrf-protection--urlvalidationutils)): only `http` and `https`, and a host that does not resolve to a private, loopback, link-local or cloud-metadata address. A URL that fails is not attached, and the turn's `attachments:errors` say why. (The check runs once, on the URL as sent: when a provider fetches the URL itself, its redirects and its own name resolution are outside EDDI's control — another reason to leave `image-url` off for a self-hosted provider.)
 
 ```json
 {
@@ -183,7 +183,7 @@ The `storageRef` is a random UUID — unguessable, and only readable from the ow
 
 #### Content check
 
-The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused.
+The declared type is checked against the file's content. Images and PDFs must carry their signature (a "PNG" without one is refused). Text declared as a text type — `text/*`, JSON, XML, YAML, CSV — is accepted when it reads as text (no NUL bytes, almost no control characters), whatever short signature it happens to start with: a CSV whose first column is `BMI` starts with the bitmap magic `BM`, and Markdown can quote `%PDF-1.7`, and neither is an image or a PDF. A real binary declared as text is still refused. A part sent with no type, or with the generic `application/octet-stream` (what many HTTP clients send for a file whose type they do not know), claims nothing the content could contradict: it is accepted and stored under the type its signature gives, so a PNG uploaded that way is stored as `image/png`. Only a specific type that contradicts the content is refused.
 
 #### Quotas
 
@@ -196,7 +196,7 @@ The declared type is checked against the file's content. Images and PDFs must ca
 
 The per-user quotas count every blob owned by the conversation's **owner**, across all of their conversations — an admin uploading into a user's conversation fills that user's quota. A group discussion's inline files count too: they are stored under the discussion's owner (before this, they were stored without one, so no per-user quota counted them). Blobs stored before the owner was recorded on them (earlier releases) do not count towards it. Both are on by default (they used to be off, so one user could fill the store alone); set either to `0` to disable it.
 
-Quotas are enforced atomically: the usage is counted and the blob stored under one lock per scope — a transaction-scoped advisory lock on PostgreSQL (`hashtextextended`, so PostgreSQL 11 or newer), a lease document in `attachments.quota_locks` on MongoDB — so concurrent uploads cannot each see room and together overshoot the limit. A refusal is a `400` with `"code": "ATTACHMENT_REJECTED"` and `"quota": "conversation"` or `"user"`, counted on `eddi_attachments_quota_rejected_total{scope}`.
+Quotas are enforced atomically: the usage is counted and the blob stored under one lock per scope — a transaction-scoped advisory lock on PostgreSQL (`hashtextextended`, so PostgreSQL 11 or newer), a lease document in `attachments.quota_locks` on MongoDB — so concurrent uploads cannot each see room and together overshoot the limit. A write that runs too long to hold that lock (a large upload, a background job — none exists yet) instead holds a **quota reservation**, which counts toward the same quotas until its file is stored, it is given back, or it expires by the database's clock (at most 24 hours); deleting the conversation deletes its reservations. Reservations live in `attachment_reservations` (a table on PostgreSQL, a collection with a TTL index on MongoDB). Every write takes its locks in one order — conversation, then user, then team, then the uploaded file — so no two can wait on each other. A refusal is a `400` with `"code": "ATTACHMENT_REJECTED"` and `"quota": "conversation"` or `"user"`, counted on `eddi_attachments_quota_rejected_total{scope}`.
 
 | Response Code | Meaning |
 |---|---|
@@ -207,13 +207,13 @@ Quotas are enforced atomically: the usage is counted and the blob stored under o
 
 #### Derived files
 
-The store can also hold **derived files**: views EDDI makes of an uploaded file, such as a PDF's structure, the text of a page window, an extracted image or a page-range slice. Nothing creates one yet; the document features that will are off by default and arrive in later releases. What is already true:
+The store can also hold **derived files**: views EDDI makes of an uploaded file, such as a PDF's structure, the text of a page window, an extracted image or a page-range slice. Two are created so far: a PDF's **structure** (its chapters and their page ranges), stored the first time a part of the PDF is resolved, and a **page-range slice**, the PDF of a part sent to a document-capable model (see [Sending part of a file](#sending-part-of-a-file)); the other kinds arrive with the document features, which are off by default. What is already true:
 
 - **A derived file belongs to the uploaded file's owner**, never to the conversation whose work produced it. When a group member reads a file shared with it and EDDI extracts a chapter, the extract belongs to the file's owner, any reader of the file can read it, and it is not deleted with the member.
 - **Access is decided on the uploaded file.** Whoever may read the file may read every view of it; a grant is always on the uploaded file. A conversation that may not read the file is told a view of it does not exist.
 - **It dies with the file.** Deleting an uploaded file, its conversation or its user (GDPR erasure) deletes every view of it.
 - **Listings and file counts see uploaded files only.** A derived file never appears in the conversation's attachment list and never counts toward `max-per-conversation` or `max-per-user`.
-- **Only media count toward the byte quotas.** Extracted images, tables, audio and embedded files count toward the owner's byte quotas (`max-total-bytes-per-conversation`, `max-total-bytes-per-user`). Text views (structure, page text, summaries, descriptions) and slices do not: reading a file, possibly as a grantee, must never use up its owner's upload quota. They are bounded per uploaded file instead:
+- **Only media count toward the byte quotas.** Extracted images, tables, audio and embedded files count toward the owner's byte quotas (`max-total-bytes-per-conversation`, `max-total-bytes-per-user`). Text views (structure, page text, summaries, descriptions) and slices do not: reading a file's text, possibly as a grantee, must never use up its owner's upload quota. Media extracted by a grantee is charged to the owner like any other, within the per-file media caps below. They are bounded per uploaded file instead:
 
 | Per uploaded file | Default | What happens at the limit |
 |---|---|---|
@@ -251,6 +251,69 @@ Attachment context keys must match the pattern `attachment_*`:
 
 `storageRef` has the highest precedence; if both `url` and `data` are present, `url` takes precedence.
 
+### `inputFiles` is not accepted
+
+Older clients sent files as a context entry `inputFiles` — a list of `{"type": "image", "url": "…"}`. That key is refused with `400 INVALID_CONTEXT` on every conversation endpoint: its URLs reached the model with no check at all, and some model clients (Ollama's, for one) fetch a content URL from inside the EDDI server. Send each file as an `attachment_<n>` entry instead, with a `url`, inline `data` or an uploaded `storageRef`. Conversations stored with `inputFiles` still load; their files show in the conversation log as links (http and https only) and are no longer sent to a model.
+
+The rest of a turn's context is limited in size (100 entries, 200,000 characters per value, 500,000 in all — see [Passing Context Information](passing-context-information.md#size-limits)); the inline `data` of an attachment entry does not count towards it.
+
+### Sending part of a file
+
+A `storageRef` attachment of a PDF may name a part of the file instead of all of it, with three optional string fields:
+
+| Field | Example | Meaning |
+|---|---|---|
+| `pages` | `"12-19"` | First and last page, 1-based, inclusive. **Authoritative.** |
+| `unit` | `"u3"` | A chapter label, as an agent's document tools number the file |
+| `split` | 16 hex characters | The hash of the split configuration the `unit` label belongs to |
+
+```json
+{
+  "input": "Summarize this chapter",
+  "context": {
+    "attachment_0": {
+      "type": "object",
+      "value": { "storageRef": "6560a1b2c3d4e5f6a7b8c9d0", "pages": "12-19" }
+    }
+  }
+}
+```
+
+**Pages win.** A chapter label means something only for one way of cutting a file: two agents with different split settings number the same PDF differently. So:
+
+- With `pages`, those pages are used. They are checked against the document and never re-derived from `unit` or `split`, which travel along as labels.
+- With only `unit`, the label is turned into pages once, when the turn arrives, by the deployment's split (`eddi.documents.defaults.split.*`, else the built-in one — not the agent's own `split` block: no task is known yet at intake), and the attachment then carries pages and split. A client that needs a stable part should send `pages`.
+- A `unit` with a `split` hash from another split and no `pages` is an error ("this chapter id belongs to a different split of the file; send pages"). EDDI never guesses which chapter was meant.
+- An unknown unit, pages outside the document, a malformed range, or a part of a file that is not a PDF is an error too.
+
+An error is reported in the turn's `attachments:errors` note, the turn continues, and the attachment is dropped: a part that cannot be resolved is **never sent as the whole file**. A part counts as one attachment against `eddi.attachments.max-per-turn`, so five parts of one file use the five slots.
+
+Resolving a `unit` reads the PDF's structure once and keeps it as a derived file of the PDF (see [Derived files](#derived-files)), owned by the PDF's owner and deleted with it. A node-local cache of 30 minutes sits in front of it; the cache is never trusted for access, which is checked on every request.
+
+#### What the model receives
+
+Only the selected pages, never the rest of the file:
+
+| Model | Sent |
+|---|---|
+| Reads PDFs natively (see [LLM Multimodal Support](#llm-multimodal-support)) | A one-line header naming the file, the unit (if any) and the pages, then a **PDF of only those pages** |
+| Does not, or the PDF of those pages is too large | The same header, then **those pages' text**, capped like any extracted PDF text (`eddi.attachments.extraction.max-chars`) |
+
+```
+[Attachment report.pdf — u3, p.12–19 (application/pdf) — only pages 12–19 of the file, sent as a PDF of those pages]
+<PDF of pages 12–19>
+```
+
+- **The pages' PDF is built from the stored file** by copying those pages into a new document; links to other pages are dropped. Everything the pages use (fonts, images) comes along, so in a file whose pages share large resources the PDF of a few pages can be nearly as large as the file. Building stops as soon as the output passes the per-file limit or what is left of the request's attachment budget, whichever is less, and the pages' text is sent instead, with a note in `attachments:errors`.
+- **Limits.** `eddi.attachments.max-forward-bytes` (10 MB) applies to the pages' PDF, not to the file: a 30 MB file can send a 2 MB chapter. `eddi.attachments.max-forward-aggregate-bytes` (20 MB) is charged the pages' PDF; a part that no longer fits what is left of it is sent as text. The text is not charged.
+- **Kept for reuse.** The pages' PDF is stored as a derived file of the PDF (kind `PDF_SLICE`), so the next request for the same pages reuses it. It is a rebuildable cache: it counts toward no quota, and the per-file slice limits below evict the least recently used one. When the store will not keep it, it is sent anyway.
+- **Failures never widen the part.** A part whose pages cannot be read, a range outside the document or a file that cannot be loaded ends in a note naming the part, not in the whole file.
+- **A file withheld on an earlier turn stays withheld.** When an input guardrail refused the turn a file arrived with, naming a part of it later sends nothing.
+- **Known gap: group discussions after a HITL resume.** A resumed group discussion rebuilds its attachments from the store, which holds no part selector. A member whose first turn lands after the resume receives the whole PDF. Do not rely on `pages`, `unit` or `split` in group discussions until this is fixed (WP-3.1).
+- **Only on the turn it arrives.** Like a whole PDF, a part is sent on the turn it is attached and not again on later turns; only images are re-sent on later turns.
+
+An attachment without `pages`, `unit` or `split` is sent exactly as before.
+
 ---
 
 ## Multiple Attachments
@@ -286,6 +349,7 @@ what the configured provider/model can actually accept, and emits accordingly:
 |---|---|---|
 | `image/*` | `ImageContent` — the URL is passed through when the provider fetches URLs itself, otherwise the bytes are downloaded and inlined as base64 | Metadata note |
 | `application/pdf` | Native `PdfFileContent` | PDFBox text extraction, inlined as `TextContent` |
+| `application/pdf`, a part of a stored file ([Sending part of a file](#sending-part-of-a-file)) | A header `TextContent`, then a `PdfFileContent` of only those pages | Those pages' text, inlined as `TextContent` |
 | `audio/*` | `AudioContent` | Metadata note |
 | text-like (`text/*`, JSON, XML, CSV, YAML) | Decoded and inlined as `TextContent` — **no capability required**, so this works on every model | — |
 | Anything else | Metadata note pointing the model at the `readAttachment` tool | Metadata note |
@@ -399,23 +463,23 @@ Two group-specific bounds: the per-turn cap (`eddi.attachments.max-per-turn`) ap
 
 Every path that hands a stored file from one conversation to another follows one rule, implemented once in `AttachmentShareService` (`engine/attachments`). Delegation — `converse_with_agent` with its `attachments` argument, see [Handing files to a delegated agent](#handing-files-to-a-delegated-agent) — calls the full service; the nested-group pass-through above uses only its read check (rule 3) and is neither metered nor audited as a share.
 
-1. **A model names files; it never holds a reference.** What a conversation's model may name is its **listing**: the files it owns or was granted (`listAccessible`), minus the files of a turn an input guardrail refused (withheld). Each entry is shown by its file name — `(unnamed)` for a file stored without one, never the `storageRef` — and can also be named by its 1-based number. The listing is sorted by name (then by reference), so the same files always list the same way, but a file added or granted later can shift the numbers: a number is only meaningful against the listing shown in the same turn. A name that matches several files is refused with their numbers; a name that is not in the listing is `not found`, whether the file exists elsewhere or not at all.
+1. **A model names files; it never holds a reference.** What a conversation's model may name is its **listing**: the files it owns or was granted (`listAccessible`), minus the withheld files: those of an earlier turn whose input was blocked or redacted, and those of the current turn when an earlier LLM task of it blocked the input or did not screen it (its spend was refused) — a turn whose input was only redacted keeps its files for the rest of that turn. The first turn a file arrived with decides: a file withheld there stays withheld when a later turn names it again, whole or as a part, and a file the model was given on an accepted turn stays available. `readAttachment` and the forwarding of a part of a PDF follow the same rule. Each entry is shown by its file name — `(unnamed)` for a file stored without one, never the `storageRef` — and can also be named by its 1-based number. The listing is sorted by name (then by reference), so the same files always list the same way, but a file added or granted later can shift the numbers: a number is only meaningful against the listing shown in the same turn. A name that matches several files is refused with their numbers; a name that is not in the listing is `not found`, whether the file exists elsewhere or not at all.
 2. **Server code picks both ends.** The source is the conversation the tool is bound to; the target is a conversation server code created for the share. Neither comes from a model or from client context.
 3. **The listing is checked, not trusted.** It must have been built for the source conversation; a withheld file is never shared, even from a listing assembled by hand; and the source must still be able to read the file when it shares it (owner or grantee). Each of these refusals reads `not found` and names no file. A grantee may share a file onward, within the hop limit.
 4. **Limits**, set by the caller from the agent's configuration: files per share, shares per turn (one count for the whole turn, whatever the number of tool assemblies), allowed MIME types and the hop limit. A refused file uses up no slot.
 5. **What a share does:** it grants the target conversation read access to the file's root — so the receiver can read the whole file with `readAttachment` — records an audit entry in the **source** conversation's ledger (`taskId` `attachment.share`: target conversation and agent, reason, MIME type, size; no bytes, no file name), and counts the metrics below. The tool that shared stores a row per file under the step key `attachments:shared` (file name, target agent, reason — no references).
-6. **Not yet:** parts of a file. `report.pdf#u3` (a unit) and `report.pdf#p4-9` (pages) are understood and refused with *parts of a file cannot be shared yet*. A file whose name itself contains `#` is still found by its exact name.
+6. **Parts of a file.** `report.pdf#u3` (a unit) and `report.pdf#p4-9` (pages) name a part of a listed PDF. Before it is shared, a unit is turned into pages by the sharing agent's split, and given pages are checked against the document; the receiver gets those pages, whatever its own split ([Sending part of a file](#sending-part-of-a-file)). The grant is still on the whole file: **a receiver of a part can read the whole file with `readAttachment`**; the part limits what is sent, not what may be read. A part that cannot be resolved is refused with the reason and grants nothing. Parts and views an agent's tools record on the conversation's steps (a unit read with `readDocumentUnit`, see [Document Handover](document-handover.md)) are listed too, as `report.pdf — u3, p.12–19` (or the view's file name), when their file is listed; `listAttachments` shows them, numbered with the rest. A file whose name itself contains `#` is still found by its exact name.
 
 | Metric | Tag | Meaning |
 |---|---|---|
 | `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`) | Files shared |
-| `eddi_attachment_share_refused_total` | `reason` (`not_found`, `ambiguous`, `part`, `mime_type`, `depth`, `files_per_share`, `shares_per_turn`, `target`, `grant_failed`, `unavailable`) | Share requests refused |
+| `eddi_attachment_share_refused_total` | `reason` (`not_found`, `ambiguous`, `part`, `part_invalid`, `mime_type`, `depth`, `files_per_share`, `shares_per_turn`, `target`, `grant_failed`, `unavailable`) | Share requests refused |
 
 Granting is idempotent on both stores (MongoDB adds to a set, PostgreSQL appends only when absent), so sharing the same file twice leaves one grant.
 
 ## Handing files to a delegated agent
 
-An agent whose LLM task sets `documents.sharing.delegation: true` can hand whole files of its conversation to another agent: `converse_with_agent(agentId, message, conversationId, attachments)`, where `attachments` lists the file names of the conversation's files, as `listAttachments` shows them. (Numbers are accepted too, but `listAttachments` does not number its files: name a file by number only where a refusal for an ambiguous name offers the numbers.) The delegate's conversation is granted each file and receives it on the message turn as `attachment_<n>` = `{storageRef, fileName}` — the stored-reference form a client uses — so from there everything on this page applies to it unchanged: MIME and size come from the store, `eddi.attachments.max-per-turn` and the forward caps apply, and the delegate gets `readAttachment`.
+An agent whose LLM task sets `documents.sharing.delegation: true` can hand files of its conversation — whole, or a part such as `report.pdf#u3` — to another agent: `converse_with_agent(agentId, message, conversationId, attachments)`, where `attachments` lists the file names of the conversation's files, as `listAttachments` shows them. (Numbers are accepted too, but `listAttachments` does not number its files: name a file by number only where a refusal for an ambiguous name offers the numbers.) The delegate's conversation is granted each file and receives it on the message turn as `attachment_<n>` = `{storageRef, fileName}` (a part also carries `pages`, `unit` and `split`) — the stored-reference form a client uses — so from there everything on this page applies to it unchanged: MIME and size come from the store, `eddi.attachments.max-per-turn` and the forward caps apply, and the delegate gets `readAttachment`.
 
 Files go only to the conversation the call starts, or to one this conversation started earlier; a file the delegate received can be handed on again until `documents.sharing.maxDepth` hops — the stricter of the delegate's own limit and the one the file arrived with, so no delegate carries a file further than the agent that first shared it allowed. The configuration, the limits and the rules are in [langchain.md → Handing files to a delegated agent](langchain.md#handing-files-to-a-delegated-agent).
 
@@ -423,6 +487,29 @@ Files go only to the conversation the call starts, or to one this conversation s
 
 - **No inline storage**: Attachment payloads are never stored inline in conversation memory documents. Only metadata references are persisted.
 - **Transient base64**: The `base64Data` field is `transient` — it exists only during the pipeline turn. For persistence, use the upload endpoint with `IAttachmentStore`.
-- **DB-agnostic**: The `IAttachmentStore` SPI supports MongoDB (GridFS) and PostgreSQL (bytea) implementations.
+- **DB-agnostic**: The `IAttachmentStore` SPI supports MongoDB (GridFS) and PostgreSQL (bytea) implementations; files larger than `eddi.attachments.max-size-bytes` keep their bytes in a blob backend ([Storage backends](#storage-backends)).
 - **GDPR cleanup**: `IAttachmentStore.deleteByConversation()` removes all attachments when a conversation is deleted, with every derived file of them.
 - **Lineage**: a derived file is a row (PostgreSQL) or GridFS file (MongoDB) of the same store with `root_ref` / `metadata.rootRef` naming the uploaded file, and its owner fields copied from it when it is written. The store announces every deleted uploaded file as a CDI event, `AttachmentRootDeleted`, so caches and jobs keyed by that file can clean up; it fires once per file, from the delete that removed it, even when two deletes race; `AttachmentOwnerChanged` is declared for the libraries of later releases and not fired yet. The new columns are additive (`ADD COLUMN IF NOT EXISTS` / new metadata fields, no backfill): `owner_key` empty reads as the conversation id, `page_count` empty as unknown.
+
+## Storage backends
+
+Each attachment store is a **metadata layer** (owner, grants, quotas, lineage, and where the bytes are) over the bytes themselves. Up to `eddi.attachments.max-size-bytes` (20 MB) the bytes stay where they have always been: the `attachments` GridFS bucket on MongoDB, the `data` column on PostgreSQL. Larger files go to a **blob backend**, which stores them chunk by chunk and never holds a whole file in memory:
+
+| Backend | Database | Where the bytes go |
+|---|---|---|
+| `gridfs` (MongoDB default) | MongoDB | Its own GridFS bucket, `attachment_blobs` |
+| `pg-chunks` (PostgreSQL default) | PostgreSQL | Rows of `eddi.attachments.blob.pg-chunks.chunk-bytes` (4 MiB) in `attachment_chunks` |
+
+`eddi.attachments.blob.backend` picks one (`auto`, the default, takes the database's own). A backend that cannot run on the configured database fails startup with the reason; `s3` and `pg-largeobject` are planned and refused as not available in this version. Every file records the backend its bytes went to, so changing the setting affects new files only. Keys in a backend are random and carry no user, team or file name.
+
+**Nothing stores large files yet.** The streaming store is in place, and large uploads are switched on by a later release; until then every file is at most `eddi.attachments.max-size-bytes` and is stored inline exactly as before.
+
+What the stores guarantee once large files arrive:
+
+- **Reading.** `IAttachmentStore.load` returns a file's bytes as one array only up to `eddi.attachments.max-size-bytes`; above it, it refuses with `AttachmentTooLargeForMemoryException` — judged on the file's size, so an inline file above a limit lowered later is refused too. Larger files are read as a stream (`open`, `openRange` for a byte range) or copied to a file of the store's naming in a work directory (`materialize`). A file whose bytes the backend cannot deliver is a store error, never "not found". Asking for a PDF's structure (`DocumentStructureService`) builds it from the whole file in memory, so a PDF above the guard whose structure was never stored is refused as unreadable ("too large to read its structure"), not as "not found"; a structure already cached or stored is still served.
+- **Writing.** A streamed upload holds its quota with a [quota reservation](#path-c-file-upload) taken before the first byte, so the write holds no lock while it streams. The declared type is judged on the first 8 KiB, the SHA-256 is computed while the bytes stream, and a stream longer or shorter than declared is refused. Any failure leaves no file and no bytes behind, with one exception: when the store cannot tell whether the file's record was written (a write whose reply was lost, or a delete that failed), the bytes are left to the tombstone sweep, which deletes them only if no file names them, so a file that was recorded stays whole and readable.
+- **Large uploads and quotas.** A large upload (`QuotaMode.LARGE_PER_USER`) is exempt from the per-conversation **byte** quota and counted against its user's byte quota (`eddi.attachments.max-total-bytes-per-user`) instead; it still counts toward the conversation's file count, and it needs a known user.
+- **Deleting.** A file's row and a record of its bytes go together; the bytes are then deleted from the backend. If the backend cannot delete them at once, the record — a **tombstone** — stays, and a later delete or upload retries it (a few at a time, so nothing has to be scheduled). An upload whose writer stopped half-way leaves a tombstone too, which becomes due a minute after the upload's reservation (`eddi.attachments.blob.upload-ttl-seconds`, 1 h) has run out. `IAttachmentStore.pendingTombstones` counts what is still waiting, so an erasure can report it as pending. The sweep has no scheduler: it runs only as part of a later streamed upload or a delete of a large file, so bytes whose record is already gone (the last large file was deleted and the backend refused, or the writer died) wait for one of those. Retrying that delete finds nothing left to delete and does not trigger the sweep. Retrying the conversation's erasure sweeps that conversation's tombstones even when no attachment records remain, and fails with an incomplete erasure until none are left. So `pendingTombstones` can stay above zero until the next large upload or delete. A failed backend write is cleaned up the same way: if the backend also refuses to discard what it had written, the bytes stay as a tombstone before any attachment record exists. The `eddi_attachment_blob_tombstones_total` meter is a cumulative count of failed immediate blob discards, not of files deleted; it never goes down when a sweep succeeds. `pendingTombstones` is the current backlog.
+
+A node of an earlier release reads a file stored in a blob backend as empty. That cannot happen before large uploads are switched on, which needs every node on this release or later.
+

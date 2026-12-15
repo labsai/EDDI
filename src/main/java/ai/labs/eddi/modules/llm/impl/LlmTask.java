@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.ExtensionDescriptor;
 import ai.labs.eddi.engine.health.model.HealthFailure;
@@ -812,6 +813,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                 ? "\n\n[You can use the recallConversationDetail tool to access full details from these summarized turns.]"
                                 : "");
                 skipSteps = throughStep;
+                logSizeLimit = ConversationHistoryBuilder.stepLimitWithSummary(logSizeLimit, summaryConfig.getRecentWindowSteps());
                 LOGGER.debugf("[SUMMARY] Using rolling summary for task '%s': covers turns 1-%d, recent window from step %d", taskId, throughStep,
                         throughStep + 1);
             }
@@ -828,7 +830,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // Resolve global variable references in task type BEFORE any model
         // lookups — used by token estimator, sync model, and streaming model.
-        var resolvedType = globalVariableResolver.resolveValue(task.getType());
+        var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
 
         List<ChatMessage> messages;
         if (maxContextTokens != null && maxContextTokens > 0) {
@@ -1035,7 +1037,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (spendRefusal == null && reservationOn) {
             spendRefusal = spendGate.holdModelPhase(memory,
                     ModelCallBound.phaseMaxUsd(task, cascadeActive, taskHasTools || AnswerTool.enabled(task), messages, processedParams, resolvedType,
-                            resolveModelNameOf(processedParams, resolvedType), spendGate.reservationDefaultMaxOutputTokens()));
+                            resolveModelNameOf(processedParams, resolvedType), spendGate.reservationDefaultMaxOutputTokens(),
+                            globalVariableResolver == null ? null : globalVariableResolver::resolveValue));
         }
         // R8: the circuit of the task's single model. A cascade guards each of its
         // steps itself, so this is only for the non-cascade paths. Not acquired when
@@ -1066,6 +1069,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 throw new LlmCircuitOpenException(circuitTicket.denial().message(circuitKey), circuitTicket.denial().failure());
             }
             var chatModel = cascadeActive ? null : chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
+            if (!cascadeActive && memory.isCancelled()) {
+                // The grant lookup above can wait: a turn cancelled meanwhile stops here,
+                // before any provider request is dispatched.
+                throw new LifecycleException.LifecycleInterruptedException("LLM task cancelled while its model was being acquired");
+            }
             prePostUtils.executePreRequestPropertyInstructions(memory, templateDataObjects, task.getPreRequest());
 
             // === Multi-Model Cascade Branch ===
@@ -1325,7 +1333,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             responseContent = fallbackServed.content();
             responseMetadata = new HashMap<>();
             toolTrace = new ArrayList<>();
-            usedToolMode = false;
+            // Shown where the tool loop's answer would have been, like the spend refusal
+            // above. The loop sets the flag only once it has returned, so a failure
+            // inside it arrived here as "no tools", and the fallback of a tool-using
+            // task without an explicit addToOutput was served and never added to the
+            // output.
+            usedToolMode = taskHasTools || (!cascadeConfigured && !reservationOn && offersToolsOrFailed(task, memory));
             cascadeAuditModel = null;
         }
 
@@ -2642,7 +2655,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // === Rebuild the chat model for THIS task only (normal-path parity) ===
         Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
-        var resolvedType = globalVariableResolver.resolveValue(task.getType());
+        var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // M-L1: a pause raised inside a cascade step resumes on THAT step's model.
         // Rebuilding the task's base model continued an escalated step's tool loop
         // on the cheaper model the cascade had already judged not good enough.
@@ -2653,17 +2666,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             resolvedType = stepModel.modelType();
             processedParams = stepModel.params();
         }
-        // A key whose grant was narrowed while the call waited for approval (#1179) is
-        // refused here; it is raised inside the model phase below, before any approved
-        // tool runs, so onError=fallback serves its answer as for any model failure.
-        ChatModel chatModel = null;
-        SecretResolver.SecretNotGrantedException modelRefused = null;
-        try {
-            chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
-        } catch (SecretResolver.SecretNotGrantedException refused) {
-            modelRefused = refused;
-        }
-
         // R12: the recovery policies a resumed turn shares with a live one. The model
         // phase below runs under the same onError guard, the final answer is re-asked
         // on the same model when responseValidation says "retry" (a single call over
@@ -2707,15 +2709,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 : retryPolicy != null || RescueOptions.of(task).rewritesReply()
                         || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()))
                         || validationMayReplaceAnswer(task, convertObject);
+        // The models are built inside the guarded phase below: a provider the registry
+        // refuses (a variable re-pointed to a restricted type while the call awaited
+        // approval) is a failure of the model phase, so onError and the pause cleanup
+        // apply to it like to any other. So is a key whose grant was narrowed while the
+        // call waited for approval (#1179): refused before any approved tool runs.
+        ChatModel chatModel = null;
         ToolLoopStreamingChatModel resumeBridge = null;
-        if (!bufferOutput && modelRefused == null) {
-            try {
-                resumeBridge = createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
-                        resolvedType, processedParams, task, memory, liveAnswer);
-            } catch (SecretResolver.SecretNotGrantedException refused) {
-                modelRefused = refused;
-            }
-        }
 
         // Spend gate: the same preflight as the live path, asked before the approved
         // tools run and before the first resumed model request. A conversation (or a
@@ -2739,8 +2739,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             if (spendRefusal != null) {
                 throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), batch.getTraceSoFar());
             }
-            if (modelRefused != null) {
-                throw UnrecordedToolTrace.attach(modelRefused, batch.getTraceSoFar());
+            try {
+                chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
+                resumeBridge = bufferOutput
+                        ? null
+                        : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
+                                resolvedType, processedParams, task, memory, liveAnswer);
+            } catch (SecretResolver.SecretNotGrantedException refused) {
+                throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
             }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
                     toolHitlEnabled, jsonPolicy);
@@ -3232,7 +3238,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             return null;
         }
         Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
-        String resolvedType = globalVariableResolver.resolveValue(task.getType());
+        String resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // The answer came from a cascade step: the revision goes to that step's model.
         Integer stepIndex = candidate.getCascadeStepIndex();
         var cascade = task.getModelCascade();
@@ -3492,9 +3498,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * configuration did not write. Httpcall templating does not pass through this
      * method and keeps failing loudly, exactly as that security decision requires.
      * <p>
-     * Known limit: a mention already inside a {@code {|raw|}} section would be
-     * double-wrapped and render its markers. Prompts do not write Qute raw
-     * sections; accepting that beats parsing Qute here.
+     * A mention already inside an unparsed section ({@code {|...|}}) is left as it
+     * is. Wrapping it again put a {@code |}} inside the section, which closes it at
+     * that point, so everything after the mention was parsed and evaluated as a
+     * live template. EDDI wraps text it does not trust in exactly such a section —
+     * the system prompt a model writes for {@code create_sub_agent}, an OpenAPI
+     * operation summary ({@code TemplateEscaping.unparsedBlock}) — so the rewrite
+     * on every turn turned that text back into code (injection-1).
      * <p>
      * A forward scan, not {@code CONFIG_REF_MENTION.replaceAll}: the regex retried
      * {@code [^}]*} to the end of the value from every opener that has no closing
@@ -3516,6 +3526,17 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             int open = value.indexOf('{', from);
             if (open < 0) {
                 break;
+            }
+            if (value.startsWith("{|", open)) {
+                // Already literal: copy the section through untouched. Qute ends it at
+                // the first |}, so that is where the scan resumes; an unclosed section
+                // runs to the end of the value.
+                int sectionEnd = value.indexOf("|}", open + 2);
+                if (sectionEnd < 0) {
+                    break;
+                }
+                from = sectionEnd + 2;
+                continue;
             }
             int bodyStart = openerEnd(value, open + 1);
             if (bodyStart < 0) {
@@ -4564,6 +4585,17 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
             for (ApiCall apiCall : httpCallsConfig.getHttpCalls()) {
                 if (httpCallName.equals(apiCall.getName())) {
+                    // The email approval gate (email plan v3 §8.1): a retrieval call is a
+                    // rule-driven httpcall like any other — a mail turn whose target has an
+                    // approval policy sends it only when readOnlyTools names it.
+                    var request = apiCall.getRequest();
+                    if (EmailApprovalGate.refusesRuleCall(memory, EmailApprovalGate.httpCallAddresses(apiCall.getName(),
+                            request != null ? request.getMethod() : null,
+                            request != null && request.getPath() != null ? HttpCallToolsProvider.normalizeEndpointPath(request.getPath()) : null))) {
+                        LOGGER.warnf("httpCall RAG '%s' not executed: the mail turn's approvalPolicy refuses httpcalls readOnlyTools does "
+                                + "not name", httpCallName);
+                        return null;
+                    }
                     // Found the named httpCall — execute it
                     try {
                         // Make current user input available to httpCall templates
@@ -4865,6 +4897,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     private String resolveModelNameOf(Map<String, String> processedParams, String resolvedType) {
         return resolveModelName(processedParams, resolvedType, globalVariableResolver);
+    }
+
+    /**
+     * {@link IAgentOrchestrator#offersTools} for the onError fallback, which runs
+     * after the model phase has already failed. Assembling the tools may be the
+     * very thing that failed, and a second failure must not escape the handler that
+     * is serving the fallback. A task whose tools cannot be assembled has tools, so
+     * that answers {@code true}.
+     */
+    private boolean offersToolsOrFailed(LlmConfiguration.Task task, IConversationMemory memory) {
+        try {
+            return agentOrchestrator.offersTools(task, memory);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not assemble the tools of task '%s' while serving its fallback (%s); treated as a task with tools",
+                    task.getId(), e.getClass().getSimpleName());
+            return true;
+        }
     }
 
     /**

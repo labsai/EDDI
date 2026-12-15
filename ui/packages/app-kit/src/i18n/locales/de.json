@@ -323,15 +323,15 @@
     "runOnNoCodes": "Eine leere Liste „Bei Codes ausführen“ passt auf keinen Statuscode – diese Anweisung wird nie ausgeführt.",
     "useDefaultCodes": "Standardwerte verwenden",
     "httpCodeFilterDefaults": "Leere Felder verwenden die darin angezeigten Standardcodes.",
-    "scopeSecretUnsupported": "(hier nicht im Tresor)",
-    "scopeSecretWarning": "Der Bereich „secret“ wird bei dieser Anweisung nicht im Tresor abgelegt: Der Wert wird im Klartext gespeichert. Wählen Sie einen anderen Bereich und bewahren Sie Zugangsdaten im Secrets-Tresor auf.",
     "skipNone": "keine – kein Code wird übersprungen",
     "runSkipConflict": "{{codes}} steht auch in der Überspringen-Liste – diese Anweisung wird dafür nie ausgeführt.",
     "httpCodeFilterSkipSet": "Ein leeres „Bei Codes ausführen“ verwendet 200, 201; ein leeres „Bei Codes überspringen“ überspringt nichts.",
     "useDefaultSkipCodes": "Standard-Überspringliste verwenden",
     "scope": "Gültigkeitsbereich",
     "retryIdempotency": "{{method}} ist nicht idempotent: Eine wiederholte Anfrage wurde möglicherweise bereits verarbeitet (doppelte Bestellung, Abbuchung oder Nachricht). Aktivieren Sie Wiederholungen nur, wenn der Endpunkt Wiederholungen ignoriert, z. B. über einen Idempotenzschlüssel.",
-    "bodyEscapeHelp": "Werte werden so eingefügt, wie sie sind, sofern der Server sie nicht escaped; ein Wert mit Anführungszeichen kann daher aus einem JSON-String ausbrechen. Zum eigenen Escapen verwenden Sie json:serialize ohne eigene Anführungszeichen, z. B. {json:serialize(memory.current.input)}."
+    "bodyEscapeHelp": "Werte werden so eingefügt, wie sie sind, sofern der Server sie nicht escaped; ein Wert mit Anführungszeichen kann daher aus einem JSON-String ausbrechen. Zum eigenen Escapen verwenden Sie json:serialize ohne eigene Anführungszeichen, z. B. {json:serialize(memory.current.input)}.",
+    "scopeSecretHint": "Im Tresor: Die Eigenschaft enthält eine ${vault:…}-Referenz, nie den Wert selbst. Nur ein Textwert kann im Tresor abgelegt werden, und der Durchlauf schlägt fehl, wenn kein Tresor eingerichtet ist.",
+    "scopeSecretToObjectPath": "Ein Wert im Tresor kann nicht zusätzlich in einen Pfad geschrieben werden: Leeren Sie „Zu Objektpfad“, sonst schlägt der Durchlauf fehl."
   },
   "llmEditor": {
     "unknownType": "{{type}} (benutzerdefiniert)"
@@ -484,7 +484,6 @@
     "cost": "Kosten",
     "copy": "Prompt kopieren",
     "copied": "Kopiert!",
-    "replay": "Diesen Zug wiederholen",
     "toolCalls": "Tool-Aufrufe",
     "step": "Schritt",
     "roleSystem": "Systemprompt",
@@ -493,7 +492,9 @@
     "roleTool": "Tool-Ergebnis",
     "collapse": "Einklappen",
     "showMore": "Mehr anzeigen",
-    "temperature": "Temp"
+    "temperature": "Temp",
+    "rerunLast": "Letzten Durchlauf erneut ausführen",
+    "rerunOnlyLast": "Nur der letzte Durchlauf kann erneut ausgeführt werden."
   },
   "groups": {
     "closeConfirmDescription": "Das Schließen beendet dauerhaft alle Mitglieder-Gespräche und bereinigt alle kurzlebigen Agenten. Weitere Folgefragen oder Fortsetzungen sind nicht möglich. Dies kann nicht rückgängig gemacht werden.",
@@ -788,7 +789,10 @@
     "reloadPage": "Seite neu laden",
     "deleteMembersKeptOpenConversations": "Diese Mitglieds-Agenten wurden behalten, weil sie aktive Unterhaltungen haben: {{names}}.",
     "deleteGroupDeletedState": "Die Gruppe wurde gelöscht.",
-    "deleteGroupKeptState": "Die Gruppe wurde behalten."
+    "deleteGroupKeptState": "Die Gruppe wurde behalten.",
+    "inputDisabledNoAnswer": "Diskussion ohne Antwort beendet",
+    "stateNoAnswer": "Keine Antwort",
+    "stateRoundFailed": "Runde fehlgeschlagen"
   },
   "taskBoard": {
     "failed": "Fehlgeschlagen",
@@ -894,7 +898,9 @@
     "slackNotifyIntegration": "Name der Slack-Integration",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "Ist dies aus, gilt die Standard-Integration der Installation (eddi.slack.hitl.notify.default-integration); ohne sie bekommt nur eine Pause, die eine Slack-Nachricht gestartet hat, eine Karte – über die Integration, aus der sie kam.",
-    "slackNotifyHint": "Die genannte Slack-Kanalintegration postet dieselbe Freigabekarte wie bei einer in Slack gestarteten Pause — auch für geplante Läufe, Team-Kadenzen, Webhooks, REST und MCP. Ihre eigenen Einstellungen bestimmen den Kanal (hitlApprovalChannel), wer die Schaltflächen drücken darf (hitlApproverUserIds) und ob der Freigabekontext angezeigt wird. Die Karte wird aktualisiert, wenn die Anfrage an anderer Stelle entschieden wird. Ist dies aus, gilt die Standard-Integration der Installation (eddi.slack.hitl.notify.default-integration); ohne sie bekommt nur eine Pause, die eine Slack-Nachricht gestartet hat, eine Karte – über die Integration, aus der sie kam."
+    "slackNotifyHint": "Die genannte Slack-Kanalintegration postet dieselbe Freigabekarte wie bei einer in Slack gestarteten Pause — auch für geplante Läufe, Team-Kadenzen, Webhooks, REST und MCP. Ihre eigenen Einstellungen bestimmen den Kanal (hitlApprovalChannel), wer die Schaltflächen drücken darf (hitlApproverUserIds) und ob der Freigabekontext angezeigt wird. Die Karte wird aktualisiert, wenn die Anfrage an anderer Stelle entschieden wird. Ist dies aus, gilt die Standard-Integration der Installation (eddi.slack.hitl.notify.default-integration); ohne sie bekommt nur eine Pause, die eine Slack-Nachricht gestartet hat, eine Karte – über die Integration, aus der sie kam.",
+    "discussionStopping": "Diskussion wird gestoppt – sie endet, sobald der laufende Zug abgeschlossen ist",
+    "discussionAlreadyEnded": "Die Diskussion war bereits beendet"
   },
   "chatDrawer": {
     "timeout": "Zeitüberschreitung bei der Bereitstellung"
@@ -991,14 +997,16 @@
       "basic": "Benutzername & Passwort",
       "clientCredentials": "OAuth-Dienstkonto",
       "authorizationCode": "OAuth-Benutzeranmeldung",
-      "jwtBearer": "Dienstkonto mit Signaturschlüssel"
+      "jwtBearer": "Dienstkonto mit Signaturschlüssel",
+      "smimeSigning": "E-Mail-Signaturzertifikat"
     },
     "choice": {
       "staticBody": "Ein fester Header, für alle gleich — X-Api-Key oder Authorization: Bearer …",
       "basicBody": "HTTP Basic. {{productName}} übernimmt die Kodierung, dadurch bleibt das Passwort ein eigener Vault-Eintrag, den Sie separat wechseln können.",
       "clientCredentialsBody": "Der Agent meldet sich als er selbst an. Ein Access-Token für alle, das automatisch erneuert wird.",
       "authorizationCodeBody": "Jede Person verknüpft ihr eigenes Konto und der Agent handelt in ihrem Namen. Erfordert aktivierte Anmeldung und einen Vault.",
-      "jwtBearerBody": "Der Agent meldet sich mit einem privaten Schlüssel statt eines Geheimnisses als er selbst an — zum Beispiel ein Google-Dienstkonto. Ein Access-Token für alle."
+      "jwtBearerBody": "Der Agent meldet sich mit einem privaten Schlüssel statt eines Geheimnisses als er selbst an — zum Beispiel ein Google-Dienstkonto. Ein Access-Token für alle.",
+      "smimeSigningBody": "Ein S/MIME-Zertifikat, mit dem eine E-Mail-Integration ihre ausgehende Mail signiert. Es wird nirgendwohin gesendet: nur das öffentliche Zertifikat reist in der Signatur mit."
     },
     "binding": {
       "perUser": "Pro Person",

@@ -62,6 +62,9 @@ public class DeploymentListener implements IDeploymentListener {
             // orTimeout returns THIS future, so the timeout arms the entry itself
             // rather than a derived one nobody holds.
             future.orTimeout(REGISTRATION_TTL.toSeconds(), TimeUnit.SECONDS);
+            // Org hand-off: the timeout runs this callback on the JDK's delayer thread; it
+            // only removes its own entry and logs the key, touching no organisation data,
+            // so it needs no organisation binding (OrgHandOffGuardTest lists this class).
             future.whenComplete((result, error) -> {
                 // remove(key, future), not remove(key): a later registration for the
                 // same agent+version must not be evicted by this one's completion.

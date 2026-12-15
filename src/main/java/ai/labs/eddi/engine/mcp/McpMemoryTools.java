@@ -9,8 +9,10 @@ import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.ForbiddenException;
@@ -50,6 +52,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
 @ApplicationScoped
 @McpErrorResults
 @McpAuditBinding
+@OrgBound
 public class McpMemoryTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpMemoryTools.class);
@@ -256,7 +259,9 @@ public class McpMemoryTools {
                     ? List.of()
                     : Arrays.stream(groupIds.split(",")).map(String::trim).filter(g -> !g.isEmpty()).toList();
 
-            var entry = UserMemoryEntry.fromToolCall(userId, agentId, null, groups, key, value, category, vis);
+            // The caller's taint (UserMemoryEntry#origin): an MCP call a mail-started turn
+            // made carries it, and no untainted conversation is then shown the value.
+            var entry = UserMemoryEntry.fromToolCall(userId, agentId, null, groups, key, value, category, vis).withOrigin(TurnOrigin.current());
             // The same floor the REST API enforces — MCP used to accept a key REST
             // rejected, any value size, and a group entry with no group.
             String violation = UserMemoryWriteRules.validate(entry);

@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -117,5 +118,38 @@ class McpCallsTaskAgentTestMockTest {
         verify(mcpToolProviderManager, never()).discoverTools(anyList(), any());
         verifyNoInteractions(toolExecutionService);
         assertEquals(ToolMockRegistry.Outcome.NOT_EXECUTED, session.calls().getFirst().outcome());
+    }
+    @Test
+    @DisplayName("a suite that runs unmocked calls live: a failed discovery fails the unmocked call, the mocked one keeps its fixture (#1179)")
+    void failedDiscoveryKeepsTheMockedCallsFixture() throws Exception {
+        var mocked = new McpCall();
+        mocked.setName("transfer");
+        mocked.setToolName("wire_transfer");
+        mocked.setActions(List.of("do_transfer"));
+        mocked.setPostResponse(new PostResponse());
+        mocked.setContinueOnError(true);
+        var unmocked = new McpCall();
+        unmocked.setName("lookup");
+        unmocked.setToolName("lookup_account");
+        unmocked.setActions(List.of("do_transfer"));
+        unmocked.setContinueOnError(true);
+        var config = config();
+        config.setMcpCalls(List.of(mocked, unmocked));
+        ToolMockRegistry.register(TEST_USER, new ToolMockRegistry.Session(new AgentTestSuite("s", null,
+                new AgentTestSuite.Defaults(null, AgentTestSuite.UNMOCKED_LIVE, null, null, null), null,
+                List.of(new ToolMock("wire_transfer", null, new MockResponse(200, "done"))), null)));
+        var failure = new McpToolProviderManager.McpServerFailure("crm", "http://mcp.example.com/mcp",
+                McpToolProviderManager.McpFailureKind.INVALID_CONFIGURATION, "unreachable");
+        when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+
+        task.execute(memory, config);
+
+        // The mock answered its call as it does without discovery; only the unmocked
+        // call took the discovery failure.
+        verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(200), eq(false));
+        verify(prePostUtils).createMemoryEntry(any(), any(), eq("lookupResponseError"), any());
+        verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq("transferResponseError"), any());
+        verifyNoInteractions(toolExecutionService);
     }
 }

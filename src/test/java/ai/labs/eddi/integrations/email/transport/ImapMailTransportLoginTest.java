@@ -11,6 +11,7 @@ import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import jakarta.enterprise.inject.Instance;
+import jakarta.mail.AuthenticationFailedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -90,6 +92,23 @@ class ImapMailTransportLoginTest {
                 .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_CONNECTED, "grant disappeared mid-refresh"));
 
         assertEquals(MailboxException.Category.CREDENTIAL, assertThrows(MailboxException.class, () -> transport.login(settings)).getCategory());
+    }
+
+    @Test
+    @DisplayName("a refused login keeps only an allow-listed response code, never the server's text (which can echo the password)")
+    void refusedLoginCarriesNoServerText() {
+        String password = "Hunter2-fake-imap-pw";
+        var direct = ImapMailTransport.loginRefused("imap.gmail.com", "gws-mailbox", "PLAIN LOGIN",
+                new AuthenticationFailedException("[AUTHENTICATIONFAILED] Invalid credentials for support@company.example / " + password));
+        assertEquals(MailboxException.Category.AUTHENTICATION, direct.getCategory());
+        assertEquals("The IMAP server imap.gmail.com refused the login of connection 'gws-mailbox' (PLAIN LOGIN): [AUTHENTICATIONFAILED].",
+                direct.getMessage());
+
+        var nested = ImapMailTransport.loginRefused("imap.gmail.com", "gws-mailbox", "XOAUTH2",
+                new AuthenticationFailedException("login failed", new IllegalStateException("[" + password + "] [ALERT] " + password)));
+        assertEquals("The IMAP server imap.gmail.com refused the login of connection 'gws-mailbox' (XOAUTH2).", nested.getMessage(),
+                "neither bracketed free text nor a code outside the allow-list is copied");
+        assertFalse(nested.getMessage().contains(password));
     }
 
     @Test

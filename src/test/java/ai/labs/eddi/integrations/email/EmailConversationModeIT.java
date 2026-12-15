@@ -233,6 +233,7 @@ class EmailConversationModeIT {
     private SimpleConversationMemorySnapshot run(int turn, String answer) {
         String conversationId = sayConversations.get(turn);
         ConversationOutput step = new ConversationOutput();
+        step.put("input", "the mail");
         step.put("output", List.of(answer));
         step.put("context", new HashMap<>(Map.of("mail", inputs.get(turn).getContext().get("mail").getValue())));
         stored.computeIfAbsent(conversationId, id -> new ArrayList<>()).add(step);

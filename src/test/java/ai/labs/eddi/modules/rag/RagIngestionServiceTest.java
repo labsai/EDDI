@@ -8,6 +8,8 @@ import ai.labs.eddi.secrets.SecretAccess;
 
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
@@ -19,6 +21,7 @@ import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -33,9 +36,11 @@ import org.mockito.Mock;
 
 import java.sql.BatchUpdateException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -124,6 +129,24 @@ class RagIngestionServiceTest {
         verify(embeddingModelFactory, timeout(5000).atLeastOnce()).getOrCreate(any(), role.capture(), any());
         assertEquals(EmbeddingInputType.DOCUMENT, role.getValue(),
                 "text being stored must be embedded as a DOCUMENT");
+    }
+
+    @Test
+    void ingest_runsTheVirtualThreadUnderTheOrgOfTheRequestThatStartedIt() throws Exception {
+        CompletableFuture<Optional<OrgId>> seenByTheStoreFactory = new CompletableFuture<>();
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenAnswer(invocation -> {
+            seenByTheStoreFactory.complete(OrgContext.current());
+            return embeddingStore;
+        });
+        when(embeddingModel.embed(any(TextSegment.class))).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
+        when(embeddingModel.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
+        OrgId org = OrgId.DEFAULT;
+
+        OrgContext.runAs(org, () -> service.ingest("test-kb", "Hello world document content.", "test-doc.txt", createConfig()));
+
+        assertEquals(Optional.of(org), seenByTheStoreFactory.get(5, TimeUnit.SECONDS),
+                "the thread the ingestion runs on is not the request's: the org must travel with the work");
     }
 
     @Test
@@ -251,7 +274,10 @@ class RagIngestionServiceTest {
         config.setEmbeddingParameters(Map.of("apiKey", apiKey));
         EmbeddingModel built = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
         if ("gemini".equals(provider)) {
-            assertEquals("InputTypedEmbeddingModel", built.getClass().getSimpleName(), "Gemini comes back wrapped");
+            // A document-role ingestion model comes back inside the throttle decorator
+            // (outermost), around the role decorator; the credentials are recorded
+            // against that outermost object, which the heldBy assertion below checks.
+            assertEquals("ThrottledEmbeddingModel", built.getClass().getSimpleName(), "Gemini comes back wrapped");
         }
         assertEquals(Set.of(heldSecret), credentials.heldBy(built), "the factory captures the secret itself, not the whole value");
 
@@ -779,6 +805,38 @@ class RagIngestionServiceTest {
         String status = awaitFinished(id);
         assertTrue(status.startsWith("failed: "), status);
         assertFalse(status.contains("INSERT") || status.contains("Batch entry"), status);
+    }
+
+    /**
+     * The factory records a model's binding against the instance it built; the
+     * deadline-bound copy the ingestion embeds with has none. The grant check must
+     * therefore use the built model's binding, or a real factory model is refused.
+     */
+    @Test
+    void replace_checksTheGrantAgainstTheBindingOfTheBuiltModelNotTheDeadlineCopy() {
+        EmbeddingModel delegate = new EmbeddingModel() {
+            @Override
+            public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{1f, 0f})).toList());
+            }
+        };
+        EmbeddingModel built = ThrottledEmbeddingModel.of(delegate, "gemini", 0, false, null, d -> {
+        }, Instant::now);
+        Map<String, String> binding = Map.of("apiKey", "${vault:kb-key}");
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(built);
+        when(embeddingModelFactory.bindingOf(any())).thenAnswer(inv -> inv.getArgument(0) == built ? binding : null);
+        doAnswer(inv -> {
+            if (inv.getArgument(1) == null) {
+                throw new SecretResolver.SecretNotGrantedException("no binding recorded");
+            }
+            return null;
+        }).when(embeddingModelFactory).requireGranted(any(), any(), any());
+        var store = new InMemoryEmbeddingStore<TextSegment>();
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(store);
+
+        awaitCompleted(service.ingest("test-kb", "Refunds within 47 days.", "policy.txt", createConfig(), true));
+
+        assertEquals(List.of("Refunds within 47 days."), storedTexts(store));
     }
 
     private void wireRealStore(EmbeddingStore<TextSegment> store) {

@@ -230,9 +230,9 @@ class ApiAgentSyncServiceTest {
 
         inProcess.sync(AGENT_ID, request(SPEC_V2, null, null));
 
-        verify(descriptors).updateDescriptor(eq(LLM_ID), eq(1), eq(llmDescriptor));
+        verify(descriptors).updateDescriptor(eq(LLM_ID), eq(1), eq(llmDescriptor), any());
         assertEquals(URI.create("eddi://ai.labs.llm/llmstore/llms/" + LLM_ID + "?version=2"), llmDescriptor.getResource());
-        verify(descriptors).updateDescriptor(eq(WORKFLOW_ID), eq(1), eq(workflowDescriptor));
+        verify(descriptors).updateDescriptor(eq(WORKFLOW_ID), eq(1), eq(workflowDescriptor), any());
         assertEquals(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW_ID + "?version=2"),
                 workflowDescriptor.getResource());
     }

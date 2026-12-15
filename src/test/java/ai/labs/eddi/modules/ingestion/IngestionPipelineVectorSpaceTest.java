@@ -31,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,6 +45,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -66,6 +68,7 @@ class IngestionPipelineVectorSpaceTest {
     private EmbeddingModel embeddingModel;
     private IngestionPipeline pipeline;
     private EmbeddingStoreFactory storeFactory;
+    private EmbeddingModelFactory modelFactory;
 
     @BeforeEach
     void setUp() {
@@ -74,7 +77,7 @@ class IngestionPipelineVectorSpaceTest {
         embeddingStore = new RecordingEmbeddingStore();
         embeddingModel = mock(EmbeddingModel.class);
         storeFactory = mock(EmbeddingStoreFactory.class);
-        EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
+        modelFactory = mock(EmbeddingModelFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(embeddingModel);
@@ -93,7 +96,7 @@ class IngestionPipelineVectorSpaceTest {
         // the matcher's null.
         doAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[dimension])).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[dimension])));
         }).when(embeddingModel).embedAll(any());
     }
 
@@ -207,11 +210,11 @@ class IngestionPipelineVectorSpaceTest {
         doAnswer(invocation -> {
             embedded.set(true);
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[2])).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[2])));
         }).when(embeddingModel).embedAll(any());
         // Refused from the moment the provider has answered: the first check after the
         // embedding call is the one that fails.
-        doAnswer(invocation -> {
+        doAnswer(_ -> {
             if (revoked.get() && embedded.get()) {
                 throw new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
             }
@@ -230,6 +233,22 @@ class IngestionPipelineVectorSpaceTest {
 
         assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
         assertEquals(1, report.documentsIngested());
+    }
+
+    @Test
+    @DisplayName("the vector space is read from the model that embedded, so a grant narrowed after the embedding is not read a second time")
+    void theSpaceComesFromTheModelThatEmbedded() {
+        upload("a.txt", "Refunds within 47 days.");
+        // Any further read of the model's grant refuses: only a second model() call in
+        // the
+        // same document would make one.
+        doThrow(new IllegalStateException("grant narrowed")).when(modelFactory).requireGranted(any(RagConfiguration.class), any(), any());
+
+        IngestionReport report = pipeline.run(KB_ID, knowledgeBase("emb-8"), uploadSource(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(1, report.documentsIngested());
+        verify(modelFactory, never()).requireGranted(any(RagConfiguration.class), any(), any());
     }
 
     @Test

@@ -15,6 +15,8 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretAccess;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -24,8 +26,12 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -145,6 +151,37 @@ public class ConnectionResolver {
     }
 
     /**
+     * Whether {@code fingerprint}, as {@link #bindingFingerprint} or
+     * {@link #requireGrantedBinding} returns it, was taken of a
+     * {@link Binding#CALLER_SUPPLIED} connection. Read off the fingerprint itself
+     * ({@code authType|binding|…}), so the answer belongs to the very document the
+     * fingerprint was computed from and cannot disagree with it after a rebind.
+     */
+    public static boolean isCallerSuppliedFingerprint(String fingerprint) {
+        if (fingerprint == null) {
+            return false;
+        }
+        String[] parts = fingerprint.split("\\|", 3);
+        return parts.length >= 2 && Binding.CALLER_SUPPLIED.name().equals(parts[1]);
+    }
+
+    /**
+     * Whether {@code fingerprint} was taken of a connection whose credential is NOT
+     * one shared by every caller: a {@link Binding#PER_USER},
+     * {@link Binding#CALLER_SUPPLIED} or other non-{@link Binding#SERVICE} binding.
+     * A tool result fetched under such a credential must not answer another user
+     * from a user-agnostic cache scope, since a cache hit returns before the
+     * credential of the second caller is resolved (#1179).
+     */
+    public static boolean isNonServiceFingerprint(String fingerprint) {
+        if (fingerprint == null) {
+            return false;
+        }
+        String[] parts = fingerprint.split("\\|", 3);
+        return parts.length >= 2 && !Binding.SERVICE.name().equals(parts[1]);
+    }
+
+    /**
      * {@link #bindingFingerprint} of a connection already loaded, so a caller that
      * checked or resolves that document fingerprints the same one; {@code ""} for
      * none.
@@ -167,13 +204,36 @@ public class ConnectionResolver {
         // old secret is not reused for an agent checked against the new one.
         StringBuilder fingerprint = new StringBuilder().append(connection.getAuthType()).append('|').append(connection.getBinding());
         StaticAuth staticAuth = connection.getStaticAuth();
+        AuthType type = connection.getAuthType();
         if (staticAuth != null) {
-            fingerprint.append('|').append(expansion.of(staticAuth.getValueTemplate())).append('|')
-                    .append(expansion.of(staticAuth.getUsername())).append('|')
-                    .append(expansion.of(staticAuth.getPasswordRef()));
+            // Only the fields the auth type sends, as the grant check reads them
+            // (requireCredentialsGranted): a passwordRef retained on a STATIC connection
+            // is never resolved, so a consumer that reads the vault revisions of the
+            // references named here must not be failed by a secret nothing uses. An unset
+            // type fingerprints every field, as it checks every field. The slots stay
+            // empty, so one document's fingerprint keeps one shape.
+            boolean sendsCredential = type == null || type == AuthType.STATIC;
+            boolean sendsLogin = type == null || type == AuthType.BASIC;
+            // The header the value travels in is part of what the peer is sent: a
+            // result fetched under another header name is not the same call's answer.
+            fingerprint.append('|').append(sendsCredential ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getValueTemplate()) : "")
+                    .append('|')
+                    // The username as stored too, not only as expanded: the BASIC header encodes
+                    // the
+                    // stored text, so "buildbot" changed to a ${vars:login} that expands to
+                    // "buildbot" is another credential sent, and must not match the old binding.
+                    .append(sendsLogin
+                            ? staticAuth.getHeaderName() + "=" + expansion.of(staticAuth.getUsername()) + "~" + staticAuth.getUsername()
+                            : "")
+                    .append('|')
+                    .append(sendsLogin ? expansion.of(staticAuth.getPasswordRef()) : "");
         }
-        if (connection.getOauth() != null) {
+        if (mintsTokens(connection)) {
             fingerprint.append('|').append(expansion.of(connection.getOauth().clientCredentialReference(connection.getAuthType())));
+            // The identity the token is issued for: narrowing the scopes, or changing the
+            // audience or token endpoint, under the same client secret deletes the old
+            // grant, and a result fetched under the broader one must not be reused for it.
+            fingerprint.append('|').append(OAuthConfig.identityFingerprint(connection.getOauth()));
         }
         return fingerprint.toString();
     }
@@ -288,7 +348,7 @@ public class ConnectionResolver {
             // An OAuth token is checked against the grant once more as it is acquired,
             // for the connection it is minted for (see acquireToken); no other
             // credential is minted.
-            ResolvedCredential credential = resolveCredential(minting, expansion, principalOverride, targetUrl, access);
+            ResolvedCredential credential = resolveCredential(minting, expansion, pinned, principalOverride, targetUrl, access);
             record(connection, "success", sample);
             return credential;
         } catch (ConnectionException e) {
@@ -682,6 +742,166 @@ public class ConnectionResolver {
         }
     }
 
+    /**
+     * Checks, without a network call, that a {@link Binding#SERVICE} OAuth
+     * service-account connection is the identity a channel type demands: its
+     * {@code oauth.clientId} is {@code clientId} (compared case-insensitively, the
+     * ids being GUIDs), its {@code oauth.tokenUrl} is exactly {@code tokenUrl} (a
+     * discovered or substituted endpoint would let a connection "mint" for any
+     * client id), and its scopes contain {@code scope}.
+     * <p>
+     * Run on every inbound activity as well as at save time, because a ZIP import
+     * or a direct store write skips save validation and a connection can be edited
+     * after the integration was saved.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed
+     */
+    public void requireServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+    }
+
+    /**
+     * {@link #requireServiceIdentity} and then proof of possession: one access
+     * token is obtained <em>right now</em> from the pinned token endpoint with the
+     * connection's own secret or certificate, and dropped
+     * ({@link AccessTokenSupplier#freshServiceToken}). A connection that names
+     * someone else's client id with a made-up secret fails here, because the
+     * identity provider refuses it.
+     * <p>
+     * Never a stored grant: a grant is keyed by the connection's name, not by its
+     * client id or endpoint, so one minted before the connection was edited to name
+     * another application would "prove" that application. A successful proof is
+     * remembered for {@link #PROOF_TTL} under a fingerprint of the connection's
+     * identity fields, for {@link #requireProvenServiceIdentity}.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed, or the reason no token was issued
+     */
+    public void proveServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+        mintProof(connection);
+    }
+
+    /**
+     * {@link #requireServiceIdentity}, and a proof of possession for the connection
+     * exactly as it is now: remembered from an earlier proof of the same identity
+     * fields, or obtained now (one token exchange). For inbound traffic of an
+     * integration that never passed save validation (a ZIP import, a direct store
+     * write) or whose connection was edited since. So a check that finds no
+     * remembered proof (after a restart, on another node, or {@link #PROOF_TTL}
+     * after the last one) costs one token request. A failed proof is remembered for
+     * {@link #FAILED_PROOF_TTL} with its reason, so a stream of activities for a
+     * bad connection does not become a stream of token requests; while it is
+     * remembered the check fails with that same reason, so an unreachable token
+     * endpoint ({@link ConnectionException.Reason#TOKEN_ENDPOINT_UNAVAILABLE})
+     * still reads as an outage and not as a refused identity.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed, or the reason no token was issued
+     */
+    public void requireProvenServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+        String fingerprint = identityFingerprint(connection);
+        if (provenIdentities.getIfPresent(fingerprint) != null) {
+            return;
+        }
+        ConnectionException.Reason failed = failedProofs.getIfPresent(fingerprint);
+        if (failed != null) {
+            throw new ConnectionException(failed,
+                    "Connection '" + connection.getName() + "' recently failed to obtain a token; retrying after a short pause.");
+        }
+        mintProof(connection);
+    }
+
+    /** How long a proof of possession is trusted before it is obtained again. */
+    static final Duration PROOF_TTL = Duration.ofHours(6);
+
+    /** How long a failed proof is remembered before the next attempt. */
+    static final Duration FAILED_PROOF_TTL = Duration.ofMinutes(5);
+
+    private final Cache<String, Boolean> provenIdentities = Caffeine.newBuilder().expireAfterWrite(PROOF_TTL).maximumSize(10_000).build();
+    private final Cache<String, ConnectionException.Reason> failedProofs = Caffeine.newBuilder().expireAfterWrite(FAILED_PROOF_TTL)
+            .maximumSize(10_000)
+            .build();
+
+    private void mintProof(ConnectionConfiguration connection) {
+        String fingerprint = identityFingerprint(connection);
+        try {
+            accessTokenSupplier.freshServiceToken(connection);
+        } catch (RuntimeException e) {
+            failedProofs.put(fingerprint, e instanceof ConnectionException refused && refused.getReason() != null
+                    ? refused.getReason()
+                    : ConnectionException.Reason.GRANT_UNUSABLE);
+            provenIdentities.invalidate(fingerprint);
+            throw e;
+        }
+        failedProofs.invalidate(fingerprint);
+        provenIdentities.put(fingerprint, Boolean.TRUE);
+    }
+
+    /**
+     * A digest of everything that decides which application a connection's token
+     * belongs to: tenant, name, auth type, client id, token endpoint, scopes, the
+     * client authentication method and the secret, key and thumbprint (as stored,
+     * normally vault references). Any edit of one of them yields a new fingerprint
+     * and so needs a new proof.
+     */
+    static String identityFingerprint(ConnectionConfiguration connection) {
+        var oauth = connection.getOauth();
+        String joined = String.join("\u0000", String.valueOf(connection.getTenantId()), String.valueOf(connection.getName()),
+                String.valueOf(connection.getAuthType()), String.valueOf(oauth.getClientId()), String.valueOf(oauth.getTokenUrl()),
+                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientSecret()),
+                String.valueOf(oauth.getPrivateKey()), String.valueOf(oauth.getPrivateKeyId()), String.valueOf(oauth.getCertificateThumbprint()));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    private static void requireServiceIdentity(ConnectionConfiguration connection, String clientId, String tokenUrl, String scope) {
+        String name = connection.getName();
+        if (connection.getBinding() != Binding.SERVICE || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()
+                || connection.getOauth() == null) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + name + "' must be a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS or OAUTH2_JWT_BEARER connection.");
+        }
+        String actualClientId = connection.getOauth().getClientId();
+        if (clientId == null || actualClientId == null || !clientId.trim().equalsIgnoreCase(actualClientId.trim())) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' has oauth.clientId '" + actualClientId + "', but the integration declares application id '"
+                            + clientId + "'. They must be the same app registration.");
+        }
+        if (tokenUrl != null && !sameEndpoint(tokenUrl, connection.getOauth().getTokenUrl())) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' must have oauth.tokenUrl " + tokenUrl + " (found " + connection.getOauth().getTokenUrl() + ").");
+        }
+        List<String> scopes = connection.getOauth().getScopes();
+        if (scope != null && (scopes == null || !scopes.contains(scope))) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' must request the scope " + scope + ".");
+        }
+    }
+
+    private static boolean sameEndpoint(String expected, String actual) {
+        if (actual == null) {
+            return false;
+        }
+        String a = expected.trim();
+        String b = actual.trim();
+        while (a.endsWith("/")) {
+            a = a.substring(0, a.length() - 1);
+        }
+        while (b.endsWith("/")) {
+            b = b.substring(0, b.length() - 1);
+        }
+        return a.equalsIgnoreCase(b);
+    }
+
     private static void requireBareTokenAvailable(ConnectionConfiguration connection) {
         AuthType authType = connection.getAuthType();
         boolean oauth = authType != null && authType.isOAuth();
@@ -762,11 +982,33 @@ public class ConnectionResolver {
      *             as {@link #resolveForDiscovery}
      */
     public DiscoveryCredential resolveBoundForDiscovery(String reference, URI targetUrl, SecretAccess access) {
+        return resolveBoundForDiscovery(reference, targetUrl, access, null);
+    }
+
+    /**
+     * {@link #resolveBoundForDiscovery(String, URI, SecretAccess)} for a request
+     * whose grant was checked on the connection document fingerprinted
+     * {@code expectedBinding} ({@link #requireGrantedBinding}): a document rebound
+     * since that check is refused before its credential is resolved, so the
+     * credential of a binding the asking agent's grant never covered is not sent at
+     * all, rather than sent and its answer discarded (#1179).
+     *
+     * @param expectedBinding
+     *            the fingerprint the grant was checked on, or {@code null} to skip
+     *            the comparison
+     * @throws ConnectionException
+     *             {@code SECRET_CHANGING} when the connection was rebound since the
+     *             check, otherwise as {@link #resolveForDiscovery}
+     */
+    public DiscoveryCredential resolveBoundForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding) {
         ConnectionConfiguration connection = load(reference);
         // One expansion of the document's ${vars:…} for the fingerprint and for the
         // credential: what is sent is what the fingerprint names, whatever a variable
         // does meanwhile (#1179).
         Expansion expansion = new Expansion();
+        if (expectedBinding != null) {
+            requireUnchanged(expectedBinding, connection, expansion, reference);
+        }
         String fingerprint = fingerprintOf(connection, expansion);
         Optional<ResolvedCredential> credential;
         if (isWithheldFromDiscovery(connection.getBinding())) {
@@ -775,6 +1017,32 @@ public class ConnectionResolver {
             credential = Optional.of(resolveLoaded(connection, expansion, true, targetUrl, null, access));
         }
         return new DiscoveryCredential(credential, fingerprint);
+    }
+
+    /**
+     * {@link #resolve} for a call whose grant was checked on the connection
+     * document fingerprinted {@code expectedBinding}
+     * ({@link #requireGrantedBinding}): the document is read once, and one rebound
+     * since that check is refused before its credential is resolved, so the call
+     * carries exactly the binding the check (and anything keyed on it, such as a
+     * result cache partition) covered (#1179). The credential is read through the
+     * expansion the fingerprint was compared on.
+     *
+     * @param expectedBinding
+     *            the fingerprint the grant was checked on, or {@code null} to skip
+     *            the comparison
+     * @throws ConnectionException
+     *             {@code SECRET_CHANGING} when the connection was rebound since the
+     *             check, otherwise as {@link #resolve}
+     */
+    public ResolvedCredential resolveBound(String reference, URI targetUrl, String principalOverride, SecretAccess access,
+                                           String expectedBinding) {
+        ConnectionConfiguration connection = load(reference);
+        Expansion expansion = new Expansion();
+        if (expectedBinding != null) {
+            requireUnchanged(expectedBinding, connection, expansion, reference);
+        }
+        return resolveLoaded(connection, expansion, expectedBinding != null, targetUrl, principalOverride, access);
     }
 
     /** One registry read of {@code reference}, a failure counted. */
@@ -915,6 +1183,27 @@ public class ConnectionResolver {
      *             as {@link #resolveForDiscovery(String, URI, SecretAccess)}
      */
     public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding) {
+        return resolveForDiscovery(reference, targetUrl, access, expectedBinding, null);
+    }
+
+    /**
+     * {@link #resolveForDiscovery(String, URI, SecretAccess, String)} that also
+     * reads the grant of {@code grantedTo}, the agent whose check produced
+     * {@code expectedBinding}, on the document the credential is resolved from. The
+     * fingerprint binds the connection and the references behind it, not the vault
+     * grant in force: a grant narrowed after the check leaves it unchanged, and
+     * {@code access} (a session's, outside agent grants) would send the credential
+     * anyway. A connection withheld from discovery is still sent unauthenticated,
+     * with no grant read.
+     *
+     * @param grantedTo
+     *            the access to check, or {@code null} for none
+     * @throws ConnectionException
+     *             {@code SECRET_NOT_GRANTED} when {@code grantedTo} is no longer
+     *             admitted
+     */
+    public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding,
+                                                            SecretAccess grantedTo) {
         ConnectionConfiguration connection = load(reference);
         Expansion expansion = new Expansion();
         if (expectedBinding != null) {
@@ -922,6 +1211,9 @@ public class ConnectionResolver {
         }
         if (connection != null && isWithheldFromDiscovery(connection.getBinding())) {
             return Optional.empty();
+        }
+        if (grantedTo != null) {
+            requireCredentialsGranted(connection, expansion, grantedTo);
         }
         // Through the expansion just compared: the credential is the one the checked
         // fingerprint names, not whatever a variable holds by the time it is read.
@@ -1044,6 +1336,9 @@ public class ConnectionResolver {
         OAuthConfig pinnedOAuth = copyOf(oauth);
         if (oauth.signsWithPrivateKey(authType)) {
             pinnedOAuth.setPrivateKey(expanded);
+            // The token service signs with the expansion but compares the connection
+            // with the stored document: the identity stays the key as it was written.
+            pinnedOAuth.pinIdentityPrivateKey(oauth.identityPrivateKey());
         } else {
             pinnedOAuth.setClientSecret(expanded);
         }
@@ -1082,6 +1377,7 @@ public class ConnectionResolver {
         copy.setClientAuthMethod(source.getClientAuthMethod());
         copy.setDiscoveryUrl(source.getDiscoveryUrl());
         copy.setPrivateKey(source.getPrivateKey());
+        copy.pinIdentityPrivateKey(source.identityPrivateKey() == source.getPrivateKey() ? null : source.identityPrivateKey());
         copy.setPrivateKeyId(source.getPrivateKeyId());
         copy.setAudience(source.getAudience());
         copy.setCertificateThumbprint(source.getCertificateThumbprint());
@@ -1142,9 +1438,23 @@ public class ConnectionResolver {
      * one. A credential that keeps changing is a transient failure.
      */
     private String acquireToken(ConnectionConfiguration connection, String principal, SecretAccess access) {
+        return acquireToken(connection, principal, access, false);
+    }
+
+    /**
+     * {@link #acquireToken(ConnectionConfiguration, String, SecretAccess)}, and,
+     * when {@code pinned}, a token is released only if it was minted with the
+     * client credential {@code connection} pins ({@link #pinClientCredential}),
+     * whether or not the agent grant is checked: see
+     * {@link #requireMintedWithPinnedCredential}.
+     */
+    private String acquireToken(ConnectionConfiguration connection, String principal, SecretAccess access, boolean pinned) {
         for (int attempt = 1;; attempt++) {
             AccessTokenSupplier.BoundAccessToken token = accessTokenSupplier.boundAccessToken(connection, principal);
             try {
+                if (pinned) {
+                    requireMintedWithPinnedCredential(connection, token);
+                }
                 requireMintingCredentialStillGranted(connection, access, token == null ? null : token.credentialBinding());
                 return token == null ? null : token.value();
             } catch (CredentialReferenceResolver.CredentialNotTheTokens e) {
@@ -1155,8 +1465,55 @@ public class ConnectionResolver {
         }
     }
 
-    private ResolvedCredential resolveCredential(ConnectionConfiguration connection, Expansion expansion, String principalOverride,
-                                                 URI targetUrl, SecretAccess access) {
+    /**
+     * Refuses a token that was not minted with the client credential a pinned
+     * resolution named. The token service joins concurrent acquisitions for one
+     * connection and principal into one flight, whatever client credential each
+     * caller pinned, so a joiner can be handed a token the leader minted with
+     * another credential: one a cache keyed on the joiner's fingerprint must not
+     * hold. The grant check after the acquisition compares the same binding, but
+     * only for an access the grant governs, under {@code enforce}; a pinned
+     * resolution outside agent grants (A2A and MCP discovery) is held to it here.
+     * <p>
+     * Thrown as {@link CredentialReferenceResolver.CredentialNotTheTokens}, so
+     * {@link #acquireToken} acquires again: the token service then finds the stored
+     * grant bound to another credential than the one this connection names, and
+     * renews it under this one. A credential that keeps losing to another fails
+     * closed. Only a credential that binds nothing on <em>either</em> side (it
+     * names no vault secret, or the vault is not available, and the token carries
+     * no binding either) is not compared: a token that carries a binding when the
+     * pinned credential has none now (its secret was deleted, or its reference is
+     * reserved) was minted with some other credential, and is refused like any
+     * other mismatch (#1179). So is one whose pinned credential cannot be bound
+     * because the vault is unavailable: a pinned discovery then fails closed until
+     * the vault is back, rather than sending a token it cannot tie to the pin.
+     */
+    private void requireMintedWithPinnedCredential(ConnectionConfiguration connection, AccessTokenSupplier.BoundAccessToken token) {
+        if (!mintsTokens(connection)) {
+            return;
+        }
+        AuthType authType = connection.getAuthType();
+        if (authType == null || !authType.isOAuth()) {
+            return;
+        }
+        String template = connection.getOauth().clientCredentialReference(authType);
+        String what = connection.getOauth().clientCredentialDescription(authType);
+        String expected = credentialReferenceResolver.credentialBinding(template, connection.getName(), what, false);
+        String minted = token == null ? null : token.credentialBinding();
+        if (expected == null && minted == null) {
+            return; // binds nothing on either side
+        }
+        if ((expected != null && expected.equals(minted))
+                || (minted != null && minted.equals(credentialReferenceResolver.credentialBinding(template, connection.getName(), what, true)))) {
+            return;
+        }
+        throw new CredentialReferenceResolver.CredentialNotTheTokens("The access token of connection '" + connection.getName()
+                + "' was not obtained with the " + what + " this request is bound to: a concurrent acquisition with another credential "
+                + "answered it. It is not used; the next request obtains one under the current credential.");
+    }
+
+    private ResolvedCredential resolveCredential(ConnectionConfiguration connection, Expansion expansion, boolean pinned,
+                                                 String principalOverride, URI targetUrl, SecretAccess access) {
         // Binding decides before authType does: CALLER_SUPPLIED is always STATIC, but
         // its value comes from the turn rather than from the document, so it must not
         // reach the STATIC branch below — that one resolves a valueTemplate this
@@ -1171,7 +1528,8 @@ public class ConnectionResolver {
             // secret; its client secret goes to the token endpoint, not here.
             case STATIC -> staticCredential(connection, expansion, targetUrl, access);
             case BASIC -> basicCredential(connection, expansion, targetUrl, access);
-            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride, access);
+            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER ->
+                oauthCredential(connection, principalOverride, access, pinned);
             // A signing key is never a header value: resolving one here would put the
             // private key into an outbound request.
             case SMIME_SIGNING -> throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
@@ -1387,9 +1745,10 @@ public class ConnectionResolver {
         return new ResolvedCredential(staticAuth.getHeaderName(), "Basic " + encoded);
     }
 
-    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride, SecretAccess access) {
+    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride, SecretAccess access,
+                                               boolean pinned) {
         String principal = resolvePrincipal(connection, principalOverride);
-        String accessToken = acquireToken(connection, principal, access);
+        String accessToken = acquireToken(connection, principal, access, pinned);
         return new ResolvedCredential("Authorization", "Bearer " + accessToken);
     }
 

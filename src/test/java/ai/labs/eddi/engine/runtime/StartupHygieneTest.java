@@ -8,7 +8,8 @@ import ai.labs.eddi.engine.api.IRestGroupConversation.DiscussRequest;
 import ai.labs.eddi.engine.security.AuthStartupGuard;
 import ai.labs.eddi.engine.security.HighValueSurfaceGuard;
 import ai.labs.eddi.utils.LogBanner;
-import io.opentelemetry.context.Context;
+import io.prometheus.metrics.tracer.common.SpanContext;
+import io.quarkus.micrometer.runtime.export.exemplars.OpenTelemetryExemplarSamplerProvider;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.interceptor.Interceptor;
@@ -75,16 +76,18 @@ class StartupHygieneTest {
     }
 
     @Test
-    @DisplayName("the exemplar span supplier treats a missing OpenTelemetry context as no span")
+    @DisplayName("the exemplar span context Quarkus registers treats a missing OpenTelemetry context as no span")
     void exemplarSupplierIsNullSafe() {
-        assertTrue(NullSafeExemplarSamplerProducer.NullSafeSpanContextSupplier.spanContextOf(null).isEmpty());
-        // The root context holds no span: still no exemplar, and no exception.
-        assertTrue(NullSafeExemplarSamplerProducer.NullSafeSpanContextSupplier.spanContextOf(Context.root())
-                .filter(c -> c.isValid()).isEmpty());
-
-        var supplier = new NullSafeExemplarSamplerProducer.NullSafeSpanContextSupplier();
-        assertDoesNotThrow(supplier::isSampled);
-        assertFalse(supplier.isSampled());
-        assertTrue(new NullSafeExemplarSamplerProducer().exemplarSampler().isPresent());
+        // EDDI used to replace Quarkus' sampler with a null-safe copy, because Quarkus
+        // 3
+        // handed a null context to Span.fromContextOrNull and OpenTelemetry logged an
+        // API usage issue at every boot. Quarkus 4 guards the null itself, so the copy
+        // is gone; this pins the behaviour it was written for. The test thread has no
+        // Vert.x context, which is the case that used to log.
+        SpanContext spanContext = new OpenTelemetryExemplarSamplerProvider().exemplarSampler().orElseThrow();
+        assertDoesNotThrow(spanContext::isCurrentSpanSampled);
+        assertFalse(spanContext.isCurrentSpanSampled());
+        assertNull(spanContext.getCurrentTraceId());
+        assertNull(spanContext.getCurrentSpanId());
     }
 }

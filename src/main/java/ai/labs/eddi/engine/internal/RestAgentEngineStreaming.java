@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.TurnFinishReason;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.tenancy.rest.QuotaAccountingUnavailableExceptionMapper;
@@ -107,6 +108,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </ul>
  */
 @ApplicationScoped
+@OrgBound
 public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
     private static final Logger LOGGER = Logger.getLogger(RestAgentEngineStreaming.class);
@@ -408,6 +410,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         conversationService.requireInputWithinLimit(inputData);
         // Untyped context entries, likewise a plain 400 before the stream opens.
         RestAgentEngine.requireTypedContext(inputData.getContext());
+        // Oversized context: the same 413, also before the stream opens.
+        clientContextGuard.requireWithinLimits(inputData.getContext());
 
         // Engine-reserved context keys are only ever set by EDDI itself — see
         // ClientContextGuard. Same boundary as the non-streaming twin.

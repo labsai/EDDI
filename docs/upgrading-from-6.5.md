@@ -235,7 +235,9 @@ every new field is optional and absent on existing documents. What an existing d
   thus escalation rates) can shift.
 - **Imports and syncs are counted.** A node runs at most four agent imports, import previews and
   syncs at once (`eddi.backup.max-concurrent-operations`); one more gets `429` with `Retry-After`.
-  One sync reads at most 256 MiB from its source in all (`eddi.backup.sync.max-total-response-bytes`).
+  One sync reads at most 256 MiB from its source in all, less on a heap under 8 GiB — one
+  thirty-second of the maximum heap, 64 MiB at 2 GiB (`eddi.backup.sync.max-total-response-bytes`;
+  set it to keep a fixed budget) — and for at most ten minutes (`eddi.backup.sync.max-duration`).
 - **The tool-result cache is bounded by size.** It holds at most 64 Mi characters
   (`eddi.tools.cache.max-total-chars`), and a result over 262,144 characters
   (`eddi.tools.cache.max-entry-chars`) is not cached, so such a call runs again instead of being
@@ -480,3 +482,67 @@ ruleset. Repair the two conditions differently:
   do.
 
 See [behavior-rules.md](behavior-rules.md#deployment-context).
+
+### Helm chart 3.0.0: TLS on an authenticated Ingress, SSRF protection on by default
+
+Chart 3.0.0 is a major version because an unchanged values file can break in three ways: the first two
+when it sets `eddi.oidc.enabled` or `ingress.enabled`, the third whatever it sets. It takes the place of
+2.15.0, which was never released. The
+Kustomize `production` overlay turns the same SSRF protection on (`EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
+in `eddi-config`); compose installs keep it off.
+
+- **The render fails** when `ingress.enabled` and `eddi.oidc.enabled` are both on and `ingress.tls` is
+  empty, because bearer tokens, secret values and vault master keys would cross that Ingress in cleartext.
+  If TLS is terminated elsewhere (controller annotations such as an ALB certificate ARN or a GKE managed
+  certificate, a load balancer or a service mesh in front), set `ingress.allowPlainHttp=true`.
+- **Calls to private addresses are refused at runtime.** `eddi.security.ssrfProtection.enabled` is empty by
+  default and then follows the install: on when `eddi.oidc.enabled` or `ingress.enabled` is true. The
+  upgrade succeeds, and the first call to an agent-configured target on a private address fails: an
+  httpcall, an LLM base URL (an in-cluster model server such as `http://ollama.ai.svc:11434`), an
+  embedding endpoint, a vector-store host (the chart's PostgreSQL used for pgvector) or an OpenAPI spec
+  location. List each such `host:port` in `eddi.security.ssrfProtection.allowedHosts` (keep the default
+  `127.0.0.1:7070` and `localhost:7070` entries), or set `eddi.security.ssrfProtection.enabled=false` to
+  keep the previous behaviour. MCP server and A2A peer URLs honour the list only on images newer than
+  6.7.1. On 6.7.1 and older, the chart's default `appVersion` among them, an in-cluster MCP server or A2A
+  peer stays refused whatever the list says, so such an install needs `enabled=false` (or a public address
+  for that server).
+- **A pre-escaped credential stops working, on any image.** The chart now escapes `postgres.username` and
+  `postgres.password` for the properties file EDDI reads (the `eddi.propertyValue` helper); before, they
+  were written raw. A value written pre-escaped for the raw file (a backslash written `\\`, or `$${`) is
+  escaped a second time, so EDDI's database logins fail from the chart upgrade on. Write the plain value
+  before you upgrade the chart. Only a `$$` workaround depends on the image: images up to 6.7.1 still read
+  it as `$`, images after 6.7.1 read it as written, so write it plain when the install moves to such an
+  image. On images up to 6.7.1, an external NATS credential (`nats.externalUsername` /
+  `nats.externalPassword`) holding a backslash together with `${` read back correctly before and no longer
+  does; on those images, avoid that combination.
+
+If you write `postgres-secrets.properties` or `application-secrets.properties` yourself
+(`postgres.existingSecret`, the Kustomize `eddi-secrets` Secret), a `$${` written for a literal `${` is read
+differently on images after 6.7.1: their SmallRye Config expands only a value holding `${` and then takes a
+backslash as its escape character, so in such a value write each `$` as `\\$` and each backslash as `\\\\`
+in the file, as `eddi.propertyValue` does. A value without `${` is not expanded, but the file is still read as
+Java properties, so a backslash in it is still an escape character: write `ab\\cd` in the file to keep the
+password `ab\cd`.
+
+See [kubernetes.md](kubernetes.md) and [security.md](security.md#ssrf-protection--urlvalidationutils).
+
+### OAuth connection grants are bound to the client credential that obtained them
+
+A stored OAuth token is now handed out only while the connection's client secret (or private key) is the one it
+was obtained with; a grant stored before the upgrade carries no such binding and is renewed once on its next use.
+Two steps may need doing **before** a replica of this release serves traffic:
+
+- **PostgreSQL with a database role that may not run DDL.** The grant store adds a column to `connection_grants`
+  on first use, which such a role cannot do, and the store then refuses a table without it: every grant read and
+  write of the new replicas fails, and every connection call with them. Have the schema owner run
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+  ```
+
+  first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+- **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
+  under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
+  access token is still valid. The queries that list them, and the rest of the cutover, are in
+  [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).

@@ -24,8 +24,10 @@ import ai.labs.eddi.engine.lifecycle.ToolTraceRedaction;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
+import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -64,10 +66,14 @@ import org.jboss.logging.Logger;
 
 import io.micrometer.core.instrument.Metrics;
 import io.opentelemetry.context.Scope;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -389,10 +395,19 @@ class ToolLoopRunner {
     String runToolCallLoop(ChatModel chatModel, List<ChatMessage> initialMessages, List<ToolSpecification> activeSpecs,
                            List<Map<String, Object>> trace, int startIteration, double toolCostBefore, AgentOrchestrator.ToolSetup setup,
                            boolean isLazy,
-                           LlmConfiguration.Task task, IConversationMemory memory, ToolApprovalsConfig effectiveToolApprovals,
+                           LlmConfiguration.Task task, IConversationMemory memory, ToolApprovalsConfig requestedToolApprovals,
                            int llmTaskIndex, ClearedToolCalls clearedCalls, int transcriptMaxBytes, TokenUsage[] tokenHolder,
                            JsonResponseFormatPolicy jsonPolicy, List<ChatMessage> transcriptOut, ToolExchangeRecorder exchangeRecorder)
             throws LifecycleException {
+
+        // The email approval gate (email plan v3 §8.1) of a mail turn: its own gate,
+        // applied after the agent's (see the classify below), never merged into it.
+        // While it is armed the loop pauses with a config even when the agent has
+        // none, so call ids, the pause budget and the batch are in force. Live path
+        // and resume both come through here, so the journal and the repeat check
+        // (clearedCalls) cover its pauses exactly as the agent gate's.
+        EmailApprovalGate.Policy emailGate = memory != null ? EmailApprovalGate.of(memory) : null;
+        ToolApprovalsConfig effectiveToolApprovals = EmailApprovalGate.ensureConfig(emailGate, requestedToolApprovals);
 
         Map<String, ToolExecutor> toolExecutors = setup.toolExecutors();
         Map<String, String> toolSources = setup.toolSources();
@@ -425,6 +440,12 @@ class ToolLoopRunner {
         ModelPrices prices = exchangeRecorder != null && exchangeRecorder.prices() != null ? exchangeRecorder.prices() : ModelPrices.ofTask(task);
         DoubleSupplier runSpend = () -> prices.cost(tokenHolder[0] != null ? ToolContextBudget.tokenUsageMap(tokenHolder[0]) : null)
                 + toolCostDelta(conversationId, toolCostBefore);
+        // The same figure for a delegation this loop's tools admit
+        // (MemoryDelegationBudget): without it a delegation could be handed money this
+        // run has already spent. Withdrawn when the run is over, on every exit — its
+        // spend is then recorded, or carried by its failure or pause.
+        SpendReservations reservations = memory.getSpendReservations();
+        SpendReservations.Unrecorded unrecorded = reservations != null ? reservations.trackUnrecorded(runSpend) : null;
         try {
             tokenHolder[0] = null;
             List<ChatMessage> currentMessages = new ArrayList<>(initialMessages);
@@ -496,7 +517,6 @@ class ToolLoopRunner {
             // (LlmSpendGate.effectiveCeiling).
             OptionalDouble costCeiling = LlmSpendGate.effectiveCeiling(memory);
             boolean ceilingApplies = LlmSpendGate.ceilingApplies(costCeiling);
-            double costBeforeLoop = ceilingApplies ? LlmSpendGate.conversationCost(memory) : 0.0;
             // The live path's first request was gated by the task-level preflight, so
             // the check starts once the model has answered. A resume (startIteration
             // > 0) has already run the approved calls, whose cost no preflight saw:
@@ -505,7 +525,10 @@ class ToolLoopRunner {
 
             for (int i = startIteration; i < maxIterations; i++) {
                 if (ceilingApplies && (modelAnswered || resumed)) {
-                    double spent = costBeforeLoop + runSpend.getAsDouble();
+                    // Re-read every round, not once before the loop: a delegation tool
+                    // charges its callee's spend back onto this step mid-loop
+                    // (audit:delegated_cost), and that spend counts too.
+                    double spent = LlmSpendGate.conversationCost(memory) + runSpend.getAsDouble();
                     if (spent >= costCeiling.getAsDouble()) {
                         String detail = String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", costCeiling.getAsDouble(),
                                 spent);
@@ -597,8 +620,11 @@ class ToolLoopRunner {
                 // transcript (a pause freezes it, a cascade hands it on) never holds a
                 // call without a result.
                 AnswerTool.Extraction answerCall = AnswerTool.extract(
+                        // Also while only the email gate is armed or a mandatory rule is attached:
+                        // an agent without requireApproval left the ids as the provider sent
+                        // them (none, blank or repeated), and both record per id.
                         ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
-                                !setup.mandatoryApprovalRules().isEmpty()),
+                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()),
                         answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
@@ -673,13 +699,22 @@ class ToolLoopRunner {
                             refuseExhaustedGatedCalls(
                                     admitted.isEmpty()
                                             ? new ToolApprovalGate.GateResult(List.of(), List.of(), Map.of())
-                                            : classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
+                                            // The email gate moves every call the agent's gate let
+                                            // through and readOnlyTools does not name to the gated
+                                            // side — whatever the agent's or task's exempt say.
+                                            : EmailApprovalGate.overlay(emailGate,
+                                                    classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
+                                                    toolSources, setup.toolEndpoints(), admitted),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
-                    // A mandatory call this conversation cannot pause for is refused here,
-                    // never executed: a mandatory approval does not degrade to "allowed".
-                    var gateResult = refuseUnpausableMandatoryCalls(screened.gateResult(), effectiveToolApprovals, memory, currentMessages,
-                            aiMessage, trace, exchangeRecorder);
+                    // A released, unauthenticated mail may use only readOnlyTools: what
+                    // either gate gated is refused here, never paused (v3 plan §7.3).
+                    // Then a mandatory call this conversation cannot pause for is
+                    // refused, never executed: a mandatory approval does not degrade to
+                    // "allowed".
+                    var gateResult = refuseUnpausableMandatoryCalls(
+                            refuseReadOnlyOnly(emailGate, screened.gateResult(), currentMessages, aiMessage, trace, exchangeRecorder),
+                            effectiveToolApprovals, memory, currentMessages, aiMessage, trace, exchangeRecorder);
                     // The pin step below reuses what the screening already resolved.
                     var pinResolvers = screened.resolvers();
 
@@ -898,6 +933,10 @@ class ToolLoopRunner {
             throw UnrecordedToolTrace.attach(withRunSpend(e, tokenHolder, prices, runSpend), trace);
         } catch (Exception e) {
             throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
+        } finally {
+            if (unrecorded != null) {
+                unrecorded.close();
+            }
         }
     }
 
@@ -1212,6 +1251,7 @@ class ToolLoopRunner {
                 trace.add(step);
             } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
                 // Equally certain: execution refuses the same arguments before sending.
+                ToolArgumentBodyEscaper.countRefusal(refused);
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: its arguments cannot be placed in the request.",
                         sanitize(req.name()));
                 addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
@@ -1302,6 +1342,32 @@ class ToolLoopRunner {
             trace.add(step);
         }
         return stillGated.size() == gateResult.gated().size() ? gateResult : gateResult.withGated(stillGated);
+    }
+
+    /**
+     * Under an email gate that allows only {@code readOnlyTools}
+     * ({@link EmailApprovalGate.Policy#readOnlyOnly()}), refuses every gated call
+     * with a DENIED result instead of pausing for an approver: no approval may
+     * widen what a released, unauthenticated mail can do.
+     */
+    private static ToolApprovalGate.GateResult refuseReadOnlyOnly(EmailApprovalGate.Policy emailGate, ToolApprovalGate.GateResult gateResult,
+                                                                  List<ChatMessage> currentMessages, AiMessage aiMessage,
+                                                                  List<Map<String, Object>> trace, ToolExchangeRecorder exchangeRecorder) {
+        List<ToolExecutionRequest> refused = EmailApprovalGate.refusedAsReadOnlyOnly(emailGate, gateResult);
+        if (refused.isEmpty()) {
+            return gateResult;
+        }
+        for (ToolExecutionRequest req : refused) {
+            addResult(currentMessages, aiMessage, req,
+                    "{\"status\":\"DENIED\",\"reason\":\"this conversation may use only read-only tools; do not retry\"}", exchangeRecorder);
+            Map<String, Object> step = new HashMap<>();
+            step.put("type", "tool_error");
+            step.put("tool", req.name());
+            withCallId(step, req);
+            step.put("error", EmailApprovalGate.READ_ONLY_ONLY_REASON);
+            trace.add(step);
+        }
+        return gateResult.withGated(List.of());
     }
 
     /**
@@ -1567,6 +1633,12 @@ class ToolLoopRunner {
         return new ToolResponseTruncator.SummarizerSpend() {
             @Override
             public boolean admit() {
+                // A stopped turn (cancelled, past its deadline, interrupted) starts no paid
+                // call: the refusal for a call that never ran is cut locally.
+                if (Thread.currentThread().isInterrupted() || (memory != null && (memory.isCancelled()
+                        || (memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired())))) {
+                    return false;
+                }
                 // Refused (fail closed on a tenant check that cannot answer): the result
                 // is truncated.
                 return LoopSideCallSpend.refusal(memory, tenantQuotaService, runSpend != null ? runSpend.getAsDouble() : 0.0) == null;
@@ -1774,8 +1846,16 @@ class ToolLoopRunner {
                         memory, "before_tool:" + toolRequest.name(),
                         AgentOrchestrator.class.getSimpleName());
             } catch (Exception cpEx) {
-                LOGGER.warnf("Auto-checkpoint failed before tool '%s': %s",
-                        toolRequest.name(), cpEx.getMessage());
+                // With the root cause: the stores wrap it ("Failed to create checkpoint"),
+                // and without it a failure that happens on one database only could not
+                // be told apart from any other.
+                Throwable root = cpEx;
+                while (root.getCause() != null && root.getCause() != root) {
+                    root = root.getCause();
+                }
+                LOGGER.warnf("Auto-checkpoint failed before tool '%s': %s (cause: %s: %s)",
+                        sanitize(toolRequest.name()), sanitize(cpEx.getMessage()), root.getClass().getSimpleName(),
+                        sanitize(root.getMessage()));
             }
         }
 
@@ -1908,16 +1988,51 @@ class ToolLoopRunner {
         String toolResult;
         boolean notExecuted = false;
         ToolQuotaGate quotaGate = null;
+        // A built-in is DISPATCHED under its @Tool method name ("calculate") but
+        // CONFIGURED under its whitelist slug ("calculator"). Resolve the slug once,
+        // here, and hand both names down: only the price and the cache TTL are looked
+        // up by slug, everything that identifies the individual call is not.
+        String canonicalName = ToolNameResolver.canonical(toolRequest.name(), toolCanonicalNames);
+        String toolSource = toolSources == null ? null : toolSources.get(toolRequest.name());
+        // HTTP / MCP / A2A tools — which can have side effects — are not cached at all
+        // unless the task names them in toolCacheScopes (ToolCacheService#mayCache). A
+        // tool object built for this conversation (attachments, artifacts, memory,
+        // dynamic agents) is never cached — derived from the executor's class, see
+        // ToolCacheService#isConversationBound. A mocked call is never cached (a mock
+        // must not answer a later live call) and costs nothing.
+        boolean mayCacheCall = executor != null && enableCaching && mockingExecutor == null
+                && !ToolCacheService.isConversationBound(executor)
+                && ToolCacheService.mayCache(toolSource, toolRequest.name(), canonicalName, task.getToolCacheScopes());
+        // The credential the cache may answer for, read before the deadline check
+        // below:
+        // the grant lookup can take time, and a call whose turn expired during it must
+        // neither be answered from the cache nor run (#1179). Null when the grant no
+        // longer admits the agent: the cache is bypassed and the executor refuses.
+        // A turn that is already over (its deadline passed, or it was cancelled) does
+        // not wait for the lookup at all; the checks below refuse the call either way.
+        // Cancellation and expiry are separate conditions, and each is checked again
+        // after the lookup for a turn that ends while it runs.
+        // A cascade step timeout interrupts this worker without cancelling the memory:
+        // an interrupt that is already set is a stopped turn too (the flag is kept).
+        boolean turnOver = Thread.currentThread().isInterrupted()
+                || (memory != null && ((memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) || memory.isCancelled()));
+        CredentialCheck credentialCheck = mayCacheCall && !turnOver ? credentialCheck(executor, toolRequest.name()) : null;
+        String credentialPartition = credentialCheck == null ? null : credentialCheck.partition();
+        // The binding the grant was just checked for, handed to the call itself: it
+        // resolves exactly that credential, or refuses when the tool was rebound since,
+        // so the call can never run under a binding other than the one its cache
+        // partition names (#1179).
+        String checkedBinding = credentialCheck == null ? null : credentialCheck.binding();
         if (executor != null && memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
             notExecuted = true;
+        } else if (executor != null && (Thread.currentThread().isInterrupted() || (memory != null && memory.isCancelled()))) {
+            // The grant lookup above can wait; a turn cancelled meanwhile must neither
+            // be answered from the cache nor start an outbound call.
+            toolResult = "Error: the turn was cancelled; tool '" + toolRequest.name() + "' was not run";
+            notExecuted = true;
         } else if (executor != null) {
-            // A built-in is DISPATCHED under its @Tool method name ("calculate") but
-            // CONFIGURED under its whitelist slug ("calculator"). Resolve the slug once,
-            // here, and hand both names down: only the price and the cache TTL are looked
-            // up by slug, everything that identifies the individual call is not.
-            String canonicalName = ToolNameResolver.canonical(toolRequest.name(), toolCanonicalNames);
             int rateLimit = resolveRateLimit(toolRateLimits, toolRequest.name(), canonicalName, defaultRateLimit);
             Double priceOverride = resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName);
             // Read off the task rather than threaded down as a parameter, like
@@ -1932,24 +2047,14 @@ class ToolLoopRunner {
             // names go in: toolCacheScopes shares its key vocabulary with toolRateLimits
             // and toolPricing, so a slug-keyed narrowing override has to bind here too.
             //
-            // Narrowed further to the tool's source and agent (M-T3), and HTTP / MCP /
-            // A2A tools — which can have side effects — are not cached at all unless the
-            // task names them in toolCacheScopes. See ToolCacheService#mayCache.
-            String toolSource = toolSources == null ? null : toolSources.get(toolRequest.name());
-            //
-            // A tool object built for this conversation (attachments, artifacts, memory,
-            // dynamic agents) is never cached — derived from the executor's class, see
-            // ToolCacheService#isConversationBound.
-            // A mocked call is never cached (a mock must not answer a later live call)
-            // and costs nothing.
-            boolean cacheThisCall = enableCaching && mockingExecutor == null
-                    && !ToolCacheService.isConversationBound(executor)
-                    && ToolCacheService.mayCache(toolSource, toolRequest.name(), canonicalName, task.getToolCacheScopes());
+            // Narrowed further to the tool's source and agent (M-T3), and for a tool whose
+            // call carries a credential, to that credential's binding (#1179).
+            boolean cacheThisCall = mayCacheCall && credentialPartition != null;
             String cacheScopeTag = cacheThisCall
-                    ? ToolCacheService.namespacedScopeTag(
+                    ? withCredential(ToolCacheService.namespacedScopeTag(
                             ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
                                     task.getDefaultToolCacheScope(), memory != null ? memory.getUserId() : null, conversationId),
-                            memory != null ? memory.getAgentId() : null, toolSource)
+                            memory != null ? memory.getAgentId() : null, toolSource), credentialPartition)
                     : null;
 
             // Inside a turn deadline a tool may not outlive what is left of the turn.
@@ -1997,7 +2102,9 @@ class ToolLoopRunner {
                 } else {
                     execution = mock != null
                             ? () -> mockingExecutor.executeMocked(toolRequest, mock)
-                            : () -> executor.execute(toolRequest, null);
+                            : checkedBinding != null && executor instanceof GrantCheckedToolExecutor gated
+                                    ? () -> gated.executeChecked(toolRequest, null, checkedBinding)
+                                    : () -> executor.execute(toolRequest, null);
                 }
                 boolean trackCost = chargeTracker && mock == null;
                 // Hard tenant ceiling (opt-in): a priced call holds its price against the
@@ -2254,6 +2361,90 @@ class ToolLoopRunner {
      * </p>
      */
     static final int DEFAULT_TOOL_TIMEOUT_MS = 120_000;
+
+    /**
+     * Whether the cache may answer a call to {@code executor} as far as its
+     * credential is concerned: always, unless it is a
+     * {@link GrantCheckedToolExecutor} whose agent is no longer granted the secret
+     * it sends. A cached success must not outlive the grant it was obtained under;
+     * a refused call bypasses the cache, and the executor then refuses it itself,
+     * uncached (#1179).
+     */
+    static boolean grantStillHolds(ToolExecutor executor, String toolName) {
+        return credentialPartition(executor, toolName) != null;
+    }
+
+    /** {@link #credentialPartition} of a tool whose call carries no credential. */
+    static final String NO_CREDENTIAL = "";
+
+    /**
+     * The partition of the result cache a call to {@code executor} may be answered
+     * from, as far as its credential is concerned: {@link #NO_CREDENTIAL} for a
+     * tool that is not a {@link GrantCheckedToolExecutor} or carries no credential,
+     * a digest of the credential binding the agent's grant was just checked for
+     * otherwise, and {@code null} when that grant no longer admits the agent. The
+     * binding is part of the key, so a result obtained with one credential is not
+     * served once the tool is rebound to another, though the agent, user and
+     * arguments are the same (#1179).
+     */
+    static String credentialPartition(ToolExecutor executor, String toolName) {
+        return credentialCheck(executor, toolName).partition();
+    }
+
+    /**
+     * What {@link #credentialCheck} found.
+     *
+     * @param partition
+     *            as {@link #credentialPartition}
+     * @param binding
+     *            the credential binding the grant was checked for, key material;
+     *            {@code null} when the tool carries no credential or the grant
+     *            refuses the agent
+     */
+    record CredentialCheck(String partition, String binding) {
+    }
+
+    /**
+     * {@link #credentialPartition} together with the binding it was computed from,
+     * so the call that follows can be bound to it.
+     */
+    static CredentialCheck credentialCheck(ToolExecutor executor, String toolName) {
+        if (!(executor instanceof GrantCheckedToolExecutor gated)) {
+            return new CredentialCheck(NO_CREDENTIAL, null);
+        }
+        String binding;
+        try {
+            binding = gated.requireGrant();
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Tool '%s' is not answered from the cache: its credential's grant no longer admits the agent", sanitize(toolName));
+            return new CredentialCheck(null, null);
+        }
+        if (binding == null || binding.isEmpty()) {
+            return new CredentialCheck(NO_CREDENTIAL, null);
+        }
+        if (!gated.cacheable(binding)) {
+            // The credential is the caller's own, supplied with each request: a result
+            // obtained with it must not be served to a later call in the same scope
+            // that presents none, so the cache is bypassed on both the read and the
+            // write side. The call still runs live, bound to the binding just checked.
+            return new CredentialCheck(null, binding);
+        }
+        try {
+            return new CredentialCheck(
+                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(binding.getBytes(StandardCharsets.UTF_8))), binding);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * {@code scopeTag} narrowed to a credential partition; a null tag stays null.
+     */
+    static String withCredential(String scopeTag, String credentialPartition) {
+        return scopeTag == null || credentialPartition == null || credentialPartition.isEmpty()
+                ? scopeTag
+                : scopeTag + "|cred:" + credentialPartition;
+    }
 
     /**
      * Resolves the per-minute rate limit for one call: an entry keyed on the

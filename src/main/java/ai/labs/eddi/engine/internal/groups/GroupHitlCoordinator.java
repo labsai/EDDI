@@ -1040,6 +1040,13 @@ public class GroupHitlCoordinator {
         // attempt never actually reached executeDiscussion's phase loop.
         final GroupConversation.ResumePoint savedResumePoint = gc.getResumePoint();
         final var savedPauseType = pauseType;
+        // A decision the system made (a timeout policy) that finds the config changed
+        // must not be made again: restoring its pause with the timer re-armed decided
+        // it once more two minutes later, and again, each time adding a transcript
+        // entry and an audit entry and changing the plan hash. Such a restore waits
+        // for a human instead (see restoreGroupPauseAfterDrift).
+        final boolean systemDecision = decision != null && decision.getDecidedBy() != null
+                && decision.getDecidedBy().startsWith(SYSTEM_DECIDER_PREFIX);
 
         // O2: the control token is registered right after the resume CAS above (not
         // here) so a cancel racing the window between the CAS and the executor thread
@@ -1088,8 +1095,8 @@ public class GroupHitlCoordinator {
                         // Restore the pause instead of destroying the approval: the
                         // operator can fix the config and approve again, or cancel.
                         dropSynthesisEdit.run();
-                        restoreGroupPause(gc, savedPhaseIndex, savedPhaseName, savedPauseType, savedPausedAt, groupConfig,
-                                savedTimeoutPolicy, savedApprovalTimeout);
+                        restoreGroupPauseAfterDrift(gc, savedPhaseIndex, savedPhaseName, savedPauseType, savedPausedAt, groupConfig,
+                                savedTimeoutPolicy, savedApprovalTimeout, systemDecision);
                         // A cancel signalled in this window must win over the restore —
                         // remove-and-recheck so a signal racing the remove is not dropped.
                         removeTokenAndConvertIfSignalled(gc, listener);
@@ -1143,8 +1150,8 @@ public class GroupHitlCoordinator {
                                 savedResumePoint.phaseIdx(), savedPhaseName != null ? savedPhaseName : "n/a",
                                 TranscriptEntryType.ERROR, Instant.now(), driftMessage, null));
                         dropSynthesisEdit.run();
-                        restoreGroupPause(gc, savedPhaseIndex, savedPhaseName, savedPauseType, savedPausedAt, groupConfig,
-                                savedTimeoutPolicy, savedApprovalTimeout);
+                        restoreGroupPauseAfterDrift(gc, savedPhaseIndex, savedPhaseName, savedPauseType, savedPausedAt, groupConfig,
+                                savedTimeoutPolicy, savedApprovalTimeout, systemDecision);
                         removeTokenAndConvertIfSignalled(gc, listener);
                         if (listener != null) {
                             listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(driftMessage));
@@ -1301,10 +1308,45 @@ public class GroupHitlCoordinator {
      * approval remains actionable — a transient failure must not terminally FAIL a
      * multi-agent discussion.
      */
+    /**
+     * How a decision the system made on a pause is attributed
+     * ({@code system:timeout}).
+     */
+    static final String SYSTEM_DECIDER_PREFIX = "system:";
+
+    /**
+     * Restores a pause whose resume found the group configuration changed. A
+     * human's approval restores it as {@link #restoreGroupPause} does. A decision
+     * the system made restores it to wait for a human, with no timer: the timer
+     * would decide again, find the same changed configuration, and repeat that
+     * every few minutes, each time adding a transcript entry and an audit entry.
+     */
+    void restoreGroupPauseAfterDrift(GroupConversation gc, int phaseIndex, String phaseName, HitlPauseType pauseType, Instant pausedAt,
+                                     AgentGroupConfiguration configOrNull, HitlTimeoutPolicy fallbackTimeoutPolicy,
+                                     String fallbackApprovalTimeout, boolean systemDecision) {
+        if (!systemDecision) {
+            restoreGroupPause(gc, phaseIndex, phaseName, pauseType, pausedAt, configOrNull, fallbackTimeoutPolicy, fallbackApprovalTimeout);
+            return;
+        }
+        restoreGroupPause(gc, phaseIndex, phaseName, pauseType, pausedAt, configOrNull, fallbackTimeoutPolicy, fallbackApprovalTimeout, false);
+    }
+
     public void restoreGroupPause(GroupConversation gc, int phaseIndex, String phaseName,
                                   HitlPauseType pauseType, Instant pausedAt,
                                   AgentGroupConfiguration configOrNull,
                                   HitlTimeoutPolicy fallbackTimeoutPolicy, String fallbackApprovalTimeout) {
+        restoreGroupPause(gc, phaseIndex, phaseName, pauseType, pausedAt, configOrNull, fallbackTimeoutPolicy, fallbackApprovalTimeout, true);
+    }
+
+    /**
+     * @param rearm
+     *            false: the restored pause waits for a human, its timeout policy is
+     *            recorded as WAIT_INDEFINITELY and no timeout is armed
+     */
+    private void restoreGroupPause(GroupConversation gc, int phaseIndex, String phaseName,
+                                   HitlPauseType pauseType, Instant pausedAt,
+                                   AgentGroupConfiguration configOrNull,
+                                   HitlTimeoutPolicy fallbackTimeoutPolicy, String fallbackApprovalTimeout, boolean rearm) {
         try {
             gc.setState(GroupConversationState.AWAITING_APPROVAL);
             gc.setPausedAt(pausedAt);
@@ -1338,14 +1380,21 @@ public class GroupHitlCoordinator {
                 gc.setHitlTimeoutPolicy(fallbackTimeoutPolicy);
                 gc.setHitlApprovalTimeout(fallbackApprovalTimeout);
             }
+            if (!rearm) {
+                gc.setHitlTimeoutPolicy(HitlTimeoutPolicy.WAIT_INDEFINITELY);
+                gc.setHitlApprovalTimeout(null);
+            }
             // The resume consumed the context with the bookmark; the pause lives on, so
             // it needs one again (PHASE/TASK pauses only — they are the ones that render).
             if (gc.getHitlPauseType() == HitlPauseType.PHASE || gc.getHitlPauseType() == HitlPauseType.TASK) {
                 gc.setHitlApprovalContext(renderApprovalContext(gc, config, phaseIndex, gc.getHitlPauseType().name()));
             }
             conversationStore.updateIfState(gc, GroupConversationState.IN_PROGRESS);
-            scheduleGroupHitlTimeout(gc);
-            LOGGER.warnf("Group resume of %s failed — pause restored (AWAITING_APPROVAL)", gc.getId());
+            if (rearm) {
+                scheduleGroupHitlTimeout(gc);
+            }
+            LOGGER.warnf("Group resume of %s failed — pause restored (AWAITING_APPROVAL%s)", gc.getId(),
+                    rearm ? "" : ", waiting for a human: the timeout decision found the config changed");
         } catch (Exception e) {
             LOGGER.errorf(e, "Failed to restore group pause after failed resume: %s", gc.getId());
         }

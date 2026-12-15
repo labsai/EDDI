@@ -215,6 +215,21 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
+    public List<ApprovalDecision> readByDecider(String decidedBy, int limit) {
+        ensureSchema();
+        return select("SELECT " + COLUMNS + " FROM approval_decisions WHERE decided_by = ? AND " + SETTLED + " LIMIT ?",
+                List.of(decidedBy, Math.max(0, limit)));
+    }
+
+    @Override
+    public long eraseDecider(String decidedBy, String pseudonym) {
+        ensureSchema();
+        // Bumps the settlement version as eraseUser does: a pending row's settlement
+        // read the decider before this write and must not put it back.
+        return update("UPDATE approval_decisions SET decided_by = ?, " + BUMP + " WHERE decided_by = ?", List.of(pseudonym, decidedBy));
+    }
+
+    @Override
     public boolean updateIdentities(String id, long expectedVersion, String userId, String decidedBy, boolean pending) {
         ensureSchema();
         List<Object> params = new ArrayList<>();
