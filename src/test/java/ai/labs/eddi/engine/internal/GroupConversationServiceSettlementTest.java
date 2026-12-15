@@ -20,6 +20,10 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -31,12 +35,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -245,5 +252,41 @@ class GroupConversationServiceSettlementTest {
 
         assertEquals(DiscussionOutcome.NO_ANSWER, result.getOutcome());
         assertEquals(0.0, failures());
+    }
+
+    private static Attachment part(String ref, String pages) {
+        var a = new Attachment("application/pdf", "report.pdf", 100, ref);
+        a.setMetadata(new AttachmentSelector(ref, pages, null, null).toMetadata());
+        return a;
+    }
+
+    @Test
+    void aNestedGroupHandedAPartItCannotReceive_isFailedBeforeItRuns() {
+        var child = running();
+        // The binder dropped the part: the child holds none of what was handed down.
+        var handed = List.of(part("ref-1", "1-3"));
+
+        assertThrows(GroupDiscussionException.class, () -> service.requireEveryPartDelivered(child, handed));
+    }
+
+    @Test
+    void aNestedGroupThatKeptEveryPart_runs() {
+        var child = running();
+        var handed = List.of(part("ref-1", "1-3"), new Attachment("application/pdf", "whole.pdf", 10, "ref-2"));
+        child.setAttachments(List.of(part("ref-1", "1-3"), new Attachment("application/pdf", "whole.pdf", 10, "ref-2")));
+
+        assertDoesNotThrow(() -> service.requireEveryPartDelivered(child, handed));
+    }
+
+    @Test
+    void aTaskWithMorePartsThanTheCurrentCap_deliversNone() {
+        service.attachmentsMaxPerTurn = 1;
+        Map<String, Context> context = new HashMap<>();
+        var only = List.of(new AttachmentSelector("ref-1", "1-2", null, null), new AttachmentSelector("ref-2", "3-4", null, null));
+
+        int undelivered = service.grantAndInjectAttachments(running(), "member-conv", context, only);
+
+        assertEquals(2, undelivered);
+        assertEquals(0, context.size());
     }
 }

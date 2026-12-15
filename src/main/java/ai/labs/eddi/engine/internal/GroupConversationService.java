@@ -686,6 +686,7 @@ public class GroupConversationService implements IGroupConversationService, User
 
         GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
+        requireEveryPartDelivered(gc, attachments);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
         gc.setInheritedMaxTurns(inheritedMaxTurns);
         Runnable unlinkParent = () -> {
@@ -941,6 +942,29 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     /**
+     * A task's file parts handed to a nested group are selected on purpose: the
+     * child must not run on fewer of them than were named. The binder drops a
+     * reference its source conversation cannot read, so the parts that survived are
+     * counted against those handed down; a part short fails the just-created child
+     * before it runs, as a quota refusal does.
+     */
+    void requireEveryPartDelivered(GroupConversation gc, List<Attachment> handed) throws GroupDiscussionException {
+        long selected = countParts(handed);
+        if (selected > countParts(gc.getAttachments())) {
+            failConversation(gc);
+            throw new GroupDiscussionException("A selected file part could not be delivered to the nested group");
+        }
+    }
+
+    private static long countParts(List<Attachment> attachments) {
+        if (attachments == null) {
+            return 0;
+        }
+        return attachments.stream().filter(a -> a != null && a.getMetadata() != null && (a.getMetadata().containsKey(AttachmentSelector.META_PAGES)
+                || a.getMetadata().containsKey(AttachmentSelector.META_UNIT) || a.getMetadata().containsKey(AttachmentSelector.META_SPLIT))).count();
+    }
+
+    /**
      * Materialize discussion attachments and bind them to the group conversation.
      * Delegates to {@link GroupAttachmentBinder}; see its Javadoc for behavior.
      * Constructed per call (not cached) since {@link #attachmentStore} is a
@@ -998,6 +1022,13 @@ public class GroupConversationService implements IGroupConversationService, User
      */
     public int grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
                                          List<AttachmentSelector> only) {
+        if (only != null && attachmentsMaxPerTurn > 0 && only.size() > attachmentsMaxPerTurn) {
+            // Resolved when the task was created, under the cap of that day: the limit
+            // may have been lowered since, and a turn never takes more than it allows.
+            LOGGER.warnf("A task's %d file parts exceed eddi.attachments.max-per-turn (%d); none was delivered", only.size(),
+                    attachmentsMaxPerTurn);
+            return only.size();
+        }
         return attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
     }
 
