@@ -88,7 +88,7 @@ import java.util.Optional;
  * the owning run's {@link #tombstoneMissing} reconciles it away over the
  * following runs.
  */
-public interface IIngestionStateStore {
+public interface IIngestionStateStore extends IngestionWorkQueue {
 
     /**
      * What is known about one document of one source. Absent means never
@@ -839,7 +839,17 @@ public interface IIngestionStateStore {
         }
     }
 
-    /** One execution of a source's ingestion. */
+    /**
+     * One execution of a source's ingestion.
+     *
+     * @param documentsThrottled
+     *            documents left for a later run because the embedding provider
+     *            refused calls for its quota; zero on a row written before it was
+     *            recorded
+     * @param resumeAfter
+     *            when the provider said it would take calls again, on a run that
+     *            stopped as {@code THROTTLED}; null otherwise
+     */
     record IngestionRun(
             String runId,
             String sourceId,
@@ -856,7 +866,19 @@ public interface IIngestionStateStore {
             String error,
             int documentsSkipped,
             String stopReason,
-            Trigger trigger) {
+            Trigger trigger,
+            int documentsThrottled,
+            Instant resumeAfter) {
+
+        /** A run as recorded before throttled documents were. */
+        public IngestionRun(String runId, String sourceId, Status status, Instant startedAt, Instant finishedAt,
+                int documentsSeen, int documentsIngested, int documentsUnchanged, int documentsFailed,
+                int documentsTombstoned, int segmentsStored, double costUsd, String error, int documentsSkipped,
+                String stopReason, Trigger trigger) {
+            this(runId, sourceId, status, startedAt, finishedAt, documentsSeen, documentsIngested,
+                    documentsUnchanged, documentsFailed, documentsTombstoned, segmentsStored, costUsd, error,
+                    documentsSkipped, stopReason, trigger, 0, null);
+        }
 
         /**
          * A run as recorded before skipped documents, stop reasons and triggers were —
@@ -878,7 +900,12 @@ public interface IIngestionStateStore {
             /** "Run now", from the Manager or the REST API. */
             MANUAL,
             /** The source's cron. */
-            SCHEDULED;
+            SCHEDULED,
+            /**
+             * A continuation: drains the documents an earlier run queued in the work table
+             * and lists nothing ({@link RagIngestionSchedules#continuationName}).
+             */
+            CONTINUATION;
 
             /** Reads a stored trigger, tolerating one this build does not know. */
             public static Trigger parse(String stored) {

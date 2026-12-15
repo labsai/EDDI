@@ -23,6 +23,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.DocumentSplitter;
 import dev.langchain4j.data.document.Metadata;
@@ -51,6 +52,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -86,6 +88,12 @@ public class RagIngestionService {
     public static final SecretAccess KNOWLEDGE_BASE_INGESTION = SecretAccess.withoutAgent("knowledge base ingestion");
 
     private static final Logger LOGGER = Logger.getLogger(RagIngestionService.class);
+
+    /**
+     * How long one direct ingestion may wait out the embedding provider's rate
+     * limit, in total, before it fails as throttled.
+     */
+    static final Duration DIRECT_INGESTION_MAX_WAIT = Duration.ofMinutes(10);
 
     private final EmbeddingModelFactory embeddingModelFactory;
     private final EmbeddingStoreFactory embeddingStoreFactory;
@@ -299,9 +307,14 @@ public class RagIngestionService {
             // 3. Embed + Store
             // DOCUMENT: these vectors are being stored. An asymmetric model embeds a
             // document differently from a query, and gets to know which.
-            EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT, KNOWLEDGE_BASE_INGESTION);
-            clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
+            EmbeddingModel built = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT, KNOWLEDGE_BASE_INGESTION);
+            clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, built));
+            // Bound to a deadline of its own: this runs on its own virtual thread, not a
+            // request thread, so it may wait out a provider's rate limit for longer than
+            // an unbound caller is allowed to.
+            EmbeddingModel model = ThrottledEmbeddingModel.boundTo(built, Instant.now().plus(DIRECT_INGESTION_MAX_WAIT));
             Embedder ingestor = new Embedder(splitter, model, ragConfigId, ragConfig);
+
             if (replace) {
                 Map<String, String> modelBinding = embeddingModelFactory.bindingOf(model);
                 // The lease is held from before embedding until the cleanup is done, so
