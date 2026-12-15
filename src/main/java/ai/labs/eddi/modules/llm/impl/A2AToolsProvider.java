@@ -222,6 +222,17 @@ class A2AToolsProvider implements ToolSourceProvider {
      * wraps.
      */
     private static ToolExecutor keepingGrantCheck(ToolExecutor delegate, Wrapping wrapping) {
+        return keepingGrantCheck(delegate, wrapping, false);
+    }
+
+    /**
+     * @param fileCapable
+     *            true for a wrapper that can send files: a request with files never
+     *            reaches the delegate's checked call (it goes to
+     *            {@code executeWithFiles}, which carries no expected binding), so
+     *            the call must stay out of the result cache.
+     */
+    private static ToolExecutor keepingGrantCheck(ToolExecutor delegate, Wrapping wrapping, boolean fileCapable) {
         if (!(delegate instanceof GrantCheckedToolExecutor gated)) {
             return (request, memoryId) -> wrapping.run(request, memoryId, delegate);
         }
@@ -238,7 +249,7 @@ class A2AToolsProvider implements ToolSourceProvider {
 
             @Override
             public boolean cacheable(String checkedBinding) {
-                return gated.cacheable(checkedBinding);
+                return !fileCapable && gated.cacheable(checkedBinding);
             }
 
             @Override
@@ -276,7 +287,7 @@ class A2AToolsProvider implements ToolSourceProvider {
                 a2aToolProviderManager.countOutboundFiles(outcome.files().size());
             }
             return result.text();
-        });
+        }, true);
     }
 
     /** The peer's configured URL without query or fragment, for the ledger. */

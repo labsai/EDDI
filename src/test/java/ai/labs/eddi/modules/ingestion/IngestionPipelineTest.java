@@ -2036,7 +2036,9 @@ class IngestionPipelineTest {
         @DisplayName("forgetting a source rethrows a refusal from the store lookup's own check, so the caller keeps the files (#1179)")
         void forgetSourceRethrowsTheLookupsRefusal() {
             // The grant-only pre-check passes; the lookup's check, a moment later, refuses.
-            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any()))
+            var binding = Map.of("host", "qdrant.internal");
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenReturn(binding);
+            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), eq(binding), any()))
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
 
             assertThrows(SecretResolver.SecretNotGrantedException.class,

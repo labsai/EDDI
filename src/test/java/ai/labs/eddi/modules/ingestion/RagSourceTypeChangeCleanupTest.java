@@ -45,7 +45,6 @@ import dev.langchain4j.store.embedding.filter.Filter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -85,16 +84,6 @@ import static org.mockito.Mockito.when;
  * survive rather than which method was called.
  */
 class RagSourceTypeChangeCleanupTest {
-
-    /**
-     * These tests start a new-type run while the old run still holds the source.
-     * With the claim-fenced removals of secret grants part 2 that cannot happen:
-     * the removal a save owes defers while a run holds the source, and the new run
-     * is refused (ALREADY_RUNNING) until the old one stops. The cleanup after a run
-     * is covered by RagSourceIngestionServiceTest; porting these scenarios to the
-     * claim-fenced flow is follow-up work.
-     */
-    private static final String SUPERSEDED = "the new run cannot start while the old run holds the source (claim-fenced removals)";
 
     private static final IJsonSerialization JSON = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
 
@@ -278,6 +267,11 @@ class RagSourceTypeChangeCleanupTest {
 
         chunkWrittenBy(oldRun, "https://example.com/late");
         stateStore.recordIngested(key(), "https://example.com/late", "h1", null, null, oldRun);
+        // The old run ends here, as the claim-fenced removals require: until it has
+        // stopped it holds the source, and the new type's run is refused. Its late
+        // rows and chunks outlive it, which is what the cleanup after it must handle.
+        stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
         return oldRun;
     }
 
@@ -286,7 +280,6 @@ class RagSourceTypeChangeCleanupTest {
         return pipeline.run(KB_ID, knowledgeBase(newTypeSource()), newTypeSource(), Mode.INGEST);
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("cleanup while the new type's run holds the source keeps that run's chunks, state and claim")
     void cleanupDuringTheNewRunKeepsItsChunks() {
@@ -314,7 +307,6 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(stateStore.lookup(key(), "https://example.com/late").orElseThrow().hasChanged("h1"));
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("cleanup after the new type's run has finished still keeps that run's chunks")
     void cleanupAfterTheNewRunKeepsItsChunks() {
@@ -335,7 +327,6 @@ class RagSourceTypeChangeCleanupTest {
                 "the new run's history is kept");
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("when the content cannot be forgotten after the new type's run, the old run's chunks are kept")
     void failedInvalidationAfterTheNewRunKeepsTheOldRunsChunks() {
@@ -354,7 +345,6 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is still released");
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("with no run since, the whole source is forgotten, and a run trying to start meanwhile is refused")
     void noRunSinceForgetsEverything() {
@@ -371,7 +361,6 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(pipeline.reserveRun(KB_ID, newTypeSource()).isPresent());
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("a purge after the new run erased the history, and still the cleanup keeps that run's chunks")
     void anEmptyHistoryIsNotProofOfNoOtherRun() {
@@ -388,7 +377,6 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(stateStore.activeRun(key()).isEmpty());
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("with no run listed, the late rows are forgotten before the chunks go, so a failed purge cannot leave them vouching for removed chunks")
     void noRunsForgetsContentBeforeRemovingChunks() {
@@ -407,7 +395,6 @@ class RagSourceTypeChangeCleanupTest {
                 "the row no longer calls the removed chunks unchanged");
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("when the save could not remove the source, the cleanup removes all of it")
     void aFailedSaveIsRetried() {
@@ -461,7 +448,6 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("a cleanup whose vector delete fails does not leave the source blocked")
     void aFailedDeleteReleasesTheClaim() {
@@ -475,7 +461,6 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(stateStore.activeRun(key()).isEmpty());
     }
 
-    @Disabled(SUPERSEDED)
     @Test
     @DisplayName("a run-scoped delete that fails while another run holds the source is reported as an error, not a cleanup")
     void aFailedRunScopedDeleteIsNotReportedAsDone() {

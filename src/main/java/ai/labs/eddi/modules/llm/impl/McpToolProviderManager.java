@@ -759,10 +759,13 @@ public class McpToolProviderManager {
             } catch (IllegalArgumentException e) {
                 // A variable assembling a reference: this server's configuration fault,
                 // reported as one, never the end of the other servers' discovery.
-                String name = configured.getName() != null ? configured.getName() : configured.getUrl();
+                // refusalLabel, never the raw URL: an unnamed server's URL may carry a
+                // token in its query or userinfo, and the exception message may echo it.
+                String name = refusalLabel(configured);
                 LOGGER.errorf("MCP server '%s' was NOT contacted because its apiKey could not be expanded: %s", sanitize(name),
                         sanitize(e.getMessage()));
-                failures.add(new McpServerFailure(name, configured.getUrl(), McpFailureKind.INVALID_CONFIGURATION, e.getMessage()));
+                failures.add(new McpServerFailure(name, UriRedactor.redactUri(configured.getUrl()), McpFailureKind.INVALID_CONFIGURATION,
+                        e.getMessage()));
                 continue;
             }
             String url = serverConfig.getUrl();
@@ -2428,7 +2431,7 @@ public class McpToolProviderManager {
             // variable holding one. The transport treats a caller reference in the bound
             // key as the caller's own, so a variable would forward every user's bearer
             // token to this server. Refused, as ApiCallExecutor refuses it in a header.
-            String serverName = config.getName() != null ? config.getName() : config.getUrl();
+            String serverName = refusalLabel(config);
             throw new IllegalArgumentException("The apiKey of MCP server '" + serverName + "' receives a ${caller:...} reference from a "
                     + "${vars:...} value. Write ${caller:token} in the apiKey itself, where saving it is restricted to "
                     + "eddi.caller-identity.author-roles.");

@@ -1281,12 +1281,15 @@ class RagSourceIngestionServiceTest {
         void aFailedVectorRemovalWithNoFilesIsStillOwed() throws Exception {
             var crawl = crawlSource("src-web");
             when(pipeline.forgetSource(eq(KB_ID), any(), any()))
-                    .thenThrow(new IngestionPipeline.VectorRemovalFailedException("store timed out"));
+                    .thenThrow(new IngestionPipeline.VectorRemovalFailedException("store timed out", "dest:A"));
+            // The failed attempt addressed store A; the variable now expands to B.
+            when(pipeline.destinationOf(anyString(), any())).thenReturn("dest:B");
 
             service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
 
             var record = owed();
             assertFalse(record.vectorsRemoved(), "the vectors are still owed");
+            assertEquals("dest:A", record.destination(), "owed where the failed removal addressed, not where a variable points now");
         }
 
         @Test
@@ -1898,6 +1901,38 @@ class RagSourceIngestionServiceTest {
 
             assertFalse(owed().vectorsRemoved(), "the vectors are still owed");
             assertNull(owed().stateGeneration(), "no purge is authorized for state that could not be read");
+        }
+
+        @Test
+        @DisplayName("a generation read that failed once: the retry forgets the source's content before it deletes the vectors")
+        void aRecordWithoutAGenerationInvalidatesBeforeTheDelete() throws Exception {
+            var failNext = new AtomicBoolean(true);
+            stateStore = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized Optional<StateGeneration> stateGeneration(String sourceId) {
+                    if (failNext.compareAndSet(true, false)) {
+                        throw new IngestionStateStoreException("state store unwell", new IllegalStateException());
+                    }
+                    return super.stateGeneration(sourceId);
+                }
+            };
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            var source = crawlSource("src-web");
+            ranAt(keyOf(source), "https://example.com/a", "gen-a", "dest:default");
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            assertNull(owed().stateGeneration());
+            currentIs(knowledgeBase());
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
+                assertNull(stateStore.lookup(keyOf(source), "https://example.com/a").orElseThrow().contentHash(),
+                        "forgotten as content before the vectors went");
+                return true;
+            });
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertNull(stateStore.lookup(keyOf(source), "https://example.com/a").orElseThrow().contentHash(),
+                    "a source re-added here must re-embed, not read as unchanged");
         }
 
         @Test

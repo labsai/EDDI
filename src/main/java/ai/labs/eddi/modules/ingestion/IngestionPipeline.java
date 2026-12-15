@@ -1067,8 +1067,20 @@ public class IngestionPipeline {
     public static class VectorRemovalFailedException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
-        VectorRemovalFailedException(String message) {
+        private final transient String destination;
+
+        VectorRemovalFailedException(String message, String destination) {
             super(message);
+            this.destination = destination;
+        }
+
+        /**
+         * The digest, as {@link #destinationOf}, of the store the failed removal
+         * addressed: where the chunks still are, whatever the store variables expand to
+         * when the failure is recorded.
+         */
+        public String destination() {
+            return destination;
         }
     }
 
@@ -1087,7 +1099,8 @@ public class IngestionPipeline {
         if (removal == VectorRemoval.FAILED) {
             // Not a "false": that says the store cannot delete, and nothing is owed. The
             // chunks are still there, so the caller records the removal for a retry.
-            throw new VectorRemovalFailedException("The vector store failed while removing the chunks of source " + sourceKey);
+            throw new VectorRemovalFailedException("The vector store failed while removing the chunks of source " + sourceKey,
+                    pinned.destination());
         }
         // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
         // chunks through this source again, and its state must not outlive it.

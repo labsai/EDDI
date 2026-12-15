@@ -1480,6 +1480,7 @@ public class RagSourceIngestionService {
         // files
         // say. A store that cannot delete at all is not this: its false is final.
         boolean removalFailed = false;
+        String failedAt = null;
         // The files this removal is for, listed before the vectors come out: a source
         // re-added by another update while that runs can take an upload, and deleting
         // "every file under the key" afterwards would delete it too. Only these, each
@@ -1521,6 +1522,9 @@ public class RagSourceIngestionService {
             return false;
         } catch (RuntimeException e) {
             removalFailed = true;
+            // Where the failed removal addressed, not a fresh expansion: a variable
+            // repointed since would owe the removal at a store the chunks are not in.
+            failedAt = e instanceof IngestionPipeline.VectorRemovalFailedException failed ? failed.destination() : null;
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
@@ -1536,13 +1540,13 @@ public class RagSourceIngestionService {
                 // nothing would ever ask for either again. Recorded with the vectors still
                 // owed (never acknowledged unconfirmed); the retry removes them, then
                 // deletes the files it lists itself, each in the version listed.
-                recordPendingCleanup(ragConfigId, knowledgeBase, source, false, null);
+                recordPendingCleanup(ragConfigId, knowledgeBase, source, false, failedAt);
             }
         } else if (removalFailed) {
             // No file is owed (a crawl, or an upload with none left), but the vectors are:
             // the saved configuration no longer lists the source, so without a record
             // nothing would ever ask for them again once the store recovers.
-            recordPendingCleanup(ragConfigId, knowledgeBase, source, false, null);
+            recordPendingCleanup(ragConfigId, knowledgeBase, source, false, failedAt);
         }
         return removed;
     }
@@ -2019,7 +2023,12 @@ public class RagSourceIngestionService {
         // instead. Only while the state is still the generation this record owes:
         // another generation is a later run's, whose vectors this removal does not
         // touch (#1179).
-        if (Objects.equals(currentGeneration(sourceKey), cleanup.stateGeneration())) {
+        // A record with no generation is one whose generation could not be told when it
+        // was written (the read failed): the state now present may be the very one that
+        // vouches for the vectors about to go, so its content is forgotten too. The
+        // cost
+        // is a re-embed, never a document reported "unchanged" over deleted chunks.
+        if (cleanup.stateGeneration() == null || Objects.equals(currentGeneration(sourceKey), cleanup.stateGeneration())) {
             stateStore.invalidateContent(sourceKey);
         }
         boolean removed;
