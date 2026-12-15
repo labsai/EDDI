@@ -200,13 +200,14 @@ public final class CascadeCredentialPolicy {
     /**
      * Equal endpoints: scheme and host without regard to case, everything after
      * them (path, query) exactly. A value without a {@code ://} has no host to
-     * separate and is compared ignoring case, as before.
+     * separate; it is a template expression such as {@code ${vars:Name}} whose
+     * names are case-sensitive, so it is compared exactly (fail closed).
      */
     private static boolean sameEndpoint(String a, String b) {
         int aStart = a.indexOf("://");
         int bStart = b.indexOf("://");
         if (aStart < 0 || bStart < 0) {
-            return a.equalsIgnoreCase(b);
+            return a.equals(b);
         }
         int aPath = pathStart(a, aStart + 3);
         int bPath = pathStart(b, bStart + 3);
@@ -228,10 +229,19 @@ public final class CascadeCredentialPolicy {
             return "";
         }
         String trimmed = value.trim();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        int tail = trimmed.length();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '?' || c == '#') {
+                tail = i;
+                break;
+            }
         }
-        return trimmed;
+        String path = trimmed.substring(0, tail);
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        return path + trimmed.substring(tail);
     }
 
     private static boolean hasSecret(Map<String, String> parameters) {

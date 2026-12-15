@@ -650,6 +650,25 @@ class CascadingModelExecutorTest {
             assertNull(result.get("apiKey"));
             assertEquals("baseUrl", CascadeCredentialPolicy.redirectingKey(base, Map.of("baseUrl", "https://gateway.example/tenanta/v1")));
         }
+
+        @Test
+        @DisplayName("scheme-less endpoint expressions differing only in case do not inherit the key (variable names are case-sensitive)")
+        void schemeLessExpressionsAreComparedExactly() {
+            var base = Map.of("apiKey", "task-key", "baseUrl", "${vars:TenantEndpoint}");
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "${vars:tenantEndpoint}"), "openai-compatible",
+                    "openai-compatible").get("apiKey"));
+            assertEquals("task-key", CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "${vars:TenantEndpoint}"), "openai-compatible",
+                    "openai-compatible").get("apiKey"));
+        }
+
+        @Test
+        @DisplayName("a trailing slash inside a query value is part of the value, not a trailing path slash")
+        void trailingSlashInQueryValueIsSignificant() {
+            var base = Map.of("apiKey", "task-key", "baseUrl", "https://gateway.example/v1?tenant=A");
+            assertEquals("baseUrl", CascadeCredentialPolicy.redirectingKey(base, Map.of("baseUrl", "https://gateway.example/v1?tenant=A/")));
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "https://gateway.example/v1?tenant=A/"), "openai-compatible",
+                    "openai-compatible").get("apiKey"));
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════
