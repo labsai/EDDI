@@ -387,9 +387,7 @@ public class MemberTurnExecutor {
         if (member.memberType() == AgentGroupConfiguration.MemberType.HUMAN) {
             // GDPR export evidence that this id is a person
             // (GroupConversation#humanMemberIds)
-            if (gc != null) {
-                gc.recordHumanMember(member.agentId());
-            }
+            gc.recordHumanMember(member.agentId());
             return new TranscriptEntry(member.agentId(), member.displayName(), null, phaseIdx, phase.name(),
                     TranscriptEntryType.SKIPPED, Instant.now(),
                     HumanTurnSkipReasons.AUTOMATED_TURN, targetAgentId);

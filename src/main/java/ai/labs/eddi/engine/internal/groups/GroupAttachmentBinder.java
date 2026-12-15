@@ -321,7 +321,7 @@ public class GroupAttachmentBinder {
             String refusal = shareService.whyNotReadable(selector.storageRef(), gc.getId());
             if (refusal != null) {
                 LOGGER.warnf("A task's file part was not given to member conversation '%s': the discussion '%s' cannot read it (%s)",
-                        sanitize(memberConvId), gc.getId(), refusal);
+                        sanitize(memberConvId), sanitize(gc.getId()), refusal);
                 continue;
             }
             try {
