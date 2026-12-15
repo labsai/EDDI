@@ -270,7 +270,10 @@ class RagIngestionServiceTest {
         config.setEmbeddingParameters(Map.of("apiKey", apiKey));
         EmbeddingModel built = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
         if ("gemini".equals(provider)) {
-            assertEquals("InputTypedEmbeddingModel", built.getClass().getSimpleName(), "Gemini comes back wrapped");
+            // A document-role ingestion model comes back inside the throttle decorator
+            // (outermost), around the role decorator; the credentials are recorded
+            // against that outermost object, which the heldBy assertion below checks.
+            assertEquals("ThrottledEmbeddingModel", built.getClass().getSimpleName(), "Gemini comes back wrapped");
         }
         assertEquals(Set.of(heldSecret), credentials.heldBy(built), "the factory captures the secret itself, not the whole value");
 

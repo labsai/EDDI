@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.exception;
 
+import ai.labs.eddi.engine.org.OrgNeutral;
 import ai.labs.eddi.modules.llm.impl.ProviderRetryHints;
 import ai.labs.eddi.modules.llm.impl.ProviderThrottledException;
 import jakarta.ws.rs.core.MediaType;
@@ -25,6 +26,7 @@ import java.util.Map;
  * provider's text and not the caller's business.
  */
 @Provider
+@OrgNeutral("maps an exception to an HTTP response; reads no org data")
 public class ProviderThrottledExceptionMapper implements ExceptionMapper<ProviderThrottledException> {
 
     static final int TOO_MANY_REQUESTS = 429;
