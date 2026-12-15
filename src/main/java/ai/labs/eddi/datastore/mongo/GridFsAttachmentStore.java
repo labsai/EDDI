@@ -1734,7 +1734,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
     }
 
-    private boolean deleteLocked(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+    /**
+     * The delete itself, with the root's source lock already held; package-private
+     * for the tests.
+     */
+    boolean deleteLocked(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         GridFSFile file = primaryReadBucket.find(refFilter(storageRef)).first();
         if (file == null) {
             return false;

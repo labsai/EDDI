@@ -511,7 +511,9 @@ class GridFsAttachmentStoreIT extends MongoTestBase
     void aViewDeletedDuringItsReplacementIsCreditedOnce() throws Exception {
         String[] deleteOnce = new String[1];
         // Deletes the view between the moment the replacement collected it and the
-        // moment the usage is read, as a concurrent delete of that view would.
+        // moment the usage is read, as a delete that got in ahead of it would. A real
+        // delete() now waits for the root's source lock the replacement holds (it would
+        // wait for itself here), so the lock-held step is called directly.
         GridFsAttachmentStore racing = new GridFsAttachmentStore(getDatabase()) {
             @Override
             DerivedCaps.Limits derivedLimits() {
@@ -519,7 +521,7 @@ class GridFsAttachmentStoreIT extends MongoTestBase
                 if (ref != null) {
                     deleteOnce[0] = null;
                     try {
-                        delete(ref, OWNER);
+                        deleteLocked(ref, OWNER);
                     } catch (IAttachmentStore.AttachmentStoreException e) {
                         throw new IllegalStateException(e);
                     }
