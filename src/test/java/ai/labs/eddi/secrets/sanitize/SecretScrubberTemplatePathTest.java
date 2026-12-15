@@ -125,6 +125,8 @@ class SecretScrubberTemplatePathTest {
         void requestPath() throws Exception {
             assertUnchanged(
                     "{\"httpCalls\": [{\"name\": \"setup\", \"request\": {\"method\": \"post\", \"path\": \"/administration/agents/setup\"}}]}");
+            assertUnchanged(
+                    "{\"httpCalls\": [{\"name\": \"list\", \"request\": {\"method\": \"get\", \"path\": \"/api/v1/administration/agents\"}}]}");
         }
 
         @Test
@@ -189,7 +191,7 @@ class SecretScrubberTemplatePathTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"/webhook/Xk9pQ2mL7zR4t", "/aB3dE5gH7jK9/mN1pQ3rS5tU7/vW9xY1zA3bC"})
+        @ValueSource(strings = {"/webhook/Xk9pQ2mL7zR4t", "/aB3dE5gH7jK9/mN1pQ3rS5tU7/vW9xY1zA3bC", "/aB3dE5g/H7jK9mN/pQ1rS3t/U5vW7xY"})
         @DisplayName("a path whose credential segments are each too short to judge alone")
         void shortCredentialSegments(String path) {
             String scrubbed = scrubber.scrubJson("{\"request\": {\"path\": \"" + path + "\"}}");

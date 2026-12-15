@@ -175,13 +175,15 @@ public class SecretScrubber {
     private static final Pattern WORD_IDENTIFIER = Pattern.compile("[A-Za-z]++(?:[_.\\-][A-Za-z]++){0,64}+");
 
     /**
-     * A path segment that holds a digit and is eight characters or more. One in a
-     * relative path ({@link #RELATIVE_URL_PATH}) means the path is judged whole, as
-     * a single token, rather than segment by segment: segments under
+     * A path segment of four characters or more that mixes letters and digits. One
+     * in a relative path ({@link #RELATIVE_URL_PATH}) means the path is judged
+     * whole, as a single token, rather than segment by segment: segments under
      * {@link #MIN_ENTROPY_LENGTH} are never judged on their own, so
-     * {@code /webhook/Xk9pQ2mL7zR4t} or a base64 key with slashes would escape.
+     * {@code /webhook/Xk9pQ2mL7zR4t}, {@code /aB3dE5g/H7jK9mN/pQ1rS3t} or a base64
+     * key with slashes would escape. A version segment ({@code v1}, {@code v12}) is
+     * too short to count.
      */
-    private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^/\\d]{0,256}+\\d)[^/]{8,}+");
+    private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^\\d]{0,256}+\\d)(?=[^A-Za-z]{0,256}+[A-Za-z])[^/]{4,256}+");
 
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
