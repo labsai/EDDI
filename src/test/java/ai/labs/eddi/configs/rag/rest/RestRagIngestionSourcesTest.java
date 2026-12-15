@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceCleanupPendingException;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import jakarta.ws.rs.ForbiddenException;
@@ -131,6 +132,18 @@ class RestRagIngestionSourcesTest {
         Response response = rest.runSource(KB_ID, SOURCE_ID, 1);
 
         assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
+    }
+
+    @Test
+    @DisplayName("a run held back by a removal owed for an earlier source of the same id is 409, with the reason")
+    void runHeldBackByAnOwedRemovalIsConflict() {
+        when(sourceIngestionService.runAsync(anyString(), any(), any()))
+                .thenThrow(new SourceCleanupPendingException("still owed a removal"));
+
+        Response response = rest.runSource(KB_ID, SOURCE_ID, 1);
+
+        assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
+        assertEquals("still owed a removal", ((Map<?, ?>) response.getEntity()).get("error"));
     }
 
     @Test

@@ -82,10 +82,10 @@ class IngestionCitationRefreshTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(true);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             embedCalls.incrementAndGet();
             List<TextSegment> segments = invocation.getArgument(0);
@@ -281,8 +281,8 @@ class IngestionCitationRefreshTest {
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> plain = mock(EmbeddingStore.class, delegatesTo(embeddingStore));
         assertTrue(!(plain instanceof SegmentMetadataUpdates));
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(plain);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(plain);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(plain);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(plain);
         stateStore.failRecordIngested = true;
         connector.name = "policy.txt";
 

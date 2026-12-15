@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -62,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -82,6 +86,8 @@ import static org.mockito.Mockito.when;
  */
 class RagSourceTypeChangeCleanupTest {
 
+    private static final IJsonSerialization JSON = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
+
     private static final String KB_ID = "5a8b1c2d3e4f5a6b7c8d9e0f";
     private static final String SOURCE_ID = "src-1";
 
@@ -100,11 +106,16 @@ class RagSourceTypeChangeCleanupTest {
         chunks = new RecordingEmbeddingStore();
         embeddingStore = new HookedStore(chunks);
         var storeFactory = mock(EmbeddingStoreFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        // The removals address the store with the parameters they pinned (a binding);
+        // unstubbed, that overload returned null, the save's removal failed and was
+        // owed,
+        // and the owed removal then refused the new type's run.
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         var modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
             return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
@@ -115,7 +126,7 @@ class RagSourceTypeChangeCleanupTest {
                 new SimpleMeterRegistry());
         ragStore = mock(IRagStore.class);
         service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore,
-                new InMemoryIngestedFileStore());
+                new InMemoryIngestedFileStore(), JSON);
         when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(2));
         when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(newTypeSource()));
     }

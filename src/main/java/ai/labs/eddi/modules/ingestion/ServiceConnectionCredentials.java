@@ -11,6 +11,7 @@ import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.modules.ingestion.connector.SourceCredentials;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
+import ai.labs.eddi.modules.rag.RagIngestionService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -70,7 +71,7 @@ public class ServiceConnectionCredentials implements SourceCredentials {
                     + "account; sources that read a person's own account are not supported yet."));
         }
         try {
-            return resolver.resolve(reference, targetUrl, null);
+            return resolver.resolve(reference, targetUrl, null, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
         } catch (ConnectionException e) {
             throw new SourceException(classify(connectionName, e), e);
         }

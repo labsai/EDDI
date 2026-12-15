@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
@@ -47,7 +48,7 @@ class RagSourceScheduleViewTest {
     void setUp() {
         scheduleStore = mock(IScheduleStore.class);
         service = new RagSourceIngestionService(mock(IngestionPipeline.class), new InMemoryIngestionStateStore(),
-                scheduleStore, mock(IRagStore.class), new InMemoryIngestedFileStore());
+                scheduleStore, mock(IRagStore.class), new InMemoryIngestedFileStore(), mock(IJsonSerialization.class));
     }
 
     private static IngestionSource source() {

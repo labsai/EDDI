@@ -96,15 +96,15 @@ class IngestionPipelineThrottleTest {
         meters = new SimpleMeterRegistry();
         now = Instant.now();
         provider = new QuotaProvider(Integer.MAX_VALUE, fixture("gemini-429-embed-per-minute"));
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         sleeper = duration -> {
             sleeps.add(duration);
             now = now.plus(duration);
         };
         // The factory's DOCUMENT model, as it builds it: the throttle decorator over
         // the provider — here with a clock and a sleep the test controls.
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class)))
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any()))
                 .thenAnswer(invocation -> ThrottledEmbeddingModel.of(provider, "gemini", 5, true, meters,
                         duration -> sleeper.sleep(duration), () -> now,
                         ThrottledEmbeddingModel.DEFAULT_UNBOUND_MAX_WAIT, batchSize));
