@@ -1205,6 +1205,13 @@ public class IngestionPipeline {
         // the
         // deletion all use it, so a refusal can say exactly where the removal is owed.
         PinnedDestination pinned = pinDestination(ragConfigId, knowledgeBase);
+        // Forgotten as content before the chunks go, not only purged after: a purge
+        // that
+        // fails once the delete has succeeded must not leave hashes that vouch for
+        // chunks
+        // that are gone, or a same-kind source re-added at this destination would skip
+        // those documents as unchanged.
+        stateStore.invalidateContent(sourceKey);
         VectorRemoval removal;
         try {
             removal = removeVectors(ragConfigId, knowledgeBase, source, pinned.binding());

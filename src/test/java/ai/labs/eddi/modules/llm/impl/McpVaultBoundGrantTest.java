@@ -6,6 +6,9 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionException;
+import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -218,6 +221,37 @@ class McpVaultBoundGrantTest {
 
         assertThrows(McpToolProviderManager.McpGrantRefusedException.class,
                 () -> manager.coldBuildConfig(config(), McpToolProviderManager.cacheKey(config()), agentContext()));
+    }
+
+    @Test
+    @DisplayName("a cold build of a connection-bound server checks the calling agent's grant, not the assembling agent's")
+    void coldBuildOfAConnectionChecksTheCallingAgent() {
+        String reference = "${connection:crm}";
+        var connections = mock(ConnectionResolver.class);
+        var withConnections = new McpToolProviderManager(globals, secrets, mock(CallerIdentityResolver.class), mock(CallerIdentityContext.class),
+                false, 1024, 8192, 65536L, 300000L, connections);
+        SecretAccess assembler = SecretAccess.agent("assembler");
+        when(connections.requireGrantedBinding(reference, assembler)).thenReturn("B1");
+        when(connections.requireGrantedBinding(reference, AGENT)).thenReturn("B1");
+        var assembled = config();
+        assembled.setApiKey(reference);
+        var retained = withConnections.grantBound(assembled, assembler);
+        assertEquals("B1", assertInstanceOf(McpToolProviderManager.ConnectionBoundConfig.class, retained).connectionBinding());
+
+        var pinned = withConnections.coldBuildConfig(retained, McpToolProviderManager.cacheKey(retained), agentContext());
+
+        var bound = assertInstanceOf(McpToolProviderManager.ConnectionBoundConfig.class, pinned);
+        assertEquals("B1", bound.connectionBinding());
+        assertSame(AGENT, bound.grantedTo(), "the handshake reads the calling agent's grant");
+        assertEquals(McpToolProviderManager.cacheKey(retained), McpToolProviderManager.cacheKey(pinned), "same cache key");
+        verify(connections).requireGrantedBinding(reference, AGENT);
+
+        // The calling agent's grant is gone while the assembling agent's still holds:
+        // refused, nothing built.
+        when(connections.requireGrantedBinding(reference, AGENT))
+                .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "not granted"));
+        assertThrows(McpToolProviderManager.McpGrantRefusedException.class,
+                () -> withConnections.coldBuildConfig(retained, McpToolProviderManager.cacheKey(retained), agentContext()));
     }
 
     @Test

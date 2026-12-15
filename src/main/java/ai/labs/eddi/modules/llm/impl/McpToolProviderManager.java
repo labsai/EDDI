@@ -2289,8 +2289,16 @@ public class McpToolProviderManager {
             return retained;
         }
         try {
+            if (retained instanceof ConnectionBoundConfig connectionBound) {
+                // Bound to the grant of the agent that assembled the executor: the cold
+                // handshake must read the calling agent's own. Refused here, unsent, when
+                // that grant is gone; the binding stays the one the client is keyed on
+                // (a connection rebound since is refused by the handshake). Never stored.
+                connectionResolver.requireGrantedBinding(retained.getApiKey(), access);
+                return boundTo(retained, connectionBound.connectionBinding(), access);
+            }
             return vaultBound(retained, access);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | ConnectionException e) {
             throw new McpGrantRefusedException("Error: the MCP server '" + refusalLabel(retained) + "' cannot be used by this agent: "
                     + e.getMessage());
         }

@@ -2078,6 +2078,28 @@ class IngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("a purge that fails after the chunks were deleted leaves no content hash vouching for them")
+        void failedPurgeAfterDeleteLeavesNoVouchingHash() {
+            stateStore = new InMemoryIngestionStateStore() {
+                @Override
+                public synchronized void purgeSource(String sourceId) {
+                    throw new IngestionStateStoreException("database is unwell", new RuntimeException());
+                }
+            };
+            var stored = fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Body".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            assertFalse(embeddingStore.segments().isEmpty());
+            assertNotNull(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().contentHash());
+
+            assertThrows(IngestionStateStoreException.class, () -> pipeline.forgetSource(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+
+            assertTrue(embeddingStore.segments().isEmpty(), "the chunks were deleted");
+            assertNull(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().contentHash(),
+                    "state that still vouches for deleted chunks makes a re-added source skip its documents");
+        }
+
+        @Test
         @DisplayName("a refused removal carries the destination it addressed, whatever the variables expand to afterwards (#1179)")
         void refusedForgetCarriesTheAddressedDestination() {
             var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
