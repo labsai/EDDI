@@ -285,6 +285,80 @@ public class GroupAttachmentBinder {
         }
     }
 
+    /**
+     * Grant a member conversation access to <em>only</em> these parts of the
+     * discussion's files and inject them as {@code attachment_*} context — a task
+     * turn's file parts (WP 3.1), injected on that turn whether or not it is the
+     * member's first, in place of the discussion-wide set.
+     * <p>
+     * Each selector's {@code pages} travel as the attachment's part, with its
+     * {@code unit} and {@code split} as labels: the member renders those pages and
+     * never re-derives them from the unit under its own split. A selector is
+     * injected only when the discussion itself can read its file — the same rule as
+     * for a passed-through reference — and when the grant succeeds; one that fails
+     * either is left out with a warning, never replaced by another file. Members
+     * already hold grants on the discussion's files from their first turn, so the
+     * grant here is the same one, not a new path.
+     *
+     * @param only
+     *            the task's resolved selectors; {@code null} or empty injects
+     *            nothing
+     */
+    public void grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                          List<AttachmentSelector> only) {
+        if (only == null || only.isEmpty() || attachmentStore == null) {
+            if (only != null && !only.isEmpty()) {
+                LOGGER.warnf("A task's file parts were not given to member conversation '%s': no attachment store is configured",
+                        sanitize(memberConvId));
+            }
+            return;
+        }
+        int index = 0;
+        for (AttachmentSelector selector : only) {
+            if (selector == null || selector.storageRef() == null || selector.storageRef().isBlank()) {
+                continue;
+            }
+            String refusal = shareService.whyNotReadable(selector.storageRef(), gc.getId());
+            if (refusal != null) {
+                LOGGER.warnf("A task's file part was not given to member conversation '%s': the discussion '%s' cannot read it (%s)",
+                        sanitize(memberConvId), gc.getId(), refusal);
+                continue;
+            }
+            try {
+                attachmentStore.grantAccess(selector.storageRef(), memberConvId);
+            } catch (Exception e) {
+                LOGGER.warnf("Failed to grant a task's file part to member conversation '%s': %s", sanitize(memberConvId),
+                        sanitize(e.getMessage()));
+                continue;
+            }
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("storageRef", selector.storageRef());
+            String fileName = fileNameOf(gc, selector.storageRef());
+            if (fileName != null) {
+                value.put("fileName", fileName);
+            }
+            putIfPresent(value, AttachmentContextExtractor.FIELD_PAGES, selector.pages());
+            putIfPresent(value, AttachmentContextExtractor.FIELD_UNIT, selector.unit());
+            putIfPresent(value, AttachmentContextExtractor.FIELD_SPLIT, selector.split());
+            context.put("attachment_" + index, new Context(Context.ContextType.object, value));
+            index++;
+        }
+    }
+
+    private static String fileNameOf(GroupConversation gc, String storageRef) {
+        if (gc.getAttachments() == null) {
+            return null;
+        }
+        return gc.getAttachments().stream().filter(a -> a != null && storageRef.equals(a.getStorageRef())).map(Attachment::getFileName)
+                .filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private static void putIfPresent(Map<String, Object> value, String field, String part) {
+        if (part != null && !part.isBlank()) {
+            value.put(field, part);
+        }
+    }
+
     private static void putPart(Map<String, Object> value, Attachment a, String field, String metadataKey) {
         String part = a.getMetadata() != null ? a.getMetadata().get(metadataKey) : null;
         if (part != null && !part.isBlank()) {

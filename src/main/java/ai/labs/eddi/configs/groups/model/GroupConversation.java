@@ -81,6 +81,15 @@ public class GroupConversation {
      * tasks to the next run while that leg still works; v6 makes every released
      * deployment (v5) refuse the document instead. Identity hop for both: a v5
      * document is no cadence run of this shape and was not closed by this code.
+     * <p>
+     * {@code taskList.tasks[].attachments} (WP 3.1, a task's resolved file parts)
+     * takes no version of its own, deliberately, on the tombstones' reasoning: it
+     * fails soft, so it rides whatever version is current (v6 now) and needs no
+     * bump. A document written before the field reads an empty list (identity hop).
+     * A pod that predates the field and re-saves a paused document drops it, after
+     * which the task runs as it did before the field existed — its member gets the
+     * discussion's files, which every member may read anyway. That does not corrupt
+     * the document.
      */
     // v4: the 2026-08 release shape — adds I11's negotiationState, I12's
     // runtimePhases, I6's pausedRepeatSliceBase and the teardown tombstone set
