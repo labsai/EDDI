@@ -1104,7 +1104,18 @@ public class RagSourceIngestionService {
             }
             return IngestionReport.heldBackByThrottle(source.effectiveId(), heldUntil.get());
         }
-        return runAsync(ragConfigId, knowledgeBase, source, IngestionRun.Trigger.CONTINUATION, onFinished)
+        Optional<String> admitted;
+        try {
+            admitted = runAsync(ragConfigId, knowledgeBase, source, IngestionRun.Trigger.CONTINUATION, onFinished);
+        } catch (SourceCleanupPendingException e) {
+            // Skipped, not failed, as for a scheduled fire. This fire is consumed, so it
+            // arms the next one itself: a source without a cron has no other wake-up.
+            if (continuations != null) {
+                continuations.arm(ragConfigId, sourceIdOf(source), Instant.now().plus(IngestionPipeline.CONTINUATION_DELAY));
+            }
+            return IngestionReport.skipped(source.effectiveId(), e.getMessage());
+        }
+        return admitted
                 .map(runId -> IngestionReport.started(runId, source.effectiveId()))
                 .orElseGet(() -> {
                     // The slot is held — by a run, which re-arms when it ends, or by a

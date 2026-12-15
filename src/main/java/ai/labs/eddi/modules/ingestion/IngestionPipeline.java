@@ -2306,6 +2306,13 @@ public class IngestionPipeline {
 
         private EmbeddingStore<TextSegment> store;
         private EmbeddingModel model;
+        /**
+         * The model as the factory built it, before the run's deadline was bound to it:
+         * the instance the factory's binding and vector space are recorded for.
+         */
+        private EmbeddingModel builtModel;
+        /** Whether {@link #model()} has handed the held model to a document yet. */
+        private boolean modelServed;
 
         private int seen;
         private int ingested;
@@ -2504,19 +2511,31 @@ public class IngestionPipeline {
 
         private EmbeddingModel model() {
             if (model == null) {
-                // DOCUMENT: the crawler is storing these vectors. An asymmetric model
-                // embeds a document differently from a query, and gets to know which.
-                EmbeddingModel acquired = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT,
-                        RagIngestionService.KNOWLEDGE_BASE_INGESTION);
-                Map<String, String> binding = requireBinding(embeddingModelFactory.bindingOf(acquired),
-                        () -> embeddingModelFactory.credentialBinding(knowledgeBase), "embedding model");
-                modelBinding = binding;
-                // Bound to this run's deadline: a rate limit is waited out only while
-                // the run has time left, and otherwise stops it as THROTTLED.
-                model = ThrottledEmbeddingModel.boundTo(acquired, deadline);
-            } else {
+                buildModel();
+            } else if (modelServed) {
                 embeddingModelFactory.requireGranted(knowledgeBase, modelBinding, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             }
+            modelServed = true;
+            return model;
+        }
+
+        /**
+         * Acquires the model, once. Asking whether the provider is cooling down builds
+         * it too, and that is not a use of it: no text reaches the provider, so the
+         * grant is read again only for the documents.
+         */
+        private EmbeddingModel buildModel() {
+            // DOCUMENT: the crawler is storing these vectors. An asymmetric model
+            // embeds a document differently from a query, and gets to know which.
+            EmbeddingModel acquired = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT,
+                    RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+            Map<String, String> binding = requireBinding(embeddingModelFactory.bindingOf(acquired),
+                    () -> embeddingModelFactory.credentialBinding(knowledgeBase), "embedding model");
+            modelBinding = binding;
+            builtModel = acquired;
+            // Bound to this run's deadline: a rate limit is waited out only while
+            // the run has time left, and otherwise stops it as THROTTLED.
+            model = ThrottledEmbeddingModel.boundTo(acquired, deadline);
             return model;
         }
 
@@ -2556,7 +2575,7 @@ public class IngestionPipeline {
         boolean coolingDown() {
             EmbeddingModel embeddingModel;
             try {
-                embeddingModel = model();
+                embeddingModel = model != null ? model : buildModel();
             } catch (RuntimeException e) {
                 // A model that cannot be built fails each document as it always has.
                 return false;
@@ -3843,7 +3862,7 @@ public class IngestionPipeline {
                     // The space the model that made these vectors was built in, not the
                     // configuration resolved again now: a ${vars:...} changed meanwhile
                     // must not be recorded over vectors of the model it used to name.
-                    vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(embedder));
+                    vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(builtModel));
                     vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), true);
                     dimensionChecked = true;
                 } catch (RuntimeException e) {

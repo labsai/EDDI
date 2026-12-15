@@ -313,10 +313,12 @@ public class RagIngestionService {
             // request thread, so it may wait out a provider's rate limit for longer than
             // an unbound caller is allowed to.
             EmbeddingModel model = ThrottledEmbeddingModel.boundTo(built, Instant.now().plus(DIRECT_INGESTION_MAX_WAIT));
-            Embedder ingestor = new Embedder(splitter, model, ragConfigId, ragConfig);
+            Embedder ingestor = new Embedder(splitter, model, built, ragConfigId, ragConfig);
 
             if (replace) {
-                Map<String, String> modelBinding = embeddingModelFactory.bindingOf(model);
+                // The factory records its binding against the model it built, not against the
+                // deadline-bound copy of it.
+                Map<String, String> modelBinding = embeddingModelFactory.bindingOf(built);
                 // The lease is held from before embedding until the cleanup is done, so
                 // a delete arriving meanwhile — on any instance — waits and then removes
                 // these chunks too, instead of answering "deleted" and being undone by
@@ -373,6 +375,11 @@ public class RagIngestionService {
     private final class Embedder {
         private final DocumentSplitter splitter;
         private final EmbeddingModel model;
+        /**
+         * The model as the factory built it: the one its binding and space are recorded
+         * for.
+         */
+        private final EmbeddingModel built;
         private final String ragConfigId;
         private final RagConfiguration ragConfig;
         /**
@@ -383,12 +390,13 @@ public class RagIngestionService {
          */
         private final VectorSpace embeddedWith;
 
-        private Embedder(DocumentSplitter splitter, EmbeddingModel model, String ragConfigId, RagConfiguration ragConfig) {
+        private Embedder(DocumentSplitter splitter, EmbeddingModel model, EmbeddingModel built, String ragConfigId, RagConfiguration ragConfig) {
             this.splitter = splitter;
             this.model = model;
+            this.built = built;
             this.ragConfigId = ragConfigId;
             this.ragConfig = ragConfig;
-            this.embeddedWith = embeddingModelFactory != null ? embeddingModelFactory.spaceOf(model) : null;
+            this.embeddedWith = embeddingModelFactory != null ? embeddingModelFactory.spaceOf(built) : null;
         }
 
         void ingest(Document document, EmbeddingStore<TextSegment> store, Map<String, String> storeBinding, LeaseHandle lease,
@@ -399,7 +407,7 @@ public class RagIngestionService {
             }
             // The held model's grant, right before the document text reaches the provider:
             // the model was taken before the store was opened, which can take a while.
-            embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(model), KNOWLEDGE_BASE_INGESTION);
+            embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(built), KNOWLEDGE_BASE_INGESTION);
             List<Embedding> embeddings = model.embedAll(segments).content();
             // The store's grant, against the binding it was built with, before anything
             // below records the knowledge base's model or vector size: a refusal must

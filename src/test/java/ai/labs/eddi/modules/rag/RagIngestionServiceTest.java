@@ -21,6 +21,7 @@ import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -35,6 +36,7 @@ import org.mockito.Mock;
 
 import java.sql.BatchUpdateException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -803,6 +805,38 @@ class RagIngestionServiceTest {
         String status = awaitFinished(id);
         assertTrue(status.startsWith("failed: "), status);
         assertFalse(status.contains("INSERT") || status.contains("Batch entry"), status);
+    }
+
+    /**
+     * The factory records a model's binding against the instance it built; the
+     * deadline-bound copy the ingestion embeds with has none. The grant check must
+     * therefore use the built model's binding, or a real factory model is refused.
+     */
+    @Test
+    void replace_checksTheGrantAgainstTheBindingOfTheBuiltModelNotTheDeadlineCopy() {
+        EmbeddingModel delegate = new EmbeddingModel() {
+            @Override
+            public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{1f, 0f})).toList());
+            }
+        };
+        EmbeddingModel built = ThrottledEmbeddingModel.of(delegate, "gemini", 0, false, null, d -> {
+        }, Instant::now);
+        Map<String, String> binding = Map.of("apiKey", "${vault:kb-key}");
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(built);
+        when(embeddingModelFactory.bindingOf(any())).thenAnswer(inv -> inv.getArgument(0) == built ? binding : null);
+        doAnswer(inv -> {
+            if (inv.getArgument(1) == null) {
+                throw new SecretResolver.SecretNotGrantedException("no binding recorded");
+            }
+            return null;
+        }).when(embeddingModelFactory).requireGranted(any(), any(), any());
+        var store = new InMemoryEmbeddingStore<TextSegment>();
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(store);
+
+        awaitCompleted(service.ingest("test-kb", "Refunds within 47 days.", "policy.txt", createConfig(), true));
+
+        assertEquals(List.of("Refunds within 47 days."), storedTexts(store));
     }
 
     private void wireRealStore(EmbeddingStore<TextSegment> store) {

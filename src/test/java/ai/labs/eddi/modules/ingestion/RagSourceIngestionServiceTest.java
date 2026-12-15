@@ -60,6 +60,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -3110,6 +3111,25 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(IngestionReport.Outcome.ALREADY_RUNNING, report.outcome());
             assertEquals(1, armed.size(), "the only wake-up of a source without a cron is not lost");
+            assertTrue(!armed.get(0).isBefore(before.plus(IngestionPipeline.CONTINUATION_DELAY)));
+        }
+
+        @Test
+        @DisplayName("a removal still owed refuses the drain as a skip and arms the next fire, so the wake-up is not lost")
+        void ownedRemovalSkipsAndIsArmedAgain() throws Exception {
+            knowledgeBase(true);
+            queueWork();
+            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.empty());
+            var spied = spy(service);
+            doThrow(new SourceCleanupPendingException("a removal is owed")).when(spied).runAsync(eq(KB_ID), any(), any(),
+                    eq(IIngestionStateStore.IngestionRun.Trigger.CONTINUATION), any());
+            Instant before = Instant.now();
+
+            IngestionReport report = spied.processContinuationFire(KB_ID, SOURCE_ID, r -> {
+            });
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            assertEquals(1, armed.size());
             assertTrue(!armed.get(0).isBefore(before.plus(IngestionPipeline.CONTINUATION_DELAY)));
         }
 
