@@ -144,7 +144,17 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, existing.contentHash(),
                 existing.etag(), existing.lastModified(), existing.firstIngestedAt(), existing.lastIngestedAt(),
                 existing.lastRunId(), existing.missedRuns(), existing.tombstoned(), citationHash));
+        if (loseFingerprintAcknowledgement && !IngestionPipeline.CITATION_PENDING.equals(citationHash)) {
+            throw new IllegalStateException("acknowledgement lost");
+        }
     }
+
+    /**
+     * Makes a {@code recordCitation} that writes a fingerprint, not the pending
+     * mark, apply its write and then throw, as a write whose acknowledgement is
+     * lost does.
+     */
+    public volatile boolean loseFingerprintAcknowledgement;
 
     @Override
     public synchronized void recordSeen(String sourceId, String documentId, String runId) {

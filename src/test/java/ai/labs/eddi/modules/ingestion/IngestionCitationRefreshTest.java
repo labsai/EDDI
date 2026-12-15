@@ -536,6 +536,31 @@ class IngestionCitationRefreshTest {
     }
 
     @Test
+    @DisplayName("a restore of the old fingerprint that lands and then throws embeds nothing in that run")
+    void restoreThatLandsAndThrowsDoesNotLeaveTheOldFingerprintOverNewChunks() {
+        embeddingStore.withoutMetadataUpdates();
+        var page = new Crawled();
+        run(page, Mode.INGEST);
+        page.name = "Travel — updated 2026-12-08";
+        // The restore is applied and its acknowledgement lost; a re-embedding in
+        // the same run would then replace the chunks and fail to record them.
+        stateStore.loseFingerprintAcknowledgement = true;
+        stateStore.failRecordIngested = true;
+
+        IngestionReport second = run(page, Mode.INGEST);
+
+        assertEquals(1, embedCalls.get(), "nothing is embedded while the row's state is unknown");
+        assertEquals(1, second.documentsFailed(), "and the document is reported, not counted as settled");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+
+        stateStore.loseFingerprintAcknowledgement = false;
+        stateStore.failRecordIngested = false;
+        page.name = "notes.txt";
+        assertEquals(1, run(page, Mode.INGEST).documentsUnchanged(), "the old title matches chunks that still carry it");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    @Test
     @DisplayName("a crawled page whose citation was left pending is embedded again, not kept, where the store cannot update metadata")
     void crawledPageWithAPendingCitationIsEmbeddedAgain() {
         var page = new Crawled();

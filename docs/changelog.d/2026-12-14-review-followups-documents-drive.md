@@ -64,3 +64,17 @@ had not reached `main`, re-implemented on its current code.
 - The dangling and trashed shortcut exception applies only to a target that listed nothing from the start. A target
   that listed a page of files and then answers 404 or shows as trashed lost its access during the listing, so the
   run stays partial and its unread pages are not counted as absent.
+
+### Second review round (2026-12-15)
+
+- `AttachmentForwarder.noteAttachmentsFromEarlierTurns` filters earlier-turn files through
+  `AttachmentContextExtractor.withheldStorageRefs`: an image an input guardrail withheld and that a later, accepted
+  turn attached again was re-inlined (or named in the "shared earlier" note) on the next turn without attachments.
+  A file accepted before the refused turn stays eligible.
+- `IngestionPipeline.refreshCitation`: a restore of the old citation fingerprint that throws no longer leads to a
+  re-embedding in the same run. The write may have landed, and a re-embedding whose state write then failed would
+  leave the old fingerprint over chunks with the new title. The document is reported as pending and looked at again
+  on the next run.
+- Not changed: a worker on group schema 6 that cancels a schema-7 pause saves the terminal document without
+  `attachmentSelectors`. Released code cannot be changed from here, the document is terminal and no leg runs from it;
+  only the record of what was attached is lost, and only during a mixed-version rollout.

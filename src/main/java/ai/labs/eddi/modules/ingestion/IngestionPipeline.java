@@ -1594,11 +1594,15 @@ public class IngestionPipeline {
                 updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
                         documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
-                if (!reembedsForCitation() && !CITATION_PENDING.equals(known.citationHash())
-                        && restoreCitation(documentId, known.citationHash())) {
+                if (!reembedsForCitation() && !CITATION_PENDING.equals(known.citationHash())) {
                     // Nothing changed: the chunks keep the citation they were embedded
-                    // with, and the row is back to vouching for it.
-                    return CitationCheck.CURRENT;
+                    // with. Restored, the row is back to vouching for it. A restore that
+                    // threw may or may not have landed, so the row is either pending or
+                    // on the old fingerprint: nothing is embedded in this run, which
+                    // keeps both true of the chunks, and the next run decides again.
+                    // Embedding now could leave the old fingerprint over chunks with the
+                    // new title, if the restore did land and the later state write failed.
+                    return restoreCitation(documentId, known.citationHash()) ? CitationCheck.CURRENT : CitationCheck.PENDING;
                 }
                 // The row stays pending: the re-embedding records the new fingerprint, and
                 // a failed write there leaves nothing that matches the old title.
@@ -1664,9 +1668,9 @@ public class IngestionPipeline {
                 stateStore.recordCitation(sourceKey, documentId, runId, citationHash);
                 return true;
             } catch (RuntimeException e) {
-                // The row stays pending, and the document is embedded again.
-                LOGGER.warnf(e, "Could not restore the citation of document '%s' of source '%s'; it is embedded "
-                        + "again", LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+                // Whether the write landed is unknown; the caller embeds nothing this run.
+                LOGGER.warnf(e, "Could not restore the citation of document '%s' of source '%s'; it is looked at "
+                        + "again on the next run", LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                 return false;
             }
         }
