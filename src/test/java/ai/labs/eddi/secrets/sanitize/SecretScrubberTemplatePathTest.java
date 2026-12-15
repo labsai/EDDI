@@ -168,10 +168,39 @@ class SecretScrubberTemplatePathTest {
         @DisplayName("a plaintext key beside a vault reference in a body template redacts the body")
         void plaintextBesideVaultReferenceInBody() throws Exception {
             String body = """
-                    {"writeKey": "${vault:tracking-write-key}", "fallback": "%s", "userId": "{userInfo.userId}"}"""
+                    {"writeKey": "${vault:tracking-write-key}", "fallback": "%s", "data": {json:serialize(properties.x)}}"""
                     .formatted(HIGH_ENTROPY);
 
             String scrubbed = bodyOf(scrubber.scrubJson(httpCallWithBody(body)));
+
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"\"t\": \"{properties.t.or('" + HIGH_ENTROPY + "')}\"", "\"t\": \"{" + HIGH_ENTROPY + "}\"",
+                "\"" + HIGH_ENTROPY + "\": \"x\""})
+        @DisplayName("a key inside a Qute expression or used as a member name, beside a vault reference")
+        void keyInExpressionOrMemberName(String member) throws Exception {
+            String body = "{\"writeKey\": \"${vault:k}\", " + member + ", \"data\": {json:serialize(properties.x)}}";
+
+            String scrubbed = bodyOf(scrubber.scrubJson(httpCallWithBody(body)));
+
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/webhook/Xk9pQ2mL7zR4t", "/aB3dE5gH7jK9/mN1pQ3rS5tU7/vW9xY1zA3bC"})
+        @DisplayName("a path whose credential segments are each too short to judge alone")
+        void shortCredentialSegments(String path) {
+            String scrubbed = scrubber.scrubJson("{\"request\": {\"path\": \"" + path + "\"}}");
+
+            assertFalse(scrubbed.contains(path), scrubbed);
+        }
+
+        @Test
+        @DisplayName("an id holding a random token")
+        void randomId() {
+            String scrubbed = scrubber.scrubJson("{\"request\": {\"queryParams\": {\"id\": \"" + HIGH_ENTROPY + "\"}}}");
 
             assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
         }

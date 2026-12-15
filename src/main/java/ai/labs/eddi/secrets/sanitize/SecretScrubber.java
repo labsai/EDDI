@@ -94,13 +94,15 @@ public class SecretScrubber {
             .compile("(?:properties|memory|context|userInfo|conversationInfo|snippets|vars)(?:\\.[A-Za-z_][A-Za-z0-9_]{0,127}+){1,32}+");
 
     /**
-     * A JSON member name ({@code "conversationId":}) in a body template. Removed
-     * before the remainder of a vault-referencing value is judged token by token —
-     * see {@link #containsSecretMaterial(String)}: a member name is a name, and
+     * A JSON member name made of word characters with no digit
+     * ({@code "conversationId":}) in a body template. Removed before the remainder
+     * of a vault-referencing value is judged token by token — see
+     * {@link #containsSecretMaterial(String)}: a member name is a name, and
      * ordinary ones ({@code conversationId} 3.52, {@code userDisplayName} 3.51) sit
-     * over the entropy threshold.
+     * over the entropy threshold. A member name holding a digit stays and is
+     * judged, so a random token used as a key is not hidden.
      */
-    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("\"[^\"\\\\]{0,256}+\"\\s*+:");
+    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("\"[A-Za-z_\\-]{1,256}+\"\\s*+:");
 
     /**
      * A relative URL path made of plain segments
@@ -159,9 +161,27 @@ public class SecretScrubber {
             // titleGeneration.llmModel on an agent: "claude-haiku-4-5-20251001" scores over
             // it too.
             "llmmodel",
-            // An LLM task's id ("googleWorkspaceAssistant") and a connection's authType
-            // enum ("OAUTH2_AUTHORIZATION_CODE") score over it as well.
-            "id", "authtype");
+            // A connection's authType enum ("OAUTH2_AUTHORIZATION_CODE") scores over it as
+            // well. An "id" is exempt only conditionally — see WORD_IDENTIFIER.
+            "authtype");
+
+    /**
+     * A value made of letters joined by {@code _}, {@code -} or {@code .}, with no
+     * digit ({@code googleWorkspaceAssistant}). An {@code id} field holding one is
+     * an identifier and skips the entropy check; an {@code id} holding anything
+     * else — a random token in a {@code queryParams} map, say — is judged as
+     * before, which is why {@code id} is not a structural name outright.
+     */
+    private static final Pattern WORD_IDENTIFIER = Pattern.compile("[A-Za-z]++(?:[_.\\-][A-Za-z]++){0,64}+");
+
+    /**
+     * A path segment that holds a digit and is eight characters or more. One in a
+     * relative path ({@link #RELATIVE_URL_PATH}) means the path is judged whole, as
+     * a single token, rather than segment by segment: segments under
+     * {@link #MIN_ENTROPY_LENGTH} are never judged on their own, so
+     * {@code /webhook/Xk9pQ2mL7zR4t} or a base64 key with slashes would escape.
+     */
+    private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^/\\d]{0,256}+\\d)[^/]{8,}+");
 
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
@@ -899,7 +919,7 @@ public class SecretScrubber {
 
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
-        if (!isStructuralFieldName(fieldName) && isSecretLikeToken(textValue)) {
+        if (!isStructuralFieldName(fieldName) && !isWordIdentifierId(fieldName, textValue) && isSecretLikeToken(textValue)) {
             return REDACTED;
         }
 
@@ -1118,6 +1138,15 @@ public class SecretScrubber {
     }
 
     /**
+     * An {@code id} field whose value is a {@link #WORD_IDENTIFIER} — an LLM task's
+     * {@code "googleWorkspaceAssistant"} scores over the entropy threshold and was
+     * exported as a placeholder.
+     */
+    private static boolean isWordIdentifierId(String fieldName, String value) {
+        return fieldName != null && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
+    }
+
+    /**
      * Whether any segment of {@code remainder} looks like a secret — the same
      * length/key-shape/entropy heuristic {@code scrubTextValue} check 3 applies to
      * a whole value, run per segment here because the remainder of a
@@ -1126,14 +1155,15 @@ public class SecretScrubber {
      * {@link #NON_KEY_CHARACTERS}), not just whitespace, so a credential followed
      * by a comma or wrapped in quotes is still judged on its own.
      * <p>
-     * Template expressions ({@code {userInfo.userId}},
-     * {@code {json:serialize(properties.x)}}) and JSON member names are taken out
-     * first: an httpcall body template that also carries one vault reference is
-     * otherwise judged on its pointers and its key names, any of which can score
-     * over the threshold, and the whole body was exported as
-     * {@code ${vault:REDACTED}}. What is left — the literal values — is judged as
-     * before, and the credential shape rules still run over the whole value
-     * afterwards.
+     * JSON member names without a digit ({@link #JSON_MEMBER_NAME}) are taken out
+     * first, and a template path inside an expression
+     * ({@code {json:serialize(properties.x)}}) is exempt by
+     * {@link #isSecretLikeToken(String)}: an httpcall body template that also
+     * carries one vault reference was otherwise judged on its pointers and its key
+     * names, any of which can score over the threshold, and the whole body was
+     * exported as {@code ${vault:REDACTED}}. Expressions are not removed whole, so
+     * a literal inside one ({@code {properties.t.or('<key>')}}) is still judged,
+     * and the credential shape rules still run over the whole value afterwards.
      * <p>
      * Field names are judged separately, by the caller — see
      * {@link #isReferenceScaffolding(String)}.
@@ -1142,7 +1172,7 @@ public class SecretScrubber {
         if (remainder == null || remainder.isBlank()) {
             return false;
         }
-        String literals = JSON_MEMBER_NAME.matcher(TEMPLATE_EXPRESSION.matcher(remainder).replaceAll(" ")).replaceAll(" ");
+        String literals = JSON_MEMBER_NAME.matcher(remainder).replaceAll(" ");
         if (literals.isBlank()) {
             return false;
         }
@@ -1162,11 +1192,12 @@ public class SecretScrubber {
         if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches() || TEMPLATE_DATA_PATH.matcher(token).matches()) {
             return false;
         }
-        if (RELATIVE_URL_PATH.matcher(token).matches()) {
+        if (RELATIVE_URL_PATH.matcher(token).matches() && !hasRandomLookingSegment(token)) {
             // "/administration/agents/setup" scores over the threshold as a whole, so
-            // an httpcall's request.path was exported as a placeholder. A path is
-            // judged segment by segment: a credential segment ("/hooks/<random>") is
-            // still caught, ordinary words are not.
+            // an httpcall's request.path was exported as a placeholder. A path of
+            // word-like segments is judged segment by segment: a long credential
+            // segment is still caught, ordinary words are not. A path with a segment
+            // that holds a digit falls through and is judged whole.
             for (String segment : token.substring(1).split("/")) {
                 if (isSecretLikeToken(segment)) {
                     return true;
@@ -1175,6 +1206,18 @@ public class SecretScrubber {
             return false;
         }
         return shannonEntropy(token) > ENTROPY_THRESHOLD;
+    }
+
+    /**
+     * Whether any segment of a relative path is a {@link #RANDOM_LOOKING_SEGMENT}.
+     */
+    private static boolean hasRandomLookingSegment(String path) {
+        for (String segment : path.substring(1).split("/")) {
+            if (RANDOM_LOOKING_SEGMENT.matcher(segment).matches()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
