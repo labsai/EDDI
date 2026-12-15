@@ -3,6 +3,7 @@ import { useState, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionTags } from "./action-tags";
 import { NumberInput } from "./number-input";
+import { CodeListInput } from "./code-list-input";
 import {
   ChevronDown,
   ChevronRight,
@@ -38,7 +39,7 @@ import { ConnectionReferenceWarning } from "../shared/connection-reference-warni
 import { isValidUrl } from "../../lib/utils";
 import { EditorSection } from "./editor-section";
 import { PropertyValueField } from "./property-value-field";
-import { hasOwnKey, nextFreeKey, parseHttpCodeList, renameKey } from "./editor-value-utils";
+import { hasOwnKey, nextFreeKey, renameKey } from "./editor-value-utils";
 import { RenamableKeyInput } from "./renamable-key-input";
 import type {
   HttpCodeValidator,
@@ -190,6 +191,8 @@ function KvEditor({
  *   only "Use default skip list" makes it absent again.
  */
 const DEFAULT_RUN_ON_HTTP_CODES = [200, 201];
+/** A stable empty list for a field whose stored list is absent. */
+const NO_CODES: readonly number[] = [];
 const DEFAULT_SKIP_ON_HTTP_CODES = [0, 400, 401, 402, 403, 404, 409, 410, 500, 501, 502];
 
 function HttpCodeValidatorEditor({
@@ -261,10 +264,10 @@ function HttpCodeValidatorEditor({
           <label className="mb-0.5 block text-[10px] text-muted-foreground">
             {t("apiCallsEditor.runOnCodes", "Run on codes")}
           </label>
-          <input aria-label={t("apiCallsEditor.runOnCodes", "Run on codes")}
-            type="text"
-            value={runCodes.join(", ")}
-            onChange={(e) => onChange({ ...validator, runOnHttpCode: parseHttpCodeList(e.target.value) })}
+          <CodeListInput aria-label={t("apiCallsEditor.runOnCodes", "Run on codes")}
+            value={runCodes}
+            // Emptied means absent (the engine's defaults): `[]` matches no code at all.
+            onChange={(codes) => onChange({ ...validator, runOnHttpCode: codes.length > 0 ? codes : undefined })}
             readOnly={readOnly}
             placeholder={DEFAULT_RUN_ON_HTTP_CODES.join(", ")}
             className="h-6 w-full rounded border border-input bg-background px-1.5 font-mono text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
@@ -275,11 +278,10 @@ function HttpCodeValidatorEditor({
           <label className="mb-0.5 block text-[10px] text-muted-foreground">
             {t("apiCallsEditor.skipOnCodes", "Skip on codes")}
           </label>
-          <input aria-label={t("apiCallsEditor.skipOnCodes", "Skip on codes")}
-            type="text"
-            value={skipCodes.join(", ")}
+          <CodeListInput aria-label={t("apiCallsEditor.skipOnCodes", "Skip on codes")}
+            value={skipCodes}
             // Emptied means "skip nothing" ([]), not "back to the defaults".
-            onChange={(e) => onChange({ ...validator, skipOnHttpCode: parseHttpCodeList(e.target.value) ?? [] })}
+            onChange={(codes) => onChange({ ...validator, skipOnHttpCode: codes })}
             readOnly={readOnly}
             placeholder={
               skipIsDefault
@@ -344,14 +346,13 @@ function HttpCodeValidatorEditor({
 // ─── PropertyInstruction row editor ──────────────────────────────────────────
 
 /**
- * `secret` is deliberately absent. Only a property setter's own `valueString`
- * rows are vaulted (`PropertySetterTask.autoVaultSecret`); a property
- * instruction on an HTTP or MCP call is stored by `PrePostUtils` under whatever
- * scope it names, so "secret" here kept the value in plain text while the
- * editor promised the opposite. A stored `secret` is still shown, with a
- * warning, so opening an old config does not silently rewrite it.
+ * Every scope a pre-request or post-response instruction can be stored under.
+ * `secret` is vaulted on these instructions too: PrePostUtils runs each one
+ * through PropertyInstructionExecutor, which stores a `${vault:…}` reference
+ * instead of the value and fails the turn rather than keep it in clear. It
+ * takes a text value only (no typed value, no `toObjectPath`).
  */
-const SCOPE_OPTIONS = ["step", "conversation", "longTerm"] as const;
+const SCOPE_OPTIONS = ["step", "conversation", "longTerm", "secret"] as const;
 
 function PropertyInstructionRow({
   instruction,
@@ -410,11 +411,6 @@ function PropertyInstructionRow({
           {SCOPE_OPTIONS.map((s) => (
             <option key={s} value={s}>{s}</option>
           ))}
-          {instruction.scope === "secret" && (
-            <option value="secret" disabled>
-              secret {t("apiCallsEditor.scopeSecretUnsupported", "(not vaulted here)")}
-            </option>
-          )}
         </select>
         <label className="inline-flex items-center gap-1 text-[10px] text-foreground whitespace-nowrap" title={t("apiCallsEditor.overrideTitle", "Override existing value")}>
           <input
@@ -439,10 +435,18 @@ function PropertyInstructionRow({
       </div>
 
       {instruction.scope === "secret" && (
-        <p className="text-[10px] text-warn-700 dark:text-warn-400" role="alert" data-testid="property-instruction-secret-warning">
+        <p className="text-[10px] text-muted-foreground" data-testid="property-instruction-secret-hint">
           {t(
-            "apiCallsEditor.scopeSecretWarning",
-            "The secret scope is not vaulted on this instruction: the value is stored in plain text. Choose another scope, and keep credentials in the Secrets vault.",
+            "apiCallsEditor.scopeSecretHint",
+            "Vaulted: the property holds a ${vault:…} reference, never the value itself. Only a text value can be vaulted, and the turn fails if the vault is not configured.",
+          )}
+        </p>
+      )}
+      {instruction.scope === "secret" && !!instruction.toObjectPath && (
+        <p className="text-[10px] text-warn-700 dark:text-warn-400" role="alert" data-testid="property-instruction-secret-to-path">
+          {t(
+            "apiCallsEditor.scopeSecretToObjectPath",
+            "A vaulted value cannot also be written to a path: clear To Object Path, or the turn fails.",
           )}
         </p>
       )}
@@ -882,13 +886,6 @@ export function QrBuildInstructionsEditor({
 
 // ─── Retry & Backoff (RetryApiCallInstruction) editor ────────────────────────
 
-function parseIntList(raw: string): number[] {
-  return raw
-    .split(",")
-    .map((s) => parseInt(s.trim(), 10))
-    .filter((n) => !isNaN(n));
-}
-
 /**
  * Whether a stored retry policy will actually retry, read with the backend's
  * defaults (`RetryApiCallInstruction`): an omitted `maxRetries` is 3 and omitted
@@ -1019,12 +1016,9 @@ export function RetryApiCallEditor({
         <label className="mb-0.5 block text-[10px] text-muted-foreground">
           {t("apiCallsEditor.retryOnHttpCodes", "Retry on HTTP Codes")}
         </label>
-        <input aria-label={t("apiCallsEditor.retryOnHttpCodes", "Retry on HTTP Codes")}
-          type="text"
-          value={(retry.retryOnHttpCodes ?? []).join(", ")}
-          onChange={(e) =>
-            onChange({ ...retry, retryOnHttpCodes: parseIntList(e.target.value) })
-          }
+        <CodeListInput aria-label={t("apiCallsEditor.retryOnHttpCodes", "Retry on HTTP Codes")}
+          value={retry.retryOnHttpCodes ?? NO_CODES}
+          onChange={(codes) => onChange({ ...retry, retryOnHttpCodes: codes })}
           readOnly={readOnly}
           placeholder="502, 503"
           data-testid="retry-on-codes"

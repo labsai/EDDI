@@ -188,7 +188,8 @@
       "toolsAllBuiltIn": "Todas las herramientas integradas",
       "toolsMemory": "Memoria",
       "toolsShowMore": "Mostrar {{hidden}} más",
-      "toolsShowFewer": "Mostrar menos"
+      "toolsShowFewer": "Mostrar menos",
+      "noPromptStep": "Este agente no tiene un paso LLM en su primer flujo de trabajo, así que aquí no hay ningún prompt del sistema que editar."
     },
     "settings": {
       "hitlApprovalPointsNote": "Estos ajustes controlan cómo se comporta una aprobación. Qué puntos de una discusión la requieren se configura por fase en el Manager.",
