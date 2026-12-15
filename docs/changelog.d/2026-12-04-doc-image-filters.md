@@ -35,6 +35,10 @@
 | 2026-12-04 | JBIG2 decodes through `jbig2-imageio` 3.0.5, admitted only for generic and refinement regions after `Jbig2Guard` walks the segment headers | The decoder allocates bitmaps from the stream's own headers, which the dictionary check never sees | Admitting all JBIG2 (a dozen header bytes can ask for gigabytes); symbol dictionaries and text regions (their bitmaps are sized inside arithmetic-coded data and cannot be bounded before decoding); shipping without the codec |
 ```
 
+### Merge with main
+
+Main gained the document tools (`structure`, `split.*`, `toolsMaxReadsPerTurn`) while this branch gained the image keys: both sets are live in `DocumentsConfigValidator.LIVE_KEYS`, in `DocumentSettings`, and in the documents pages.
+
 ### What's next
 
 WP-2b.3 assembles the blocks into a model's content (`DocumentContentAssembler`), loads the `IMAGE` blobs through `UnitBlocks.imageRefs()`, writes `UnitBlocks.errors()` into the turn's `attachments:errors` and adds `extractDocumentImages`. WP-2b.5 adds the image keys to the Manager.
