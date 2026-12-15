@@ -78,3 +78,18 @@ had not reached `main`, re-implemented on its current code.
 - Not changed: a worker on group schema 6 that cancels a schema-7 pause saves the terminal document without
   `attachmentSelectors`. Released code cannot be changed from here, the document is terminal and no leg runs from it;
   only the record of what was attached is lost, and only during a mixed-version rollout.
+
+### Third review round (2026-12-15)
+
+- `AttachmentForwarder.isWithheld` asks the store for a stored reference's root (`IAttachmentStore.rootOf`) whenever
+  the conversation withholds something, in all three places it guards (whole file, PDF part, earlier-turn re-inline).
+  A derived blob named by its bare reference carries no `doc.root`, and the store serves it through its root, so it
+  passed while its root was withheld. A store that cannot name the root is taken as withheld; a reference the
+  conversation cannot read at all is left to the load, which refuses it.
+- Merged `main` (Drive folder scoping, #1541). `shortcutTargetCheckFailingIsPartial` now fails both reads of the
+  shortcut target: `main` reads it once more, for the folder chain, before the empty-listing confirmation.
+- Not changed: `continueDiscussion` and `followUpWithMember` do not run the schema check a HITL resume runs
+  (`GroupConversationSchemaMigrations.prepareForResume`), so a worker on schema 6 can continue a completed schema-7
+  discussion and save it without `attachmentSelectors`. A later resume then rebuilds from the owner listing, which is
+  what every resume did before this change. The older worker is released code; fencing the two entry points is a
+  separate decision.

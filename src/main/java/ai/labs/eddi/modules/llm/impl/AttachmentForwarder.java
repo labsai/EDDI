@@ -329,7 +329,7 @@ public class AttachmentForwarder {
         // turn is not in the set and stays eligible.
         Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
         if (!withheld.isEmpty()) {
-            earlier = earlier.stream().filter(att -> !isWithheld(att, withheld)).toList();
+            earlier = earlier.stream().filter(att -> !isWithheld(att, withheld, memory.getConversationId())).toList();
             if (earlier.isEmpty()) {
                 return;
             }
@@ -480,7 +480,7 @@ public class AttachmentForwarder {
                     documents);
         }
 
-        if (isWithheld(att, withheld)) {
+        if (isWithheld(att, withheld, conversationId)) {
             // The whole file, attached again after an input guardrail refused the turn
             // it arrived with, is not released by being attached again.
             errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
@@ -541,7 +541,7 @@ public class AttachmentForwarder {
                                       List<String> extracts, List<String> errors, Set<String> withheld,
                                       EffectiveDocumentsConfig documents) {
         String ref = att.getStorageRef();
-        if (isWithheld(att, withheld)) {
+        if (isWithheld(att, withheld, conversationId)) {
             // An input guardrail refused this file on an earlier turn of this
             // conversation; naming part of it again does not release it.
             errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
@@ -745,13 +745,35 @@ public class AttachmentForwarder {
     /**
      * Whether an input guardrail withheld this stored file, or the root it is a
      * view of, on an earlier turn of the conversation.
+     * <p>
+     * The root is the one the store reports, not only the one recorded on the
+     * attachment: a client can name a derived blob (a slice, a split part) by its
+     * bare reference, without {@code doc.root}, and the store serves it through its
+     * root. Asked only when the conversation withholds something. A store that
+     * cannot say is taken as withheld: the file is not sent on a guess.
      */
-    private static boolean isWithheld(Attachment att, Set<String> withheld) {
+    private boolean isWithheld(Attachment att, Set<String> withheld, String conversationId) {
         String ref = att.getStorageRef();
-        if (ref == null || withheld.isEmpty()) {
+        if (ref == null || ref.isBlank() || withheld.isEmpty()) {
             return false;
         }
-        return withheld.contains(ref) || withheld.contains(rootRefOf(att));
+        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+            return true;
+        }
+        if (attachmentStore == null) {
+            return false;
+        }
+        try {
+            String root = attachmentStore.rootOf(ref, conversationId);
+            return root != null && withheld.contains(root);
+        } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+            // Not readable by this conversation at all: the load refuses it.
+            return false;
+        } catch (Exception e) {
+            LOGGER.warnf("Could not establish the root of an attachment of conversation '%s' while files are withheld; "
+                    + "it is not sent (%s)", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+            return true;
+        }
     }
 
     private static String rootRefOf(Attachment att) {

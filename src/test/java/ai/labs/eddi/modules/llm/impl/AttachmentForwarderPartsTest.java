@@ -471,6 +471,74 @@ class AttachmentForwarderPartsTest {
             verify(store, never()).load(any(), any());
         }
 
+        private static final String DERIVED_REF = "attachment://derived-slice";
+
+        private void withholdTheRootOnTurnOne() {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "report.pdf", pdf.length, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+        }
+
+        @Test
+        void aDerivedBlobNamedByItsBareReferenceIsWithheldWithItsRoot() throws Exception {
+            withholdTheRootOnTurnOne();
+            // A slice of the withheld file, named without doc.root: only the store
+            // knows whose view it is.
+            when(store.rootOf(DERIVED_REF, CONV)).thenReturn(REF);
+            attach(new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+            assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+
+        @Test
+        void aDerivedBlobOfAWithheldRootIsNotReinlinedOnALaterTurn() throws Exception {
+            withholdTheRootOnTurnOne();
+            when(store.rootOf(DERIVED_REF, CONV)).thenReturn(REF);
+            attach(new Attachment("image/png", "page.png", 10, DERIVED_REF));
+            forwarder().forward(question(), memory, TEXT_PROVIDER, TEXT_MODEL);
+            memory.startNextStep();
+            List<ChatMessage> third = question();
+
+            forwarder().forward(third, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            assertEquals(1, contents(third).size(), "only the question: no image, no note naming the file");
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        void aStoreThatCannotNameTheRootSendsNothingWhileFilesAreWithheld() throws Exception {
+            withholdTheRootOnTurnOne();
+            when(store.rootOf(DERIVED_REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"));
+            attach(new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        void anotherFileStaysSendableWhileOneIsWithheld() throws Exception {
+            withholdTheRootOnTurnOne();
+            String other = "attachment://other";
+            when(store.rootOf(other, CONV)).thenReturn(other);
+            when(store.load(other, CONV)).thenReturn(pdf);
+            attach(new Attachment("application/pdf", "other.pdf", pdf.length, other));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(2, contents(messages).size());
+            assertInstanceOf(PdfFileContent.class, contents(messages).get(1));
+        }
+
         @Test
         void aFileAcceptedBeforeItWasWithheldStaysSendable() throws Exception {
             // Turn 1 accepted with the file; turn 2 refused with it; turn 3 sends it
