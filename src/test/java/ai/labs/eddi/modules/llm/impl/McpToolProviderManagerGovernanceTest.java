@@ -400,5 +400,22 @@ class McpToolProviderManagerGovernanceTest {
             assertFalse(failure.message().contains("SECRET-TOKEN-1"), failure.message());
             assertTrue(failure.message().contains("https://mcp.example.com:8443"), failure.message());
         }
+
+        @Test
+        @DisplayName("an invalid configuration of an unnamed server reports no userinfo or query secret")
+        void invalidConfigurationNeverEchoesTheUrlSecret() {
+            var config = new McpServerConfig();
+            config.setUrl("https://user:SECRET-PASS-1@mcp.example.com:8443/rpc?token=SECRET-TOKEN-2");
+            config.setTransport("carrier-pigeon");
+
+            var result = withSsrfProtection(false).discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
+
+            assertEquals(1, result.failures().size());
+            var failure = result.failures().get(0);
+            assertEquals("https://mcp.example.com:8443", failure.serverName());
+            String everything = failure.serverName() + "|" + failure.url() + "|" + failure.message();
+            assertFalse(everything.contains("SECRET-PASS-1"), everything);
+            assertFalse(everything.contains("SECRET-TOKEN-2"), everything);
+        }
     }
 }

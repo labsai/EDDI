@@ -800,10 +800,13 @@ public class McpToolProviderManager {
                 // credential are all keyed on that one read (#1179).
                 serverConfig = grantBound(serverConfig, access);
             } catch (IllegalArgumentException e) {
+                // refusalLabel and a redacted URL, never the raw one: an unnamed server's
+                // URL may carry a token in its query or userinfo.
+                String label = refusalLabel(serverConfig);
                 LOGGER.errorf("MCP server '%s' was NOT contacted because its configuration is invalid: %s — "
                         + "the agent runs without this server's tools until the config is fixed",
-                        sanitize(serverName), sanitize(e.getMessage()));
-                failures.add(new McpServerFailure(serverName, url, McpFailureKind.INVALID_CONFIGURATION, e.getMessage()));
+                        sanitize(label), sanitize(e.getMessage()));
+                failures.add(new McpServerFailure(label, UriRedactor.redactUri(url), McpFailureKind.INVALID_CONFIGURATION, e.getMessage()));
                 continue;
             }
 
