@@ -1056,6 +1056,13 @@ skip checkpoints and tool-journal entries entirely, and both paths used to delet
 the memory after a failed attachment or checkpoint delete, which left those copies
 with nothing pointing at them.)
 
+**A turn still running is stopped.** A conversation that has not ended yet is
+ended through the conversation service before anything is deleted, which signals
+its running turn (on this node or on the one holding its lease) to stop before its
+next tool call, and the checkpoints are deleted once more after the memory, for a
+turn that had just passed that check. The delete does not wait for the turn: a tool
+call already executing finishes.
+
 **Ending idle conversations does not restart the retention clock.** Both the
 daily idle sweep and the admin bulk end
 (`POST /conversationstore/conversations/end-inactive`, see

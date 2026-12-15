@@ -612,7 +612,8 @@ public class HealthReportService {
         try {
             // Paged until an eligible run: the newest runs may all belong to another
             // version, or have errored, so filtering one page would miss an older match.
-            for (int index = 0; index < TEST_RUNS_MAX; index += TEST_RUNS_SCANNED) {
+            // index is a page number: the store multiplies it by the page size
+            for (int index = 0; (long) index * TEST_RUNS_SCANNED < TEST_RUNS_MAX; index++) {
                 List<AgentTestRun> page = testRunStore.listByAgent(agentId, index, TEST_RUNS_SCANNED);
                 for (AgentTestRun run : page) {
                     if (deployed != null && !deployed.equals(run.agentVersion())) {

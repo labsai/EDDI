@@ -74,6 +74,8 @@ class AgentTestRunnerTest {
         case "Vienna" -> Step.of(List.of("store_city", "confirm"), "Vienna it is — 3 rooms free.").withProperties(Map.of("city", "Vienna"));
         case "expensive" -> Step.of(List.of("think"), "Thinking hard.").costing(0.6);
         case "approve me" -> Step.of(List.of("request_approval"), "Waiting for a human.").ending(ConversationState.AWAITING_HUMAN);
+        case "crash" -> Step.of(List.of("call_api"), "").ending(ConversationState.ERROR);
+        case "interrupt" -> Step.of(List.of("call_api"), "").ending(ConversationState.EXECUTION_INTERRUPTED);
         default -> Step.of(List.of("fallback"), "Sorry?");
     };
 
@@ -220,6 +222,41 @@ class AgentTestRunnerTest {
         assertEquals(AgentTestRun.Status.PASSED, run.status(), () -> String.valueOf(run.cases()));
         String conversationId = engine.conversations.keySet().iterator().next();
         verify(engine.service).endConversation(conversationId, AgentTestConversations.SYSTEM_ACTOR);
+    }
+
+    @Test
+    @DisplayName("a last turn whose pipeline failed fails the case, also when its expectations hold or it has none")
+    void failedPipelineOnTheLastTurnFailsTheCase() throws Exception {
+        var survives = new Expectation(null, null, null, null, null, null, List.of("transfer_funds"), 3, null, null);
+        for (String input : List.of("crash", "interrupt")) {
+            for (Expectation expect : new Expectation[]{null, survives}) {
+                var testCase = new TestCase("outage", null, null, null, List.of(new Turn(input, null, expect)));
+
+                AgentTestRun run = runner(engine(), 4).run(started(false), suite(null, null, testCase));
+
+                assertEquals(AgentTestRun.Status.FAILED, run.status(), () -> input + " with " + expect + ": " + run.cases());
+                var turn = run.cases().getFirst().attempts().getFirst().turns().getFirst();
+                assertFalse(turn.passed());
+                assertEquals("conversationState", turn.failures().getFirst().expectation());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a case that expects the failed state by name passes, with one judgement of the state")
+    void expectedFailedStatePasses() throws Exception {
+        var expectsError = new Expectation(null, null, null, null, null, null, null, null, null, "ERROR");
+        var testCase = new TestCase("outage", null, null, null, List.of(new Turn("crash", null, expectsError)));
+
+        AgentTestRun run = runner(engine(), 4).run(started(false), suite(null, null, testCase));
+
+        assertEquals(AgentTestRun.Status.PASSED, run.status(), () -> String.valueOf(run.cases()));
+
+        // Another state named: the evaluator's own failure, not a second one on top.
+        var expectsReady = new Expectation(null, null, null, null, null, null, null, null, null, "READY");
+        var wrong = new TestCase("outage", null, null, null, List.of(new Turn("crash", null, expectsReady)));
+        AgentTestRun failed = runner(engine(), 4).run(started(false), suite(null, null, wrong));
+        assertEquals(1, failed.cases().getFirst().attempts().getFirst().turns().getFirst().failures().size());
     }
 
     @Test

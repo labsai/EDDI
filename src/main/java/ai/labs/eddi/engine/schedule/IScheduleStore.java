@@ -103,6 +103,13 @@ public interface IScheduleStore {
      * a {@code nextFire} is supplied. Gating that reset on a non-null nextFire left
      * a re-enabled schedule stuck in FAILED/DEAD_LETTERED and therefore
      * unclaimable.
+     * <p>
+     * The one exception is a row a fire holds at that moment (CLAIMED): its fire
+     * state, {@code nextFire} and the occurrence ids included, is left to that
+     * fire. Resetting it would let a second fire start while the first is still
+     * running. This is the deploy hook's enable (an agent redeployed while one of
+     * its schedules fires); the operator's {@code /enable} goes through
+     * {@link #enableIfTimingUnchanged}, which releases the claim instead.
      *
      * @param scheduleId
      *            the schedule to update
@@ -479,6 +486,13 @@ public interface IScheduleStore {
     List<ScheduleConfiguration> readAllSchedules(int limit, int offset, boolean excludeHitlTimeouts, ScheduleOwnerScope ownerScope)
             throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Every schedule row of the agent, however many there are. The callers act on
+     * the whole set (the deploy and undeploy hooks, export, import), and spent
+     * one-shot rows are kept, so a busy agent has more rows than any fixed page: a
+     * capped read left the rows beyond it enabled after an undeploy and out of an
+     * export. For a listing, use the paged variant.
+     */
     List<ScheduleConfiguration> readSchedulesByAgentId(String agentId) throws IResourceStore.ResourceStoreException;
 
     /**
@@ -844,7 +858,13 @@ public interface IScheduleStore {
     /**
      * {@link #setScheduleEnabled(String, boolean, Instant)} with
      * {@code enabled=true}, applied only while the row's timing equals
-     * {@code expectedTiming}.
+     * {@code expectedTiming}, in one write.
+     * <p>
+     * Unlike {@code setScheduleEnabled}, it resets a CLAIMED row too: the
+     * operator's {@code /enable} releases a claim. The fireId stays, and the
+     * outcome writes of a fire still running then match only a CLAIMED row, so that
+     * fire's late outcome cannot undo the release (a finished one-shot does not
+     * disable the schedule {@code /enable} just re-armed).
      *
      * @param turnOrigin
      *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or

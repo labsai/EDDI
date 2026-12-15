@@ -963,8 +963,20 @@ public class AuditLedgerService implements UserErasureParticipant {
      * verifier already expects — see {@code RestAuditStore.checkChain}).
      */
     private long seedSequence(String conversationId) {
-        long max = auditStore.maxSequence(conversationId);
-        return max >= 0 ? max + 1 : auditStore.countByConversation(conversationId);
+        // The read runs on the submitting thread, and a turn the watchdog abandoned
+        // submits its entries from an interrupted one. An interrupt set when the JDBC
+        // read starts closes its socket (a virtual thread's socket I/O is
+        // interruptible), so on PostgreSQL every entry of a timed-out turn was
+        // recorded unsequenced. The flag is cleared for this one read and restored.
+        boolean interrupted = Thread.interrupted();
+        try {
+            long max = auditStore.maxSequence(conversationId);
+            return max >= 0 ? max + 1 : auditStore.countByConversation(conversationId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /**

@@ -1846,8 +1846,16 @@ class ToolLoopRunner {
                         memory, "before_tool:" + toolRequest.name(),
                         AgentOrchestrator.class.getSimpleName());
             } catch (Exception cpEx) {
-                LOGGER.warnf("Auto-checkpoint failed before tool '%s': %s",
-                        toolRequest.name(), cpEx.getMessage());
+                // With the root cause: the stores wrap it ("Failed to create checkpoint"),
+                // and without it a failure that happens on one database only could not
+                // be told apart from any other.
+                Throwable root = cpEx;
+                while (root.getCause() != null && root.getCause() != root) {
+                    root = root.getCause();
+                }
+                LOGGER.warnf("Auto-checkpoint failed before tool '%s': %s (cause: %s: %s)",
+                        sanitize(toolRequest.name()), sanitize(cpEx.getMessage()), root.getClass().getSimpleName(),
+                        sanitize(root.getMessage()));
             }
         }
 

@@ -437,6 +437,15 @@ new message discards the redo stack. The snapshot's `undoAvailable` and
 `POST /agents/{conversationId}/rerun` executes the last turn again with its
 original input (for example after fixing the agent's configuration) and returns
 the new snapshot. It accepts the snapshot query parameters plus `language`.
+While the conversation is `EXECUTION_INTERRUPTED` it answers `409`: a cancelled,
+disconnected or timed-out turn usually stores nothing, so the last stored turn is
+the one before it, and re-running that would repeat an answer nobody asked to retry.
+Send the message again instead.
+
+After a turn that ended in `ERROR`, the rerun starts at the task that failed: each
+`taskErrors` entry records the failed task's `workflowId` and `taskIndex`, the rerun
+starts there (or at the model, if that comes first) and removes the failure record,
+and the tasks before it — an earlier HTTP call, for example — do not run again.
 
 ## Ending and cancelling
 

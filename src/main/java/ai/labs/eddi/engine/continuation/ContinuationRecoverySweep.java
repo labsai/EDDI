@@ -67,7 +67,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * schedule id is derived from the continuation, so two nodes write one row
  * between them, and the record is marked and moved conditionally on its number
  * and its place. The {@code leader.continuation-recovery} lease only saves the
- * other nodes the reads; on a single node it is always granted.
+ * other nodes the reads; on a single node it is always granted. Liveness does
+ * depend on it: while the cluster store is unreachable the lease is refused (or
+ * cannot be read) on every node and no node sweeps, which this class reports at
+ * WARN after {@link #SKIPPED_PASSES_WARN} passes in a row.
  */
 @ApplicationScoped
 public class ContinuationRecoverySweep {
@@ -130,10 +133,19 @@ public class ContinuationRecoverySweep {
             lease = leases.tryAcquireKey(LEADER_KEY);
         } catch (RuntimeException e) {
             LOGGER.debugf("Continuation recovery skipped: the leader lease could not be read (%s)", e.getMessage());
+            noteSkippedPass();
             return outcomes;
         }
         if (lease.isEmpty()) {
+            noteSkippedPass();
             return outcomes;
+        }
+        if (skippedPasses > 0) {
+            if (stallReported) {
+                LOGGER.infof("Continuation recovery runs again on this node after %d passes without the leader lease", skippedPasses);
+            }
+            skippedPasses = 0;
+            stallReported = false;
         }
         try {
             long now = clock.millis();
@@ -174,6 +186,52 @@ public class ContinuationRecoverySweep {
             }
         }
         return outcomes;
+    }
+
+    /**
+     * After this many passes in a row without the leader lease, a WARN says so. In
+     * a cluster another node normally holds it, but the lease is also refused, or
+     * cannot be read, on every node while the cluster store is unreachable, and
+     * then no node sweeps: a continuation whose schedule write failed waits for the
+     * lease to come back. Said once per streak and only when no node is seen
+     * holding the lease, so a follower whose leader sweeps stays quiet.
+     */
+    static final int SKIPPED_PASSES_WARN = 10;
+
+    /** Passes in a row this node ran without the leader lease. */
+    private volatile int skippedPasses;
+    private volatile boolean stallReported;
+
+    private void noteSkippedPass() {
+        int skipped = ++skippedPasses;
+        if (skipped < SKIPPED_PASSES_WARN || stallReported) {
+            return;
+        }
+        boolean heldElsewhere;
+        try {
+            heldElsewhere = leases.peekKey(LEADER_KEY).isPresent();
+        } catch (RuntimeException e) {
+            heldElsewhere = false;
+        }
+        if (!heldElsewhere) {
+            stallReported = true;
+            LOGGER.warnf("Continuation recovery has not run on this node for %d passes: the leader lease (%s) was refused or "
+                    + "could not be read, and no node is seen holding it. Until it is granted again, a continuation whose "
+                    + "schedule could not be written is not recovered here.", skipped, LEADER_KEY);
+        }
+    }
+
+    /**
+     * Whether this streak of passes without the lease has been reported (for
+     * tests).
+     */
+    boolean stallReported() {
+        return stallReported;
+    }
+
+    /** Passes in a row this node ran without the leader lease (for tests). */
+    int skippedPasses() {
+        return skippedPasses;
     }
 
     /**

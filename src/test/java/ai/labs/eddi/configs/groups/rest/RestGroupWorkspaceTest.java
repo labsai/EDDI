@@ -27,8 +27,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -248,6 +250,7 @@ class RestGroupWorkspaceTest {
     void addCadence_createsScheduleWithMetadata() throws Exception {
         var workspace = workspace();
         when(scheduleStore.createSchedule(any())).thenReturn("sched-9");
+        when(accessGuard.currentTeamSubjects()).thenReturn(List.of("team:support"));
 
         var response = rest.addCadence(GROUP_ID, new CadenceRequest("0 9 * * 1", "UTC", null, 3, 2.50));
 
@@ -255,6 +258,9 @@ class RestGroupWorkspaceTest {
         ArgumentCaptor<ScheduleConfiguration> captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
         verify(scheduleStore).createSchedule(captor.capture());
         var schedule = captor.getValue();
+        // The creator's access, which each fire re-checks against the group.
+        assertEquals(List.of("team:support"), schedule.getCreatorTeams());
+        assertFalse(schedule.isCreatorAdmin());
         assertEquals(TeamCadenceService.METADATA_TYPE_CADENCE,
                 schedule.getMetadata().get(TeamCadenceService.METADATA_TYPE_KEY));
         assertEquals(GROUP_ID, schedule.getMetadata().get(TeamCadenceService.METADATA_GROUP_ID_KEY));
@@ -356,6 +362,23 @@ class RestGroupWorkspaceTest {
 
         assertEquals(400, response.getStatus());
         verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @Test
+    @DisplayName("a cadence keeps the operator's minimum schedule interval, like every other schedule")
+    void addCadence_belowTheMinimumInterval_400() throws Exception {
+        workspace();
+        rest.minIntervalSeconds = 3600;
+
+        var tooOften = rest.addCadence(GROUP_ID, new CadenceRequest("*/5 * * * *", null, null, 0, null));
+
+        assertEquals(400, tooOften.getStatus());
+        assertTrue(tooOften.getEntity().toString().contains("min-interval-seconds"), tooOften.getEntity().toString());
+        verify(scheduleStore, never()).createSchedule(any());
+
+        when(scheduleStore.createSchedule(any())).thenReturn("sched-1");
+        when(workspaceStore.casRevision(any())).thenReturn(true);
+        assertEquals(201, rest.addCadence(GROUP_ID, new CadenceRequest("0 9 * * 1", null, null, 0, null)).getStatus());
     }
 
     @Test

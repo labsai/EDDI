@@ -856,6 +856,20 @@ class RestAgentEngineTest {
          * no language context.
          */
         @Test
+        @DisplayName("a rerun with no stored turn of its own to re-execute is answered 409")
+        void nothingToRerunIs409() throws Exception {
+            var asyncResponse = mock(AsyncResponse.class);
+            doThrow(new IConversationService.NothingToRerunException("interrupted")).when(conversationService)
+                    .say(eq("conv-1"), any(), any(), any(), any(), eq(true), any());
+
+            restAgentEngine.rerunLastConversationStep("conv-1", null, false, false, List.of(), asyncResponse);
+
+            var captor = ArgumentCaptor.forClass(Response.class);
+            verify(asyncResponse).resume(captor.capture());
+            assertEquals(409, captor.getValue().getStatus());
+        }
+
+        @Test
         @DisplayName("a rerun without a language proceeds, with no language context")
         void nullLanguageIsOptional() throws Exception {
             var asyncResponse = mock(AsyncResponse.class);

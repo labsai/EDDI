@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
@@ -95,5 +96,46 @@ class LifecycleManagerFailureReportFallbackTest {
         assertEquals("langchain", entry.get("taskType"));
         assertEquals("stack_overflow", entry.get("errorType"));
         assertEquals("Task 'eddi://ai.labs.llm' failed: OverflowingOnReport", entry.get("text"));
+    }
+
+    @Test
+    @DisplayName("a failure that stops the turn records its position as internal step data, apart from the taskErrors digest")
+    @SuppressWarnings("unchecked")
+    void stoppedTurnRecordsItsRerunPosition() throws Exception {
+        var componentCache = mock(IComponentCache.class);
+        var workflowId = mock(IResourceStore.IResourceId.class);
+        when(workflowId.getId()).thenReturn("pkg-1");
+        when(workflowId.getVersion()).thenReturn(1);
+        when(componentCache.getComponentMap(anyString())).thenReturn(new HashMap<>());
+        var lifecycleManager = new LifecycleManager(componentCache, workflowId);
+
+        var first = mock(ILifecycleTask.class);
+        when(first.getId()).thenReturn(new TaskId("ai.labs.parser"));
+        when(first.getType()).thenReturn("parser");
+        var failing = mock(ILifecycleTask.class);
+        when(failing.getId()).thenReturn(new TaskId("ai.labs.httpcalls"));
+        when(failing.getType()).thenReturn("httpcalls");
+        doThrow(new IllegalStateException("upstream down")).when(failing).execute(any(), any());
+        lifecycleManager.addLifecycleTask(first);
+        lifecycleManager.addLifecycleTask(failing);
+
+        var memory = mock(IConversationMemory.class);
+        var step = mock(ConversationStep.class);
+        when(memory.getCurrentStep()).thenReturn(step);
+        when(memory.getConversationId()).thenReturn("conv1");
+        when(memory.getAgentId()).thenReturn("agent1");
+        when(step.snapshotDataIdentities()).thenReturn(new HashMap<>());
+        when(step.snapshotOutputKeys()).thenReturn(new HashSet<>());
+        when(step.getAllElements()).thenReturn(new LinkedList<>());
+        when(step.getConversationOutput()).thenReturn(new ConversationOutput());
+
+        assertThrows(LifecycleException.class, () -> lifecycleManager.executeLifecycle(memory, null));
+
+        var recorded = ArgumentCaptor.forClass(List.class);
+        verify(step).set(eq(MemoryKeys.RERUN_FAILED_TASKS), recorded.capture());
+        var position = (Map<String, Object>) recorded.getValue().getFirst();
+        assertEquals("pkg-1", position.get("workflowId"));
+        assertEquals(1, position.get("taskIndex"));
+        assertEquals("httpcalls", position.get("taskType"));
     }
 }
