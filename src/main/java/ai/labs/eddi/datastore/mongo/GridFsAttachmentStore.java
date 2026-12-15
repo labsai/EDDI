@@ -2799,20 +2799,35 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         Bson filter = storageRef != null ? Filters.and(refFilter(storageRef), libraryRoots(ownerKey)) : libraryRoots(ownerKey);
         List<AttachmentRootDeleted> roots = new ArrayList<>();
-        List<String> refs = new ArrayList<>();
         List<Map.Entry<BlobLocator, String>> retired = new ArrayList<>();
-        for (GridFSFile root : primaryReadBucket.find(filter)) {
-            String ref = canonicalRef(root);
-            deleteFile(root, retired);
-            refs.add(ref);
-            roots.add(rootDeleted(root, ref));
-        }
-        if (!refs.isEmpty()) {
-            for (GridFSFile derived : primaryReadBucket.find(Filters.in("metadata." + META_ROOT_REF, refs))) {
-                deleteFile(derived, retired);
+        // The candidates are read without a lock; each is then deleted under its own
+        // source lock — the one moveOwner and promote hold — and read again with the
+        // owner condition, so a document moved to another owner meanwhile is skipped,
+        // not deleted by the old owner's sweep. One lock at a time: no ordering to
+        // keep.
+        for (GridFSFile candidate : primaryReadBucket.find(filter)) {
+            List<String[]> held = new ArrayList<>();
+            try {
+                lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
+                GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey))).first();
+                if (root == null) {
+                    continue;
+                }
+                String ref = canonicalRef(root);
+                deleteFile(root, retired);
+                for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
+                    deleteFile(derived, retired);
+                }
+                grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
+                roots.add(rootDeleted(root, ref));
+            } catch (AttachmentStoreException e) {
+                throw new RuntimeException("Failed to delete library documents", e);
+            } finally {
+                releaseAll(held);
             }
-            grantsCollection.deleteMany(Filters.in(GRANT_STORAGE_REF, refs));
-            LOGGER.debugf("Deleted %d library documents", refs.size());
+        }
+        if (!roots.isEmpty()) {
+            LOGGER.debugf("Deleted %d library documents", roots.size());
         }
         discardAll(retired);
         DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);

@@ -44,6 +44,7 @@ New `LibraryStoreContract`, run against real databases by `GridFsAttachmentStore
 - **MongoDB grant eviction is not serialized:** two grants written at the same moment to a library document at its cap may each evict the other's (with the default cap of 1,000 this needs a thousand conversations opening it at once). PostgreSQL serializes eviction on the root's row.
 - **A MongoDB promote that stops between re-keying the views and the root** (a node crash, a lost connection) leaves views keyed to the library under a root its conversation still owns; the conversation's cascade still deletes them by root, and promoting again finishes the move.
 - **GDPR export** lists a conversation's files through `listByConversation`, so a promoted document drops out of its origin conversation's export; WP-5a.4's library export covers it.
+- **MongoDB owner erasure no longer races `moveOwner`:** `deleteByOwner` and `deleteLibraryDocument` take each root's source lock (the one `moveOwner` and `promote` hold) and re-read the root with the owner condition before deleting it and its lineage, so a document that moved to another owner meanwhile is skipped. PostgreSQL already re-evaluates the owner condition under `FOR UPDATE`.
 
 ### What's next
 

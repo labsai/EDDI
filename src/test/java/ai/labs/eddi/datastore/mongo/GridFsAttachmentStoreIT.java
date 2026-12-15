@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.AttachmentLockOrder.Lock;
 import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.LibraryStoreContract;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.attachments.AttachmentStoreContract;
 import ai.labs.eddi.engine.attachments.Derivation;
@@ -541,6 +542,39 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         assertThrows(IAttachmentStore.AttachmentQuotaExceededException.class, () -> racing.storeDerived(image("c", 100), "image/png", "i1.png",
                 Derivation.of(root, Derivation.Kind.IMAGE, "i1"), OWNER));
         assertEquals(0, lineageRows(root), "the view is gone and no replacement was stored");
+    }
+
+    @Test
+    @DisplayName("an owner's sweep skips a library document that moved to another owner while it waited for the document's lock")
+    void aSweepSkipsADocumentThatMovedOwnerMeanwhile() throws Exception {
+        String root = store.store(sized("m", 40), "text/plain", "r.txt", ORIGIN, "default", LIB_USER).storageRef();
+        store.promote(root, ORIGIN, LIB_MINE, new LibraryMeta("Report", "report", null, null));
+        String lock = GridFsAttachmentStore.lockKey(new Lock(AttachmentLockOrder.Scope.SOURCE, root));
+        String token = store.acquireLock(lock);
+        long[] deleted = {-1};
+        Throwable[] failure = new Throwable[1];
+        Thread sweep = new Thread(() -> {
+            try {
+                deleted[0] = store.deleteByOwner(LIB_KEY);
+            } catch (Throwable t) {
+                failure[0] = t;
+            }
+        });
+        try {
+            sweep.start();
+            // The sweep has read its candidate and waits for the lock moveOwner holds;
+            // the move commits, then releases.
+            Thread.sleep(500);
+            assertTrue(sweep.isAlive(), "the sweep waits for the document's lock");
+            files().updateOne(Filters.eq("metadata.storageRef", root), Updates.set("metadata.ownerKey", LIB_OTHER_KEY));
+        } finally {
+            store.releaseLock(lock, token);
+        }
+        sweep.join(30_000);
+
+        assertEquals(null, failure[0]);
+        assertEquals(0, deleted[0], "a document that moved is not the old owner's to delete");
+        assertEquals(1, store.listByOwner(LIB_OTHER_KEY, null, true, 0, 10).size(), "it is still there, under its new owner");
     }
 
     private static byte[] sized(String letter, int length) {
