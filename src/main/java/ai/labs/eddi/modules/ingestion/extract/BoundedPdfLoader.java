@@ -125,9 +125,21 @@ public final class BoundedPdfLoader {
     static PDDocument load(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxXrefEntries,
                            boolean lenient)
             throws IOException {
+        return load(source, streamCache, maxXrefEntries, Long.MAX_VALUE, lenient);
+    }
+
+    /**
+     * Like the overload without {@code maxSections}, and also refuses a document
+     * whose cross-reference sections (one per incremental save, along the
+     * {@code /Prev} chain) pass {@code maxSections}. That refusal is an
+     * {@link XrefSectionsExceeded}, thrown after {@code source} is closed.
+     */
+    static PDDocument load(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxXrefEntries,
+                           long maxSections, boolean lenient)
+            throws IOException {
         PDDocument document;
         try {
-            document = new BoundedParser(source, streamCache, maxXrefEntries).parse(lenient);
+            document = new BoundedParser(source, streamCache, maxXrefEntries, maxSections).parse(lenient);
         } catch (XrefLimitExceeded e) {
             closeQuietly(source, e);
             throw tooManyObjects(maxXrefEntries, e);
@@ -177,13 +189,14 @@ public final class BoundedPdfLoader {
      * whose document counts the objects its object streams declare.
      */
     private static final class BoundedParser extends PDFParser {
-        BoundedParser(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxEntries)
+        BoundedParser(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxEntries,
+                long maxSections)
                 throws IOException {
             // No cache function here: the document PDFParser creates with it is
             // replaced at once, and a null function allocates no cache for it.
             super(source, "", null, null, null);
             document = new BoundedDocument(new CapturingCache(streamCache), this, maxEntries);
-            xrefTrailerResolver = new CountingResolver(maxEntries);
+            xrefTrailerResolver = new CountingResolver(maxEntries, maxSections);
         }
     }
 
@@ -317,10 +330,26 @@ public final class BoundedPdfLoader {
      */
     private static final class CountingResolver extends XrefTrailerResolver {
         private final long maxEntries;
+        private final long maxSections;
         private long entries;
+        private long sections;
 
-        CountingResolver(long maxEntries) {
+        CountingResolver(long maxEntries, long maxSections) {
             this.maxEntries = maxEntries;
+            this.maxSections = maxSections;
+        }
+
+        /**
+         * A section ({@code xref … trailer}, or a cross-reference stream) costs a
+         * section object, its map and its trailer even when it holds no entry, so
+         * entries alone do not bound the heap.
+         */
+        @Override
+        public void nextXrefObj(long startBytePos, XRefType type) {
+            if (++sections > maxSections) {
+                throw new XrefSectionsExceeded();
+            }
+            super.nextXrefObj(startBytePos, type);
         }
 
         @Override
@@ -335,6 +364,7 @@ public final class BoundedPdfLoader {
         protected void reset() {
             super.reset();
             entries = 0;
+            sections = 0;
         }
 
         /**
@@ -400,6 +430,13 @@ public final class BoundedPdfLoader {
         @Override
         public Set<Entry<COSObjectKey, Long>> entrySet() {
             return delegate.entrySet();
+        }
+    }
+
+    /** Thrown out of PDFBox's parser past the cross-reference section cap. */
+    static final class XrefSectionsExceeded extends RuntimeException {
+        XrefSectionsExceeded() {
+            super("cross-reference sections over the cap", null, false, false);
         }
     }
 

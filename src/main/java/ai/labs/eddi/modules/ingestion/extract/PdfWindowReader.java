@@ -5,13 +5,10 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import org.apache.pdfbox.cos.COSObject;
-import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.io.RandomAccessRead;
 import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
-import org.apache.pdfbox.pdfparser.PDFParser;
-import org.apache.pdfbox.pdfparser.XrefTrailerResolver;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.ResourceCache;
 import org.apache.pdfbox.pdmodel.documentinterchange.markedcontent.PDPropertyList;
@@ -277,7 +274,11 @@ public final class PdfWindowReader {
                 throw new UnreadableDocumentException(ENCRYPTED);
             }
             PdfStructureExtractor.requireReadablePageTree(document, window.deadline(), options.maxPages());
-            return op.apply(document, window);
+            T result = op.apply(document, window);
+            // PDFBox swallows some refusals while it reads (an object stream that
+            // declares too many objects, in lenient mode); the document remembers.
+            BoundedPdfLoader.requireWithinCap(document);
+            return result;
         } catch (UnreadableDocumentException e) {
             throw e;
         } catch (IOException | RuntimeException e) {
@@ -300,100 +301,21 @@ public final class PdfWindowReader {
             throw new UnreadableDocumentException(NOT_A_PDF, e);
         }
         try {
-            // The document owns the source from here and closes it with itself.
-            return new BoundedParser(source, streamCache, options.maxXrefEntries()).parse(lenient);
-        } catch (XrefLimitExceeded e) {
-            closeQuietly(source, e);
-            throw new UnreadableDocumentException("This PDF declares more than " + options.maxXrefEntries()
-                    + " objects, more than one document may have. If the file is genuine, split it into smaller "
-                    + "files and upload those.", e);
-        } catch (XrefSectionsExceeded e) {
-            closeQuietly(source, e);
+            // The same bounded parse as the in-memory path: it caps cross-reference
+            // entries (also those a lenient repair recovers and those an object
+            // stream lists) and sections. The document owns the source from here and
+            // closes it with itself; on any failure the loader has closed it.
+            return BoundedPdfLoader.load(source, streamCache, options.maxXrefEntries(), MAX_XREF_SECTIONS, lenient);
+        } catch (BoundedPdfLoader.XrefSectionsExceeded e) {
             throw new UnreadableDocumentException("This PDF's internal index has more than " + MAX_XREF_SECTIONS
                     + " sections, more than one document may have. Open it in a PDF viewer, save a new copy, and "
                     + "upload that.", e);
+        } catch (UnreadableDocumentException e) {
+            throw e;
         } catch (InvalidPasswordException e) {
-            closeQuietly(source, e);
             throw new UnreadableDocumentException(ENCRYPTED, e);
         } catch (IOException | RuntimeException e) {
-            closeQuietly(source, e);
             throw new UnreadableDocumentException(lenient ? NOT_A_PDF : BROKEN_INDEX, e);
-        } catch (Error e) {
-            closeQuietly(source, e);
-            throw e;
-        }
-    }
-
-    /**
-     * A strict or lenient PDFBox parser whose cross-reference map refuses to grow
-     * past a cap.
-     *
-     * <p>
-     * PDFBox holds every cross-reference entry it reads in a map, and does so again
-     * in every window. Nothing in PDFBox bounds it: a large table of
-     * {@code 0000000000 00000 n} lines, or a few hundred bytes of cross-reference
-     * stream with {@code /W [0 0 0]} and a {@code /Size} of two billion, fills the
-     * heap before a page is read. Every entry, from a table or a stream, in strict
-     * or lenient parsing, goes through {@link XrefTrailerResolver#setXRef}, so the
-     * parser's own resolver is replaced by one that counts the calls and stops the
-     * parse when they pass the cap. That is exact whatever the file's syntax, which
-     * a separate pre-scan of the cross-reference sections could not be.
-     */
-    private static final class BoundedParser extends PDFParser {
-        BoundedParser(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxEntries)
-                throws IOException {
-            super(source, "", null, null, streamCache);
-            xrefTrailerResolver = new CountingResolver(maxEntries);
-        }
-    }
-
-    /**
-     * Counts entries and sections; past either cap it throws instead of storing. A
-     * section ({@code xref … trailer}, or a cross-reference stream, along the
-     * {@code /Prev} chain) costs a section object, its map and its trailer even
-     * when it holds no entry, so entries alone do not bound the heap.
-     */
-    private static final class CountingResolver extends XrefTrailerResolver {
-        private final long maxEntries;
-        private long entries;
-        private long sections;
-
-        CountingResolver(long maxEntries) {
-            this.maxEntries = maxEntries;
-        }
-
-        @Override
-        public void nextXrefObj(long startBytePos, XRefType type) {
-            if (++sections > MAX_XREF_SECTIONS) {
-                throw new XrefSectionsExceeded();
-            }
-            super.nextXrefObj(startBytePos, type);
-        }
-
-        @Override
-        public void setXRef(COSObjectKey objKey, long offset) {
-            if (++entries > maxEntries) {
-                throw new XrefLimitExceeded();
-            }
-            super.setXRef(objKey, offset);
-        }
-    }
-
-    /** Thrown out of PDFBox's parser past {@link #MAX_XREF_SECTIONS}. */
-    private static final class XrefSectionsExceeded extends RuntimeException {
-        XrefSectionsExceeded() {
-            super("cross-reference sections over the cap", null, false, false);
-        }
-    }
-
-    /**
-     * Thrown out of PDFBox's parser at the cap. Unchecked and not an
-     * {@link IllegalArgumentException}, the one exception PDFBox catches around
-     * {@code setXRef}, so nothing inside the parser absorbs it.
-     */
-    private static final class XrefLimitExceeded extends RuntimeException {
-        XrefLimitExceeded() {
-            super("cross-reference entries over the cap", null, false, false);
         }
     }
 
@@ -408,14 +330,6 @@ public final class PdfWindowReader {
             read = in.readNBytes(head, 0, head.length);
         }
         return new String(head, 0, read, StandardCharsets.ISO_8859_1).contains("%PDF-");
-    }
-
-    private static void closeQuietly(RandomAccessRead source, Throwable cause) {
-        try {
-            source.close();
-        } catch (IOException e) {
-            cause.addSuppressed(e);
-        }
     }
 
     static void requireBefore(Instant deadline) {

@@ -253,6 +253,59 @@ class PdfWindowReaderTest {
     }
 
     @Test
+    @DisplayName("a table that breaks partway is rebuilt and counted once: five entries pass at cap 5, fail at cap 4")
+    void lenientRebuildCountsAgainFromZero() {
+        // Five entries are stored, then a corrupt sixth line makes PDFBox rebuild the
+        // table from the five objects it finds; the count starts again there.
+        Path pdf = PdfFixtures.writeTo(dir.resolve("broken-six.pdf"), BoundedPdfLoaderTest.fiveObjectPdf(true));
+
+        String text = new PdfWindowReader(reader.options().withCaps(5, 1_000)).withWindow(pdf, 1, 1,
+                (document, window) -> text(document, window));
+        assertTrue(text.contains("Hello"), text);
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> new PdfWindowReader(reader.options().withCaps(4, 1_000)).withWindow(pdf, 1, 1, (d, w) -> null));
+        assertTrue(refused.getMessage().contains("declares more than 4 objects"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("object-stream entries a lenient rebuild recovers are counted: 200 listed objects pass at cap 5000, fail at cap 50")
+    void objectStreamEntriesRecoveredByLenientRebuildAreCounted() {
+        Path pdf = PdfFixtures.writeTo(dir.resolve("objstm-200.pdf"), BoundedPdfLoaderTest.objectStreamWithoutXrefPdf(200));
+
+        String text = new PdfWindowReader(reader.options().withCaps(5_000, 1_000)).withWindow(pdf, 1, 1,
+                (document, window) -> text(document, window));
+        assertTrue(text.contains("Hello"), text);
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> new PdfWindowReader(reader.options().withCaps(50, 1_000)).withWindow(pdf, 1, 1, (d, w) -> null));
+        assertTrue(refused.getMessage().contains("declares more than 50 objects"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("an object stream declaring more objects than the cap is refused before its header is read, though it lists one")
+    void objectStreamDeclaringMoreThanTheCapIsRefused() {
+        Path pdf = PdfFixtures.writeTo(dir.resolve("objstm-n200.pdf"),
+                BoundedPdfLoaderTest.objectStreamsWithoutXrefPdf(1, 200));
+
+        new PdfWindowReader(reader.options().withCaps(5_000, 1_000)).withWindow(pdf, 1, 1, (d, w) -> null);
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> new PdfWindowReader(reader.options().withCaps(50, 1_000)).withWindow(pdf, 1, 1, (d, w) -> null));
+        assertTrue(refused.getMessage().contains("declares more than 50 objects"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("a refusal PDFBox swallows while the window reads an object stream is still reported, in the window's result")
+    void swallowedRefusalIsReportedByTheWindow() {
+        Path big = PdfFixtures.writeTo(dir.resolve("swallow-60.pdf"), BoundedPdfLoaderTest.spaceWidthInObjectStreamPdf(60));
+        Path small = PdfFixtures.writeTo(dir.resolve("swallow-1.pdf"), BoundedPdfLoaderTest.spaceWidthInObjectStreamPdf(1));
+        var capped = new PdfWindowReader(reader.options().withCaps(50, 1_000));
+
+        assertTrue(capped.withWindow(small, 1, 1, (document, window) -> text(document, window)).contains("Hello"));
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> capped.withWindow(big, 1, 1, (document, window) -> text(document, window)));
+        assertTrue(refused.getMessage().contains("declares more than 50 objects"), refused.getMessage());
+    }
+
+    @Test
     @DisplayName("more pages than allowed are refused while the page tree is walked")
     void pageCap() {
         Path pdf = PdfFixtures.writeTo(dir.resolve("plain.pdf"), PdfFixtures.plain(5));
