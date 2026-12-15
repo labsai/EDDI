@@ -26,8 +26,12 @@
   client sends may reach it.
 - **Separate keys from `doc.root` / `doc.derived`.** Those mark a recorded derived selector for the attachment
   listing; setting them on a blob a client named by its bare reference would list it as a view.
-- **A store that fails at intake refuses the attachment**, with the same fixed reason as a failed metadata read. A
-  file taken in without its lineage could later be withheld by less than it is.
+- **A store that fails the lineage read at intake keeps the attachment without a record** (review of #1672). The
+  first version refused it. That also removed it from the step, and a refused turn withholds only what its step
+  holds: the file stayed in the store, readable on a later turn, with nothing left to withhold it by. Kept without a
+  record, it is resolved through the store when a turn is refused, as before this change. A blob that is gone or
+  belongs to another conversation by the second read is still refused, and a failed derivation read records no root
+  either, since a root without the view flag would count the slice as the root itself.
 - **Cost moves to intake.** Every stored attachment on every turn costs two more store reads when it is taken in;
   the reads after a refused turn go away for attachments recorded this way.
 - **Visible in detailed snapshots.** A step's attachment now shows the root reference of a derived blob the client

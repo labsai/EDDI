@@ -314,7 +314,7 @@ class AttachmentContextExtractorTest {
         }
 
         @Test
-        void aStoreThatCannotNameTheLineageRefusesTheAttachment() throws Exception {
+        void aStoreThatCannotNameTheLineageKeepsTheAttachmentWithoutARecord() throws Exception {
             var store = mock(IAttachmentStore.class);
             when(store.getMetadata(eq("ref-1"), any()))
                     .thenReturn(new IAttachmentStore.Attachment("ref-1", "doc.pdf", "application/pdf", 10, "conv-1"));
@@ -322,9 +322,54 @@ class AttachmentContextExtractorTest {
 
             var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-1")), store, "conv-1", 5);
 
+            assertTrue(result.errors().isEmpty());
+            assertEquals(1, result.attachments().size(), "dropped, a refused turn would have nothing to withhold it by");
+            assertNull(AttachmentContextExtractor.recordedIdentity(result.attachments().get(0)));
+        }
+
+        @Test
+        void aDerivationReadThatFailsRecordsNoRootEither() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-slice"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-slice", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-slice"), any())).thenReturn("ref-root");
+            when(store.getDerivation(eq("ref-slice"), any())).thenThrow(new IllegalStateException("down"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-slice")), store, "conv-1", 5);
+
+            assertEquals(1, result.attachments().size());
+            assertNull(AttachmentContextExtractor.recordedIdentity(result.attachments().get(0)),
+                    "a root without the view flag would withhold the slice as if it were the root");
+        }
+
+        @Test
+        void aBlobGoneBetweenTheTwoReadsIsStillRefused() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-1"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-1", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-1"), any())).thenThrow(new IAttachmentStore.AttachmentNotFoundException("ref-1"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-1")), store, "conv-1", 5);
+
             assertTrue(result.attachments().isEmpty());
             assertEquals(1, result.errors().size());
-            assertFalse(result.errors().get(0).contains("down"), "the store's own reason is not passed on");
+        }
+
+        @Test
+        void aFileTakenInWhileTheLineageReadFailedIsWithheldOnceTheStoreAnswers() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-slice"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-slice", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-slice"), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down")).thenReturn("ref-root");
+            when(store.getDerivation(eq("ref-slice"), any()))
+                    .thenReturn(Optional.of(new Derivation("ref-root", null, Derivation.Kind.TEXT_PART, "u1", null, null)));
+
+            var taken = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-slice")), store, "conv-1", 5).attachments();
+            IConversationMemory memory = AttachmentsFromPreviousTurns.memoryWithSteps(List.<Object>copyOf(taken));
+            when(memory.getConversationId()).thenReturn("conv-1");
+            AttachmentsFromPreviousTurns.withhold(memory, 0);
+
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
         }
 
         @Test

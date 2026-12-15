@@ -386,10 +386,12 @@ public final class AttachmentContextExtractor {
      * A turn refused later then withholds by the root verified here, without asking
      * the store again and whether or not the blob still exists by then.
      * <p>
-     * A store that fails here fails the attachment, like the metadata read before
-     * it: a file taken in without its lineage could later be withheld by less than
-     * it is. A store that names no root records nothing, and the rule asks it again
-     * when it needs to.
+     * A store that names no root records nothing, and the rule asks it again when
+     * it needs to. So does a store that fails here: the attachment is kept without
+     * a record. Dropping it would also drop it from the step, and a refused turn
+     * withholds only what its step holds; the file would then stay in the store,
+     * readable on a later turn, with nothing left to withhold it by. A blob that is
+     * gone or not this conversation's by now is still refused.
      */
     private static void recordLineage(Attachment att, IAttachmentStore store, String conversationId)
             throws IAttachmentStore.AttachmentStoreException {
@@ -398,11 +400,21 @@ public final class AttachmentContextExtractor {
             metadata.remove(AttachmentSelector.META_STORE_ROOT);
             metadata.remove(AttachmentSelector.META_STORE_VIEW);
         }
-        String root = store.rootOf(att.getStorageRef(), conversationId);
-        if (root == null || root.isBlank()) {
+        String root;
+        Optional<?> derivation;
+        try {
+            root = store.rootOf(att.getStorageRef(), conversationId);
+            if (root == null || root.isBlank()) {
+                return;
+            }
+            derivation = store.getDerivation(att.getStorageRef(), conversationId);
+        } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+            throw e;
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not record the lineage of a stored attachment of conversation '%s' (%s); it is kept without one",
+                    LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return;
         }
-        Optional<?> derivation = store.getDerivation(att.getStorageRef(), conversationId);
         if (metadata == null) {
             metadata = new LinkedHashMap<>();
             att.setMetadata(metadata);
