@@ -9,6 +9,11 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.FailOutcome;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkClaim;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkRequest;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -39,7 +44,11 @@ import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
+import ai.labs.eddi.modules.llm.impl.ProviderBillingException;
+import ai.labs.eddi.modules.llm.impl.ProviderRetryHints;
+import ai.labs.eddi.modules.llm.impl.ProviderThrottledException;
 import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
+import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.Metadata;
@@ -53,6 +62,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
@@ -65,6 +75,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.function.Supplier;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -125,6 +137,59 @@ public class IngestionPipeline {
      * per document is not. Not final only so a test can make every document report.
      */
     Duration progressReportInterval = Duration.ofSeconds(2);
+
+    /**
+     * How long after a daily quota stop the next scheduled run waits, when the
+     * provider's reset time is not known. Gemini's is: midnight Pacific time.
+     * Field-injected with its default so the hand-assembled pipeline keeps it.
+     */
+    @ConfigProperty(name = "eddi.ingestion.throttle.daily-cooldown", defaultValue = "1h")
+    Duration dailyCooldown = Duration.ofHours(1);
+
+    /**
+     * How long after a rate-limit stop the next scheduled run waits, when the
+     * provider named no time.
+     */
+    @ConfigProperty(name = "eddi.ingestion.throttle.cooldown", defaultValue = "1m")
+    Duration throttleCooldown = Duration.ofMinutes(1);
+
+    /** The time the throttle gate compares against; replaced in tests. */
+    Supplier<Instant> clock = Instant::now;
+
+    /**
+     * How often a queued document may fail before it is poisoned — left alone until
+     * its version changes or "retry failed" re-arms it. A throttle, a budget stop
+     * or lost ownership is not a failure and does not count.
+     */
+    @ConfigProperty(name = "eddi.rag.ingestion.work.max-attempts", defaultValue = "5")
+    int maxWorkAttempts = 5;
+
+    /** How many queued documents the drain claims at a time. */
+    @ConfigProperty(name = "eddi.rag.ingestion.work.claim-batch", defaultValue = "20")
+    int claimBatch = 20;
+
+    /**
+     * Whether discovery queues the documents it lists in the work table instead of
+     * processing each where it was found. Not final only so a test can compare.
+     */
+    boolean queueWork = true;
+
+    /** The first backoff after a failed attempt; it doubles per attempt. */
+    static final Duration WORK_RETRY_BACKOFF = Duration.ofMinutes(1);
+
+    /** The longest backoff after a failed attempt. */
+    static final Duration MAX_WORK_RETRY_BACKOFF = Duration.ofHours(1);
+
+    /** How soon a continuation fires when work is due at once. */
+    static final Duration CONTINUATION_DELAY = Duration.ofSeconds(30);
+
+    /**
+     * Arms and withdraws the one-shot that drains what a run left queued.
+     * Field-injected; null in a hand-assembled pipeline, which then leaves queued
+     * work for the next run.
+     */
+    @Inject
+    RagIngestionContinuations continuations;
 
     /**
      * Metadata key that ties a segment back to its document, used to replace it.
@@ -272,6 +337,79 @@ public class IngestionPipeline {
     }
 
     /**
+     * Until when a scheduled run of this source should not start, because its last
+     * run was stopped by the embedding provider's rate limit and the provider is
+     * not taking calls yet.
+     *
+     * <p>
+     * Asked before the source is listed or the provider called: without it a
+     * {@code *}{@code /10} cron re-listed a whole drive and spent the provider's
+     * quota again on every fire until the quota came back, only to stop as
+     * {@code THROTTLED} once more. The time is the last run's {@code resumeAfter};
+     * a run that recorded none (the provider named no time for a rate limit) waits
+     * {@link #throttleCooldown} from when it finished.
+     *
+     * <p>
+     * Only the source's latest run counts: once a run gets past the throttle, the
+     * gate is open. A store that cannot answer opens it too — a gate that fails
+     * closed would stop a source for good over a read error.
+     *
+     * @return the time the provider takes calls again, while it is still ahead;
+     *         empty when a run may start now
+     */
+    public Optional<Instant> throttledUntil(String ragConfigId, IngestionSource source) {
+        List<IngestionRun> latest;
+        try {
+            latest = stateStore.listRuns(stateKey(ragConfigId, source), 1);
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "Could not read the last run of source '%s'; not holding it back",
+                    LogSanitizer.sanitize(source.getName()));
+            return Optional.empty();
+        }
+        if (latest.isEmpty()) {
+            return Optional.empty();
+        }
+        IngestionRun last = latest.get(0);
+        if (last.status() == IngestionRun.Status.RUNNING
+                || !WebCrawler.StopReason.THROTTLED.name().equals(last.stopReason())) {
+            return Optional.empty();
+        }
+        Instant until = last.resumeAfter();
+        if (until == null && last.finishedAt() != null) {
+            until = last.finishedAt().plus(throttleCooldown);
+        }
+        return until != null && until.isAfter(clock.get()) ? Optional.of(until) : Optional.empty();
+    }
+
+    /**
+     * When the provider takes calls again after the refusal that stopped a run.
+     *
+     * <ul>
+     * <li>A daily quota: the provider's documented reset — Gemini's is midnight
+     * Pacific time — or, where none is known, the delay it named, or
+     * {@link #dailyCooldown}.</li>
+     * <li>A rate limit: the delay the provider named, or null when it named none —
+     * not the 30 s fallback, which is a guess. The gate then uses
+     * {@link #throttleCooldown}.</li>
+     * </ul>
+     */
+    Instant resumeAfter(ProviderThrottledException e, Instant now) {
+        if (e.daily()) {
+            if (e.quotaId() == null && e.retryAfter() != null) {
+                // Judged daily only by the length of the delay the provider named, not by
+                // a quota it named: that delay is the better answer.
+                return now.plus(e.retryAfter());
+            }
+            Optional<Instant> reset = ProviderRetryHints.dailyReset(e.provider(), now);
+            if (reset.isPresent()) {
+                return reset.get();
+            }
+            return now.plus(e.retryAfter() != null ? e.retryAfter() : dailyCooldown);
+        }
+        return e.retryAfter() == null ? null : now.plus(e.retryAfter());
+    }
+
+    /**
      * Releases a reservation that will never be worked on — the worker thread could
      * not be started. Leaving it claimed would block the source until it is reaped.
      */
@@ -366,12 +504,40 @@ public class IngestionPipeline {
             if (mode == Mode.INGEST) {
                 markForSweepIfFresh(source, sourceKey, runId);
             }
-            SourceRun sourceRun = discover(connectors.forType(source.getType()), source, sourceKey, runId, mode,
-                    collector);
+            SourceConnector connector = connectors.forType(source.getType());
+            // Set before the access check, not after it: the check, discovery and every
+            // fetch draw on one budget, so a request or a retry cannot start a fresh
+            // allowance past the point the run has to stop. It is also the run's one
+            // deadline: discovery stops at it, and a provider's rate limit is waited out
+            // only as long as it allows.
+            Instant deadline = uploadDeadline(clock.get(), source);
+            collector.deadline = deadline;
+            SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW,
+                    sourceCredentials, deadline);
+            // A continuation drains what an earlier listing queued and lists nothing,
+            // so it concludes nothing about what is gone: INCREMENTAL coverage.
+            boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
+            SourceRun sourceRun;
+            if (drainOnly) {
+                sourceRun = new SourceRun(WebCrawler.StopReason.COMPLETED, Coverage.INCREMENTAL, false, null, null,
+                        null);
+            } else {
+                sourceRun = discover(connector, context, source, mode, collector);
+                collector.flushQueue();
+            }
 
             // Added to, not assigned: a file retired as unreadable during the run is
             // already counted.
             collector.tombstoned += reconcileDeletions(source, sourceKey, runId, mode, sourceRun, collector);
+
+            if (mode == Mode.INGEST) {
+                // After the reconciliation, which judges the listing alone: whatever the
+                // drain then meets — a throttle, the deadline — says nothing about which
+                // documents exist.
+                drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                sourceRun = afterDrain(sourceRun, collector);
+                armContinuation(ragConfigId, source, sourceKey, collector);
+            }
 
             // A run that wrote nothing (every document unchanged) never meets the
             // retired store's refusal, yet its documents are not in the knowledge
@@ -421,6 +587,14 @@ public class IngestionPipeline {
             // it is full, every later run says the same until an operator acts; when
             // it was replaced mid-run, the next run re-embeds into the new store.
             return IngestionRun.Status.FAILED;
+        }
+        if (collector.providerRefused != null) {
+            // The provider account's balance is spent: every run fails the same way
+            // until someone fixes the account, so say FAILED, not "paused".
+            return IngestionRun.Status.FAILED;
+        }
+        if (collector.interrupted) {
+            return IngestionRun.Status.CANCELLED;
         }
         boolean nothingUsable = collector.ingested + collector.unchanged == 0;
         return collector.failed > 0 && nothingUsable ? IngestionRun.Status.FAILED : IngestionRun.Status.COMPLETED;
@@ -579,6 +753,10 @@ public class IngestionPipeline {
                     + "could not be marked as seen", LogSanitizer.sanitize(source.getName()));
             return 0;
         }
+        // A complete listing is also the authority on queued work: a document it did
+        // not see — gone from the source, or outside its scope now — has nothing left
+        // to fetch. Only here, never for a partial listing, which saw a subset.
+        withdrawUnlistedWork(source, sourceKey, runId);
         int threshold = source.settings().tombstoneAfterMissedRunsOrDefault();
         boolean scopeChanged = scopeChanged(source, sourceKey, sourceRun);
         List<DocumentState> gone = stateStore.bumpAndFindMissing(sourceKey, runId, scopeChanged ? 1 : threshold);
@@ -651,6 +829,21 @@ public class IngestionPipeline {
             recordAppliedScope(sourceKey, sourceRun);
         }
         return removedIds.size();
+    }
+
+    private void withdrawUnlistedWork(IngestionSource source, String sourceKey, String runId) {
+        try {
+            int withdrawn = stateStore.cancelUnlistedWork(sourceKey, runId);
+            if (withdrawn > 0) {
+                LOGGER.infof("Withdrew the queued work of %d document(s) of source '%s' that its complete listing "
+                        + "no longer found", withdrawn, LogSanitizer.sanitize(source.getName()));
+            }
+        } catch (RuntimeException e) {
+            // Housekeeping: such work is drained and meets a document that is gone or
+            // outside the scope, which retrieval already hides.
+            LOGGER.warnf(e, "Could not withdraw the queued work of documents source '%s' no longer lists",
+                    LogSanitizer.sanitize(source.getName()));
+        }
     }
 
     /**
@@ -788,6 +981,11 @@ public class IngestionPipeline {
         if (collector.inconclusive > 0 || collector.superseded) {
             return false;
         }
+        if (workLeft(sourceKey)) {
+            // Queued, deferred or failed documents still have only their old chunks —
+            // the ones the sweep would remove. It waits for a run with nothing left.
+            return false;
+        }
         Set<String> runsSinceClear = new HashSet<>();
         runsSinceClear.add(runId);
         try {
@@ -810,6 +1008,19 @@ public class IngestionPipeline {
                     + "cleared; they stay retrievable and the next complete run tries again",
                     LogSanitizer.sanitize(source.getName()));
             return false;
+        }
+    }
+
+    /**
+     * Whether the source's work table still holds work, or failures. Unknown counts
+     * as yes.
+     */
+    private boolean workLeft(String sourceKey) {
+        try {
+            WorkCounts counts = stateStore.workCounts(sourceKey, clock.get());
+            return counts.outstanding() + counts.failed() > 0;
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 
@@ -836,7 +1047,8 @@ public class IngestionPipeline {
                 report.documentsSeen(), report.documentsIngested(), report.documentsUnchanged(),
                 report.documentsFailed(), report.documentsTombstoned(), report.segmentsStored(),
                 report.costUsd(), report.message(), report.documentsSkipped(),
-                report.stopReason() == null ? null : report.stopReason().name(), trigger));
+                report.stopReason() == null ? null : report.stopReason().name(), trigger,
+                report.documentsThrottled(), report.resumeAfter()));
     }
 
     /**
@@ -1049,15 +1261,10 @@ public class IngestionPipeline {
      * crawl and the upload loop ran before connectors existed. A connector's run
      * level failure ends the run like any other exception.
      */
-    private SourceRun discover(SourceConnector connector, IngestionSource source, String sourceKey, String runId,
-                               Mode mode, Collector collector) {
-        // Set before the access check, not after it: the check, discovery and every
-        // fetch draw on one budget, so a request or a retry cannot start a fresh
-        // allowance past the point the run has to stop.
-        Instant deadline = uploadDeadline(Instant.now(), source);
-        SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW,
-                sourceCredentials, deadline);
+    private SourceRun discover(SourceConnector connector, SourceContext context, IngestionSource source, Mode mode,
+                               Collector collector) {
         DiscoveryResult result;
+        Instant deadline = context.deadline();
         try {
             List<Partition> partitions = connector.listPartitions(context);
             if (partitions.size() != 1) {
@@ -1074,6 +1281,22 @@ public class IngestionPipeline {
             // A connector's own words about its own failure.
             throw new OperatorFailureException(e.getMessage(), e);
         }
+        if (collector.throttle != null) {
+            // Not the connector's verdict: a throttle on the last document leaves a
+            // connector reporting COMPLETED over a full listing, and one that does not
+            // poll isCancelled never notices at all. The documents left for later were
+            // not looked at, so nothing may be concluded deleted.
+            return new SourceRun(WebCrawler.StopReason.THROTTLED, Coverage.PARTIAL, false,
+                    "the embedding provider's rate limit stopped the run", result.summary(), null);
+        }
+        if (collector.providerRefused != null || collector.interrupted) {
+            // The same reasoning: the documents after the stop were not looked at.
+            return new SourceRun(WebCrawler.StopReason.CANCELLED, Coverage.PARTIAL, false,
+                    collector.interrupted
+                            ? "the run was interrupted while waiting on the embedding provider"
+                            : "the embedding provider refused the account",
+                    result.summary(), null);
+        }
         if (result.nextCursor() != null) {
             // Nothing persists cursors yet, so the next run lists in full — the safe
             // direction to be wrong in.
@@ -1087,6 +1310,217 @@ public class IngestionPipeline {
         };
         return new SourceRun(WebCrawler.StopReason.valueOf(result.stopReason().name()), result.coverage(), covered,
                 result.incompleteReason(), result.summary(), result.scopeSignature());
+    }
+
+    /**
+     * Processes the source's queued documents until none is due, the run's deadline
+     * passes or the run has to stop.
+     *
+     * <p>
+     * Claimed in small batches under a lease that outlasts the run's own stale
+     * deadline, so a claim never lapses while its run is alive; a run that dies
+     * leaves its claims to the reaper, which returns them to pending. Each claim is
+     * settled by what processing it concluded ({@link WorkOutcome}): done, deferred
+     * to a time (a throttle — never a failure), failed with a backoff, or released
+     * unchanged. A document is processed at most once per run: one that comes back
+     * due in the same run is left for the next.
+     */
+    private void drain(SourceConnector connector, SourceContext context, String ragConfigId, IngestionSource source,
+                       String sourceKey, String runId, Collector collector) {
+        Instant claimUntil = clock.get().plus(staleRunThreshold(source));
+        Set<String> processed = new HashSet<>();
+        boolean armed = false;
+        collector.draining = true;
+        try {
+            while (!collector.isCancelled() && clock.get().isBefore(collector.deadline)) {
+                List<WorkClaim> batch = stateStore.claimWork(sourceKey, runId, Math.max(1, claimBatch), clock.get(),
+                        claimUntil);
+                if (batch.isEmpty()) {
+                    break;
+                }
+                if (collector.coolingDown()) {
+                    // The provider's shared cooldown is still running: the batch goes back
+                    // unchanged (below), and no document is downloaded only to be deferred.
+                    // Asked only once there is work, so a run with nothing queued is not
+                    // reported throttled for another source's quota.
+                    break;
+                }
+                if (!armed && continuations != null) {
+                    // Before the first claim is worked on: should this node die now, the
+                    // reaper returns the claims and this wakes the drain again, even for a
+                    // source with no cron.
+                    continuations.arm(ragConfigId, source.effectiveId(), claimUntil.plus(CONTINUATION_DELAY));
+                    armed = true;
+                }
+                for (WorkClaim claim : batch) {
+                    if (collector.isCancelled() || !clock.get().isBefore(collector.deadline)) {
+                        break;
+                    }
+                    if (!processed.add(claim.documentId())) {
+                        // Back within the same run (its backoff was short): the next run
+                        // tries it, so no document is attempted twice in one.
+                        stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                                collector.deadline);
+                        continue;
+                    }
+                    processClaim(claim, connector, context, collector);
+                }
+            }
+        } finally {
+            collector.draining = false;
+            try {
+                stateStore.releaseClaims(sourceKey, runId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not release the queued documents run %s still held; they wait for the "
+                        + "reaper", LogSanitizer.sanitize(runId));
+            }
+        }
+    }
+
+    /** One claimed document: processed, then settled by its outcome. */
+    private void processClaim(WorkClaim claim, SourceConnector connector, SourceContext context,
+                              Collector collector) {
+        String sourceKey = collector.sourceKey;
+        String runId = collector.runId;
+        WorkItem item = WorkPayloads.decode(claim);
+        if (item == null) {
+            // Not something this build can act on, now or later.
+            stateStore.failWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                    "The queued work could not be read", clock.get(), 1);
+            collector.poisoned++;
+            return;
+        }
+        collector.workOutcome = WorkOutcome.RELEASE;
+        try {
+            collector.process(item, connector, context);
+        } catch (IngestionStateStoreException e) {
+            // The state store is unwell, not the document: the run fails as it always
+            // has, and the claim is released by the drain without counting an attempt.
+            throw e;
+        } catch (RuntimeException e) {
+            // A failure of this document's processing, not of the run: counted against
+            // the document, which is poisoned if it keeps doing this.
+            LOGGER.warnf(e, "Processing queued document '%s' of source '%s' failed",
+                    LogSanitizer.sanitize(claim.documentId()), LogSanitizer.sanitize(collector.source.getName()));
+            collector.failed++;
+            collector.inconclusive++;
+            collector.workOutcome = WorkOutcome.retry(describe(e));
+        }
+        settle(claim, collector);
+    }
+
+    private void settle(WorkClaim claim, Collector collector) {
+        String sourceKey = collector.sourceKey;
+        String runId = collector.runId;
+        WorkOutcome outcome = collector.workOutcome;
+        Instant now = clock.get();
+        switch (outcome.kind()) {
+            case DONE -> stateStore.completeWork(sourceKey, claim.documentId(), runId, claim.workVersion());
+            case DEFER -> stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                    outcome.notBefore() != null ? outcome.notBefore() : now);
+            case RELEASE -> stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(), now);
+            case RETRY -> {
+                var failure = stateStore.failWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                        outcome.error(), now.plus(retryBackoff(claim.attempts())), Math.max(1, maxWorkAttempts));
+                if (failure == FailOutcome.POISONED) {
+                    collector.poisoned++;
+                    LOGGER.warnf("Document '%s' of source '%s' failed %d times and is no longer retried until it "
+                            + "changes or its failures are retried: %s", LogSanitizer.sanitize(claim.documentId()),
+                            LogSanitizer.sanitize(collector.source.getName()), Math.max(1, maxWorkAttempts),
+                            LogSanitizer.sanitize(outcome.error()));
+                }
+            }
+        }
+    }
+
+    /** One minute after the first failure, doubling, at most an hour. */
+    static Duration retryBackoff(int attemptsBefore) {
+        Duration backoff = WORK_RETRY_BACKOFF.multipliedBy(1L << Math.min(Math.max(0, attemptsBefore), 20));
+        return backoff.compareTo(MAX_WORK_RETRY_BACKOFF) > 0 ? MAX_WORK_RETRY_BACKOFF : backoff;
+    }
+
+    /**
+     * The run's stop reason once the drain is over: a throttle or a stop the drain
+     * met is the run's, even after a complete listing.
+     */
+    private static SourceRun afterDrain(SourceRun listing, Collector collector) {
+        if (collector.throttle != null || collector.sourceThrottledUntil != null) {
+            return new SourceRun(WebCrawler.StopReason.THROTTLED, listing.coverage(), listing.coveredWholeSource(),
+                    listing.incompleteReason(), listing.summary(), listing.scopeSignature());
+        }
+        if (collector.providerRefused != null || collector.interrupted) {
+            return new SourceRun(WebCrawler.StopReason.CANCELLED, listing.coverage(), listing.coveredWholeSource(),
+                    listing.incompleteReason(), listing.summary(), listing.scopeSignature());
+        }
+        return listing;
+    }
+
+    /**
+     * Arms the source's continuation for whatever the run left queued, or withdraws
+     * it when nothing is left. Not after a budget stop: the budget is the source's
+     * limit per run, and the next scheduled or manual run takes the rest, as before
+     * the work table. Best effort — the work stays queued either way.
+     */
+    private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
+                                 Collector collector) {
+        if (continuations == null || collector.superseded) {
+            return;
+        }
+        try {
+            Instant now = clock.get();
+            WorkCounts counts = stateStore.workCounts(sourceKey, now);
+            if (counts.outstanding() == 0 || collector.budgetExhausted || collector.storeRefused != null
+                    || collector.providerRefused != null) {
+                continuations.disarm(ragConfigId, source.effectiveId());
+                return;
+            }
+            Instant at = counts.queued() + counts.inFlight() > 0 || counts.nextAttemptAt() == null
+                    ? now.plus(CONTINUATION_DELAY)
+                    : counts.nextAttemptAt();
+            if (collector.throttle != null || collector.sourceThrottledUntil != null) {
+                // Rows the drain never reached are still due: waking before the provider
+                // takes calls again would only be refused again.
+                Instant resume = collector.resumeAfter != null
+                        ? collector.resumeAfter
+                        : now.plus(throttleCooldown);
+                if (resume.isAfter(at)) {
+                    at = resume;
+                }
+            }
+            if (at.isBefore(now.plus(CONTINUATION_DELAY))) {
+                at = now.plus(CONTINUATION_DELAY);
+            }
+            continuations.arm(ragConfigId, source.effectiveId(), at);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not check what source '%s' still has queued; it waits for its next run",
+                    LogSanitizer.sanitize(source.getName()));
+        }
+    }
+
+    /** What processing one queued document concluded about its row. */
+    record WorkOutcome(Kind kind, Instant notBefore, String error) {
+
+        enum Kind {
+            /** Settled: ingested, unchanged, gone, unreadable, skipped. */
+            DONE,
+            /** Not attempted for a reason outside the document: due again at a time. */
+            DEFER,
+            /** A real failure: one attempt, then a backoff. */
+            RETRY,
+            /** Nothing learned: due again now, attempts unchanged. */
+            RELEASE
+        }
+
+        static final WorkOutcome DONE_OUTCOME = new WorkOutcome(Kind.DONE, null, null);
+        static final WorkOutcome RELEASE = new WorkOutcome(Kind.RELEASE, null, null);
+
+        static WorkOutcome deferUntil(Instant notBefore) {
+            return new WorkOutcome(Kind.DEFER, notBefore, null);
+        }
+
+        static WorkOutcome retry(String error) {
+            return new WorkOutcome(Kind.RETRY, null, error);
+        }
     }
 
     /**
@@ -1385,6 +1819,53 @@ public class IngestionPipeline {
          * there rather than failing every remaining document the same way.
          */
         private String storeRefused;
+        /**
+         * Documents left for a later run because the embedding provider refused this
+         * one for its quota. Neither failed nor missing.
+         */
+        private int throttled;
+        /**
+         * The provider's refusal that stopped this run, once one has: every later
+         * document is left for the next run without a fetch or a provider call.
+         */
+        private ProviderThrottledException throttle;
+        /**
+         * When the provider takes calls again: the time it named, or for a daily quota
+         * its documented reset or {@link #dailyCooldown} from now. Null for a rate
+         * limit that named no time — the gate then uses {@link #throttleCooldown}.
+         */
+        private Instant resumeAfter;
+        /**
+         * Why the embedding provider refused this run for good — a spent balance — once
+         * it has. The run fails with this reason; no document is counted failed.
+         */
+        private String providerRefused;
+        /** A wait on the provider was interrupted: the run is being stopped. */
+        private boolean interrupted;
+        /**
+         * The drain is processing claimed rows: discovery's documents are processed,
+         * not queued again, and each records its {@link #workOutcome}.
+         */
+        private boolean draining;
+        /** What processing the current claimed row concluded. */
+        private WorkOutcome workOutcome = WorkOutcome.RELEASE;
+        /** Documents discovery queued in the work table this run. */
+        private int queued;
+        /**
+         * Listed documents not yet written to the work table; see {@link #flushQueue}.
+         */
+        private final List<WorkRequest> pendingWork = new ArrayList<>();
+        /** Whether the listing armed its safety continuation. */
+        private boolean safetyNetArmed;
+        /** Queued documents this run poisoned. */
+        private int poisoned;
+        /**
+         * When the source's own API takes calls again, once it throttled a fetch in the
+         * drain — Google Drive's quota, not the embedding provider's.
+         */
+        private Instant sourceThrottledUntil;
+        /** The run's deadline, set when discovery starts. */
+        private Instant deadline;
         /** A preview's answer to {@link #previewUpdatesMetadataInPlace}, once asked. */
         private Boolean previewMetadataUpdates;
         private ExtractionLimits extractionLimits;
@@ -1421,7 +1902,10 @@ public class IngestionPipeline {
             if (model == null) {
                 // DOCUMENT: the crawler is storing these vectors. An asymmetric model
                 // embeds a document differently from a query, and gets to know which.
-                model = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT);
+                // Bound to this run's deadline: a rate limit is waited out only while
+                // the run has time left, and otherwise stops it as THROTTLED.
+                model = ThrottledEmbeddingModel.boundTo(
+                        embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT), deadline);
             }
             return model;
         }
@@ -1449,7 +1933,33 @@ public class IngestionPipeline {
         }
 
         boolean isCancelled() {
-            return budgetExhausted || storeRefused != null || !stillOwnsRun(false);
+            return budgetExhausted || storeRefused != null || throttle != null || providerRefused != null
+                    || interrupted || sourceThrottledUntil != null || !stillOwnsRun(false);
+        }
+
+        /**
+         * Whether the embedding provider's shared cooldown is still running — set by
+         * any run on any node that the provider throttled. Asked before the drain
+         * claims, so no document is fetched only to be deferred; when it is running,
+         * the run stops as a throttle would have stopped it.
+         */
+        boolean coolingDown() {
+            EmbeddingModel embeddingModel;
+            try {
+                embeddingModel = model();
+            } catch (RuntimeException e) {
+                // A model that cannot be built fails each document as it always has.
+                return false;
+            }
+            if (!(embeddingModel instanceof ThrottledEmbeddingModel throttled)) {
+                return false;
+            }
+            Optional<ProviderThrottledException> cooling = throttled.coolingDown();
+            if (cooling.isEmpty()) {
+                return false;
+            }
+            onThrottled(cooling.get());
+            return true;
         }
 
         /**
@@ -1518,7 +2028,7 @@ public class IngestionPipeline {
             try {
                 stateStore.reportProgress(new IngestionRun(runId, sourceKey, IngestionRun.Status.RUNNING, null, null,
                         seen, ingested, unchanged, failed, tombstoned, segments, currentCost(), null, skipped, null,
-                        trigger));
+                        trigger, throttled, null));
             } catch (RuntimeException e) {
                 LOGGER.debugf(e, "Could not record the progress of ingestion run %s", LogSanitizer.sanitize(runId));
             }
@@ -1576,12 +2086,27 @@ public class IngestionPipeline {
                         return;
                     }
                 }
+                // Changed, or new: queued rather than fetched here, so the listing stays
+                // a listing — cheap, complete, and not stopped by an embedding
+                // provider's throttle. The drain fetches it under a claim.
+                if (enqueue(item)) {
+                    return;
+                }
+                // After the unchanged check, not before it: a document that has not
+                // changed needs no provider call, so it is unchanged, not throttled. One
+                // that has changed is not fetched once the provider has said no: asking
+                // again would only hear the same answer.
+                if (providerUnavailable() && leaveForLater(item.documentId(),
+                        mode == Mode.INGEST && stateStore.lookup(sourceKey, item.documentId()).isPresent())) {
+                    return;
+                }
                 try {
                     document = connector.fetch(item, context);
                 } catch (SourceException e) {
                     if (e.error() instanceof SourceError.NotFound) {
                         // Gone between discovery and fetch. Not an error and not a miss:
                         // the next run will see it gone and reconcile it properly.
+                        workOutcome = WorkOutcome.DONE_OUTCOME;
                         return;
                     }
                     onFailure(item.documentId(), e.error());
@@ -1603,6 +2128,61 @@ public class IngestionPipeline {
                 case Content.FileBytes file -> onFile(document, file);
                 case Content.Text text -> onText(document, text);
             }
+        }
+
+        /**
+         * Queues a listed document in the work table instead of fetching it now.
+         *
+         * <p>
+         * Only while listing a source for real: never in a preview (which writes
+         * nothing), never in the drain (which is processing this very row), and never
+         * for an item that carries its content already — a crawled page, which cannot
+         * be fetched again later.
+         *
+         * @return whether the item was queued; false leaves it to be processed here, as
+         *         before the work table
+         */
+        private boolean enqueue(WorkItem item) {
+            if (mode != Mode.INGEST || draining || !queueWork) {
+                return false;
+            }
+            String payload = WorkPayloads.encode(item);
+            if (payload == null) {
+                return false;
+            }
+            pendingWork.add(new WorkRequest(item.documentId(), item.versionToken(), payload));
+            if (pendingWork.size() >= IngestionWorkQueue.MAX_ENQUEUE_BATCH) {
+                flushQueue();
+            }
+            return true;
+        }
+
+        /**
+         * Writes what the listing queued so far, a page of at most
+         * {@link IngestionWorkQueue#MAX_ENQUEUE_BATCH} documents per call. Called when
+         * the buffer is full and once the listing ends, before the reconciliation reads
+         * the run stamps it writes.
+         */
+        void flushQueue() {
+            if (pendingWork.isEmpty()) {
+                return;
+            }
+            List<WorkRequest> page = new ArrayList<>(pendingWork);
+            pendingWork.clear();
+            for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
+                if (outcome != EnqueueOutcome.FENCED) {
+                    queued++;
+                }
+            }
+            if (!safetyNetArmed && queued > 0 && continuations != null) {
+                // At the first page queued, not only at the drain's first claim: should
+                // the node die while it is still listing, this wakes the drain once the
+                // dead run has been reaped. The end of the run re-arms or withdraws it.
+                safetyNetArmed = true;
+                continuations.arm(ragConfigId, source.effectiveId(),
+                        clock.get().plus(staleRunThreshold(source)).plus(CONTINUATION_DELAY));
+            }
+            reportProgress(false);
         }
 
         /**
@@ -1817,6 +2397,9 @@ public class IngestionPipeline {
          * pending or still holds the old fingerprint).
          */
         private void onCitationPending(String documentId) {
+            // Settled for this run, not retried by the work table's backoff: the row's
+            // version is untouched, so the next listing queues the document again.
+            workOutcome = WorkOutcome.DONE_OUTCOME;
             failed++;
             inconclusive++;
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
@@ -1827,6 +2410,7 @@ public class IngestionPipeline {
         }
 
         void onUnchanged(String documentId) {
+            workOutcome = WorkOutcome.DONE_OUTCOME;
             seen++;
             unchanged++;
             if (mode == Mode.INGEST) {
@@ -1843,7 +2427,12 @@ public class IngestionPipeline {
          *            about any document's content
          */
         void onFailure(String documentId, SourceError error) {
+            if (draining && documentId != null && error.kind() == SourceError.Kind.THROTTLED) {
+                deferSourceThrottled(documentId, error);
+                return;
+            }
             boolean contentUnknown = documentId == null || !error.isDefinitive();
+            workOutcome = contentUnknown ? WorkOutcome.retry(error.reason()) : WorkOutcome.DONE_OUTCOME;
             failed++;
             reportProgress(false);
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
@@ -1862,6 +2451,29 @@ public class IngestionPipeline {
             // tail pages of a rate-limited site are deleted after
             // tombstoneAfterMissedRuns runs, with every run reporting success.
             stateStore.recordUnreachable(sourceKey, documentId, runId);
+        }
+
+        /**
+         * A queued document whose fetch the source's own API throttled — Google Drive's
+         * quota, after its retries. Deferred, never failed: like an embedding
+         * provider's throttle, it says nothing about the document. The drain stops,
+         * because every next fetch would hear the same answer.
+         */
+        private void deferSourceThrottled(String documentId, SourceError error) {
+            Instant until = clock.get().plus(error.retryAfter()
+                    .filter(delay -> !delay.isNegative() && !delay.isZero())
+                    .orElse(throttleCooldown));
+            sourceThrottledUntil = until;
+            if (resumeAfter == null || until.isAfter(resumeAfter)) {
+                resumeAfter = until;
+            }
+            throttled++;
+            inconclusive++;
+            workOutcome = WorkOutcome.deferUntil(until);
+            meterRegistry.counter("eddi.ingestion.throttled", metricTags).increment();
+            LOGGER.infof("Source '%s' throttled a download (%s); the queued documents wait until %s",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(error.reason()), until);
+            reportProgress(false);
         }
 
         /**
@@ -2014,6 +2626,9 @@ public class IngestionPipeline {
          */
         private void onUnreadable(SourceDocument document, String reason) {
             String documentId = document.documentId();
+            // A verdict about the file, not a failure to look: retrying the same bytes
+            // reads them the same way. A new version re-queues it.
+            workOutcome = WorkOutcome.DONE_OUTCOME;
             seen++;
             failed++;
             definitive++;
@@ -2060,6 +2675,9 @@ public class IngestionPipeline {
                 LOGGER.errorf("Ingestion of source '%s' stopped: %s", LogSanitizer.sanitize(source.getName()),
                         LogSanitizer.sanitize(storeRefused));
             }
+            // A store that refused everything is not this document's fault: released,
+            // not counted as an attempt.
+            workOutcome = storeRefused != null ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(e));
             failed++;
             inconclusive++;
             if (mode == Mode.INGEST && documentId != null) {
@@ -2103,8 +2721,12 @@ public class IngestionPipeline {
             if (markdown.isBlank()) {
                 // A page of pure navigation converts to nothing; storing an empty
                 // document would only pollute retrieval.
+                workOutcome = WorkOutcome.DONE_OUTCOME;
                 skipped++;
-                withdrawBlanked(documentId);
+                // A queued document was stamped as seen when the listing queued it, so
+                // reconciliation will never count it missing: what it left behind is
+                // withdrawn here, as for an unreadable file.
+                withdrawBlanked(documentId, draining);
                 return;
             }
 
@@ -2119,6 +2741,7 @@ public class IngestionPipeline {
                 return;
             }
             if (citation != CitationCheck.REEMBED) {
+                workOutcome = WorkOutcome.DONE_OUTCOME;
                 unchanged++;
                 if (mode == Mode.INGEST && fromResponse) {
                     // The page was downloaded again, so the validators the server sent
@@ -2135,6 +2758,11 @@ public class IngestionPipeline {
 
             if (mode == Mode.PREVIEW) {
                 ingested++;
+                return;
+            }
+            if (providerUnavailable() && leaveForLater(documentId, existing.isPresent())) {
+                // A changed document after the provider said no: not sent again. An
+                // unchanged one was settled above, and counts as unchanged.
                 return;
             }
             if (!stillOwnsRun(true)) {
@@ -2155,7 +2783,33 @@ public class IngestionPipeline {
                 return;
             }
 
-            int stored = embed(documentId, textSegments);
+            int stored;
+            try {
+                stored = embed(documentId, textSegments);
+            } catch (ProviderThrottledException e) {
+                // Caught here, before onPage/onFile/onText can count the document as
+                // failed: the provider's quota ran out, which says nothing about it.
+                onThrottled(e);
+                deferThrottled(documentId, existing.isPresent());
+                return;
+            } catch (ProviderBillingException e) {
+                // The account is out of balance: every later document would fail the
+                // same way, each costing a call. The run fails with that reason; this
+                // document is not at fault and keeps whatever it had.
+                if (providerRefused == null) {
+                    providerRefused = e.getMessage();
+                    LOGGER.warnf("Ingestion of source '%s' stopped: %s", LogSanitizer.sanitize(source.getName()),
+                            LogSanitizer.sanitize(e.getMessage()));
+                }
+                ownershipUnverified(documentId, existing.isPresent());
+                return;
+            } catch (CancellationException e) {
+                // Interrupted while waiting out a rate limit: the run is being stopped
+                // (a shutdown, a cancel), which says nothing about this document.
+                interrupted = true;
+                ownershipUnverified(documentId, existing.isPresent());
+                return;
+            }
             if (stored < 0) {
                 discardedSegments += textSegments.size();
                 ownershipUnverified(documentId, existing.isPresent());
@@ -2163,6 +2817,7 @@ public class IngestionPipeline {
             }
             segments += stored;
             ingested++;
+            workOutcome = WorkOutcome.DONE_OUTCOME;
             meterRegistry.counter("eddi.ingestion.segments.stored", metricTags).increment(stored);
 
             // Only now, with the vectors safely stored. Recording before this — or
@@ -2195,11 +2850,13 @@ public class IngestionPipeline {
          * withdraw the document again or embed its text afresh.
          * <p>
          * Only under {@code visibleTextOnly}, the setting that withholds text on
-         * purpose. Otherwise an empty conversion — an error page, a page whose content
-         * script draws — keeps the grace period of {@code tombstoneAfterMissedRuns}.
+         * purpose, or for a document the work table drains ({@code always}), which
+         * reconciliation cannot count as missing. Otherwise an empty conversion — an
+         * error page, a page whose content script draws — keeps the grace period of
+         * {@code tombstoneAfterMissedRuns}.
          */
-        private void withdrawBlanked(String documentId) {
-            if (mode != Mode.INGEST || !source.settings().visibleTextOnlyOrDefault(source.isUpload())) {
+        private void withdrawBlanked(String documentId, boolean always) {
+            if (mode != Mode.INGEST || (!always && !source.settings().visibleTextOnlyOrDefault(source.isUpload()))) {
                 return;
             }
             var existing = stateStore.lookup(sourceKey, documentId);
@@ -2265,6 +2922,7 @@ public class IngestionPipeline {
          * running on an incomplete picture.
          */
         private void ownershipUnverified(String documentId, boolean known) {
+            workOutcome = WorkOutcome.RELEASE;
             inconclusive++;
             if (known && mode == Mode.INGEST) {
                 try {
@@ -2277,6 +2935,73 @@ public class IngestionPipeline {
                     LOGGER.debugf(e, "Could not mark document %s unreachable", LogSanitizer.sanitize(documentId));
                 }
             }
+        }
+
+        /**
+         * Whether the provider may not be called again in this run: it throttled it,
+         * refused the account, or a wait on it was interrupted.
+         */
+        private boolean providerUnavailable() {
+            return throttle != null || providerRefused != null || interrupted;
+        }
+
+        /**
+         * A changed document met after {@link #providerUnavailable}: counted as
+         * throttled after a throttle, otherwise left unjudged — not failed, not
+         * missing.
+         *
+         * @return always true, so a caller can return on it
+         */
+        private boolean leaveForLater(String documentId, boolean known) {
+            if (throttle != null) {
+                deferThrottled(documentId, known);
+            } else {
+                ownershipUnverified(documentId, known);
+            }
+            return true;
+        }
+
+        /**
+         * The embedding provider refused this run for its quota, and the wait did not
+         * fit. Recorded once; the run stops at the next {@link #isCancelled} check.
+         */
+        private void onThrottled(ProviderThrottledException e) {
+            if (throttle != null) {
+                return;
+            }
+            throttle = e;
+            resumeAfter = resumeAfter(e, Instant.now());
+            LOGGER.warnf("Ingestion of source '%s' paused: %s. The remaining documents wait for the next run%s",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()),
+                    resumeAfter == null ? "" : " (the provider takes calls again from " + resumeAfter + ")");
+        }
+
+        /**
+         * A document left for a later run because the provider is throttling.
+         *
+         * <p>
+         * Not failed and not missing: a known document is stamped as looked at, as an
+         * unreachable page is, so leaving it does not count towards deleting it. Its
+         * old chunks stay; nothing about it is concluded. Counted as inconclusive too,
+         * which keeps the orphan sweep away even if the run's coverage were trusted.
+         */
+        private void deferThrottled(String documentId, boolean known) {
+            // The provider's resume time becomes the row's notBefore; with none named,
+            // the same cooldown the run gate waits.
+            workOutcome = WorkOutcome.deferUntil(resumeAfter != null
+                    ? resumeAfter
+                    : clock.get().plus(throttleCooldown));
+            throttled++;
+            inconclusive++;
+            meterRegistry.counter("eddi.ingestion.throttled", metricTags).increment();
+            if (known && mode == Mode.INGEST) {
+                try {
+                    stateStore.recordUnreachable(sourceKey, documentId, runId);
+                } catch (RuntimeException e) {
+                    LOGGER.debugf(e, "Could not mark document %s unreachable", LogSanitizer.sanitize(documentId));
+                }
+            }
+            reportProgress(false);
         }
 
         /**
@@ -2297,6 +3022,10 @@ public class IngestionPipeline {
             if (known) {
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
             }
+            // Too large for any run: settled, and queued again by the next listing like
+            // every document whose content was not recorded. Otherwise it waits, due,
+            // for the next run's budget.
+            workOutcome = needed > budget ? WorkOutcome.DONE_OUTCOME : WorkOutcome.RELEASE;
             if (needed > budget) {
                 failed++;
                 // Like every other failed document: its old chunks are all it has, so a sweep
@@ -2418,19 +3147,32 @@ public class IngestionPipeline {
             if (error == null && storeRefused != null) {
                 error = storeRefused;
             }
+            if (error == null && providerRefused != null) {
+                error = providerRefused;
+            }
+            IngestionReport.Outcome outcome;
+            if (error != null) {
+                outcome = IngestionReport.Outcome.FAILED;
+            } else if (mode == Mode.PREVIEW) {
+                outcome = IngestionReport.Outcome.PREVIEW;
+            } else if (throttle != null || sourceThrottledUntil != null) {
+                // Not FAILED, and not the error column either, which the Manager shows
+                // as an alert: the stop reason and resumeAfter say it.
+                outcome = IngestionReport.Outcome.THROTTLED;
+            } else {
+                outcome = IngestionReport.Outcome.COMPLETED;
+            }
             return new IngestionReport(
                     runId,
                     source.effectiveId(),
-                    error != null
-                            ? IngestionReport.Outcome.FAILED
-                            : mode == Mode.PREVIEW
-                                    ? IngestionReport.Outcome.PREVIEW
-                                    : IngestionReport.Outcome.COMPLETED,
+                    outcome,
                     seen, ingested, unchanged, skipped, failed, tombstoned, segments, cost,
                     replaceUnsupported, tombstoningSkipped,
                     stopReason,
                     Duration.between(startedAt, Instant.now()),
-                    error != null ? error : summary);
+                    error != null ? error : summary,
+                    throttled,
+                    resumeAfter);
         }
     }
 
@@ -2450,6 +3192,13 @@ public class IngestionPipeline {
      * @param tombstoningSkipped
      *            the crawl did not cover the whole source, so nothing was concluded
      *            to be deleted
+     * @param documentsThrottled
+     *            documents left for a later run because the embedding provider
+     *            refused calls for its quota — neither failed nor missing
+     * @param resumeAfter
+     *            when the provider said it would take calls again, for a
+     *            {@link Outcome#THROTTLED} run; null otherwise, or when it did not
+     *            say
      */
     public record IngestionReport(
             String runId,
@@ -2467,7 +3216,19 @@ public class IngestionPipeline {
             boolean tombstoningSkipped,
             WebCrawler.StopReason stopReason,
             Duration duration,
-            String message) {
+            String message,
+            int documentsThrottled,
+            Instant resumeAfter) {
+
+        /** A report from before throttled runs were told apart. */
+        public IngestionReport(String runId, String sourceId, Outcome outcome, int documentsSeen,
+                int documentsIngested, int documentsUnchanged, int documentsSkipped, int documentsFailed,
+                int documentsTombstoned, int segmentsStored, double costUsd, boolean replaceUnsupported,
+                boolean tombstoningSkipped, WebCrawler.StopReason stopReason, Duration duration, String message) {
+            this(runId, sourceId, outcome, documentsSeen, documentsIngested, documentsUnchanged, documentsSkipped,
+                    documentsFailed, documentsTombstoned, segmentsStored, costUsd, replaceUnsupported,
+                    tombstoningSkipped, stopReason, duration, message, 0, null);
+        }
 
         public enum Outcome {
             COMPLETED, PREVIEW, FAILED, SKIPPED, ALREADY_RUNNING,
@@ -2475,7 +3236,30 @@ public class IngestionPipeline {
              * A run was claimed and handed to its own worker; its outcome goes to the
              * source's run history, not to whoever started it.
              */
-            STARTED
+            STARTED,
+            /**
+             * The embedding provider refused calls for its quota and the wait did not fit
+             * in the run: it stopped with coverage {@code PARTIAL}, no document counted as
+             * failed and nothing tombstoned. The next run lists the source again and takes
+             * the documents left over.
+             * <p>
+             * Also the outcome of a scheduled fire that did not start a run because the
+             * last one was throttled and the provider is not taking calls yet: then
+             * {@code runId} is null and {@code resumeAfter} says when the gate opens.
+             */
+            THROTTLED
+        }
+
+        /**
+         * A scheduled fire held back by the throttle gate: no run was started, the
+         * source was not listed and the provider was not called.
+         */
+        public static IngestionReport heldBackByThrottle(String sourceId, Instant until) {
+            return new IngestionReport(null, sourceId, Outcome.THROTTLED, 0, 0, 0, 0, 0, 0, 0, 0.0,
+                    false, false, WebCrawler.StopReason.THROTTLED, Duration.ZERO,
+                    "Not run: the last run was paused by the embedding provider's rate limit, and the provider "
+                            + "takes calls again from " + until,
+                    0, until);
         }
 
         static IngestionReport failed(String runId, String sourceId, String message) {

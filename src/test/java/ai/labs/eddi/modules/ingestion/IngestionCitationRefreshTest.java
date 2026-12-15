@@ -39,6 +39,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -131,10 +133,19 @@ class IngestionCitationRefreshTest {
         }
     }
 
+    /**
+     * How far the pipeline's clock runs ahead, to get past a failed document's
+     * retry delay.
+     */
+    private Duration clockOffset = Duration.ZERO;
+
     private IngestionPipeline pipeline(SourceConnector sourceConnector) {
-        return new IngestionPipeline(SourceConnectors.of(sourceConnector), new HtmlToMarkdownConverter(), stateStore,
-                new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory,
-                new SimpleMeterRegistry());
+        IngestionPipeline pipeline = new IngestionPipeline(SourceConnectors.of(sourceConnector),
+                new HtmlToMarkdownConverter(), stateStore, new DocumentExtractors(List.of(new PlainTextExtractor())),
+                modelFactory, storeFactory, new SimpleMeterRegistry());
+        Duration offset = clockOffset;
+        pipeline.clock = () -> Instant.now().plus(offset);
+        return pipeline;
     }
 
     private static RagConfiguration knowledgeBase() {
@@ -286,6 +297,9 @@ class IngestionCitationRefreshTest {
         connector.name = "notes.txt";
         stateStore.failRecordIngested = false;
         int fetchedBefore = connector.fetched.size();
+        // The failed document waits out its work-table retry delay before it is due
+        // again.
+        clockOffset = Duration.ofHours(1);
 
         run();
 
