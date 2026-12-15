@@ -323,6 +323,17 @@ public class AttachmentForwarder {
         if (earlier.isEmpty()) {
             return;
         }
+        // A file an input guardrail withheld stays withheld when a later, accepted
+        // turn attached it again: that turn's step still lists it, so without this
+        // it would be re-inlined or named here. A file accepted before the refused
+        // turn is not in the set and stays eligible.
+        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
+        if (!withheld.isEmpty()) {
+            earlier = earlier.stream().filter(att -> !isWithheld(att, withheld)).toList();
+            if (earlier.isEmpty()) {
+                return;
+            }
+        }
         int lastUserIdx = lastUserMessageIndex(messages);
         if (lastUserIdx < 0) {
             return;
@@ -351,7 +362,7 @@ public class AttachmentForwarder {
             // image; a resolve failure degrades to the skip note, never a throw.
             List<Content> produced = process(att, memory.getConversationId(), provider, model, aggregate,
                     new ArrayList<>(), errors, visionOverride,
-                    ModelCapabilityService.Support.AUTO, ModelCapabilityService.Support.AUTO, Set.of(), null);
+                    ModelCapabilityService.Support.AUTO, ModelCapabilityService.Support.AUTO, withheld, null);
             contents.addAll(produced);
             // Only an actual image counts as re-inlined: a failed store load
             // or cap skip comes back as a TextContent note — the model is

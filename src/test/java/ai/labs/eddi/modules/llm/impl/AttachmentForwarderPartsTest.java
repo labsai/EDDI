@@ -452,6 +452,26 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void anImageWithheldThenAttachedAgainIsNotReinlinedOrNamedOnALaterTurn() throws Exception {
+            // Turn 1: the image arrives and the input guardrail refuses the turn
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("image/png", "shot.png", 10, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            // Turn 2: attached again on an accepted turn, where it is dropped
+            attach(new Attachment("image/png", "shot.png", 10, REF));
+            forwarder().forward(question(), memory, TEXT_PROVIDER, TEXT_MODEL);
+            memory.startNextStep();
+            // Turn 3: no attachment of its own, on a model with vision
+            List<ChatMessage> third = question();
+
+            forwarder().forward(third, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            assertEquals(1, contents(third).size(), "only the question: no image, no note naming the file");
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
         void aFileAcceptedBeforeItWasWithheldStaysSendable() throws Exception {
             // Turn 1 accepted with the file; turn 2 refused with it; turn 3 sends it
             attach(new Attachment("application/pdf", "report.pdf", pdf.length, REF));
