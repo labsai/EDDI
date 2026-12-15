@@ -225,8 +225,10 @@ public final class HealthRefs {
 
     /**
      * Every stored form a raw reference can have been recorded in — plain, and
-     * hashed when a hash can be made — so an event matches turns recorded before
-     * and after the agent switched {@code hashRefs} on.
+     * hashed when a hash can be made — so a <em>plain</em> event matches turns
+     * recorded either way. Only an event that kept its plain value has both forms:
+     * one the ingest stored hashed (its agent's newest version hashes) has only the
+     * hash, and never matches a session recorded in plain before the switch.
      */
     public static Set<String> matchKeys(String name, String value, HealthRefHasher hasher) {
         Set<String> keys = new LinkedHashSet<>();

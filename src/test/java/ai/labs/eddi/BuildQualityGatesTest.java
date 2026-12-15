@@ -1948,8 +1948,9 @@ class BuildQualityGatesTest {
                     "the gitleaks job must fail on every finding, with nothing that approves one or reports a"
                             + " finding as tolerable downstream. Found: " + tolerance);
         }
-        assertTrue(gitleaksCode.contains("./gitleaks git --redact=100 --no-banner --exit-code 1 --log-opts=\"$LOG_OPTS\" ."),
-                "the scan must run with --exit-code 1 over this event's range, so any finding fails the job");
+        assertTrue(gitleaksCode.contains("./gitleaks git --redact=100 --no-banner --ignore-gitleaks-allow --exit-code 1 --log-opts=\"$LOG_OPTS\" ."),
+                "the scan must run with --exit-code 1 over this event's range, so any finding fails the job, and with"
+                        + " --ignore-gitleaks-allow, or a change allowlists its own finding with a gitleaks:allow comment");
         assertTrue(gitleaksCode.contains("if: github.event_name == 'pull_request' || github.event_name == 'merge_group'")
                 && gitleaksCode.contains("for f in .gitleaksignore .gitleaks.toml; do"),
                 "pull-request and merge-queue runs must scan with main's .gitleaks.toml and .gitleaksignore, or a"

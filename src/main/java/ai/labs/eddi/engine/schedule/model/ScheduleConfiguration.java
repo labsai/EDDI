@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.schedule.model;
 
+import ai.labs.eddi.engine.model.Deployment;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -301,6 +302,24 @@ public class ScheduleConfiguration {
 
     public void setEnvironment(String environment) {
         this.environment = environment;
+    }
+
+    /**
+     * The environment a schedule with this {@code environment} value fires in:
+     * {@code production} when the value is absent, blank or not a known
+     * environment. One place, because the fire and the deploy/undeploy hooks have
+     * to agree on it: a hook that read the value differently would switch off a
+     * schedule whose agent is still deployed where it fires.
+     */
+    public static Deployment.Environment resolveEnvironment(String environment) {
+        if (environment == null || environment.isBlank()) {
+            return Deployment.Environment.production;
+        }
+        try {
+            return Deployment.Environment.valueOf(environment.toLowerCase());
+        } catch (IllegalArgumentException e) {
+            return Deployment.Environment.production;
+        }
     }
 
     /**

@@ -250,17 +250,85 @@ testing `main` plus the queued PR(s) — takes the full pipeline and publishes n
 
 ### Secrets Required
 
-Configure these in GitHub → Settings → Secrets → Actions:
+Configure these in GitHub → Settings. The **Where** column says whether a secret is an
+environment secret (Settings → Environments → the environment → *Environment secrets*) or a
+repository secret (Settings → Secrets and variables → Actions):
 
-| Secret | Purpose |
-|---|---|
-| `DOCKER_USERNAME` | Docker Hub login |
-| `DOCKER_PASSWORD` | Docker Hub access token |
-| `REDHAT_API_TOKEN` | Red Hat certification (only for `redhat-certify.yml`) |
-| `REDHAT_CERT_PROJECT_ID` | Red Hat project ID (only for `redhat-certify.yml`) |
-| `REDHAT_REGISTRY_USERNAME`, `REDHAT_REGISTRY_KEY` | The Red Hat project's registry robot account (only for `redhat-certify.yml`) |
-| `RELEASE_BOT_TOKEN` / `CHANGELOG_BOT_TOKEN` | Optional bot PAT for the post-release PR (see **Tokens** below) |
-| `SLACK_WEBHOOK_URL` | Optional; `notify-slack` skips when it is unset |
+| Secret | Where | Purpose |
+|---|---|---|
+| `DOCKER_USERNAME` | environment `release` | Docker Hub login |
+| `DOCKER_PASSWORD` | environment `release` | Docker Hub access token |
+| `REDHAT_API_TOKEN` | environment `release` | Red Hat certification (only for `redhat-certify.yml`) |
+| `REDHAT_CERT_PROJECT_ID` | environment `release` | Red Hat project ID (only for `redhat-certify.yml`) |
+| `REDHAT_REGISTRY_USERNAME`, `REDHAT_REGISTRY_KEY` | environment `release` | The Red Hat project's registry robot account (only for `redhat-certify.yml`) |
+| `RELEASE_BOT_TOKEN` / `CHANGELOG_BOT_TOKEN` / `BASE_IMAGE_BOT_TOKEN` | environment `repo-automation` | Optional bot PATs for the PRs the scheduled and post-release workflows open (see **Tokens** below) |
+| `AUTO_APPROVE_BOT_TOKEN` | environment `auto-approve` | Optional; the bot PAT of `auto-approve-copilot.yml` |
+| `SLACK_WEBHOOK_URL` | repository | Optional; `notify-slack` skips when it is unset |
+
+### Environments
+
+A repository secret is handed to every workflow run on every branch of the repository, and a
+run executes the workflow file of the branch it runs on. The conditions `ci.yml` puts in front
+of publishing (the tag is on `main`, every gate passed, the event is a push) are lines in that
+file, so they describe the reviewed path and cannot protect a credential from a run that
+carries another copy of the file. An environment can: GitHub hands an environment's secrets
+only to a job that names the environment, and only on a ref its *Deployment branches and
+tags* policy allows.
+
+Every job that reads a publishing credential or a bot PAT therefore names one of three
+environments (`WorkflowSecretEnvironmentTest` fails the build when one does not). The
+workflow files alone change nothing. A job that names an environment which does not exist
+yet creates it, with no rules and no secrets, and keeps reading the repository secrets as
+before. Two behaviours this setup relies on are not spelled out in GitHub's documentation,
+so the steps below check them instead of assuming them: that a job naming an environment
+still receives repository secrets (step 3, before the repository copies are deleted), and
+that a job on a ref the environment does not allow gets none of its secrets (step 6). The
+settings, in this order:
+
+1. Create the environments under Settings → Environments, each with *Deployment branches and
+   tags* set to *Selected branches and tags*:
+
+   | Environment | Allowed refs | Jobs |
+   |---|---|---|
+   | `release` | branch `main`, tag `[0-9]*` | `docker` and `preflight-push` in `ci.yml`, `certify` in `redhat-certify.yml` |
+   | `repo-automation` | branch `main`, tag `[0-9]*` | `collate` in `changelog-collate.yml`, `check-base-image` in `base-image-check.yml`, `bump` in `post-release.yml` |
+   | `auto-approve` | branch `main` | `auto-approve` in `auto-approve-copilot.yml` |
+
+   The tag pattern is needed on the first two because a release tag run publishes the image
+   and calls `redhat-certify.yml` and `post-release.yml` from the tag's ref. Patterns follow
+   Ruby's `File.fnmatch`, so `[0-9]*` is a character class followed by anything.
+2. Add each secret to its environment (the table above), with the same value it has today.
+3. Check that a run still works: the next push to `main` publishes its `-b<N>` image, and a
+   manual run of *Collate Changelog* on `main` opens its PR as the bot. Before step 5, also
+   cut a pre-release tag (an RC) and check it publishes: that run reads the secrets from
+   the tag's ref, through the tag pattern.
+4. Restrict who may create release tags: Settings → Rules → Rulesets → new tag ruleset,
+   target `[0-9]*`, *Restrict creations* (and updates and deletions), with the release
+   managers on the bypass list, and check that it is **active** (not *Evaluate*) before
+   step 5. This step is required: `release` and `repo-automation` admit release tags by
+   pattern, and the ruleset is what limits who may create one. Until it is active, anyone
+   who may already create a matching tag keeps reaching these environments' secrets, so
+   the old repository-level copies must not be deleted before it is.
+5. Delete the repository-level copies. This is the step that makes the environments' branch
+   policies apply to these secrets.
+6. Check the refusal: dispatch *Collate Changelog* from a branch other than `main`. The job
+   must not get `CHANGELOG_BOT_TOKEN` (it fails before its steps, or opens nothing as the
+   bot).
+
+Steps 1, 2 and 4 are safe at any time, also before the workflow change is on `main`: an
+environment nothing names yet changes nothing, and the repository copies keep every run
+working. Step 5 must wait until the change is on `main`, because a secret that exists only
+in an environment is invisible to a job that does not name it: deleted earlier, the next
+release stops at the Docker Hub login. For the same reason, after step 5 a release tag on a
+commit that predates this change (a patch release cut from an older line) cannot publish
+until the change is backported to that line.
+
+An environment can also require a reviewer before a job starts. That is not part of this
+setup, because on `release` it would hold every push to `main` until someone approved its
+snapshot image; set it only if that is wanted.
+
+A job that names an environment is recorded as a deployment to it, so the repository's
+*Deployments* list will show one entry per publishing run and per scheduled run.
 
 ---
 
@@ -343,9 +411,10 @@ version numbers are worked examples.
 *Upgrade a real older operator*) activates the Platform Operator on the **previous release's** image
 and upgrades it with the image under test. That release is named in
 [`ui/manager/e2e/operator/previous-release.json`](../ui/manager/e2e/operator/previous-release.json)
-(`"image": "labsai/eddi:6.7.1"`), which is not a release pointer and which the script above does not
-touch. After a GA release, once its image is on Docker Hub, point it at the new release in the same PR
-as the post-release bump. A release whose operator revision equals main's still works: the spec then
+(`"image": "labsai/eddi:6.7.1@sha256:..."`, pinned by digest like the rest of the pipeline), which is not
+a release pointer and which the script above does not touch. After a GA release, once its image is on
+Docker Hub, point it at the new release in the same PR as the post-release bump: the tag and the digest
+together (the `Digest:` line of `docker buildx imagetools inspect labsai/eddi:<version>`). A release whose operator revision equals main's still works: the spec then
 lowers the stored revision by one and says so in an annotation.
 
 **Tokens.** The PR is opened with `RELEASE_BOT_TOKEN`, or `CHANGELOG_BOT_TOKEN`, a bot account's

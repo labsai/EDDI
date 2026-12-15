@@ -107,6 +107,26 @@ public interface IRestRagIngestion {
                            @QueryParam("version") Integer version);
 
     @GET
+    @Path("/{id}/sources/{sourceId}/drive/folders")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "200", description = "One level of folders: {folders: [{id, name}], nextPageToken}.")
+    @APIResponse(responseCode = "400", description = "Not a Google Drive source, a malformed parentId or pageToken, "
+            + "or a folder of another drive.")
+    @APIResponse(responseCode = "404", description = "No such knowledge base, source or folder.")
+    @APIResponse(responseCode = "422", description = "The source's connection cannot read the drive or folder.")
+    @Operation(summary = "List one level of a Google Drive source's folders",
+               description = "Read-only, for the folder picker: the subfolders of one folder of the source's Shared "
+                       + "Drive (parentId=root for the top level), at most 200 per page, through the saved source's "
+                       + "own connection. Folders only — never a file or any file's content. Needs EDIT on the "
+                       + "knowledge base, like running the source.")
+    Response listDriveFolders(@PathParam("id") String ragConfigId,
+                              @PathParam("sourceId") String sourceId,
+                              @Parameter(name = "version", required = true, example = "1")
+                              @QueryParam("version") Integer version,
+                              @QueryParam("parentId") String parentId,
+                              @QueryParam("pageToken") String pageToken);
+
+    @GET
     @Path("/{id}/sources/{sourceId}/runs")
     @Produces(MediaType.APPLICATION_JSON)
     @APIResponse(responseCode = "200", description = "Run history, newest first.")
@@ -357,6 +377,7 @@ public interface IRestRagIngestion {
     @Produces(MediaType.APPLICATION_JSON)
     @APIResponse(responseCode = "202", description = "The vectors were removed and a run of every enabled source was started; "
             + "follow each run with GET /{id}/sources/{sourceId}/runs.")
+    @APIResponse(responseCode = "403", description = "A source names a connection the caller may not use; nothing was changed.")
     @APIResponse(responseCode = "409", description = "A run is in flight for one of the sources; nothing was changed.")
     @Operation(summary = "Re-embed a knowledge base",
                description = "Removes every vector of this knowledge base from its vector store, records the embedding model it is "

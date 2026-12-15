@@ -12948,12 +12948,12 @@
         {
           "id": 479,
           "type": "timeseries",
-          "title": "A2A files taken in",
+          "title": "A2A files in and out",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_a2a_files_total` by `direction` — files stored from inbound A2A file parts (`eddi.a2a.files.inbound`); zero while it is `off`.",
+          "description": "`eddi_a2a_files_total` by `direction` — `inbound`: files stored from inbound A2A file parts (`eddi.a2a.files.inbound`), zero while it is `off`; `outbound`: files sent to peers after a `file-egress` approval (`a2aAgents[].files`).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -13028,7 +13028,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes.",
+          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -13123,6 +13123,28 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "derived bytes"
+            },
+            {
+              "refId": "I",
+              "expr": "sum by (backend, direction) (rate(eddi_attachment_blob_bytes_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "blob bytes: {{backend}} {{direction}}"
+            },
+            {
+              "refId": "J",
+              "expr": "sum by (backend) (rate(eddi_attachment_blob_tombstones_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "blob tombstones: {{backend}}"
             }
           ],
           "fieldConfig": {
@@ -13163,6 +13185,18 @@
                 "matcher": {
                   "id": "byFrameRefID",
                   "options": "H"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "Bps"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "I"
                 },
                 "properties": [
                   {
@@ -13952,6 +13986,61 @@
               "sort": "desc"
             }
           }
+        },
+        {
+          "id": 489,
+          "type": "timeseries",
+          "title": "Email thread replies: recipients per reply, copies capped",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 102
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(rate(eddi_email_outbound_recipients_sum{job=~\"$job\"}[5m])) / sum(rate(eddi_email_outbound_recipients_count{job=~\"$job\"}[5m]))",
+              "legendFormat": "mean envelope recipients per sent reply",
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(increase(eddi_email_outbound_cc_capped_total{job=~\"$job\"}[1h]))",
+              "legendFormat": "replies answered to the sender alone (too many copies), per hour",
+              "refId": "B"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "description": "Mean envelope recipients of a sent conversation-mode reply (1, or 1 plus its copies under replyAudience: thread), and how many thread replies were sent to the sender alone because they had more than maxReplyRecipients copies. A sustained rise in the second series means threads regularly exceed the cap."
         }
       ]
     },

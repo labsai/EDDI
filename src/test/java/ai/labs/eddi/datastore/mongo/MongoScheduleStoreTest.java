@@ -763,6 +763,68 @@ class MongoScheduleStoreTest extends MongoTestBase {
             assertThrows(IResourceStore.ResourceNotFoundException.class,
                     () -> store.setScheduleEnabled("ghost", true, Instant.now()));
         }
+
+        @Test
+        @DisplayName("setScheduleEnabled true (the deploy hook) — a row a fire holds keeps its claim, so that fire can still complete it")
+        void enableKeepsRunningFiresClaim() throws Exception {
+            var cfg = newSchedule("Running", "a");
+            cfg.setEnabled(true);
+            Instant due = Instant.now().minusSeconds(60);
+            cfg.setNextFire(due);
+            String id = store.createSchedule(cfg);
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
+            String fireId = store.readSchedule(id).getFireId();
+            assertTrue(store.recordOccurrenceConversation(id, id + "@1000", "conv-1", null, fireId));
+
+            // The agent is undeployed and deployed again while the fire runs.
+            store.setScheduleEnabled(id, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            store.setScheduleEnabled(id, true, Instant.now().plusSeconds(3600));
+
+            var read = store.readSchedule(id);
+            assertTrue(read.isEnabled());
+            assertNull(read.getDisabledReason());
+            assertEquals(FireStatus.CLAIMED, read.getFireStatus(), "a PENDING row would be claimed a second time while the fire runs");
+            assertEquals(fireId, read.getFireId());
+            assertEquals(due.toEpochMilli(), read.getNextFire().toEpochMilli(), "the running fire sets the next fire when it ends");
+            assertEquals(id + "@1000", read.getOccurrenceRunId(), "the running fire's retries still need its occurrence");
+            assertEquals("conv-1", read.getOccurrenceConversationId());
+            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent());
+
+            Instant next = Instant.now().plusSeconds(7200);
+            store.markCompleted(id, fireId, next);
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "the fire's own completion still matches its claim");
+            assertEquals(next.toEpochMilli(), store.readSchedule(id).getNextFire().toEpochMilli());
+        }
+
+        @Test
+        @DisplayName("setScheduleEnabled true — a failed row is still reset to PENDING")
+        void enableResetsFailedRow() throws Exception {
+            var cfg = newSchedule("Failed", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            String id = store.createSchedule(cfg);
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
+            store.markFailed(id, Instant.now().plusSeconds(600));
+            store.setScheduleEnabled(id, false, null);
+
+            store.setScheduleEnabled(id, true, null);
+
+            var read = store.readSchedule(id);
+            assertEquals(FireStatus.PENDING, read.getFireStatus());
+            assertEquals(0, read.getFailCount());
+            assertNull(read.getNextRetryAt());
+        }
+
+        @Test
+        @DisplayName("readSchedulesByAgentId(agentId) — returns every row of the agent, also beyond 500")
+        void readsEveryScheduleOfAnAgent() throws Exception {
+            for (int i = 0; i < 510; i++) {
+                store.createSchedule(newSchedule("bulk-" + i, "busy-agent"));
+            }
+            store.createSchedule(newSchedule("other", "other-agent"));
+
+            assertEquals(510, store.readSchedulesByAgentId("busy-agent").size());
+        }
     }
 
     // ─── Fire Logs ──────────────────────────────────────────────
@@ -1052,10 +1114,12 @@ class MongoScheduleStoreTest extends MongoTestBase {
         }
 
         /**
-         * {@code /enable} releases a claim without clearing its fireId: a fire still
-         * running then (a manual "fire now" of a one-shot) must not undo the release
-         * with its late outcome, or a finished one-shot disables the schedule /enable
-         * just re-armed. A held claim's completion still lands.
+         * {@code /enable} ({@code enableIfTimingUnchanged}) releases a claim without
+         * clearing its fireId: a fire still running then (a manual "fire now" of a
+         * one-shot) must not undo the release with its late outcome, or a finished
+         * one-shot disables the schedule /enable just re-armed. A held claim's
+         * completion still lands. (The deploy hook's {@code setScheduleEnabled} keeps a
+         * running fire's claim instead: {@code enableKeepsRunningFiresClaim}.)
          */
         @Test
         @DisplayName("outcome writes — only while the claim is still held, not after /enable released it")
@@ -1065,7 +1129,8 @@ class MongoScheduleStoreTest extends MongoTestBase {
             ScheduleTiming timing = ScheduleTiming.of(store.readSchedule(id));
             Instant rearmed = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
 
-            store.setScheduleEnabled(id, true, rearmed);
+            assertTrue(store.enableIfTimingUnchanged(id, rearmed, timing));
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "/enable releases the claim");
             assertEquals(fireId, store.readSchedule(id).getFireId(), "the release leaves the fireId behind");
 
             assertFalse(store.completeIfTimingUnchanged(id, fireId, null, null, timing));

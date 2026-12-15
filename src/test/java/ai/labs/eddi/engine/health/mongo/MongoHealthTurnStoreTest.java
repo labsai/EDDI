@@ -473,4 +473,31 @@ class MongoHealthTurnStoreTest {
             assertTrue(match.contains("{\"" + field + "\": {\"$lt\""), field + " in " + match);
         }
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the outcome feed finds a row written late by its late-write stamp and orders it by the later of capture and stamp")
+    void feedMatchesTheStamp() {
+        AggregateIterable<Document> aggregate = mock(AggregateIterable.class);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(collection.aggregate(anyList())).thenReturn(aggregate);
+        when(aggregate.allowDiskUse(anyBoolean())).thenReturn(aggregate);
+        when(aggregate.iterator()).thenReturn(cursor);
+
+        store.conversationsUpdatedBetween(Instant.parse("2026-11-10T11:00:00Z"), null, Instant.parse("2026-11-10T11:10:00Z"), 10);
+
+        ArgumentCaptor<List<Bson>> pipeline = ArgumentCaptor.forClass(List.class);
+        verify(collection).aggregate(pipeline.capture());
+        String match = render(pipeline.getValue().get(0)).toJson();
+        for (String field : List.of(MongoHealthTurnStore.FIELD_UPDATED, MongoHealthTurnStore.FIELD_WRITTEN_LATE)) {
+            assertTrue(match.contains("{\"" + field + "\": {\"$gte\""), field + " in " + match);
+            assertTrue(match.contains("{\"" + field + "\": {\"$lt\""),
+                    "bounded above too, so a page never scans up to now: " + field + " in " + match);
+        }
+        String rest = pipeline.getValue().stream().skip(1).map(stage -> render(stage).toJson()).toList().toString();
+        assertTrue(rest.contains("\"$max\": [\"$" + MongoHealthTurnStore.FIELD_UPDATED + "\", \"$" + MongoHealthTurnStore.FIELD_WRITTEN_LATE + "\"]"),
+                rest);
+        assertTrue(rest.contains("{\"activity\": {\"$lt\""), rest);
+        assertTrue(rest.contains("\"last\": {\"$max\": \"$activity\"}"), rest);
+    }
 }

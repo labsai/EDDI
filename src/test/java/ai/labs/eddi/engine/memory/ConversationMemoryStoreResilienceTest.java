@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationS
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.model.Context;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -48,6 +49,7 @@ class ConversationMemoryStoreResilienceTest {
     @BeforeEach
     void setUp() {
         MongoDatabase database = mock(MongoDatabase.class);
+        when(database.withReadPreference(ReadPreference.primary())).thenReturn(database);
         documentCollection = mock(MongoCollection.class);
         objectCollection = mock(MongoCollection.class);
         when(database.getCollection("conversationmemories", Document.class)).thenReturn(documentCollection);

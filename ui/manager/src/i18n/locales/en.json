@@ -462,7 +462,6 @@
     "onCapEvict": "Evict Oldest",
     "onCapReject": "Reject",
     "recallMostRecent": "Most Recent",
-    "recallMostRelevant": "Most Relevant",
     "channels": "Channel Connectors",
     "channelsDesc": "Connect this agent to Slack channels. Each channel connector is independently configured with its own credentials, supporting multi-workspace setups.",
     "noChannels": "No channels configured",
@@ -613,7 +612,13 @@
       "tagPlaceholder": "e.g. Wrong answer",
       "disclosure": "The chat tells people that their rating and comment go to the team running this assistant. Comments are shown to everyone who can edit the agent; only administrators see who rated.",
       "invalid": "Fix the highlighted fields in Ratings before saving."
-    }
+    },
+    "recallMostAccessed": "Most Accessed",
+    "visibilityGroup": "group",
+    "storedValueUnknown": "{{value}} (not a known value)",
+    "recallOrderUnknownHint": "The stored recall order is not one {{productName}} knows, so it recalls the most recent entries. Pick one of the two orders.",
+    "hitlTimeoutFixBeforeSave": "Enter the approval timeout as an ISO-8601 duration (for example PT15M), or choose a policy without a timeout, before saving.",
+    "toolApprovalsFixBeforeSave": "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving."
   },
   "wizard": {
     "title": "Agent Wizard"
@@ -811,7 +816,8 @@
     "createdDeleteFailed_one": "{{count}} config created during this edit could not be deleted",
     "createdDeleteFailed_other": "{{count}} configs created during this edit could not be deleted",
     "discardDeleteCreated_one": "Also delete the {{count}} config created during this edit",
-    "discardDeleteCreated_other": "Also delete the {{count}} configs created during this edit"
+    "discardDeleteCreated_other": "Also delete the {{count}} configs created during this edit",
+    "searchExisting": "Search existing configs by name or id"
   },
   "conversations": {
     "confirmDeleteSoft": "By default this is a soft delete — the conversation is hidden from listings but its stored data is kept on the server.",
@@ -991,7 +997,10 @@
     },
     "descriptionPlaceholder": "Describe this {{type}} configuration...",
     "viewingOldVersion": "You are viewing version {{current}}. The latest is version {{latest}}.",
-    "switchToLatest": "Switch to latest"
+    "switchToLatest": "Switch to latest",
+    "mcpServerUrlHint": "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it.",
+    "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
+    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
   },
   "editor": {
     "compare": "Compare",
@@ -1740,7 +1749,7 @@
     "temperatureBlocksSave": "The temperature must be a number, 0 or more — fix it before saving.",
     "grPatternBlocksSave": "A regex-filter guardrail has an invalid pattern (line {{line}}) — fix it before saving.",
     "grPatternInvalid": "Line {{line}} is not a valid regular expression: {{detail}}",
-    "grPatternUnchecked": "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when it saves or deploys: a line it cannot compile is ignored at run time."
+    "grPatternUnchecked": "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when the configuration is saved, but it refuses to deploy an agent with a line it cannot compile."
   },
   "outputEditor": {
     "labelPlaceholder": "Link label...",
@@ -2177,7 +2186,14 @@
     "keyExists": "A secret named \"{{key}}\" already exists. Adding it again would replace its value — use Rotate to change the value and keep who may use it.",
     "keyExistsRotate": "Rotate this secret instead",
     "rotateKeepsGrantAll": "Every agent keeps access, as now.",
-    "rotateKeepsGrant": "Access stays limited to: {{agents}}"
+    "rotateKeepsGrant": "Access stays limited to: {{agents}}",
+    "grantConflict": "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
+    "grantConflictAllAgents": "every agent",
+    "grantConflictReload": "Start again from the current grant",
+    "grantHostsConflict": "Someone changed where this key may be sent since you opened it, so nothing was saved. It may now be sent to: {{hosts}}.",
+    "grantHostsConflictAny": "any host",
+    "grantHostsConflictReload": "Start again from the current hosts"
   },
   "variables": {
     "deleteKey": "Delete {{key}}",
@@ -2458,7 +2474,8 @@
     "oneTimeHelpZone": "Fires once at this moment, then completes. Read as {{zone}} time (the Time Zone below).",
     "openKnowledgeBase": "Open the knowledge base",
     "serverOwnedHint": "Run by {{productName}} itself (alert retries, digests and retention). It cannot be changed, disabled or deleted.",
-    "typeFollowUp": "Agent check-back"
+    "typeFollowUp": "Agent check-back",
+    "maxCostMustBePositive": "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all."
   },
   "promptPreview": {
     "preview": "Preview",
@@ -2633,6 +2650,41 @@
       "typeUpload": "Files",
       "typeWebHint": "Crawl a website",
       "typeUploadHint": "Read files you upload here",
+      "typeGoogleDrive": "Google Drive",
+      "typeGoogleDriveHint": "Read a Google Shared Drive with a service account",
+      "driveConnection": "Connection",
+      "driveConnectionHint": "A SERVICE-bound connection holding the service account's key (OAUTH2_JWT_BEARER)",
+      "driveId": "Shared Drive ID",
+      "driveIdHint": "From the drive's URL: drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "Files one run reads at most",
+      "driveIncludeSubfolders": "Include subfolders",
+      "driveScope": {
+        "folders": "Folders to read",
+        "wholeDrive": "The whole drive",
+        "remove": "Remove {{folder}}",
+        "excluded": "Folders to leave out",
+        "noneExcluded": "None",
+        "pathLabel": "Folder path",
+        "include": "Include",
+        "exclude": "Exclude",
+        "browse": "Browse the drive",
+        "hint": "A path is read from the drive's root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",
+        "saveToBrowse": "Save the source to browse its drive: the folder list is read with the saved connection.",
+        "pickerTitle": "Choose folders",
+        "loading": "Loading folders…",
+        "loadFailed": "Could not list the folders: {{error}}",
+        "noSubfolders": "No subfolders",
+        "more": "Show more folders",
+        "expand": "Show the subfolders of {{folder}}",
+        "included": "Read",
+        "isExcluded": "Left out"
+      },
+      "driveFormats": "Formats",
+      "driveFormatsHint": "Comma separated. Empty reads all of: {{formats}}",
+      "driveExcludeHint": "File-name globs to skip, comma separated and case-insensitive — for example *DRAFT*",
+      "driveAudienceWarning": "Every conversation of an agent that uses this knowledge base can retrieve what this source indexes, whatever each file's sharing says. Scope it to folders meant for that audience.",
+      "switchTypeDriveTitle": "Turn this into a Google Drive source?",
+      "switchTypeDriveConfirm": "Switch to Google Drive",
       "cronHintUpload": "Leave empty — uploaded files are read when you run the source",
       "maxFiles": "Max files",
       "maxFilesHint": "How many files this source may hold",
@@ -3837,6 +3889,7 @@
       "incidentTitle": "A platform incident touched several agents",
       "incidentBody": "These failures come from the model providers or the platform, not from the agents' configuration, so they are not counted against the agents.",
       "empty": "No agents match.",
+      "agentsTruncated": "There are more agents than one overview covers: agents past the limit are not listed and not counted in incidents.",
       "sortAttention": "Needs me first",
       "sortName": "Name",
       "sortTraffic": "Traffic",
@@ -3856,7 +3909,7 @@
       "abandonmentRate": "Abandonment",
       "deflectionRate": "Deflection",
       "outcomeCoverage": "Outcome coverage",
-      "ratingScore": "Rating",
+      "ratingScore": "Rating (lower confidence bound)",
       "ratingResponseRate": "Rating response rate",
       "replyThumbsUp": "Replies rated helpful",
       "guardrailTripRate": "Guardrail trips",
@@ -5108,7 +5161,8 @@
       "done": "Ownership transferred",
       "warning": "This replaces the current owner ({{owner}}). They lose control of this resource.",
       "cascade_one": "Owner changed on {{count}} resource",
-      "cascade_other": "Owner changed on {{count}} resources"
+      "cascade_other": "Owner changed on {{count}} resources",
+      "reach": "Everything listed here changes owner too, whoever owns it now. Its current owner loses control of it."
     },
     "notifications": {
       "granted": "Access granted to {{name}}",
@@ -6019,6 +6073,12 @@
       "replyTemplateTooLong": "The reply template may be at most {{max}} characters.",
       "aiDisclosureTooLong": "The AI disclosure may be at most {{max}} characters.",
       "maxRepliesPerThreadPerHour": "The reply limit must be a whole number from 1 to 1000.",
+      "replyAudienceNeedsAddressed": "Replying to the thread needs Act on: only mail that addresses {{productName}} — it must not answer a whole thread it was only copied on.",
+      "replyAllowedRecipientsRequired": "Name who may be copied on a reply, e.g. *@example.com: only those recipients are.",
+      "replyAllowedRecipientsInvalid": "At most {{max}} entries, each user@domain, *@domain or *@*.domain (not *@*).",
+      "listAddressesInvalid": "At most {{max}} entries, each user@domain, *@domain or *@*.domain.",
+      "maxReplyRecipients": "The copy limit must be a whole number from 1 to 50.",
+      "replyAudienceIdentityMode": "With replies to the thread, every conversation runs as the thread's own identity: set Identity back to one per sender.",
       "aliasesTooMany": "Name at most {{max}} aliases.",
       "aliasesInvalid": "Each alias must be a valid email address.",
       "aliasIsAddress": "The mailbox address itself is not an alias; list only additional addresses.",
@@ -6048,7 +6108,8 @@
       "smimeCertificateExpiring": "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
       "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted.",
       "replyReviewNoInternalDomains": "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
-      "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools."
+      "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
+      "replyAudienceThread": "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
     "triggerLabel": "Plus-tags or subject words",
@@ -6058,6 +6119,7 @@
     "modeTrigger": "Trigger: mail starts agent turns, nothing is sent back",
     "modeConversation": "Conversation: the agent replies in the thread",
     "modeNoteConversation": "Conversation mode: the agent replies in the mail thread over SMTP, to the sender whose address DKIM/DMARC authenticated (with Reply to the Reply-To address switched on: to the mail's single Reply-To instead, which DMARC does not cover) — never to Cc, never to anyone the model names.",
+    "modeNoteConversationThread": "Conversation mode: the agent replies in the mail thread over SMTP, to the sender whose address DKIM/DMARC authenticated (with Reply to the Reply-To address switched on: to the mail's single Reply-To instead, which DMARC does not cover). With the thread audience, the answered mail's other To and Cc recipients that match the allowed recipients are copied — never anyone the model names.",
     "requireAuthenticationConversationHint": "Always on in conversation mode: {{productName}} never answers a sender whose address may be forged.",
     "repliesSection": "Replies",
     "smtpHost": "SMTP host",
@@ -6074,6 +6136,17 @@
     "honorReplyTo": "Reply to the Reply-To address",
     "honorReplyToHint": "Only for a web form that sends on behalf of its visitors. Otherwise replies always go to the authenticated From.",
     "honorReplyToWarning": "DMARC does not authenticate the Reply-To: anyone who can send authenticated mail from an allowed domain decides where the agent's reply goes.",
+    "replyAudience": "Who reads a reply",
+    "replyAudienceSender": "The sender only",
+    "replyAudienceThread": "The sender, and the thread's internal recipients",
+    "replyAudienceHint": "The reply goes To the authenticated sender, or to the single Reply-To address when “Reply to the Reply-To address” is on. With the thread, the answered mail's other To and Cc recipients that match the allowed recipients are copied — never an address the model names.",
+    "replyAudienceWarning": "Everyone copied reads what the agent answers, including what its tools looked up. These conversations run without long-term memory, so nothing one person told the agent in an earlier conversation reaches their colleagues. Within the thread, though, the agent answers from the shared conversation, so a reply copied to a colleague can include what an earlier message said.",
+    "replyAllowedRecipients": "Allowed recipients",
+    "replyAllowedRecipientsHint": "Required. Only recipients matching one of these are copied — keep it to your own domains.",
+    "listAddresses": "Never copy",
+    "listAddressesHint": "Distribution lists and groups: never copied, even when they match the allowed recipients.",
+    "maxReplyRecipients": "Most copies",
+    "maxReplyRecipientsHint": "1–50. A mail with more allowed recipients than this is answered to the sender alone.",
     "aiDisclosureEnabled": "Say in every reply that an AI wrote it",
     "aiDisclosure": "AI disclosure",
     "aiDisclosureHint": "Appended after the reply. Empty uses the default shown.",
@@ -6629,5 +6702,61 @@
     "maxPerDomain": "Per sender domain and day at most",
     "reviewers": "Reviewers",
     "reviewersHint": "Besides this integration's editors: role:eddi-approver, role:eddi-editor or role:eddi-admin, or user ids of people who hold one of those roles. Empty: eddi-approver. Run and allow always needs edit access."
+  },
+  "ownerReport": {
+    "title": "Agent health report",
+    "loading": "Loading the report…",
+    "noToken": {
+      "title": "This link is incomplete",
+      "text": "Open the whole link you were sent: it ends in a long code after a # sign."
+    },
+    "notFound": {
+      "title": "This report is not available",
+      "text": "The link has expired or was revoked. Ask the person who sent it for a new one."
+    },
+    "busy": {
+      "title": "The report is busy",
+      "text": "Too many requests right now. Try again in a minute."
+    },
+    "error": {
+      "title": "The report could not be loaded",
+      "text": "Something went wrong on the server. Try again later."
+    },
+    "retry": "Try again",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Data through {{date}}",
+    "reasons": "Why this status",
+    "checks": "Checks",
+    "expires": "This link works until {{date}}.",
+    "column": {
+      "measure": "Measure",
+      "value": "Value",
+      "band": "Rating"
+    },
+    "status": {
+      "healthy": "Healthy",
+      "watch": "Watch",
+      "needsAttention": "Needs attention",
+      "notEnoughData": "Not enough data"
+    },
+    "band": {
+      "green": "Good",
+      "amber": "Watch",
+      "red": "Poor",
+      "grey": "Not enough data"
+    },
+    "section": {
+      "reliability": "Reliability",
+      "effectiveness": "Effectiveness",
+      "quality": "Quality",
+      "efficiency": "Efficiency",
+      "adoption": "Adoption",
+      "business": "Business"
+    },
+    "check": {
+      "pass": "Passed",
+      "fail": "Failed",
+      "unknown": "Not run yet"
+    }
   }
 }

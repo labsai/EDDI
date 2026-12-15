@@ -433,7 +433,6 @@
     "onCapEvict": "Eliminar el más antiguo",
     "onCapReject": "Rechazar",
     "recallMostRecent": "Más reciente",
-    "recallMostRelevant": "Más relevante",
     "channels": "Conectores de canal",
     "channelsDesc": "Conecta este agente a canales de Slack. Cada conector se configura de forma independiente con sus propias credenciales, soportando configuraciones multi-workspace.",
     "noChannels": "No hay canales configurados",
@@ -584,7 +583,13 @@
       "tagPlaceholder": "p. ej. Respuesta incorrecta",
       "disclosure": "El chat indica que la valoración y el comentario llegan al equipo que gestiona este asistente. Los comentarios los ve quien pueda editar el agente; solo los administradores ven quién valoró.",
       "invalid": "Corrige los campos marcados en Valoraciones antes de guardar."
-    }
+    },
+    "recallMostAccessed": "Más consultado",
+    "visibilityGroup": "Grupo",
+    "storedValueUnknown": "{{value}} (valor desconocido)",
+    "recallOrderUnknownHint": "{{productName}} no conoce el orden de recuperación guardado, así que recupera las entradas más recientes. Elija uno de los dos órdenes.",
+    "hitlTimeoutFixBeforeSave": "Introduzca el tiempo de espera de aprobación como duración ISO-8601 (por ejemplo PT15M), o elija una política sin tiempo de espera, antes de guardar.",
+    "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar."
   },
   "wizard": {
     "title": "Asistente de Agent"
@@ -785,7 +790,8 @@
     "createdDeleteFailed_other": "No se pudieron eliminar {{count}} configuraciones creadas durante esta edición",
     "discardDeleteCreated_one": "Eliminar también la configuración creada durante esta edición ({{count}})",
     "discardDeleteCreated_many": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
-    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición"
+    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
+    "searchExisting": "Buscar configuraciones existentes por nombre o id"
   },
   "conversations": {
     "confirmDeleteSoft": "De forma predeterminada, es un borrado lógico: la conversación se oculta de las listas, pero sus datos se conservan en el servidor.",
@@ -961,7 +967,10 @@
     "count_many": "{{count}} recursos",
     "descriptionPlaceholder": "Describe esta configuración de {{type}}…",
     "viewingOldVersion": "Estás viendo la versión {{current}}. La más reciente es la versión {{latest}}.",
-    "switchToLatest": "Cambiar a la más reciente"
+    "switchToLatest": "Cambiar a la más reciente",
+    "mcpServerUrlHint": "La dirección del servidor MCP, que empieza por http:// o https://. Sin ella no se puede crear una configuración MCP.",
+    "oldVersionReadOnly": "Una versión anterior no se puede cambiar: cambie a la más reciente para editar.",
+    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente."
   },
   "editor": {
     "compare": "Comparar",
@@ -1716,7 +1725,7 @@
     "temperatureBlocksSave": "La temperatura debe ser un número de 0 o más: corrígela antes de guardar.",
     "grPatternBlocksSave": "Un guardrail regex-filter tiene un patrón no válido (línea {{line}}): corrígelo antes de guardar.",
     "grPatternInvalid": "La línea {{line}} no es una expresión regular válida: {{detail}}",
-    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar ni al desplegar: una línea que no puede compilar se ignora en tiempo de ejecución."
+    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar, pero se niega a desplegar un agente con una línea que no puede compilar."
   },
   "outputEditor": {
     "labelPlaceholder": "Etiqueta del enlace...",
@@ -2163,7 +2172,14 @@
     "keyExists": "Ya existe un secreto llamado «{{key}}». Añadirlo de nuevo reemplazaría su valor: usa Rotar para cambiar el valor y mantener quién puede usarlo.",
     "keyExistsRotate": "Rotar este secreto en su lugar",
     "rotateKeepsGrantAll": "Todos los agentes mantienen el acceso, como ahora.",
-    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}"
+    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}",
+    "grantConflict": "Alguien cambió quién puede usar esta clave desde que la abrió, así que no se guardó nada. Ahora está concedida a: {{agents}}.",
+    "grantConflictHostsSaved": "Desde que la abriste, alguien cambió quién puede usar esta clave. La lista de hosts se guardó, pero la concesión no. Ahora está concedida a: {{agents}}.",
+    "grantConflictAllAgents": "todos los agentes",
+    "grantConflictReload": "Empezar de nuevo desde el acceso actual",
+    "grantHostsConflict": "Alguien cambió a dónde se puede enviar esta clave desde que la abrió, así que no se guardó nada. Ahora se puede enviar a: {{hosts}}.",
+    "grantHostsConflictAny": "cualquier host",
+    "grantHostsConflictReload": "Empezar de nuevo desde los hosts actuales"
   },
   "audit": {
     "title": "Registro de auditoría",
@@ -2403,7 +2419,8 @@
     "oneTimeHelpZone": "Se ejecuta una sola vez en este momento y luego finaliza. Se interpreta en la hora de {{zone}} (la zona horaria de abajo).",
     "openKnowledgeBase": "Abrir la base de conocimiento",
     "serverOwnedHint": "La ejecuta el propio {{productName}} (reintentos de alertas, resúmenes y retención). No se puede cambiar, desactivar ni eliminar.",
-    "typeFollowUp": "Seguimiento del agente"
+    "typeFollowUp": "Seguimiento del agente",
+    "maxCostMustBePositive": "Introduzca un importe superior a 0 $ o marque Ilimitado. Un límite de 0 $ se interpreta como ningún límite."
   },
   "promptPreview": {
     "preview": "Vista previa",
@@ -2578,6 +2595,41 @@
       "typeUpload": "Archivos",
       "typeWebHint": "Rastrear un sitio web",
       "typeUploadHint": "Leer los archivos que subas aquí",
+      "typeGoogleDrive": "Google Drive",
+      "typeGoogleDriveHint": "Leer una unidad compartida de Google con una cuenta de servicio",
+      "driveConnection": "Conexión",
+      "driveConnectionHint": "Una conexión vinculada a SERVICE con la clave de la cuenta de servicio (OAUTH2_JWT_BEARER)",
+      "driveId": "ID de la unidad compartida",
+      "driveIdHint": "De la URL de la unidad: drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "Archivos que lee como máximo una ejecución",
+      "driveIncludeSubfolders": "Incluir subcarpetas",
+      "driveScope": {
+        "folders": "Carpetas que leer",
+        "wholeDrive": "Toda la unidad",
+        "remove": "Quitar {{folder}}",
+        "excluded": "Carpetas que omitir",
+        "noneExcluded": "Ninguna",
+        "pathLabel": "Ruta de la carpeta",
+        "include": "Incluir",
+        "exclude": "Excluir",
+        "browse": "Explorar la unidad",
+        "hint": "Una ruta se lee desde la raíz de la unidad, un nombre de carpeta por nivel. Se omite todo el subárbol de una carpeta excluida, incluso dentro de una carpeta que leer. Cambiar después el nombre de una carpeta en Drive no cambia lo que se lee.",
+        "saveToBrowse": "Guarde la fuente para explorar su unidad: la lista de carpetas se lee con la conexión guardada.",
+        "pickerTitle": "Elegir carpetas",
+        "loading": "Cargando carpetas…",
+        "loadFailed": "No se pudieron listar las carpetas: {{error}}",
+        "noSubfolders": "Sin subcarpetas",
+        "more": "Mostrar más carpetas",
+        "expand": "Mostrar las subcarpetas de {{folder}}",
+        "included": "Se lee",
+        "isExcluded": "Omitida"
+      },
+      "driveFormats": "Formatos",
+      "driveFormatsHint": "Separados por comas. Vacío lee todos: {{formats}}",
+      "driveExcludeHint": "Patrones de nombre de archivo que se omiten, separados por comas y sin distinguir mayúsculas — por ejemplo *DRAFT*",
+      "driveAudienceWarning": "Cualquier conversación de un agente que use esta base de conocimiento puede recuperar lo que indexa esta fuente, sea cual sea el uso compartido de cada archivo. Limítela a carpetas destinadas a ese público.",
+      "switchTypeDriveTitle": "¿Convertir esto en una fuente de Google Drive?",
+      "switchTypeDriveConfirm": "Cambiar a Google Drive",
       "cronHintUpload": "Déjalo vacío: los archivos subidos se leen al ejecutar la fuente",
       "maxFiles": "Máx. archivos",
       "maxFilesHint": "Cuántos archivos puede contener esta fuente",
@@ -3830,6 +3882,7 @@
       "incidentTitle": "Un incidente de la plataforma afectó a varios agentes",
       "incidentBody": "Estos fallos proceden de los proveedores de modelos o de la plataforma, no de la configuración de los agentes, así que no se cuentan en su contra.",
       "empty": "Ningún agente coincide.",
+      "agentsTruncated": "Hay más agentes de los que abarca una vista general: los que superan el límite no se muestran ni se cuentan en los incidentes.",
       "sortAttention": "Lo urgente primero",
       "sortName": "Nombre",
       "sortTraffic": "Tráfico",
@@ -3850,7 +3903,7 @@
       "abandonmentRate": "Abandono",
       "deflectionRate": "Desvío",
       "outcomeCoverage": "Cobertura de resultados",
-      "ratingScore": "Valoración",
+      "ratingScore": "Valoración (límite inferior de confianza)",
       "ratingResponseRate": "Tasa de respuesta a valoraciones",
       "replyThumbsUp": "Respuestas valoradas como útiles",
       "guardrailTripRate": "Activaciones de guardarraíles",
@@ -5158,7 +5211,8 @@
       "warning": "Esto sustituye al propietario actual ({{owner}}). Perderá el control de este recurso.",
       "cascade_one": "Propietario cambiado en {{count}} recurso",
       "cascade_other": "Propietario cambiado en {{count}} recursos",
-      "cascade_many": "Propietario cambiado en {{count}} recursos"
+      "cascade_many": "Propietario cambiado en {{count}} recursos",
+      "reach": "Todo lo que aparece aquí también cambia de propietario, sea quien sea ahora. Su propietario actual pierde el control sobre ello."
     },
     "notifications": {
       "granted": "Acceso concedido a {{name}}",
@@ -6074,6 +6128,12 @@
       "replyTemplateTooLong": "La plantilla de respuesta puede tener como máximo {{max}} caracteres.",
       "aiDisclosureTooLong": "El aviso de IA puede tener como máximo {{max}} caracteres.",
       "maxRepliesPerThreadPerHour": "El límite de respuestas debe ser un número entero de 1 a 1000.",
+      "replyAudienceNeedsAddressed": "Responder al hilo requiere «Actuar sobre: solo correos dirigidos a {{productName}}»: no debe responder a un hilo entero en el que solo estaba en copia.",
+      "replyAllowedRecipientsRequired": "Indique quién puede recibir copia de una respuesta, p. ej. *@example.com: solo esos destinatarios.",
+      "replyAllowedRecipientsInvalid": "Como máximo {{max}} entradas, cada una user@domain, *@domain o *@*.domain (no *@*).",
+      "listAddressesInvalid": "Como máximo {{max}} entradas, cada una user@domain, *@domain o *@*.domain.",
+      "maxReplyRecipients": "El máximo de copias debe ser un número entero de 1 a 50.",
+      "replyAudienceIdentityMode": "Al responder al hilo, cada conversación usa la identidad propia del hilo: vuelva a poner la identidad en una por remitente.",
       "aliasesTooMany": "Indica como máximo {{max}} alias.",
       "aliasesInvalid": "Cada alias debe ser una dirección de correo válida.",
       "aliasIsAddress": "La dirección del buzón no es un alias; indica solo direcciones adicionales.",
@@ -6103,7 +6163,8 @@
       "smimeCertificateExpiring": "Guardado. El certificado S/MIME caduca en menos de 30 días: renuévelo y actualice la conexión SMIME_SIGNING.",
       "smimeUntrustedChain": "Guardado, pero el certificado S/MIME no conduce a una raíz de confianza pública, así que los clientes de correo de los destinatarios mostrarán la firma como no fiable.",
       "replyReviewNoInternalDomains": "Guardado. La revisión se aplica a respuestas externas, pero no hay ningún dominio interno: cada respuesta espera revisión.",
-      "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo no autenticado liberado desde revisión nunca: se limita a herramientas de solo lectura."
+      "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo no autenticado liberado desde revisión nunca: se limita a herramientas de solo lectura.",
+      "replyAudienceThread": "Guardado. Las respuestas se copian a los destinatarios permitidos del hilo: lo que consulte el agente también les llega, y esta integración no guarda memoria a largo plazo por persona."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -6113,6 +6174,7 @@
     "modeTrigger": "Disparador: el correo inicia turnos del agente, no se devuelve nada",
     "modeConversation": "Conversación: el agente responde en el hilo",
     "modeNoteConversation": "Modo conversación: el agente responde en el hilo de correo por SMTP al remitente cuya dirección autenticó DKIM/DMARC (con «Responder a la dirección Reply-To» activado: en su lugar, a la única dirección Reply-To del correo, que DMARC no cubre); nunca en Cc, nunca a quien el modelo nombre.",
+    "modeNoteConversationThread": "Modo conversación: el agente responde en el hilo de correo por SMTP al remitente cuya dirección autenticó DKIM/DMARC (con «Responder a la dirección Reply-To» activado: en su lugar, a la única dirección Reply-To del correo, que DMARC no cubre). Con el hilo como audiencia, se copia a los demás destinatarios Para y Cc del correo respondido que coincidan con los destinatarios permitidos, nunca a alguien que indique el modelo.",
     "requireAuthenticationConversationHint": "Siempre activo en modo conversación: {{productName}} nunca responde a un remitente cuya dirección pueda estar falsificada.",
     "repliesSection": "Respuestas",
     "smtpHost": "Host SMTP",
@@ -6129,6 +6191,17 @@
     "honorReplyTo": "Responder a la dirección Reply-To",
     "honorReplyToHint": "Solo para un formulario web que envía en nombre de sus visitantes. De lo contrario, las respuestas siempre van al From autenticado.",
     "honorReplyToWarning": "DMARC no autentica el Reply-To: cualquiera que pueda enviar correo autenticado desde un dominio permitido decide adónde va la respuesta del agente.",
+    "replyAudience": "Quién lee una respuesta",
+    "replyAudienceSender": "Solo el remitente",
+    "replyAudienceThread": "El remitente y los destinatarios internos del hilo",
+    "replyAudienceHint": "La respuesta va (Para) al remitente autenticado, o a la única dirección Reply-To cuando «Responder a la dirección Reply-To» está activado. Con el hilo, se copia a los demás destinatarios Para y Cc del correo respondido que coincidan con los destinatarios permitidos, nunca a una dirección que indique el modelo.",
+    "replyAudienceWarning": "Todos los que reciben copia leen lo que responde el agente, incluido lo que consultaron sus herramientas. Estas conversaciones no tienen memoria a largo plazo: lo que una persona contó al agente en una conversación anterior no llega a sus compañeros. Dentro del hilo, en cambio, el agente responde a partir de la conversación compartida, así que una respuesta con copia puede incluir lo que dijo un mensaje anterior.",
+    "replyAllowedRecipients": "Destinatarios permitidos",
+    "replyAllowedRecipientsHint": "Obligatorio. Solo se copia a los destinatarios que coincidan con alguna entrada; limítelo a sus propios dominios.",
+    "listAddresses": "Nunca copiar",
+    "listAddressesHint": "Listas de distribución y grupos: nunca se copian, aunque coincidan con los destinatarios permitidos.",
+    "maxReplyRecipients": "Máximo de copias",
+    "maxReplyRecipientsHint": "1–50. Un correo con más destinatarios permitidos se responde solo al remitente.",
     "aiDisclosureEnabled": "Indicar en cada respuesta que la escribió una IA",
     "aiDisclosure": "Aviso de IA",
     "aiDisclosureHint": "Se añade después de la respuesta. Vacío usa el valor predeterminado mostrado.",
@@ -6684,5 +6757,61 @@
     "maxPerDomain": "Como máximo por dominio remitente y día",
     "reviewers": "Revisores",
     "reviewersHint": "Además de los editores de esta integración: role:eddi-approver, role:eddi-editor o role:eddi-admin, o IDs de usuarios que tengan uno de esos roles. Vacío: eddi-approver. Ejecutar y permitir siempre requiere permiso de edición."
+  },
+  "ownerReport": {
+    "title": "Informe de salud del agente",
+    "loading": "Cargando el informe…",
+    "noToken": {
+      "title": "Este enlace está incompleto",
+      "text": "Abre el enlace completo que recibiste: termina con un código largo después de un signo #."
+    },
+    "notFound": {
+      "title": "Este informe no está disponible",
+      "text": "El enlace ha caducado o se ha revocado. Pide uno nuevo a la persona que te lo envió."
+    },
+    "busy": {
+      "title": "El informe está ocupado",
+      "text": "Demasiadas solicitudes en este momento. Vuelve a intentarlo en un minuto."
+    },
+    "error": {
+      "title": "No se pudo cargar el informe",
+      "text": "Algo salió mal en el servidor. Vuelve a intentarlo más tarde."
+    },
+    "retry": "Reintentar",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Datos hasta el {{date}}",
+    "reasons": "Por qué este estado",
+    "checks": "Comprobaciones",
+    "expires": "Este enlace funciona hasta el {{date}}.",
+    "column": {
+      "measure": "Indicador",
+      "value": "Valor",
+      "band": "Valoración"
+    },
+    "status": {
+      "healthy": "Saludable",
+      "watch": "En observación",
+      "needsAttention": "Requiere atención",
+      "notEnoughData": "Datos insuficientes"
+    },
+    "band": {
+      "green": "Bueno",
+      "amber": "En observación",
+      "red": "Malo",
+      "grey": "Datos insuficientes"
+    },
+    "section": {
+      "reliability": "Fiabilidad",
+      "effectiveness": "Eficacia",
+      "quality": "Calidad",
+      "efficiency": "Eficiencia",
+      "adoption": "Adopción",
+      "business": "Negocio"
+    },
+    "check": {
+      "pass": "Superado",
+      "fail": "Fallido",
+      "unknown": "Aún no ejecutado"
+    }
   }
 }

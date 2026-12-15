@@ -573,6 +573,24 @@ class ConversationStepRunner {
             return null;
         }
 
+        // A queued rerun (no rebuild: only a rerun is submitted without one) is refused
+        // for an interrupted conversation at admission, but it may have been admitted
+        // while the turn ahead of it still ran and queued behind it. That turn then
+        // parked the conversation as EXECUTION_INTERRUPTED, which does not change the
+        // revision, so the stale-snapshot guard below sees nothing, and the rerun would
+        // repeat the step before the interrupted one. A say is not skipped: it is how
+        // an interrupted conversation recovers.
+        if (rebuildTurn == null && skipAs == ConversationState.EXECUTION_INTERRUPTED) {
+            submittedMemory.setConversationState(skipAs);
+            conversationService.contextLogger.setLoggingContext(loggingContext);
+            LOGGER.infof("Skipping queued rerun of conversation %s: the turn ahead of it was interrupted, so a rerun would repeat "
+                    + "the turn before it", sanitize(conversationId));
+            if (skipNotifier != null) {
+                skipNotifier.accept(submittedMemory);
+            }
+            return null;
+        }
+
         // Stale-snapshot guard (H13a): the memory was loaded at request time, and a
         // turn of the same conversation queued ahead of this one may have committed
         // since. Running on the old snapshot evaluated lastStep rules, the LLM history
@@ -2376,6 +2394,33 @@ class ConversationStepRunner {
         // address the document.
         conversationMemory.assignConversationId(conversationId);
         return conversationId;
+    }
+
+    /**
+     * Writes a start-turn pause a second time, now that its plan hash covers the
+     * conversation id (see {@code HitlPlanHash.commit(memory, conversationId)}).
+     * <p>
+     * The id is set on the snapshot explicitly: it is the one the first store
+     * created, whatever the live memory carries. A conditional write, on the paused
+     * state and on the revision the first store created, so it replaces exactly the
+     * document that store wrote.
+     *
+     * @return false when the document is no longer the paused one just stored
+     */
+    boolean storeStartPause(String conversationId, IConversationMemory conversationMemory, Environment environment)
+            throws ResourceStoreException {
+        var memorySnapshot = convertConversationMemory(conversationMemory);
+        memorySnapshot.setEnvironment(environment);
+        memorySnapshot.setId(conversationId);
+        // The first store passed the size guard; the re-committed hash adds nothing
+        // that matters to the size, but every write goes through the same guard.
+        requireWithinDocumentLimit(memorySnapshot);
+        boolean stored = conversationMemoryStore.storeConversationMemorySnapshotIfState(memorySnapshot, ConversationState.AWAITING_HUMAN);
+        if (stored) {
+            conversationMemory.setRevision(memorySnapshot.getRevision());
+            conversationMemory.setPersistedStepCount(memorySnapshot.getPersistedStepCount());
+        }
+        return stored;
     }
 
     /**

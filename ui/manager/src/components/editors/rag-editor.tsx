@@ -1064,6 +1064,11 @@ export interface RagEditorProps {
   version?: number;
   /** Unsaved edits in the editor. Running a source would use the saved config. */
   isDirty?: boolean;
+  /**
+   * The stored configuration of this version. The re-embed warning compares
+   * against it; without it, against what the editor held when it mounted.
+   */
+  savedData?: RagConfig | null;
 }
 
 export function RagEditor({
@@ -1073,6 +1078,7 @@ export function RagEditor({
   resourceId,
   version = 1,
   isDirty,
+  savedData,
 }: RagEditorProps) {
   const { t } = useTranslation();
 
@@ -1116,14 +1122,17 @@ export function RagEditor({
   const hasDocuments =
     sessionIngested ||
     runQueries.some((q) => (q.data ?? []).some((run) => run.documentsIngested > 0 || run.segmentsStored > 0));
-  // The configuration as it was when this version was opened. A save moves the
-  // editor onto the new version, whose configuration becomes the new baseline.
+  // The configuration as it was when this version was opened: the stored one
+  // when the layout passes it (a remount of the form, after a trip through the
+  // JSON tab, must not take the edited buffer for it), else what the editor held
+  // when it mounted. A save moves the editor onto the new version, whose
+  // configuration becomes the new baseline.
   const baselineKey = `${resourceId ?? ""}@${version}`;
   const baselineRef = useRef<{ key: string; settings: RagConfig } | null>(null);
   if (baselineRef.current === null || baselineRef.current.key !== baselineKey) {
     baselineRef.current = { key: baselineKey, settings: data };
   }
-  const changedEmbedding = embeddingChanges(baselineRef.current.settings, data);
+  const changedEmbedding = embeddingChanges(savedData ?? baselineRef.current.settings, data);
   const staleChanges: EmbeddingChange[] = hasDocuments ? changedEmbedding : [];
   // No run history proves nothing: a document ingested by hand in an earlier
   // session leaves none, and a source can be gone. Only a knowledge base that
@@ -1581,6 +1590,7 @@ export function RagEditor({
         accent="text-sky-500"
         defaultOpen={false}
         badge={data.sources?.length ? String(data.sources.length) : undefined}
+        testId="rag-sources-section-toggle"
       >
         <IngestionSourcesPanel
           sources={data.sources ?? []}

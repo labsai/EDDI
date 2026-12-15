@@ -336,6 +336,38 @@ class RestImportServiceSnippetResilienceTest {
     }
 
     /**
+     * The Dream settings are refused by the agent write too ({@code
+     * AgentStore.validateSettings}), so the archive is refused before the snippet
+     * of the same name is updated, not after.
+     */
+    @Test
+    @DisplayName("a merge whose userMemoryConfig is refused writes no snippet")
+    void refusedUserMemoryConfigWritesNoSnippet() throws Exception {
+        stubUnzip(dir -> {
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(),
+                    "{\"workflows\":[],\"userMemoryConfig\":{\"dream\":{\"summarizeTargetEntries\":0}}}");
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".descriptor.json").toPath(), "{\"name\":\"Agent\"}");
+            writeSnippet(dir, "good", "{\"name\":\"cautious_mode\",\"content\":\"changed\"}");
+        });
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(
+                "eddi://ai.labs.snippet/snippetstore/snippets/" + EXISTING_SNIPPET_ID + "?version=2"));
+        when(restSnippetStore.readSnippetDescriptors("", 0, 0)).thenReturn(List.of(descriptor));
+        var existing = new PromptSnippet();
+        existing.setName("cautious_mode");
+        when(restSnippetStore.readSnippet(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+        doReturn(Response.status(200).build()).when(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+
+        var snippetStore = mock(IPromptSnippetStore.class);
+        when(snippetStore.read(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+        var ex = assertThrows(IllegalArgumentException.class, () -> runFailingImport(snippetStore, true));
+
+        assertTrue(ex.getMessage().contains("summarizeTargetEntries"), ex.getMessage());
+        verify(restSnippetStore, never()).updateSnippet(anyString(), anyInt(), any());
+        verify(restSnippetStore, never()).createSnippet(any());
+    }
+
+    /**
      * An update of the snippet of the same name that is refused used to "fall
      * through to create" — a second snippet with the name the merge had just
      * matched, the duplicate the name check exists to prevent. The refusal now

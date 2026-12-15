@@ -100,6 +100,13 @@ public class HealthRollupSchedule {
                     scheduleStore.updateSchedule(schedule.getId(), schedule);
                     LOGGER.infof("Updated the %s system schedule to every %ds", HealthSchedules.SCHEDULE_NAME, seconds);
                 }
+                if (!schedule.isEnabled() || schedule.getFireStatus() == ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
+                    // Dead-lettered by an earlier version's retry ladder, or switched off:
+                    // nothing would roll up daily rows again until someone retried it by hand.
+                    scheduleStore.setScheduleEnabled(schedule.getId(), true, Instant.now().plusSeconds(Math.min(seconds, 60)));
+                    LOGGER.warnf("Re-armed the %s system schedule, which was %s", HealthSchedules.SCHEDULE_NAME,
+                            schedule.isEnabled() ? "dead-lettered" : "disabled");
+                }
                 ensured = true;
                 return;
             }

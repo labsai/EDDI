@@ -1281,6 +1281,15 @@ describe("LlmEditor model fields", () => {
     expect(screen.getByTestId("llm-temperature")).toHaveAttribute("aria-invalid", "true");
   });
 
+  it.each(["${vars:default-temperature}", "{vars.temperature}", "{properties.temp}"])(
+    "does not flag a temperature the server resolves at run time (%s)",
+    (temperature) => {
+      renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "m", temperature })} onChange={onChange} />);
+      expect(screen.getByTestId("llm-temperature")).not.toHaveAttribute("aria-invalid", "true");
+      expect(screen.queryByTestId("llm-temperature-error")).not.toBeInTheDocument();
+    },
+  );
+
   it("no longer repeats those parameters in the generic grid", async () => {
     const user = userEvent.setup();
     renderWithProviders(

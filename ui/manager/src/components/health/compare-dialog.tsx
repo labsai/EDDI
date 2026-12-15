@@ -25,7 +25,17 @@ function indexMeasures(...sides: Array<AgentHealth["sections"]>): Map<string, Me
 function hasNoValues(sections: AgentHealth["sections"]): boolean {
   // Restricted sections hide their measures: they say nothing about turns.
   const open = Object.values(sections).filter((s) => s && !s.restricted);
-  return open.length > 0 && !open.some((s) => s!.measures?.some((m) => m.value !== null && m.value !== undefined));
+  return open.length > 0 && !open.some((s) => s!.measures?.some(hasValue));
+}
+
+/**
+ * A measure with a value from data: the backend gives a version without turns
+ * the count 0 with n = 0 (sessions, distinct users), not null. Only that pair
+ * means "no data": a 0 with a sample count, or with none reported, is a value.
+ */
+function hasValue(m: { value: number | null | undefined; n?: number | null }): boolean {
+  if (m.value === null || m.value === undefined) return false;
+  return !(m.value === 0 && m.n === 0);
 }
 
 /** The per-measure comparison of two versions: both values, the delta and a verdict. Verdicts are neutral unless the backend marks the change significant and directional (see `compareVerdict`). */

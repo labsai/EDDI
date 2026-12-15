@@ -786,6 +786,14 @@ export const CapabilitiesSection = memo(function CapabilitiesSection({
 
 // ─── User Memory ────────────────────────────────────────────────────────────
 
+/** `Property.Visibility` in the backend. */
+const MEMORY_VISIBILITIES: readonly string[] = ["self", "group", "global"];
+/**
+ * The recall orders the user-memory stores implement (`IUserMemoryStore`):
+ * recency, and `most_accessed`. Anything else is read as recency.
+ */
+const MEMORY_RECALL_ORDERS: readonly string[] = ["most_recent", "most_accessed"];
+
 export const UserMemorySection = memo(function UserMemorySection({
   agent,
   onChange,
@@ -796,6 +804,8 @@ export const UserMemorySection = memo(function UserMemorySection({
 
   const enabled = agent.enableMemoryTools ?? false;
   const cfg = agent.userMemoryConfig ?? {};
+  // Stored by an earlier version of this select ("most_relevant"), or by hand.
+  const recallOrderUnknown = cfg.recallOrder != null && !MEMORY_RECALL_ORDERS.includes(cfg.recallOrder);
   const dream = cfg.dream ?? {};
   const guardrails = cfg.guardrails ?? {};
 
@@ -854,9 +864,19 @@ export const UserMemorySection = memo(function UserMemorySection({
                   value={cfg.defaultVisibility ?? "self"}
                   onChange={(e) => patchConfig({ defaultVisibility: e.target.value })}
                   className="h-7 w-full rounded border border-input bg-background px-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  data-testid="memory-default-visibility"
                 >
+                  {/* The backend's Property.Visibility: self, group, global. */}
                   <option value="self">{t("agentDetail.visibilitySelf", "self")}</option>
+                  <option value="group">{t("agentDetail.visibilityGroup", "group")}</option>
                   <option value="global">{t("agentDetail.visibilityGlobal", "global")}</option>
+                  {/* A stored value that is none of them is shown as what it is:
+                      a select with no matching option displays its FIRST one. */}
+                  {cfg.defaultVisibility != null && !MEMORY_VISIBILITIES.includes(cfg.defaultVisibility) && (
+                    <option value={cfg.defaultVisibility}>
+                      {t("agentDetail.storedValueUnknown", "{{value}} (not a known value)", { value: cfg.defaultVisibility })}
+                    </option>
+                  )}
                 </select>
               </div>
               <div>
@@ -909,10 +929,27 @@ export const UserMemorySection = memo(function UserMemorySection({
                   value={cfg.recallOrder ?? "most_recent"}
                   onChange={(e) => patchConfig({ recallOrder: e.target.value })}
                   className="h-7 w-full rounded border border-input bg-background px-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  data-testid="memory-recall-order"
+                  aria-describedby={recallOrderUnknown ? "memory-recall-order-unknown" : undefined}
                 >
+                  {/* The two orders the stores implement (IUserMemoryStore);
+                      any other value falls back to recency there. */}
                   <option value="most_recent">{t("agentDetail.recallMostRecent", "Most Recent")}</option>
-                  <option value="most_relevant">{t("agentDetail.recallMostRelevant", "Most Relevant")}</option>
+                  <option value="most_accessed">{t("agentDetail.recallMostAccessed", "Most Accessed")}</option>
+                  {recallOrderUnknown && (
+                    <option value={cfg.recallOrder}>
+                      {t("agentDetail.storedValueUnknown", "{{value}} (not a known value)", { value: cfg.recallOrder })}
+                    </option>
+                  )}
                 </select>
+                {recallOrderUnknown && (
+                  <p id="memory-recall-order-unknown" className="mt-1 text-[10px] text-warn-700 dark:text-warn-400" data-testid="memory-recall-order-unknown">
+                    {t(
+                      "agentDetail.recallOrderUnknownHint",
+                      "The stored recall order is not one {{productName}} knows, so it recalls the most recent entries. Pick one of the two orders.",
+                    )}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1344,6 +1381,8 @@ export const HitlConfigSection = memo(function HitlConfigSection({
   disabled = false,
   modified = false,
   onValidityChange,
+  onTimeoutValidityChange,
+  onToolApprovalsValidityChange,
 }: AgentSectionProps & {
   /**
    * Told whether the recipients box holds a list that cannot be saved. An
@@ -1352,6 +1391,18 @@ export const HitlConfigSection = memo(function HitlConfigSection({
    * the page refuses to save while this is true.
    */
   onValidityChange?: (invalid: boolean) => void;
+  /**
+   * Told whether the approval-timeout box holds text that cannot be saved.
+   * Under a finite policy an invalid timeout is never written to the draft
+   * either, so a save would store the previous (or the seeded) timeout while
+   * the field shows the typed one in red; the page refuses to save meanwhile.
+   */
+  onTimeoutValidityChange?: (invalid: boolean) => void;
+  /**
+   * Told whether the tool-approvals editor holds a value that cannot be saved
+   * (its timeout has the same shape: an invalid one never reaches the draft).
+   */
+  onToolApprovalsValidityChange?: (invalid: boolean) => void;
 }) {
   const { t } = useTranslation();
   const recipientsId = useId();
@@ -1468,6 +1519,12 @@ export const HitlConfigSection = memo(function HitlConfigSection({
     onValidityChange?.(recipientsInvalid || contextInvalid || slackInvalid);
     return () => onValidityChange?.(false);
   }, [recipientsInvalid, contextInvalid, slackInvalid, onValidityChange]);
+  // Only while the field is on screen: with HITL off there is no timeout.
+  const timeoutInvalid = enabled && invalid;
+  useEffect(() => {
+    onTimeoutValidityChange?.(timeoutInvalid);
+    return () => onTimeoutValidityChange?.(false);
+  }, [timeoutInvalid, onTimeoutValidityChange]);
 
   return (
     <EditorSection
@@ -1668,6 +1725,7 @@ export const HitlConfigSection = memo(function HitlConfigSection({
                     value={hitl.toolApprovals}
                     disabled={disabled}
                     agentTimeoutPolicy={hitl.timeoutPolicy}
+                    onValidityChange={enabled ? onToolApprovalsValidityChange : undefined}
                     onChange={(u) =>
                       patchHitl({
                         toolApprovals: { ...(hitl.toolApprovals as ToolApprovalsConfig), ...u },

@@ -1247,6 +1247,7 @@ class ToolLoopRunner {
                 trace.add(step);
             } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
                 // Equally certain: execution refuses the same arguments before sending.
+                ToolArgumentBodyEscaper.countRefusal(refused);
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: its arguments cannot be placed in the request.",
                         sanitize(req.name()));
                 addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
@@ -1835,8 +1836,16 @@ class ToolLoopRunner {
                         memory, "before_tool:" + toolRequest.name(),
                         AgentOrchestrator.class.getSimpleName());
             } catch (Exception cpEx) {
-                LOGGER.warnf("Auto-checkpoint failed before tool '%s': %s",
-                        toolRequest.name(), cpEx.getMessage());
+                // With the root cause: the stores wrap it ("Failed to create checkpoint"),
+                // and without it a failure that happens on one database only could not
+                // be told apart from any other.
+                Throwable root = cpEx;
+                while (root.getCause() != null && root.getCause() != root) {
+                    root = root.getCause();
+                }
+                LOGGER.warnf("Auto-checkpoint failed before tool '%s': %s (cause: %s: %s)",
+                        sanitize(toolRequest.name()), sanitize(cpEx.getMessage()), root.getClass().getSimpleName(),
+                        sanitize(root.getMessage()));
             }
         }
 

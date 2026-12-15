@@ -78,6 +78,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -327,6 +328,22 @@ class EmailConversationModeTest {
     }
 
     @Test
+    @DisplayName("an address that was sent only the pause notice may not continue the thread; one sent the continuation may")
+    void pauseNoticeDoesNotAuthorize() {
+        Instant start = Instant.now().minus(Duration.ofDays(1));
+        ledger.put(new LedgerEntry("first", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-pause", "imap:INBOX:1:0",
+                "in:first", ALICE, State.DONE, 1, null, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("notice", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.n@contoso.com>", "conv-pause", "first|pause|p-1",
+                "reply:notice", "carol@supplier.com", State.SENT, 1, start, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("resume", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.r@contoso.com>", "conv-pause", "first|resume|d-1",
+                "reply:resume", "dave@supplier.com", State.SENT, 1, start, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        var any = context(Map.of("honorReplyTo", "true", "threadParticipants", "anyAuthenticatedParticipant")).settings();
+
+        assertFalse(processor.participantOf("conv-pause", any, "carol@supplier.com"), "the notice says the turn waits, nothing more");
+        assertTrue(processor.participantOf("conv-pause", any, "dave@supplier.com"), "sent the continuation");
+    }
+
+    @Test
     @DisplayName("anyAuthenticatedParticipant admits an address EDDI's reply went to (honorReplyTo), and still nobody else")
     void participants() throws Exception {
         Map<String, String> extra = Map.of("honorReplyTo", "true", "threadParticipants", "anyAuthenticatedParticipant");
@@ -426,6 +443,36 @@ class EmailConversationModeTest {
 
         assertEquals(0.4, stateStore.read(INTEGRATION).orElseThrow().spentUsd(), 1e-9, "the turn's cost counts against the day");
         assertEquals(State.TURN_SUBMITTED, inbound(mail).state(), "the sweep rebuilds the reply");
+    }
+
+    /**
+     * o31-1: the pause notice used to come only from the pause-committed event,
+     * which fires once and swallows a store error; the row was then closed DONE,
+     * and the stranded sweep, which only looks at TURN_SUBMITTED rows, never
+     * rebuilt it.
+     */
+    @Test
+    @DisplayName("a paused turn writes its pause notice on completion; if that fails the row stays for the stranded sweep")
+    void pausedTurnNoticeOnCompletion() throws Exception {
+        EmailReplySender sender = mock(EmailReplySender.class);
+        when(sender.ensureFor(any(), any(), any(), any())).thenThrow(new IllegalStateException("store failover")).thenReturn(true);
+        processor = processor(sender);
+        EmailTestMail first = EmailTestMail.mail();
+        processor.process(context(Map.of()), first.polled(1), Instant.now());
+
+        var paused = new SimpleConversationMemorySnapshot();
+        paused.setConversationState(ConversationState.AWAITING_HUMAN);
+        handlers.get(0).onComplete(paused);
+
+        assertEquals(State.TURN_SUBMITTED, inbound(first).state(), "the stranded sweep rebuilds the notice");
+        verify(sender, never()).onTurnCompleted(any(), any(), any(), any(), any(), any());
+
+        EmailTestMail second = EmailTestMail.mail();
+        processor.process(context(Map.of()), second.polled(2), Instant.now());
+        handlers.get(1).onComplete(paused);
+
+        assertEquals(State.DONE, inbound(second).state());
+        verify(sender, times(2)).ensureFor(any(), any(), eq(paused), any());
     }
 
     @Test

@@ -64,6 +64,13 @@ class QuotaReservationTest {
     }
 
     @Test
+    void aReservationHoldsOneFileAtMost_sinceItConvertsIntoOneRoot() {
+        assertDoesNotThrow(() -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, TTL));
+        assertDoesNotThrow(() -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 0, TTL));
+        assertThrows(IllegalArgumentException.class, () -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 2, TTL));
+    }
+
+    @Test
     void aLifetimeTooLongToCountInMillisecondsIsRefusedNotThrownAsAnOverflow() {
         assertThrows(IllegalArgumentException.class,
                 () -> QuotaReservation.validateRequest(OWNER, CONVERSATION, 10, 1, Duration.ofSeconds(Long.MAX_VALUE)));

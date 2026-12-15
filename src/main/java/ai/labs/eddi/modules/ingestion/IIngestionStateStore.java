@@ -115,8 +115,39 @@ public interface IIngestionStateStore {
      * @param lastModified
      *            the source's Last-Modified, same purpose; may be null
      */
+    default void recordIngested(String sourceId, String documentId, String contentHash,
+                                String etag, String lastModified, String runId) {
+        recordIngested(sourceId, documentId, contentHash, etag, lastModified, runId, null);
+    }
+
+    /**
+     * {@link #recordIngested(String, String, String, String, String, String)}, also
+     * recording what the chunks were written with as citation metadata — see
+     * {@link #recordCitation}.
+     *
+     * @param citationHash
+     *            from {@link ContentHashes#citation}; null when not known
+     */
     void recordIngested(String sourceId, String documentId, String contentHash,
-                        String etag, String lastModified, String runId);
+                        String etag, String lastModified, String runId, String citationHash);
+
+    /**
+     * Records the citation metadata — title and URL — a document's chunks now
+     * carry, after a metadata-only update of those chunks.
+     *
+     * <p>
+     * A document renamed at its source keeps its bytes, so its change key does not
+     * move and it is not embedded again; its chunks kept the old title as their
+     * citation. The pipeline compares this value with what the source reports now
+     * and, when they differ, rewrites the chunks' metadata in place. Only this
+     * field changes: not the content hash, the validators, the miss counter or the
+     * tombstone.
+     *
+     * <p>
+     * Fenced on {@code runId}, and ignored for a document with no row, like
+     * {@link #recordSeen}.
+     */
+    void recordCitation(String sourceId, String documentId, String runId, String citationHash);
 
     /**
      * Records that a document still exists and has not changed, so it keeps its
@@ -145,7 +176,11 @@ public interface IIngestionStateStore {
      *
      * <p>
      * Fenced on {@code runId} and ignored for a document with no row, exactly like
-     * {@link #recordSeen}.
+     * {@link #recordSeen}. The validators are written only while the row still has
+     * a content hash, checked in the same write: {@link #invalidateContent} is not
+     * fenced, and a run that read the row before it must not restore validators —
+     * the next conditional request would come back 304 for a document whose chunks
+     * are gone. The sighting itself is recorded either way.
      */
     void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified);
 
@@ -280,6 +315,52 @@ public interface IIngestionStateStore {
      */
     void recordStoreFingerprint(String sourceId, String fingerprint);
 
+    /**
+     * What a source's configured scope resolved to, as last recorded by
+     * {@link #recordResolvedScope} — for a Google Drive source, the folder id each
+     * configured path was resolved to. Later runs read the recorded id rather than
+     * resolving the path again, so a renamed folder stays in scope.
+     * <p>
+     * An opaque string the connector composes and reads back; empty for a source
+     * that has never recorded one. Kept in state, never in the versioned
+     * knowledge-base configuration, which a run must not write.
+     */
+    Optional<String> resolvedScope(String sourceId);
+
+    /**
+     * Records what the scope resolved to. Not fenced, like
+     * {@link #recordStoreFingerprint}: written by the run that holds the source.
+     * Removed by {@link #purgeSource}.
+     */
+    void recordResolvedScope(String sourceId, String resolvedScope);
+
+    /**
+     * The signature of the scope the last completed reconciliation of this source
+     * applied, as recorded by {@link #recordScopeSignature}. A run whose scope has
+     * a different signature removes the documents its complete listing did not see
+     * at once, rather than after {@code tombstoneAfterMissedRuns} runs: a folder
+     * taken out of the scope is a configuration change, not an outage. Empty for a
+     * source that has never recorded one.
+     */
+    Optional<String> scopeSignature(String sourceId);
+
+    /**
+     * Records the scope signature a completed reconciliation applied. Not fenced;
+     * removed by {@link #purgeSource}.
+     */
+    void recordScopeSignature(String sourceId, String signature);
+
+    /**
+     * Records the fingerprint this source holds, like
+     * {@link #recordStoreFingerprint}, only when nothing is recorded for the key:
+     * one conditional write, so a record another writer stored between a read and
+     * this call is never replaced.
+     *
+     * @return {@code true} if the fingerprint was recorded, {@code false} if a
+     *         record already exists (left as it is)
+     */
+    boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint);
+
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);
 
@@ -396,6 +477,11 @@ public interface IIngestionStateStore {
      *            consecutive completed runs that did not see this document
      * @param tombstoned
      *            whether the document is considered gone from the source
+     * @param citationHash
+     *            what the document's chunks carry as citation metadata, from
+     *            {@link ContentHashes#citation}; null on a row written before it
+     *            was recorded, which the pipeline adopts rather than treating as a
+     *            change
      */
     record DocumentState(
             String sourceId,
@@ -407,7 +493,16 @@ public interface IIngestionStateStore {
             Instant lastIngestedAt,
             String lastRunId,
             int missedRuns,
-            boolean tombstoned) {
+            boolean tombstoned,
+            String citationHash) {
+
+        /** A row with no citation recorded. */
+        public DocumentState(String sourceId, String documentId, String contentHash, String etag,
+                String lastModified, Instant firstIngestedAt, Instant lastIngestedAt, String lastRunId,
+                int missedRuns, boolean tombstoned) {
+            this(sourceId, documentId, contentHash, etag, lastModified, firstIngestedAt, lastIngestedAt,
+                    lastRunId, missedRuns, tombstoned, null);
+        }
 
         /**
          * Whether this document needs embedding again.
@@ -428,7 +523,7 @@ public interface IIngestionStateStore {
             return tombstoned
                     ? this
                     : new DocumentState(sourceId, documentId, contentHash, etag, lastModified,
-                            firstIngestedAt, lastIngestedAt, lastRunId, missedRuns, true);
+                            firstIngestedAt, lastIngestedAt, lastRunId, missedRuns, true, citationHash);
         }
     }
 

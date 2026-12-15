@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
@@ -34,6 +36,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -122,6 +125,24 @@ class RagIngestionServiceTest {
         verify(embeddingModelFactory, timeout(5000).atLeastOnce()).getOrCreate(any(), role.capture());
         assertEquals(EmbeddingInputType.DOCUMENT, role.getValue(),
                 "text being stored must be embedded as a DOCUMENT");
+    }
+
+    @Test
+    void ingest_runsTheVirtualThreadUnderTheOrgOfTheRequestThatStartedIt() throws Exception {
+        CompletableFuture<Optional<OrgId>> seenByTheStoreFactory = new CompletableFuture<>();
+        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenAnswer(invocation -> {
+            seenByTheStoreFactory.complete(OrgContext.current());
+            return embeddingStore;
+        });
+        when(embeddingModel.embed(any(TextSegment.class))).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
+        when(embeddingModel.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
+        OrgId org = OrgId.DEFAULT;
+
+        OrgContext.runAs(org, () -> service.ingest("test-kb", "Hello world document content.", "test-doc.txt", createConfig()));
+
+        assertEquals(Optional.of(org), seenByTheStoreFactory.get(5, TimeUnit.SECONDS),
+                "the thread the ingestion runs on is not the request's: the org must travel with the work");
     }
 
     @Test

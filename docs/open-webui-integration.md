@@ -510,7 +510,7 @@ Notes worth knowing:
 - **`input_audio.data` is raw base64 with no `data:` prefix**, unlike every other binary payload in the protocol. `format` carries the type separately, and `mp3` maps to `audio/mpeg` (not `audio/mp3`, which is not a real media type).
 - **`file.file_id` is not supported.** It references a file uploaded through the OpenAI Files API, which EDDI does not implement. Such parts are skipped with a warning — send `file_data` inline instead.
 - **The declared `filename` wins over a generic data-URI type.** A `data:application/octet-stream` payload named `contract.pdf` is still treated as a PDF, because clients that base64 a file without sniffing it send the generic type.
-- **The per-turn cap (`eddi.attachments.max-per-turn`, default 5) counts all three types together.** Excess attachments are dropped with a warning rather than failing the turn.
+- **The per-turn cap (`eddi.attachments.max-per-turn`, default 5) counts all three types together, usable or not.** A part that carries nothing usable (a `file_id`, a `data:` URI without its payload) still takes a place, and each message logs one warning for its unusable parts, not one per part. Excess attachments are dropped with a warning rather than failing the turn.
 - Beyond PDFs, any type EDDI's text extractor handles (`.txt`, `.md`, `.csv`, `.json`, `.xml`, `.html`) is inlined as text.
 
 > **Open WebUI specifically** sends images as `image_url` and does *not* send documents as `file` parts — it runs its own RAG over uploads and injects the retrieved text into the prompt. **Where it injects matters a great deal to an EDDI agent — see [§5, RAG context](#rag-context-set-rag_system_contexttrue).** The `file` path is for the OpenAI SDK and other clients that send PDFs inline.

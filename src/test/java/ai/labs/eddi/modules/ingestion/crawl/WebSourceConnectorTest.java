@@ -183,6 +183,26 @@ class WebSourceConnectorTest {
     }
 
     @Test
+    @DisplayName("a rebuild still notices a stored hub it could not read, so deletions are not reconciled")
+    void rebuildWithUnreadStoredHubIsIncomplete() {
+        var site = new FakeSite()
+                .page(SITE + "/", "<html><body><main><a href=\"" + SITE + "/hub\">hub</a></main></body></html>")
+                .status(SITE + "/hub", 503);
+        var context = new Recording() {
+            @Override
+            public boolean storedByEarlierRun(String documentId) {
+                // knownVersion stays empty (a rebuild), the state store still has the hub.
+                return documentId.equals(SITE + "/hub");
+            }
+        };
+
+        DiscoveryResult result = new WebSourceConnector(new WebCrawler(site)).discover(context);
+
+        assertEquals(Coverage.PARTIAL, result.coverage());
+        assertEquals(WebSourceConnector.INCOMPLETE_SITEMAPS, result.incompleteReason());
+    }
+
+    @Test
     @DisplayName("a crawl that reached nothing is partial coverage")
     void nothingReachedIsPartial() {
         var site = new FakeSite().status(SITE + "/", 503);

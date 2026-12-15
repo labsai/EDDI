@@ -423,7 +423,7 @@ public final class McpApiToolBuilder {
         rejectUnsafeRefs(fetched.content(), true);
         // Its external refs - absolute or relative to the fetched URL - are
         // fetched by EDDI and inlined, so the parser resolves nothing remotely.
-        String bundled = OpenApiRefBundler.bundle(fetched.content(), fetched.location(), specFetcher);
+        String bundled = OpenApiRefBundler.bundle(fetched.content(), fetched.location(), fetched.internal(), specFetcher);
         return new OpenAPIV3Parser().readContents(bundled, null, parseOptions, fetched.location());
     }
 

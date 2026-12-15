@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import java.io.InputStream;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,6 +30,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     private final Map<String, Derivation> derivations = new LinkedHashMap<>();
     private final Map<String, Set<String>> grants = new LinkedHashMap<>();
     private final Map<String, Integer> pageCounts = new HashMap<>();
+    private final Map<String, OwnerRef> owners = new HashMap<>();
     private int sequence;
 
     /** Adds a root blob owned by {@code ownerConversationId}. */
@@ -202,7 +204,17 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         Attachment root = blobs.get(root(storageRef));
-        return new OwnerRef(OwnerScope.CONVERSATION, root.conversationId(), null);
+        OwnerRef override = owners.get(root.storageRef());
+        return override != null ? override : new OwnerRef(OwnerScope.CONVERSATION, root.conversationId(), null);
+    }
+
+    /**
+     * Sets the owner {@link #ownerOf} reports for a root (and so for its lineage);
+     * by default a root is owned by its conversation, with no user.
+     */
+    public InMemoryAttachmentStore owner(String rootRef, OwnerRef owner) {
+        owners.put(rootRef, owner);
+        return this;
     }
 
     @Override
@@ -217,7 +229,8 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public QuotaReservation reserve(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl) {
+    public QuotaReservation reserve(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl,
+                                    QuotaMode mode) {
         throw new UnsupportedOperationException();
     }
 
@@ -229,5 +242,31 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     @Override
     public void convert(String reservationId, String storageRef) {
         throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Attachment store(InputStream in, long declaredLength, String declaredMime, String filename, String conversationId,
+                            String tenantId, String userId, String reservationId, QuotaMode quotaMode) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public InputStream open(String storageRef, String requestingConversationId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public InputStream openRange(String storageRef, String requestingConversationId, long offset, long length) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public long pendingTombstones(String ownerKeyOrNull) {
+        return 0;
+    }
+
+    @Override
+    public int sweepTombstones(int max) {
+        return 0;
     }
 }

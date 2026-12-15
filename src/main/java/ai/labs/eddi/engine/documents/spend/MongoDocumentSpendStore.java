@@ -185,11 +185,15 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
 
     @Override
     public List<DaySpend> findBySubject(SubjectKind kind, String subject, int max) {
+        if (max <= 0) {
+            // MongoDB reads limit(0) as "no limit"; PostgreSQL's LIMIT 0 returns nothing
+            return List.of();
+        }
         ensureIndexes();
         try {
             List<DaySpend> found = new ArrayList<>();
             for (Document document : days.find(and(eq(F_KIND, kind.name()), eq(F_SUBJECT, subject))).sort(Sorts.descending(F_DAY))
-                    .limit(Math.max(0, max))) {
+                    .limit(max)) {
                 found.add(toDaySpend(document));
             }
             return found;

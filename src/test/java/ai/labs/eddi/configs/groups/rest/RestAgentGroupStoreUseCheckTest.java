@@ -18,6 +18,7 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import jakarta.ws.rs.ForbiddenException;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,6 +103,23 @@ class RestAgentGroupStoreUseCheckTest {
         verify(guard).requireAgentUseAccess("mod");
         verify(guard).requireAgentUseAccess("fac");
         verify(guard, never()).requireAgentUseAccess("carol");
+    }
+
+    @Test
+    @DisplayName("a group naming another space's secret is refused on create, update and duplicate, and nothing is stored")
+    void spaceReferencesChecked() throws Exception {
+        var spaces = mock(SpaceReferenceGuard.class);
+        sut.spaceReferenceGuard = spaces;
+        var config = group();
+        doThrow(new ForbiddenException("not a member of that space")).when(spaces).requireMayUse(config, "group");
+        when(groupStore.read(GROUP_ID, 1)).thenReturn(config);
+
+        assertThrows(ForbiddenException.class, () -> sut.createGroup(config));
+        assertThrows(ForbiddenException.class, () -> sut.updateGroup(GROUP_ID, 1, config));
+        assertThrows(ForbiddenException.class, () -> sut.duplicateGroup(GROUP_ID, 1));
+
+        verify(groupStore, never()).create(any());
+        verify(groupStore, never()).update(any(), any(), any());
     }
 
     @Test

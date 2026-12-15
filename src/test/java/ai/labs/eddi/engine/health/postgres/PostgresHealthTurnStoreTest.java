@@ -52,6 +52,31 @@ class PostgresHealthTurnStoreTest {
                 false, 2, 1, 0, 0, true, true, false, List.of("greet"), false);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("text PostgreSQL cannot hold (U+0000) is stored as U+FFFD, like every other store, instead of refusing the row")
+    void writesTextWithNulAsReplacementCharacter() throws Exception {
+        Instance<DataSource> instance = mock(Instance.class);
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(instance.get()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(connection.createArrayOf(eq("text"), any())).thenReturn(mock(Array.class));
+        String withNul = "user" + (char) 0 + "x";
+        String replaced = "user" + (char) 0xFFFD + "x";
+        HealthTurn turnWithNul = new HealthTurn("conv", 3, "exec", "agent", 2, null, withNul, "api", LocalDate.of(2026, 11, 10),
+                Instant.parse("2026-11-10T10:00:00Z"), Instant.parse("2026-11-10T11:00:00Z"), 0.25, null, 10L, null, 15L, 900L, null, false,
+                List.of(new HealthFailure("TIMEOUT", null, "retry")), false, 2, 1, 0, 0, true, true, false, List.of("greet"), false);
+
+        new PostgresHealthTurnStore(instance).upsert(turnWithNul);
+
+        verify(statement, atLeastOnce()).setString(anyInt(), eq(replaced));
+        verify(statement, never()).setString(anyInt(), eq(withNul));
+    }
+
     private static long placeholders(String sql) {
         return sql.chars().filter(c -> c == '?').count();
     }
@@ -69,8 +94,20 @@ class PostgresHealthTurnStoreTest {
     void feedAfterPair() {
         String sql = PostgresHealthTurnStore.CONVERSATIONS_UPDATED_AFTER;
         assertEquals(placeholders(PostgresHealthTurnStore.CONVERSATIONS_UPDATED_BETWEEN) + 3, placeholders(sql));
-        assertTrue(sql.contains("HAVING MAX(updated_at_ms) > ? OR (MAX(updated_at_ms) = ? AND conversation_id > ?)"), sql);
+        assertTrue(sql.contains("HAVING MAX(GREATEST(updated_at_ms, written_at_ms)) > ? OR (MAX(GREATEST(updated_at_ms, written_at_ms)) = ? "
+                + "AND conversation_id > ?)"), sql);
         assertTrue(sql.endsWith("ORDER BY last, conversation_id LIMIT ?"), sql);
+    }
+
+    @Test
+    @DisplayName("the feed finds a row written late by its late-write stamp, not only by its capture time")
+    void feedFindsLateWrites() {
+        for (String sql : List.of(PostgresHealthTurnStore.CONVERSATIONS_UPDATED_BETWEEN, PostgresHealthTurnStore.CONVERSATIONS_UPDATED_AFTER)) {
+            assertTrue(sql.contains("((updated_at_ms >= ? AND updated_at_ms < ?) OR (written_at_ms >= ? AND written_at_ms < ?)) AND "
+                    + "GREATEST(updated_at_ms, written_at_ms) < ?"), "both arms bounded, so a page never scans up to now: " + sql);
+            assertTrue(sql.startsWith("SELECT conversation_id, MAX(GREATEST(updated_at_ms, written_at_ms)) AS last"), sql);
+        }
+        assertEquals(6, placeholders(PostgresHealthTurnStore.CONVERSATIONS_UPDATED_BETWEEN));
     }
 
     @Test
@@ -196,6 +233,26 @@ class PostgresHealthTurnStoreTest {
         when(connection.createStatement()).thenReturn(boundedDdl);
         new PostgresHealthTurnStore(instance).upsert(turn());
         verify(boundedDdl, atLeastOnce()).setQueryTimeout(anyInt());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a bounded write whose budget ran out waiting for the schema monitor fails even when the schema is already set up")
+    void budgetSpentWaitingForTheMonitorFailsTheWrite() throws Exception {
+        Instance<DataSource> instance = mock(Instance.class);
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        when(instance.get()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        when(connection.prepareStatement(any(String.class))).thenReturn(mock(PreparedStatement.class));
+        PostgresHealthTurnStore store = new PostgresHealthTurnStore(instance);
+        store.deleteByUserId("u");
+
+        long spent = System.nanoTime() - 1;
+        assertThrows(HealthStoreException.class, () -> store.ensureSchema(true, spent));
+        // An unbounded read is never charged.
+        store.ensureSchema(false, 0L);
     }
 
     @Test

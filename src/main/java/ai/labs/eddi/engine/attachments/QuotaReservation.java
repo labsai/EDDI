@@ -48,8 +48,13 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
      */
     public static final long MAX_BYTES = 1L << 40;
 
-    /** The most files one reservation may hold. */
-    public static final int MAX_COUNT = 10_000;
+    /**
+     * The most files one reservation may hold: one. A reservation converts into one
+     * root and is given back whole by it ({@code IAttachmentStore.convert}), so a
+     * hold of more files would be used up by the first; until a reservation can be
+     * converted in parts, a write of several files takes one reservation each.
+     */
+    public static final int MAX_COUNT = 1;
 
     /**
      * Checks the arguments of a reservation request, the same way on every store.
@@ -73,7 +78,7 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
         }
         if (bytes > MAX_BYTES || count > MAX_COUNT) {
             throw new IllegalArgumentException(
-                    "A quota reservation holds at most " + MAX_BYTES + " bytes and " + MAX_COUNT + " files");
+                    "A quota reservation holds at most " + MAX_BYTES + " bytes and " + MAX_COUNT + " file");
         }
         if (bytes == 0 && count == 0) {
             throw new IllegalArgumentException("A quota reservation must hold bytes or files");
@@ -82,6 +87,26 @@ public record QuotaReservation(String id, String ownerKey, long bytes, int count
         // ArithmeticException, not this refusal) for a lifetime far out of range
         if (ttl == null || ttl.compareTo(MIN_TTL) < 0 || ttl.compareTo(MAX_TTL) > 0) {
             throw new IllegalArgumentException("A quota reservation needs a lifetime between 1 ms and " + MAX_TTL);
+        }
+    }
+
+    /**
+     * {@link #validateRequest(OwnerRef, String, long, int, Duration)} plus the
+     * quota mode: a {@link QuotaMode#LARGE_PER_USER} reservation needs a known
+     * user, because its bytes count against the user only.
+     *
+     * @throws IllegalArgumentException
+     *             as the shorter form does, for a {@code null} mode, or for
+     *             {@link QuotaMode#LARGE_PER_USER} without a user
+     */
+    public static void validateRequest(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl,
+                                       QuotaMode mode) {
+        validateRequest(owner, conversationId, bytes, count, ttl);
+        if (mode == null) {
+            throw new IllegalArgumentException("A quota reservation needs a quota mode");
+        }
+        if (mode == QuotaMode.LARGE_PER_USER && userId == null) {
+            throw new IllegalArgumentException("A large upload counts against its user, so it needs one");
         }
     }
 }

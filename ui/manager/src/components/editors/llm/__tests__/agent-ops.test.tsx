@@ -5,14 +5,39 @@ import { TaskAgentOpsSection } from "../task-agent-ops-section";
 import { BUILT_IN_TOOLS, type LlmTask } from "@eddi/app-kit/components/editors/llm/types";
 
 describe("withOpsTool", () => {
-  it("keeps the plain built-ins when it is the first whitelist entry", () => {
-    const next = withOpsTool({}, "team_scorecard", true);
+  it("keeps the plain built-ins when they were all on (built-ins on, no whitelist)", () => {
+    const next = withOpsTool({ enableBuiltInTools: true }, "team_scorecard", true);
     expect(next.enableBuiltInTools).toBe(true);
     expect(next.builtInToolsWhitelist).toEqual([...BUILT_IN_TOOLS, "team_scorecard"]);
   });
 
+  it("gives a task with built-ins off exactly the ticked tool, not every built-in", () => {
+    // The backend reads an absent flag and `false` alike as: no built-in tools.
+    for (const task of [{}, { enableBuiltInTools: false }] as LlmTask[]) {
+      const next = withOpsTool(task, "team_scorecard", true);
+      expect(next.enableBuiltInTools).toBe(true);
+      expect(next.builtInToolsWhitelist).toEqual(["team_scorecard"]);
+    }
+  });
+
+  it("does not bring back a whitelist left over from when built-ins were on", () => {
+    const next = withOpsTool(
+      { enableBuiltInTools: false, builtInToolsWhitelist: ["websearch", "usermemory"] },
+      "team_scorecard",
+      true,
+    );
+    expect(next.builtInToolsWhitelist).toEqual(["team_scorecard"]);
+  });
+
+  it("ticking and unticking on a chat-only task leaves it with no built-in tools", () => {
+    const ticked = withOpsTool({}, "team_scorecard", true);
+    const unticked = withOpsTool(ticked, "team_scorecard", false);
+    expect(unticked.enableBuiltInTools).toBe(false);
+    expect(unticked.builtInToolsWhitelist).toBeUndefined();
+  });
+
   it("adds to an existing whitelist without duplicating", () => {
-    const base: LlmTask = { builtInToolsWhitelist: ["calculator", "schedule_followup"] };
+    const base: LlmTask = { enableBuiltInTools: true, builtInToolsWhitelist: ["calculator", "schedule_followup"] };
     expect(withOpsTool(base, "schedule_followup", true).builtInToolsWhitelist).toEqual([
       "calculator",
       "schedule_followup",

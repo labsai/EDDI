@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditKeyring;
+import ai.labs.eddi.engine.audit.AuditStoreInitializationException;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import io.quarkus.arc.DefaultBean;
@@ -247,7 +248,7 @@ public class PostgresAuditStore implements IAuditStore {
             });
             schemaInitialized = true;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to initialize audit_ledger table", e);
+            throw new AuditStoreInitializationException("Failed to initialize audit_ledger table", e);
         }
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
             indexBuildLauncher.accept(this::buildLateIndexesWithRetries);

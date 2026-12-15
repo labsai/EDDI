@@ -353,7 +353,8 @@ store holds** and refuses to work in any other.
 >   `POST`/`PUT /ragstore/rags` refuse them.
 > - Every existing knowledge base **adopts the space it is configured for on its first use** after the
 >   upgrade (logged once). That cannot be checked against the vectors already stored: one whose model was
->   changed before the upgrade stays as wrong as it was, and the next change is caught.
+>   changed before the upgrade stays as wrong as it was, and the next change is caught — also when it is
+>   saved before that first use, since the save then records the previous model.
 > - Two knowledge bases that **share a table or collection** each get their own record, so they may hold
 >   different models of the same size. A pgvector table keeps one vector size: a model of another size is
 >   refused for the knowledge base that tries it, with the real column size named, and re-embedding it
@@ -735,7 +736,8 @@ storage rules are in place first, so an index created now is already separated w
 | When | What is refused |
 | --- | --- |
 | A RAG configuration is created, duplicated or imported | `documentIndex: true` on a configuration that is not eligible (`400`, with the reason); a document index whose server parameters (`host`, `port`, `database`, `serverUrl`, `baseUrl`, `connectionString`, …) hold a `${vars:…}` reference — a global variable changed later would move the index to another server with no change to the configuration. Literal values and `${vault:…}` references are accepted |
-| A RAG configuration is updated | switching `documentIndex` off once it is on; moving a document index's storage (store type, server, layout or location); changing a document index's embedding configuration (provider, model, deployment, endpoint or dimensions — its chunks are not re-embedded; a rotated credential is not a change); making it ineligible (adding `sources`, say); turning `documentIndex` on while its server parameters hold a `${vars:…}` reference, or while the current version of any workflow uses the configuration as a RAG step, in any form the workflow save check accepts — with or without a version, a negative version, extra query parameters — since both read the step with the same parser (the workflows you may view are named, the others counted; if the workflows cannot all be listed and read, the change is refused). An update whose current version cannot be read is refused, and an update is judged against, and written over, one version: `?version=0` is resolved once, so a promotion in between makes the write a `409`, not an overwrite. Delete a document index you no longer want rather than switching it off |
+| A RAG configuration is updated | switching `documentIndex` off once it is on; moving a document index's storage (store type, server, layout or location); changing a document index's embedding configuration (provider, model, deployment, endpoint or dimensions — its chunks are not re-embedded; a rotated credential is not a change); making it ineligible (adding `sources`, say); turning `documentIndex` on while its server parameters hold a `${vars:…}` reference, or while the current version of any workflow uses the configuration as a RAG step, in any form the workflow save check accepts — with or without a version, a negative version, extra query parameters — since both read the step with the same parser (the workflows you may view are named, the others counted; if the workflows cannot all be listed and read, the change is refused). An update whose current version cannot be read is refused, and an update is judged against, and written over, one version: `?version=0` is resolved once, so a promotion in between makes the write a `409`, not an overwrite. Turning `documentIndex` on is also refused while an earlier version of the configuration, in the 6.5.0 name layout, addresses the same explicit location: that version reads it without the knowledge-base filter, and a search or evaluation may name it (create a new RAG configuration for the index instead). To retire a document index, delete it rather than switching it off — but deleting it removes its chunks only from an in-memory store; in pgvector, Qdrant, Chroma, Elasticsearch or Atlas they stay where they are, and the location is free for another configuration to claim, so remove them from the store yourself before reusing it |
+| A RAG configuration is deleted | the configuration (or the version) `eddi.documents.index.default-rag` names (`400`): change the property first, since a node refuses to start while it names a configuration that does not exist |
 | A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
 | A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
 | An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
@@ -756,14 +758,15 @@ knowledge base (`sources[]` on the RAG configuration), because the vector store 
 knowledge base — a source that named its target by string could, and in an earlier draft did, write to
 one table while retrieval read another.
 
-There are two kinds, set by `type`:
+There are three kinds, set by `type`:
 
 | `type` | Where documents come from | Config block |
 | --- | --- | --- |
 | `web` (default) | A crawl of a website | `web` |
 | `upload` | Files an operator uploaded, held by EDDI | `upload` (optional) |
+| `googleDrive` | A Google Shared Drive, read with a service account | `googleDrive` — see [Google Shared Drive](#google-shared-drive-type-googledrive) |
 
-Everything that is not about *fetching* is the same for both: `settings`, `cron`, run history,
+Everything that is not about *fetching* is the same for all of them: `settings`, `cron`, run history,
 preview, purge, and the deletion rules below.
 
 ```json
@@ -792,7 +795,7 @@ preview, purge, and the deletion rules below.
 ```
 
 **Three fields have no default and are rejected when missing:** `name`, the `web` block, and its
-`startUrl`. Everything else may be omitted — `type` defaults to `web` (the other type is [`upload`](#uploaded-files-type-upload)),
+`startUrl`. Everything else may be omitted — `type` defaults to `web` (the others are [`upload`](#uploaded-files-type-upload) and [`googleDrive`](#google-shared-drive-type-googledrive)),
 `id` is generated and then never changes, and omitting `settings` entirely means "all defaults". Two
 optional fields are simply absent rather than defaulted: without `cron` the source runs only when
 somebody asks, and without `costPerThousandSegments` a run reports no dollar figure.
@@ -950,6 +953,15 @@ a 403, or one whose response could not be parsed, does not count as missing: the
 looked and learned nothing. Without that, the tail of a rate-limited site is deleted after
 `tombstoneAfterMissedRuns` runs while every run reports success.
 
+**A stored page that links to others and could not be read makes the run incomplete.** Such a page
+adds no links, so the pages reachable only through it are never looked for. A run in which that
+happens to a page an earlier run stored, at a depth whose links the crawl follows, reconciles no
+deletions at all and logs which page it was: counting the pages behind it as missed would remove
+them after `tombstoneAfterMissedRuns` runs although they still exist. A page that has never been
+stored (a login link that always answers 403) does not have this effect, and neither does a 404 or
+410, which says the page is gone. If a stored section page stays unreadable for good, deletions are
+not reconciled until it answers again, is excluded with `excludePatterns`, or the source is purged.
+
 **A crawl that learns nothing definitive concludes nothing.** If a run produces no usable document and
 every failure was of the kind above — a site behind a JavaScript challenge or a maintenance page, which
 answers 200 for everything — the run reports `tombstoningSkipped` and removes nothing.
@@ -978,7 +990,55 @@ source's content is removed again, and a renamed knowledge base's state is clear
 frees the source, so a new run may already hold it by then and may have read a row the old run wrote
 as "unchanged"; the state cannot be purged from under that run, so every document's content hash and
 validators are forgotten instead, and the next run embeds each page into the store the new name
-addresses.
+addresses. A source that was removed or **changed type** (a crawl switched to Google Drive, say) is
+settled the same careful way: the cleanup takes the source's run slot first and removes only the
+chunks tagged with the old run's id — everything under the source's key only when the old run is still
+the newest in the history, which means the save's own removal failed and is being retried. When no
+other run is listed, the state goes too; when one is — the new type's first run is writing, or has
+finished — the state is left to it, with every document's content forgotten so that nothing the old run
+wrote can be called "unchanged". The new run's chunks, state and run row are never touched. A Google
+Drive source that keeps its id and type but changes its **scope** while a run is in flight
+(`connection`, `sharedDriveId`, `folderIds`, `includeSubfolders`, `mimeTypes` or
+`excludeNamePatterns`; not `maxFiles`, `maxFileBytes`, the name or the cron) is not stopped by the
+save: the run keeps listing the scope it started with until it ends. Once it has, every document's
+content hash is forgotten and then the chunks tagged with **that run's** id are removed, so what the
+run published under the old scope does not stay retrievable, and the next run embeds what the new
+scope lists — the whole source, once. Only that run's chunks go: chunks that **earlier** runs wrote
+for files the new scope no longer lists stay retrievable until reconciliation removes them (see
+*Known limits* under Google Drive). The cleanup can also fail. If the content hashes cannot be
+forgotten, the run's chunks are deliberately kept, since removing them under rows that still call
+their documents unchanged would leave files the new scope lists out of the store. If the delete
+itself fails, the run's chunks stay retrievable. Either failure is logged as an error naming the run.
+In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
+those chunks keep the old scope's citation until they are embedded again or reconciled away.
+
+**A rename that leaves the content alone updates the citation, not the vectors.** A Drive file renamed
+without a byte change keeps its checksum, and a Google Doc whose `version` moved only for a rename
+exports the same text, so neither is embedded again — and their chunks used to keep the old title and
+link as their citation. Each document's state now records a fingerprint of the title and URL its chunks
+carry. When what the source reports differs, the chunks' `title` and `url` are rewritten in place,
+vectors, `runId` and everything else untouched. Every source type gets this where the new title is
+known: an upload source and a Drive stored file from the listing (so the file is not downloaded), a Google
+Doc and a crawled page whose `<title>` changed from the fetched content. On a vector store that cannot
+update metadata in place (see [Store support](#store-support-for-replacement)) the renamed document is
+embedded again instead, once. Rows written before the fingerprint existed adopt the current one on the
+next run rather than counting as renamed, so an upgrade rewrites nothing. That adoption trusts the source's current citation: a document renamed at its source
+before its first run after the upgrade keeps its old title in retrieval until its content or citation changes again, or the
+knowledge base is re-embedded. The rewrite is a
+compare-and-set: every chunk carries the fingerprint it was written or last re-cited with
+(`citationHash` in its metadata), and only chunks that still carry the one the run read are rewritten.
+A run superseded between its ownership check and the write therefore changes nothing while the chunks
+carry a different fingerprint from the one it read — after a newer run re-cited them under another title.
+A title that returns to the one the older run read brings that fingerprint back, and the older rewrite
+can then match (see the known limits under
+[Google Shared Drive](#google-shared-drive-type-googledrive)). Chunks written before the key existed
+match no rewrite and are embedded again on their next rename, once. While a rewrite is in flight the document's state marks its citation pending; a
+rewrite that fails, or whose outcome the store does not confirm, leaves it pending, and the next run embeds
+the document again rather than guess which title its chunks carry. A pending document is fetched in full
+on that run: a crawled page gets no `If-None-Match`/`If-Modified-Since`, and a Google Doc is exported
+whatever its `version`, so a page back at the validators it was stored with cannot answer `304` and keep
+the failed update's title. A preview counts a pending document as a re-embedding. The document's content
+version is not touched, so a cleanup that invalidates the source meanwhile still takes effect.
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
@@ -1007,11 +1067,32 @@ the knowledge base's name while ingestion state is keyed by its id, so a rename 
 new, empty store. A knowledge base in the `id` layout (every new one) is unaffected by a rename; see [Knowledge base isolation](#knowledge-base-isolation). Clearing the state makes the next run repopulate it. The chunks under the old name
 are left where they are.
 
+**Pointing a knowledge base at another server, database or tenant clears it too, in either layout.**
+Changing `host`, `port` or `database` (pgvector), `connectionString` or `databaseName` (MongoDB
+Atlas), `serverUrl` (Elasticsearch), `host` or `port` (Qdrant), or `baseUrl`, `tenantName` or
+`databaseName` (Chroma) sends retrieval to a store that may hold nothing, so the next run of each
+source ingests every document again instead of reporting it unchanged. A document that is already in
+the new store (after a dump and restore) is replaced, not duplicated, where the store can delete by
+metadata; one that cannot is reported by the run. The parameters are compared as written, so
+`localhost` for `127.0.0.1`, or an added query option, also counts as a move and re-embeds every
+document. A changed user or password,
+inside a connection string as well, is not a move and keeps the state. Documents pushed through
+`/ingest` belong to no source and are not ingested again: push them to the new store yourself.
+
 **Removing a source takes what the knowledge base learned from it.** Dropping a source from
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
 run, so its chunks stayed retrievable with nothing left to list or delete them.
+
+**A source is recognised by its `id`, and failing that by its `name` and `type`.** The `id` is
+generated by the server, so a body written by hand, or the documented one above, carries none, and
+one copied from another instance carries an id this knowledge base does not have. On an update such
+a source is the stored source with the same name and type, and keeps that source's id, state,
+schedule and uploaded files. Only a stored source that no source of the body matches, by id or by
+name and type, counts as removed. Two consequences: to rename a source, send its `id`; and to replace
+a source by a fresh one of the same name and type, remove it in one save and add the new one in the
+next. Sources that share a name are matched in the order they are listed.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on
@@ -1065,7 +1146,9 @@ layer, a damaged file or one whose name claims a format its content is not (a te
 `.pdf`) is refused with the reason, rather than stored, listed as waiting to be indexed and skipped by
 every run with nothing saying why. A file over `maxFileBytes` is refused on the size the request
 declares, before its bytes are read. The probe runs on the upload request, so it gets 10 seconds per
-file rather than a run's 60; a file that cannot show text in that time is refused. Images are never
+file rather than a run's 60, and 60 seconds for all the files of one request together; a file that cannot
+show text in its time is refused, and once a request's 60 seconds are spent its remaining files are refused
+unread, to be sent again. Images are never
 decoded by it, so a large image does not count against a PDF.
 
 **A replacement that cannot be read retires the version it replaced.** If a file stored before these
@@ -1171,6 +1254,12 @@ into a browser — so extraction is bounded in these ways:
   laid out up to that point, so a dense first page is not mistaken for a scan.
 - **An archive naming the same part twice is refused.** A real Office file never does, and two entries
   under one name means two readers can disagree about the contents.
+- **A workbook's sheets are read once each, within the time budget.** A workbook's sheet index is the
+  file's own claim, so a crafted one can name hundreds of sheets that all point at one worksheet; each
+  worksheet is read once, under the first name that points at it. A sheet is also checked against the
+  deadline while it is parsed (60 seconds in a run, 10 in the upload probe): a sheet of empty rows never
+  reaches the row or character caps, so only time stops it. Word and PowerPoint files have no deadline
+  of their own; the 64 MB decompression budget is what bounds them.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP
@@ -1232,12 +1321,367 @@ outlived its budget would eventually be treated as abandoned, and the next fire 
 worker embedding into the same store — each deleting the other's fresh chunks, because replacement
 filters on the run id.
 
+### Google Shared Drive (`type: "googleDrive"`)
+
+A Drive source reads a Google **Shared Drive**, or folders of one, with a service account. The
+handbook, the runbooks and the policies a team keeps in a Shared Drive become an agent's knowledge
+base, kept current without anyone exporting anything.
+
+```json
+{
+  "name": "support-handbook",
+  "type": "googleDrive",
+  "cron": "0 3 * * *",
+  "googleDrive": {
+    "connection": "google-drive-sa",
+    "sharedDriveId": "0ABcdEFghIJklUk9PVA",
+    "folders": [{ "path": "Support/Handbook" }, { "id": "1xYzAbCdEfGhIjKlMnOpQrStUvWxYz012", "label": "Runbooks" }],
+    "excludeFolders": [{ "path": "Support/Handbook/Archive" }],
+    "includeSubfolders": true,
+    "mimeTypes": ["google-docs", "google-sheets", "google-slides", "pdf", "docx", "text"],
+    "excludeNamePatterns": ["*DRAFT*", "~$*"]
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `connection` | required | A **`SERVICE`-bound** connection, normally `OAUTH2_JWT_BEARER` with the service account's key (below). A `PER_USER` or `CALLER_SUPPLIED` connection is refused when the run starts, by name: an ingestion run has no user and no caller whose credential it could spend. Reading a person's own Drive is a later phase |
+| `sharedDriveId` | required | The Shared Drive's id, from its URL (`drive.google.com/drive/folders/<id>`). There is no "My Drive" option: a service account sees only what it was added to |
+| `folders` | `[]` (the whole drive) | Folders of that drive to read instead of all of it, each `{"path": "Sales/Offers"}` from the drive's root or `{"id": "…"}` — exactly one of the two — with an optional `label` for people. See [Scoping by folder](#scoping-by-folder) |
+| `excludeFolders` | `[]` | Folders, in the same two forms, whose **whole subtree** is not read. Exclusion wins over inclusion at any depth. At most 50 |
+| `folderIds` | `[]` | The older form of `folders`: ids only. Still read, as `{"id": …}` entries, for configurations and ZIPs written before `folders` existed. `folders` and `folderIds` together name at most 50 folders |
+| `includeSubfolders` | `true` | Read the folders' subfolders too, breadth-first |
+| `mimeTypes` | `[]` (all) | The formats to read: `google-docs`, `google-sheets`, `google-slides`, `pdf`, `docx`, `xlsx`, `pptx`, `text`, `markdown`, `csv`, `html` |
+| `excludeNamePatterns` | `[]` | File-name globs to skip, **case-insensitive**: `*` is any run of characters (it crosses the `/` a Drive name may contain), `?` exactly one |
+| `maxFiles` | 2,000 (at most 50,000) | Files one run reads; a larger scope is read in part and nothing is concluded deleted |
+| `maxFileBytes` | 25 MB (at most 50 MB) | Per file. A stored file over it is skipped without being downloaded; an export over it is skipped when it arrives |
+| `captureAcl` | — | **Refused when `true`.** Per-document access control (`DOCUMENT_ACL`) is not built yet, and an operator who asks for it would believe retrieval honours each file's sharing |
+
+Ids are checked against `[A-Za-z0-9_-]` when the knowledge base is saved, since they are spliced into
+Drive's listing query; the connection name is held to the connections framework's own rule.
+
+> **Who can read what it indexes.** Every conversation of every agent that uses the knowledge base can
+> retrieve what this source ingested, **whatever each file's sharing says**. Scope the source to the
+> folders meant for that audience. The Manager says so on the source.
+
+**Who may name a connection.** EDIT on the knowledge base is not enough: the source copies whatever
+the connection's account can read into it, so naming a connection is using it, and the caller needs
+**USE on the connection** — the rule a connection-backed channel integration applies to its
+`platformConfig.connection`. It is checked when the knowledge base is created, updated or imported
+(`400`, or `403` on import), when an upgrade or sync creates it (that resource fails, the rest of the
+run goes on), when it is duplicated (`400`), and again when a caller runs or previews the source,
+re-embeds the knowledge base, or fires its schedule by hand (`403`), for the version that run would use. A merge that updates an existing
+knowledge base also needs USE on the connections its current version names, since rolling a failed
+import back writes that version again. A connection that does not exist gets the same answer as one the
+caller may not use. Administrators, and every caller where workspaces are not enforced, pass.
+
+A **scheduled** run has no caller: it runs on the authority of the save that scheduled it, as a
+channel's sends run on its save. So taking USE away from someone does not stop a schedule they already
+saved, and saving the knowledge base again does not stop it either — the save re-creates the schedule of
+every enabled source with a `cron`. To stop it, someone who still has USE on the connection, or an
+administrator, disables the source, clears its `cron` or removes the source. Removing it also removes what
+it indexed from the vector store, or tries to: a store that refuses the delete, or cannot delete by
+metadata, keeps those chunks retrievable, and the log says so (*Could not remove the chunks of source …*,
+or *cannot delete by metadata*) — check for it after removing a source. The editor who lost USE cannot
+disable the source or clear its `cron`, since every save checks every connection the saved document names.
+They can remove the source, though, when no other source of the knowledge base names that connection: the
+saved document then names it nowhere. Revoking the service account's access to the drive stops the reads
+at Google's end.
+
+#### Scoping by folder
+
+- **By path.** A path is matched from the drive's root one folder name at a time, against the
+  subfolders Drive lists for the level above. Names are compared in Unicode NFC — a name typed on one
+  system and stored decomposed by another is the same name — exactly first, and ignoring case only when
+  nothing matches exactly. A leading or trailing `/` is ignored. An empty name (`Sales//Offers`) or a
+  control character is refused when the knowledge base is saved, and a folder whose own name contains
+  `/` cannot be written as a path: name it by `id`.
+- **Two folders of one name refuse; they never guess.** A level with two folders that match is an
+  error naming both ids, and so is a path that does not exist. Either fails the run — read as "nothing
+  there", a typo would let a complete listing remove every document the folder held.
+- **The id is kept, so a rename does not move the scope.** The first run that sees a path records the
+  id it resolved to in the source's **ingestion state** (`rag_ingestion_sources.resolved_scope` on
+  PostgreSQL, `resolvedScope` on MongoDB) — never in the knowledge-base document, which a run does not
+  write. Later runs read the recorded id, so a folder renamed or moved within the drive keeps being read,
+  and the run logs where it is now: `'Sales/Offers' is now 'Sales/Quotes'` (a preview's message says it
+  too; the run history does not carry it). Only when the
+  recorded folder is gone — deleted, in the trash, moved to another drive — is the path resolved again; a
+  path that then resolves nowhere fails the run. Purging the source's state forgets the recorded ids.
+- **Exclusion wins.** An excluded folder is never listed, nor is anything under it. A folder in
+  `folders` that lies inside an excluded one is not read (the log and a preview say so), and a shortcut whose
+  target lies inside one is not followed — judged by where the target really is in the drive, which
+  costs one `files.get` per folder on its way up, and only when something is excluded. If every folder
+  in `folders` is excluded the run fails rather than list nothing. An exclusion whose path never
+  resolved fails the run too (a typo would read what was meant to stay out); one that resolved before
+  and whose folder has since gone is reported and ignored, since nothing is left to exclude.
+- **A scope change takes effect at the next complete listing.** Each run computes a signature of the
+  folder ids it reads and excludes, and of `includeSubfolders`. When it differs from the signature the
+  last completed reconciliation applied, the documents the complete listing did not see are removed at
+  once rather than after `tombstoneAfterMissedRuns` runs: taking a folder out of the scope is a
+  configuration change, not an outage. A folder put into the scope is simply read. A run that stops
+  early — throttled, out of time, at `maxFiles` — removes nothing and leaves the change pending, and so
+  does a removal the vector store refuses. A rename is not a change; resolving a path to a different
+  folder is. A source whose state predates the signature records one on its first run without
+  fast-tracking anything.
+- **Retrieval applies the scope at once.** Every chunk records the chain of folders above its file
+  (`folderIds` metadata, `/top/…/parent/`). Agent retrieval, **Test Retrieval** and `/evaluate` drop
+  chunks of a Drive source that lie under an excluded folder, or under none of its folders to read,
+  judged against the source's **current** configuration — so a removed or excluded folder stops
+  answering as soon as the knowledge base is saved, also while a listing keeps stopping early (a source
+  that never completes a listing would otherwise answer from it for good). It is a post-filter, the same
+  on every vector store: the search asks for up to three times as many matches (at most 100 more) and
+  returns the first that pass, so a query whose best matches are mostly hidden can return fewer than
+  `maxResults`. What it cannot judge, it keeps until the next complete listing settles it:
+  - a **path** no run has resolved yet (a folder picked in the Manager is stored by id and applies at
+    once; a newly typed path waits for a run, and a typed root path lifts the root check meanwhile).
+    The same happens whenever the resolved paths cannot be read at retrieval time (a state-store error,
+    logged as a warning): retrieval fails open, so only what the configuration names by id applies.
+    Chunks under a folder excluded **by path** can then be returned, and a single included path lifts
+    the include-root restriction for the whole source, folders given by id included, until the read
+    succeeds again;
+  - chunks written **before chains were recorded**. The first run after the upgrade stamps them in
+    place (title, URL and chain are one citation fingerprint) on stores that can rewrite metadata —
+    in-memory and pgvector; on other stores they stay unstamped, and so are always returned whatever
+    the scope, until their file changes and is embedded again (the source is not re-embedded for it). Every
+    Google Doc, Sheet and Slides file is exported once on that run, because the chain is part of its
+    version token.
+  - A file reached through a **shortcut** carries the chain of the target's real ancestors, so an
+    exclusion of any of them applies at once. Only chunks written before that was recorded still carry
+    the chain of the folder holding the shortcut; an exclusion of the target's real parent hides those
+    at the next complete listing.
+
+**Picking folders.** `GET /ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=…`
+lists one level of the saved source's Shared Drive — `{"folders": [{"id", "name"}], "nextPageToken"}`,
+at most 200 a page, folders only: never a file, and nothing about any file's content. It reads with
+the source's own connection, so its binding and `baseUrlAllowlist` apply, and needs **EDIT** on the
+knowledge base, like running the source. `parentId` is `root` or a Drive id; a folder of another drive
+is a 400, a missing one a 404, and a drive or folder the service account cannot see a 422 (not a 403,
+which would read as the caller's own EDDI session being refused). Drive's throttling is a 429 with
+`Retry-After`. An unsaved source cannot be browsed: save it first. The Manager's source panel uses this
+for its **Browse the drive** dialog.
+
+#### Setting up the service account
+
+1. In the Google Cloud console, create a **service account** in a project of your organisation. It
+   needs no IAM role on the project.
+2. **Enable the Google Drive API** for that project (APIs & Services → Library → Google Drive API).
+   Without it every call answers `403 accessNotConfigured`.
+3. Create a **JSON key** for the service account and download it.
+4. In Google Drive, open the Shared Drive → **Manage members**, and add the service account's email
+   (`…@….iam.gserviceaccount.com`, the `client_email` of the key file) as a **Viewer**. No Workspace
+   administrator is involved, and no domain-wide delegation: the account sees this drive and nothing
+   else.
+
+   Steps 5 to 7 write to EDDI as an administrator. Set `EDDI` to your EDDI base URL first (for
+   example `EDDI=http://localhost:7070`); the commands use it. With OIDC enabled, set `TOKEN` to an access token of
+   an `eddi-admin` user; the commands below send it. Without authentication, leave the
+   `Authorization` header out.
+5. Store the **whole key file** as one vault entry. Its `allowedHosts` is the token endpoint, the only
+   place a signature made with it goes:
+
+   ```bash
+   jq -n --rawfile key service-account.json \
+     '{value: $key, allowedAgents: ["*"], allowedHosts: ["oauth2.googleapis.com"]}' |
+   curl -X PUT "$EDDI/secretstore/secrets/default/google-drive-sa-key" \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @-
+   ```
+
+6. Allow the token endpoint for the deployment (an empty list resolves no OAuth connection at all) —
+   `credentialEndpointAllowlist` in the [connection settings](connections.md#enabling-connections):
+
+   Read the current settings first and send **all** of them back with the allowlist extended. A field
+   left out is unset: that would switch `enabled` off, clear `publicBaseUrl` (account linking), and a
+   shorter `credentialEndpointAllowlist` would stop existing OAuth connections resolving.
+
+   The `GET` answers each setting as `{value, source, property}`; the `PUT` takes plain values. So
+   convert, rather than send the answer back: keep what is stored or pinned (a pinned value sent back
+   unchanged is accepted), leave a setting still on its default unset, and add the token endpoint to
+   the allowlist. If the allowlist itself is pinned, the `PUT` is refused with `409`: change the
+   property that pins it instead.
+
+   The `PUT` runs only if the read succeeded and answered settings. The read is saved to a file first,
+   so its own exit status counts — piped into `jq`, a `curl` that failed after writing part of an
+   answer would be judged by `jq`'s status. `curl -f` fails on an error status; `jq -e` fails on an
+   empty answer, one without the four settings (an error body such as `{"error":"unavailable"}`), a
+   setting that is not on its default but carries no `value`, or an allowlist that is not a list; and
+   `&&` stops at the first failure. Sending a document built from an error would unset every setting
+   and drop the existing OAuth origins.
+
+   The settings API has no conditional write: the `PUT` replaces the whole document and takes no
+   `If-Match` or version. A change another administrator saves between the `GET` and the `PUT` is
+   overwritten — and a dropped OAuth origin stops existing connections resolving. Make sure no one
+   else changes the connection settings while you run this step, then check the `PUT`'s answer (the
+   effective settings): its `credentialEndpointAllowlist` must hold every origin it held before plus
+   `https://oauth2.googleapis.com`, and the other settings what you read.
+
+   ```bash
+   curl -sf -H "Authorization: Bearer $TOKEN" "$EDDI/connectionstore/settings" > current.json &&
+   jq -e '
+     def keep(s): if s.source == "DEFAULT" then null else s.value end;
+     if ([.enabled, .publicBaseUrl, .credentialEndpointAllowlist, .allowPlaintextRemoteOrigins]
+         | all(type == "object" and has("source") and (.source == "DEFAULT" or has("value"))))
+        and (.credentialEndpointAllowlist.value | . == null or type == "array")
+     then { enabled: keep(.enabled),
+            publicBaseUrl: keep(.publicBaseUrl),
+            credentialEndpointAllowlist: (((.credentialEndpointAllowlist.value // []) + ["https://oauth2.googleapis.com"]) | unique),
+            allowPlaintextRemoteOrigins: keep(.allowPlaintextRemoteOrigins) }
+     else error("not a settings answer; nothing was changed") end' current.json > settings.json &&
+   curl -X PUT "$EDDI/connectionstore/settings" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d @settings.json
+   ```
+7. Create the [`OAUTH2_JWT_BEARER` connection](connections.md#a-service-account-that-signs-instead-of-sending-a-secret).
+   Its `baseUrlAllowlist` must list `https://www.googleapis.com`, or every request is refused before
+   it is sent:
+
+   ```json
+   {
+     "name": "google-drive-sa",
+     "authType": "OAUTH2_JWT_BEARER",
+     "binding": "SERVICE",
+     "oauth": {
+       "tokenUrl": "https://oauth2.googleapis.com/token",
+       "privateKey": "${vault:google-drive-sa-key}",
+       "scopes": ["https://www.googleapis.com/auth/drive.readonly"]
+     },
+     "baseUrlAllowlist": ["https://www.googleapis.com"]
+   }
+   ```
+
+   `POST /connectionstore/connections` with that body (with the same `Authorization` header). Then add
+   the source to a knowledge base and
+   **Preview** it.
+
+#### How a run reads the drive
+
+- **A full listing every run.** The framework does not store cursors yet, so Drive's change feed
+  (`changes.list`) is not used: every run lists the scope with `files.list` (`corpora=drive`,
+  `driveId`, `includeItemsFromAllDrives`, `supportsAllDrives`), breadth-first from the folders or the
+  drive's root, and lets the version comparison skip what has not changed. An unchanged drive costs its
+  listing requests and nothing else. Because the listing is complete, a file that is deleted, trashed
+  or moved out of scope is reconciled like a vanished web page: after `tombstoneAfterMissedRuns`
+  complete runs — or at the next complete run when the configured scope itself changed (see
+  [Scoping by folder](#scoping-by-folder)).
+- **Shortcuts.** Every listing is limited to the Shared Drive, so a shortcut to a folder elsewhere
+  lists nothing and cannot widen the source. A shortcut to a folder inside it is followed once — the
+  visited set is the cycle guard a shortcut back to a parent needs. A shortcut to a file is skipped:
+  the file is listed in its own folder, or it is out of scope. A followed target that lists empty and
+  answers from outside the drive is out of scope and leaves the run complete — unless the drive also
+  lists that folder directly, before or after the shortcut, in which case it moved out during the run
+  and the run is partial.
+- **A listing it cannot read is not coverage.** An entry without a valid `id` or `mimeType`, a
+  shortcut to a folder without a valid target, and a `nextPageToken` that is not a token are refused:
+  that folder's listing fails and the run is partial, so nothing is reconciled away on its strength.
+  A valid entry of a type nothing reads is skipped as usual.
+- **`folderIds` chooses what is listed; it is not an access boundary.** The scope is checked when the
+  drive is listed, not again when a file is downloaded or exported. A file moved out of the selected
+  folders between the two requests is read once more in that run, at whatever revision Drive then
+  serves; the next complete listing no longer returns it, and it is reconciled after
+  `tombstoneAfterMissedRuns` runs. What the service account can read is decided by its membership of
+  the Shared Drive — share less with it, rather than rely on `folderIds`, for content that must not be
+  read at all.
+- **Versions.** A stored file's version is its `md5Checksum` (its `headRevisionId` where Drive has no
+  checksum), known from the listing, so an unchanged file is not downloaded. It is tagged with the type
+  the file is listed as and the stored formats `mimeTypes` lets in, so a file whose type changes
+  (`prices.txt` renamed `prices.csv`, same bytes) or a changed filter reads it once more. The checksum recorded
+  with a downloaded file is the MD5 of the bytes actually downloaded, not the listing's: a file
+  edited between the listing and the download is recorded as what was indexed, so editing it back
+  is seen as a change. (A `headRevisionId` cannot be derived from bytes and is kept as listed.) A
+  Google Doc, Sheet or
+  Slides file has no checksum: an unchanged `version` skips the export, and a changed one is exported
+  and the hash of the export decides whether to embed — `version` also moves on a rename or a sharing
+  change, so a version change alone does not re-embed a document. A rename still reaches the citation: on a vector store
+  that can update metadata in place (in-memory and `pgvector`) the chunks get the file's new name and
+  link without being embedded again; on any other store the renamed file is embedded again, once (see
+  [A rename that leaves the content alone](#ingestion-sources)).
+- **Content.** A Doc is exported as **Markdown** (HTML when the Markdown export is refused), with the
+  base64 images Google inlines removed. A Sheet is exported as **XLSX**, not CSV: the CSV export
+  carries only the first sheet, and the spreadsheet extractor renders every sheet as a table with its
+  header row and the usual row cap. Slides are exported as plain text. A stored file is downloaded
+  (`files.get?alt=media`) and its type is read from its bytes, as for an upload — Drive's MIME type is
+  only what the uploader's browser claimed.
+- **Citations.** Each chunk's `url` is the file's `webViewLink`, so a cited answer opens the file in
+  Drive under the reader's own permissions — never an EDDI URL that would serve it to anyone.
+- **Skipped, not failed.** A type nothing can read (images, video, Forms), a format left out of
+  `mimeTypes`, an excluded name, a file over `maxFileBytes`, an export over Google's own export limit
+  and a shortcut to a file are counted in the run's **skipped** column. A drive full of images is not a
+  drive full of errors.
+
+#### When it fails
+
+| What happened | What the run does |
+| --- | --- |
+| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial; nothing is concluded deleted |
+| A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
+| A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
+| A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
+| A subfolder that lists **nothing** | The same, with `files.get`: the folder must still be in the drive, listable and not trashed, before and after its second listing. If it is not, the run is partial and deletes nothing |
+| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. The exception is `403` with reason `cannotDownloadFile` or `cannotExportFile`: that is a permanent property of the file (the owner disabled downloading or the type cannot be exported), not an authorization failure, so the file is not marked unreachable and repeated complete runs remove its chunks once `tombstoneAfterMissedRuns` is reached Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
+| The connection refuses the request (missing, `PER_USER`, target off its `baseUrlAllowlist`, revoked key) | Nothing is sent to Google. The run fails naming the connection and the rule |
+
+Before every run the drive and each configured folder are checked (`drives.get`, `files.get`), so a
+typo in an id or a path, or a service account that is not a member, fails at once with that
+explanation.
+
+**Known limits.**
+
+- **A source changed while it ran, and run again before the old run ended.** The old run's cleanup
+  then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
+  error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
+  the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+- **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
+  it ends it lists the old scope, and what it publishes is retrievable. `timeBudgetMinutes` is not a
+  hard stop here: the run checks its deadline between steps, so a Drive request or an embedding
+  call already under way when the budget runs out finishes first, and the old scope stays active a
+  little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
+  source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
+  if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
+  ingested from the part of the scope that was removed leave at the next complete listing, as for any
+  scope change (see [Scoping by folder](#scoping-by-folder)), not after `tombstoneAfterMissedRuns`
+  runs; until a run completes its listing they stay stored. A purge
+  does not make this faster: purging the source's documents
+  (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents?version=N`, refused with a 409 while the
+  run still holds the source) forgets the state but removes no vectors. The first run after the purge
+  only leaves a sweep marker, and the chunks no run since the purge wrote are removed once complete
+  runs have missed that marker `tombstoneAfterMissedRuns` times — with the default of 2, at least two
+  complete runs after the purge, more with a higher threshold (*A purge forgets what a source
+  ingested*, under [Ingestion Sources](#ingestion-sources)).
+  A save cannot cancel the run instead: a run and a maintenance claim (a re-embed, a purge) hold the
+  same slot and nothing in it tells them apart.
+- **A schedule left behind by a failed save.** A save stores the new version before it replaces the
+  source's schedule, so a schedule that could not be replaced keeps naming the version it was made
+  for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
+  disabled the source, cleared its `cron`, removed it or changed what a Google Drive source lists
+  (connection, drive, folders, formats, excluded names), the fire is skipped and the server log says
+  why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
+  version runs as before.
+- **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
+  changes nothing only while the chunks carry a different one. If the newer run left the citation as it
+  was, or a later rename brought back the title the older run had read, the chunks carry that
+  fingerprint again, the older run's title lands, and its state write is fenced out: the chunks keep the stale title until the
+  next rename. Closing it needs a write the vector store fences by run, which langchain4j stores do not offer.
+- **Access that flickers.** An empty folder counts only when two listings come back empty and the access
+  checks before and after the second one pass. Access lost during each listing and back by each check is
+  not seen; its effect is bounded by `tombstoneAfterMissedRuns`, and the next complete run indexes the
+  files again.
+- **Preview and metadata updates.** A preview counts a renamed document as a re-embedding where the
+  store cannot update metadata in place. A store that offers the update and then refuses it is only
+  found out by a run, and so is a document whose chunks predate the `citationHash` key: a preview counts
+  its rename as unchanged, the run embeds it again, once.
+
+**Preview lists without downloading.** A Drive preview walks the listing only — no export, no
+download — and its `message` describes what it found: the number of files by format, the bytes of the
+stored ones (Google-native files have no size before export), folders and API requests, and what would
+be skipped and why. Changed Google-native files count as "would ingest" even when their export turns
+out unchanged.
+
 ### Ingestion source endpoints
 
 | Method | Path | Access | Purpose |
 | ------ | ---- | ------ | ------- |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/run?version=N` | EDIT | Start a run (202 with its `runId`, or 409 if one is in flight) |
-| `POST` | `/ragstore/rags/{id}/sources/{sourceId}/preview?version=N` | EDIT | Crawl and report what would change, embedding nothing. Capped at 2 minutes and a small page count, and at three previews per instance — the rest get 429 with `Retry-After` |
+| `POST` | `/ragstore/rags/{id}/sources/{sourceId}/preview?version=N` | EDIT | Crawl and report what would change, embedding nothing. Capped at 2 minutes and a small page count, and at three previews per instance — the rest get 429 with `Retry-After`. A `googleDrive` preview downloads nothing and returns a listing summary (files by format, bytes, skips) as its `message` |
+| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=` | EDIT | A `googleDrive` source's folder picker: one level of folders of its Shared Drive, at most 200 a page, through its own connection — never a file (see [Scoping by folder](#scoping-by-folder)) |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/runs?version=N&limit=20` | VIEW | Run history with counters, cost and errors — including the run in flight, whose counters move while it works |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/schedule?version=N` | VIEW | The source's schedule: next and last fire, failure count, the scheduler's disable reason, and the recent fires with their errors |
 | `GET` | `/ragstore/rags/cron/preview?cron=...&count=3` | — | Whether a cron would be accepted on save (parseable, able to match a date, no more frequent than `eddi.schedule.min-interval-seconds`), and its next fire times in UTC |
@@ -1272,8 +1716,15 @@ its history and re-embedded everything.
 ### In the Manager
 
 The knowledge-base editor has an **Ingestion Sources** section: add and remove sources, choose between
-**Website** and **Files**, edit the scope and the limits, and for a source that has been saved once,
+**Website**, **Files** and **Google Drive**, edit the scope and the limits, and for a source that has been saved once,
 **Run now**, **Preview**, **Purge state** and the run history with its counters and errors.
+
+A **Google Drive** source lists its **folders to read** and **folders to leave out** as chips. A path
+typed in the field is added to either list; **Browse the drive** opens the saved source's drive as a
+lazy tree — one level is fetched when it is opened, 200 folders at a time — where each folder can be
+included or excluded. A picked folder is stored by id with its path as the label, so a later rename in
+Drive changes nothing. Browsing is disabled until the source is saved and while the editor has unsaved
+changes, because the tree is read with the saved connection.
 
 A **Files** source shows a drop zone instead of the crawl settings. Files can be dropped or chosen,
 several at once, and each is uploaded on its own request with its own progress bar — so a batch that
@@ -1321,6 +1772,13 @@ covered by these tests. Where a store does not, the run still succeeds and repor
 The same `removeAll(Filter)` serves `replace=true` and
 [deleting a document](#deleting-a-document) on `/ingest`'s documents; where it is missing, both answer
 with a `warning` instead.
+
+Updating a renamed document's citation in place needs more than langchain4j offers, so it exists only
+on the two stores EDDI extends: `in-memory` (the chunks are replaced under the same ids and vectors) and
+`pgvector` (one `UPDATE` merging `title`, `url` and `citationHash` into the metadata, conditional on the
+`citationHash` the run read, on both the `json` and the `jsonb`
+table layout — verified by `PgVectorMetadataUpdateIT`). On `mongodb-atlas`, `elasticsearch`, `qdrant`
+and `chroma` a renamed document is embedded again instead, which costs what a content change costs.
 
 ## Evaluating retrieval
 
@@ -1458,8 +1916,9 @@ Each source `type` is served by one **source connector**, a CDI bean implementin
 same for every source: run claims, change detection, text extraction, embedding, chunk replacement,
 deletion reconciliation, budgets and run history. It never names a provider. A connector owns how to
 list the source, how to read one document, and what the provider's failures mean. `web`
-(`WebSourceConnector`, around the crawler) and `upload` (`UploadSourceConnector`, over the file store)
-are the two today. A new source type is one bean: `SourceConnectors` collects them by `type()` and
+(`WebSourceConnector`, around the crawler), `upload` (`UploadSourceConnector`, over the file store) and
+`googleDrive` (`GoogleDriveSourceConnector`, over the Drive v3 API through `OutboundHttp`) are the three
+today. A new source type is one bean: `SourceConnectors` collects them by `type()` and
 refuses two beans for one type at startup.
 
 | Part | What it is |
@@ -1467,10 +1926,12 @@ refuses two beans for one type at startup.
 | `discover(DiscoveryContext)` | Lists one partition from its cursor and hands each document to `context.accept(WorkItem)` as it is found, streamed rather than returned. Downloads nothing it does not have to. Returns a `DiscoveryResult`: the stop reason, the `Coverage`, and the next cursor |
 | `fetch(WorkItem, SourceContext)` | Reads one document as a `SourceDocument`. Not called for an item that arrived `prefetched`, which is what a crawler does, since it reads the page to find the next link |
 | `listPartitions` / `verifyAccess` | Drives, sites, mailboxes. The default is one implicit partition that is always accessible. **This version runs exactly one partition per source** |
-| `WorkItem` | `documentId`, `versionToken`, `action` (`UPSERT`, `UNCHANGED` meaning the provider confirmed the stored version, e.g. an HTTP 304, or `DELETE`), `partitionId`, connector-private `hints`, and an optional prefetched document. When a not-yet-fetched item carries a `versionToken` equal to the stored one, it is unchanged and never fetched |
+| `WorkItem` | `documentId`, `versionToken`, `action` (`UPSERT`, `UNCHANGED` meaning the provider confirmed the stored version, e.g. an HTTP 304, or `DELETE`), `partitionId`, connector-private `hints`, an optional prefetched document, and an optional `citation` (the title and URL `fetch` will put on the document). When a not-yet-fetched item carries a `versionToken` equal to the stored one, it is unchanged and never fetched; when it also carries a `citation` that differs from the one its chunks carry, their title and URL are updated without fetching |
 | `SourceDocument` | `content`, which is one of three kinds: `HtmlPage` (page converter; blank text means navigation and is skipped), `FileBytes` (extracted by MIME type; no text means a definitive failure that retires older chunks) or `Text`. It also carries `versionToken` (the change key when present, otherwise the text hash), HTTP `validators`, `truncated` and `metadata` under `SourceMetadataKeys` |
 | `Coverage` | `FULL_LISTING`: an authoritative listing, where absence means deletion, even when the listing is empty. `FULL_TRAVERSAL`: a crawl; absence means deletion only if the run learned something definitive. `INCREMENTAL`: a change feed; absence means nothing, and deletions arrive as `DELETE` items. `PARTIAL`: nothing is concluded |
 | `SourceError` | `TRANSIENT`, `THROTTLED` (each with an optional retry-after), `AUTH`, `NOT_FOUND`, `PERMANENT`, `REJECTED`, `CURSOR_INVALID`. Only `NOT_FOUND` and `PERMANENT` count as evidence about a document. Use `PERMANENT` only when the answer concerns the document itself, such as a format that cannot be exported. A request the provider refuses as you made it (malformed, an unknown field) is `REJECTED`: it is a fault in the connector, and counting it would delete every document it touched. The others mean "could not look", and the document is kept. A failure reported without a document id is never evidence. Per-document failures go to `context.reportFailure` or are thrown from `fetch` as `SourceException`. A whole-source failure thrown from `discover` fails the run |
+| `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
+| `reportSkipped` / `DiscoveryResult.summary` | A document discovery chose not to hand over (unreadable type, filtered out, too large) is counted as skipped rather than failed. A connector may describe its listing in one line; a preview returns it as its `message`, a run logs it |
 | Cursor | Opaque to the framework: one string per partition, JSON by convention, versioned and read by the connector. **It is not stored yet**: the pipeline passes no cursor, so every run lists in full |
 
 The connector chooses its own discovery style: (A) a listing plus a change feed, (B) a single delta

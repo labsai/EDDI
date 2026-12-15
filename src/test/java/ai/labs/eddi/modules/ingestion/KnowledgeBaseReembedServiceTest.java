@@ -123,6 +123,8 @@ class KnowledgeBaseReembedServiceTest {
         knowledgeBase.setStoreType("pgvector");
         knowledgeBase.setStoreParameters(Map.of("dimension", String.valueOf(declared)));
         when(storeFactory.inspectPgVectorTable(eq(ID), any(), anyString())).thenReturn(info);
+        // The guard resolves the setting (a ${vars:…} value included) and parses it.
+        when(guard.declaredPgVectorDimension(any())).thenReturn(declared);
     }
 
     @Test

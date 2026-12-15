@@ -111,6 +111,36 @@ class ToolExecutionServiceEscalationGuardTest {
         }
     }
 
+    /**
+     * A tool-approval timeout with AUTO_APPROVE executes the call inside
+     * ApprovedCallScope with nobody having seen it. For a mail-started turn that is
+     * not "a person approved that very call", so the configuration tool stays
+     * refused; a person's approval of the same call lets it run.
+     */
+    @Test
+    @DisplayName("a tainted turn's configuration tool runs on a person's approval, never on a timeout's automatic one")
+    void automatedApprovalDoesNotUnlockAConfigurationTool() {
+        principals.bind(new ResolutionPrincipal("alice", Provenance.VERIFIED, TurnOrigin.EMAIL));
+        var protection = SelfUngatingGuard.Protection.ofAgent("agent-1");
+        var runs = new AtomicInteger();
+
+        String byTimeout = ApprovedCallScope.run(protection, "conv-1", null, false,
+                () -> service.executeToolWrapped(ToolInvocation.of("update_resource"), "{}", null, "conv-1", () -> {
+                    runs.incrementAndGet();
+                    return "updated";
+                }, false, false, false, 60, ToolExecutionService.TIMEOUT_DISABLED));
+        assertEquals(0, runs.get());
+        assertTrue(byTimeout.startsWith("Error: Refused"), byTimeout);
+
+        String byPerson = ApprovedCallScope.run(protection, "conv-1", null, true,
+                () -> service.executeToolWrapped(ToolInvocation.of("update_resource"), "{}", null, "conv-1", () -> {
+                    runs.incrementAndGet();
+                    return "updated";
+                }, false, false, false, 60, ToolExecutionService.TIMEOUT_DISABLED));
+        assertEquals(1, runs.get());
+        assertEquals("updated", byPerson);
+    }
+
     @Test
     @DisplayName("the same tool runs in an untainted turn, and an unguarded tool runs in a tainted one")
     void othersRun() {

@@ -631,8 +631,8 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - A knowledge base is its own versioned document in the \`rag\` store. It holds
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
-  parameters, and any ingestion \`sources\` (a crawled website or uploaded
-  files, each with an \`id\` and an optional \`cron\`).
+  parameters, and any ingestion \`sources\` (website, files, Google
+  Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -1965,7 +1965,8 @@ your tool schemas do not cover it, not as a routine first step:
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the
   authenticated sender (or, only with honorReplyTo true, that mail's single
-  Reply-To) — never Cc, never an address the model chooses. Human takeover of
+  Reply-To) — Cc only for replyAudience "thread" (docs), never an address the
+  model chooses. Human takeover of
   an email conversation does not exist yet. Mail content is untrusted input.
   Recommend a sender allowlist (requireAuthentication false with an empty
   allowlist is an open trigger anyone can fire) and hitlConfig.toolApprovals

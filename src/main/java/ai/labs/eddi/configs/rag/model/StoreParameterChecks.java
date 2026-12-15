@@ -111,7 +111,8 @@ public final class StoreParameterChecks {
      * it has the columns EDDI's pgvector layout creates.
      */
     static final Set<String> EDDI_TABLES = Set.of(
-            "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_chunks", "attachment_grants",
+            "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_blob_tombstones", "attachment_chunks",
+            "attachment_grants",
             "attachment_grants_backfill", "attachment_reservations", "attachments", "audit_ledger", "audit_samples", "autonomy_state", "branding",
             "branding_assets",
             "connection_grants", "connection_name_claims",
@@ -119,7 +120,8 @@ public final class StoreParameterChecks {
             "conversation_ratings",
             "database_logs", "deployments", "document_spend_days", "eddi_schedule_fire_logs",
             "eddi_schedules", "email_mailbox_notices", "email_mailbox_state",
-            "email_message_ledger", "email_suppressions", "erasure_meta", "erasure_pending_removals", "erasure_tombstones", "gdpr_erased_subjects",
+            "email_message_ledger", "email_reply_recipients", "email_suppressions", "erasure_meta", "erasure_pending_removals", "erasure_tombstones",
+            "gdpr_erased_subjects",
             "global_variables",
             "group_lesson_history", "group_outcomes", "health_alert_state", "health_daily", "health_daily_fence", "health_dirty", "health_events",
             "health_markers",
