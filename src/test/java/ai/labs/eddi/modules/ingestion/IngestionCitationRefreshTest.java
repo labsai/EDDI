@@ -39,6 +39,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -80,10 +82,10 @@ class IngestionCitationRefreshTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(true);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             embedCalls.incrementAndGet();
             List<TextSegment> segments = invocation.getArgument(0);
@@ -131,10 +133,19 @@ class IngestionCitationRefreshTest {
         }
     }
 
+    /**
+     * How far the pipeline's clock runs ahead, to get past a failed document's
+     * retry delay.
+     */
+    private Duration clockOffset = Duration.ZERO;
+
     private IngestionPipeline pipeline(SourceConnector sourceConnector) {
-        return new IngestionPipeline(SourceConnectors.of(sourceConnector), new HtmlToMarkdownConverter(), stateStore,
-                new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory,
-                new SimpleMeterRegistry());
+        IngestionPipeline pipeline = new IngestionPipeline(SourceConnectors.of(sourceConnector),
+                new HtmlToMarkdownConverter(), stateStore, new DocumentExtractors(List.of(new PlainTextExtractor())),
+                modelFactory, storeFactory, new SimpleMeterRegistry());
+        Duration offset = clockOffset;
+        pipeline.clock = () -> Instant.now().plus(offset);
+        return pipeline;
     }
 
     private static RagConfiguration knowledgeBase() {
@@ -270,8 +281,8 @@ class IngestionCitationRefreshTest {
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> plain = mock(EmbeddingStore.class, delegatesTo(embeddingStore));
         assertTrue(!(plain instanceof SegmentMetadataUpdates));
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(plain);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(plain);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(plain);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(plain);
         stateStore.failRecordIngested = true;
         connector.name = "policy.txt";
 
@@ -286,6 +297,9 @@ class IngestionCitationRefreshTest {
         connector.name = "notes.txt";
         stateStore.failRecordIngested = false;
         int fetchedBefore = connector.fetched.size();
+        // The failed document waits out its work-table retry delay before it is due
+        // again.
+        clockOffset = Duration.ofHours(1);
 
         run();
 

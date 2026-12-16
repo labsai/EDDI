@@ -25,13 +25,16 @@ import {
   usePreviewIngestionSource,
   usePurgeIngestionSource,
   useRefreshAfterRun,
+  useRetryFailedDocuments,
   useRunIngestionSource,
   useSourceFiles,
+  useSourceWork,
 } from "@/hooks/use-ingestion-sources";
 import { IngestionFilesPanel } from "@/components/editors/ingestion-files-panel";
-import { RunHistory, RunProgress } from "@/components/editors/ingestion-run-history";
+import { RunHistory, RunProgress, WorkQueueStatus } from "@/components/editors/ingestion-run-history";
 import { CronField, ScheduleStatus } from "@/components/editors/ingestion-schedule";
 import { SourceContents } from "@/components/editors/ingestion-source-contents";
+import { DriveFolderScope } from "@/components/editors/drive-folder-scope";
 import { describeCron } from "@/lib/ingestion-schedule";
 import { GOOGLE_DRIVE_FORMATS } from "@/lib/api/ingestion-sources";
 import type { IngestionReport, IngestionSource } from "@/lib/api/ingestion-sources";
@@ -269,6 +272,9 @@ function SourceCard({
   const purgeMutation = usePurgeIngestionSource(kbId, version);
 
   const activeRun = runs.data?.find((run) => run.status === "RUNNING");
+  // The work table: what the listing queued and the drain has not finished.
+  const work = useSourceWork(kbId, isSaved ? source.id : undefined, version, Boolean(activeRun));
+  const retryFailedMutation = useRetryFailedDocuments(kbId, version);
   // The files an upload source holds are what its run will read, so their count is
   // the progress bar's total. The files panel's own query, observed only while a
   // run is in flight: observing it always would refetch the list every time the
@@ -278,8 +284,10 @@ function SourceCard({
   useRefreshAfterRun(kbId, source.id, version, lastRun ? `${lastRun.runId}:${lastRun.status}` : undefined);
   // The newest finished run that covered the whole source: what it saw is the
   // best estimate of what this one will.
+  // A run the provider's rate limit stopped saw only part of it, like a cancelled one.
   const previousRun = runs.data?.find(
-    (run) => run.status === "COMPLETED" && run.stopReason !== "CANCELLED",
+    (run) =>
+      run.status === "COMPLETED" && run.stopReason !== "CANCELLED" && run.stopReason !== "THROTTLED",
   );
 
   return (
@@ -624,20 +632,16 @@ function SourceCard({
 
           {isDrive && (
             <>
-              <Field
-                label={t("ragEditor.sources.driveFolderIds", "Folders")}
-                hint={t(
-                  "ragEditor.sources.driveFolderIdsHint",
-                  "Folder IDs of this drive to read, comma separated. Empty reads the whole drive",
-                )}
-              >
-                <PatternListInput
-                  patterns={source.googleDrive?.folderIds ?? []}
-                  onCommit={(folderIds) => onChangeGoogleDrive({ folderIds })}
-                  disabled={readOnly}
-                  testId={`${testId}-drive-folder-ids`}
-                />
-              </Field>
+              <DriveFolderScope
+                drive={source.googleDrive}
+                onChange={onChangeGoogleDrive}
+                kbId={kbId}
+                sourceId={source.id}
+                version={version}
+                readOnly={readOnly}
+                hasUnsavedChanges={hasUnsavedChanges}
+                testId={testId}
+              />
               <Field
                 label={t("ragEditor.sources.driveFormats", "Formats")}
                 hint={t("ragEditor.sources.driveFormatsHint", "Comma separated. Empty reads all of: {{formats}}", {
@@ -882,6 +886,15 @@ function SourceCard({
                 hasCron={Boolean(source.cron?.trim()) && !hasUnsavedChanges}
                 enabled={source.enabled !== false}
                 isRunning={Boolean(activeRun)}
+                testId={testId}
+              />
+
+              <WorkQueueStatus
+                work={work.data}
+                canRetry={!readOnly}
+                onRetryFailed={() => retryFailedMutation.mutate(source.id as string)}
+                retrying={retryFailedMutation.isPending}
+                retryError={retryFailedMutation.isError}
                 testId={testId}
               />
 

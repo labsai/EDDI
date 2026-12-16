@@ -147,13 +147,31 @@ import java.util.Set;
  * through it. No byte array of the whole file is made.
  *
  * <p>
- * Images, tables and audio are not counted yet; their counts are zero. Warnings
- * never quote the document: outline titles and headings are data and go only
- * into the units' titles and the blocks, cleaned of control characters and cut
- * to length.
+ * With {@link BlockOptions#images()} set, the unit's embedded images join its
+ * blocks at their reading position ({@link UnitImages}): small images, rules
+ * and the document's repeated images (logos) left out, captions attached, each
+ * image handed to the caller's sink as it is encoded, and a placeholder where
+ * one cannot be taken. {@link #imageCensus} finds the repeated images and
+ * counts figures per page, without decoding; the manifest holds no image counts
+ * until a caller adds them from it. Tables and audio are not counted yet.
+ * Warnings never quote the document: outline titles, headings and captions are
+ * data and go only into the units' titles and the blocks, cleaned of control
+ * characters and cut to length.
  */
 @ApplicationScoped
 public class PdfStructureExtractor {
+
+    private final ImageNormalizer normalizer;
+
+    /** Decodes images with PDFBox. */
+    public PdfStructureExtractor() {
+        this(new ImageNormalizer());
+    }
+
+    /** With the normalizer a test supplies. */
+    PdfStructureExtractor(ImageNormalizer normalizer) {
+        this.normalizer = normalizer;
+    }
 
     /** Outline entries read at most; the rest are ignored, with a warning. */
     static final int MAX_OUTLINE_ITEMS = 2_000;
@@ -470,11 +488,9 @@ public class PdfStructureExtractor {
             throw new UnreadableDocumentException("This file could not be read as a PDF.");
         }
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
-        return guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> {
-            var read = new BlockRead(unit, pageNumbers.size(), bounds);
-            read.pages(document, unit.firstPage(), read.last(), deadline);
-            return read.finish();
-        });
+        BlockOptions blockOptions = options == null ? BlockOptions.textOnly() : options;
+        return guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> readBlocks(document,
+                pageNumbers.size(), unit, blockOptions, bounds, deadline));
     }
 
     /**
@@ -506,9 +522,10 @@ public class PdfStructureExtractor {
             throw new IllegalArgumentException("A unit covers pages first..last, first >= 1");
         }
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        BlockOptions blockOptions = options == null ? BlockOptions.textOnly() : options;
         var reader = new PdfWindowReader(reading);
         int pageCount = prepare(pdf, bounds, reader, windowPages, preScan);
-        var read = new BlockRead(unit, pageCount, bounds);
+        var read = new BlockRead(unit, pageCount, blockOptions, bounds);
         for (long first = unit.firstPage(); first <= read.last() && !read.stopped(); first += windowPages) {
             int last = (int) Math.min(read.last(), first + windowPages - 1);
             reader.withWindow(pdf, (int) first, last, (document, window) -> {
@@ -517,6 +534,73 @@ public class PdfStructureExtractor {
             });
         }
         return read.finish();
+    }
+
+    /**
+     * What one pass over a document's images found, without decoding any.
+     *
+     * @param repeatedImages
+     *            hashes of the raw streams of images that recur across the document
+     *            ({@link ImageFilters}), the most widespread first
+     * @param figuresPerPage
+     *            per 1-based page, at index page − 1: images that are neither
+     *            small, nor rules, nor repeated
+     * @param truncated
+     *            whether a cap stopped the pass, or only the first
+     *            {@link ExtractionLimits#maxParts()} pages were looked at
+     */
+    public record ImageCensus(List<String> repeatedImages, int[] figuresPerPage, boolean truncated) {
+
+        public ImageCensus {
+            repeatedImages = List.copyOf(repeatedImages);
+            figuresPerPage = figuresPerPage.clone();
+        }
+
+        @Override
+        public int[] figuresPerPage() {
+            return figuresPerPage.clone();
+        }
+
+        /** Figures on pages {@code first..last}, those beyond the array counting 0. */
+        public int figures(int first, int last) {
+            int count = 0;
+            for (int page = Math.max(1, first); page <= Math.min(last, figuresPerPage.length); page++) {
+                count += figuresPerPage[page - 1];
+            }
+            return count;
+        }
+    }
+
+    /**
+     * Lists every image the document's first {@link ExtractionLimits#maxParts()}
+     * pages draw — under the same bounds as {@link #manifest}, decoding none — and
+     * hashes each image stream's raw bytes once, to find the images that recur
+     * across the document (logos) and count each page's figures.
+     *
+     * @throws UnreadableDocumentException
+     *             as {@link #manifest} does
+     */
+    public ImageCensus imageCensus(byte[] pdf, ExtractionLimits limits) {
+        if (pdf == null) {
+            throw new UnreadableDocumentException("This file could not be read as a PDF.");
+        }
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        return guarded(pdf, bounds, true, (document, pageNumbers, deadline) -> {
+            int pageCount = pageNumbers.size();
+            int looked = Math.min(pageCount, bounds.maxParts());
+            var collection = PdfImageCollector.collect(document, 1, looked, ImageLimits.defaults(), deadline);
+            var census = new ImageFilters.Census();
+            int count = 0;
+            for (PdfImageCollector.Placement placement : collection.images()) {
+                if (++count % OBJECTS_PER_DEADLINE_CHECK == 0) {
+                    requireBefore(deadline);
+                }
+                census.add(placement);
+            }
+            List<String> repeated = census.repeated(looked);
+            return new ImageCensus(repeated, census.figuresPerPage(pageCount, repeated),
+                    collection.truncated() || looked < pageCount);
+        });
     }
 
     /**
@@ -1016,8 +1100,9 @@ public class PdfStructureExtractor {
      * window at a time from several, with the same result: the character allowance
      * and the notes carry across windows. Holds plain data only.
      */
-    private static final class BlockRead {
+    private final class BlockRead {
         private final DocumentUnit unit;
+        private final BlockOptions options;
         private final ExtractionLimits limits;
         private final int last;
         private final List<Block> blocks = new ArrayList<>();
@@ -1025,12 +1110,13 @@ public class PdfStructureExtractor {
         private int read;
         private boolean cut;
         private boolean stopped;
+        private boolean imagesTruncated;
 
         /**
          * @throws UnreadableDocumentException
          *             when the unit runs past the document's last page
          */
-        BlockRead(DocumentUnit unit, int pageCount, ExtractionLimits limits) {
+        BlockRead(DocumentUnit unit, int pageCount, BlockOptions options, ExtractionLimits limits) {
             if (unit.lastPage() > pageCount) {
                 throw new UnreadableDocumentException("This part runs to page " + unit.lastPage() + ", but the PDF "
                         + "has " + pageCount + (pageCount == 1 ? " page" : " pages") + ": it belongs to another file.");
@@ -1061,6 +1147,11 @@ public class PdfStructureExtractor {
             if (from != read + 1 || to > last) {
                 throw new IllegalStateException("Pages " + from + ".." + to + " do not follow page " + read);
             }
+            // The window's images are listed once, and each page's blocks are merged with
+            // its images when the page ends: a caption needs the page's lines.
+            UnitImages images = options.images() == null
+                    ? null
+                    : new UnitImages(document, from, to, options.images(), deadline, normalizer);
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
             stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
@@ -1076,7 +1167,7 @@ public class PdfStructureExtractor {
 
                 @Override
                 public boolean ended(int page, String text, boolean pageCut) {
-                    boolean more = endPage(page, lines, pageCut);
+                    boolean more = endPage(page, lines, pageCut, images);
                     lines.clear();
                     return more;
                 }
@@ -1086,10 +1177,13 @@ public class PdfStructureExtractor {
             if (!stopped) {
                 read = to;
             }
+            if (images != null && images.truncated()) {
+                imagesTruncated = true;
+            }
         }
 
         /** Takes one page's blocks; false once the character allowance is spent. */
-        private boolean endPage(int page, List<Line> lines, boolean pageCut) {
+        private boolean endPage(int page, List<Line> lines, boolean pageCut, UnitImages images) {
             // Only a top-level unit gets the mid-page note: the first part of a chapter
             // starts where its chapter starts, above its own heading, and this read
             // cannot see the chapter's title to say so.
@@ -1098,7 +1192,9 @@ public class PdfStructureExtractor {
             for (Block block : pageBlocks) {
                 characters += textLength(block);
             }
-            blocks.addAll(pageBlocks);
+            // The page's images need its lines for their captions, so the lines are
+            // cleared only after them.
+            blocks.addAll(images == null ? pageBlocks : UnitImages.merge(pageBlocks, images.page(page, lines)));
             read = page;
             if (pageCut || characters >= limits.maxCharacters()) {
                 cut = pageCut || page < unit.lastPage();
@@ -1119,6 +1215,10 @@ public class PdfStructureExtractor {
                 result.add(endNote(result, read, "[Only the first " + (read - unit.firstPage() + 1) + " pages of "
                         + "this part were read; pages " + (read + 1) + "–" + unit.lastPage() + " are not included.]"));
             }
+            if (imagesTruncated) {
+                result.add(endNote(result, read, "[This part draws more images than are looked at in one read; "
+                        + "images past that point are not included.]"));
+            }
             return List.copyOf(result);
         }
     }
@@ -1126,10 +1226,10 @@ public class PdfStructureExtractor {
     /**
      * One unit's blocks read from one open document: the whole read in one window.
      */
-    static List<Block> readBlocks(PDDocument document, int pageCount, DocumentUnit unit, ExtractionLimits limits,
-                                  Instant deadline)
+    List<Block> readBlocks(PDDocument document, int pageCount, DocumentUnit unit, BlockOptions options,
+                           ExtractionLimits limits, Instant deadline)
             throws IOException {
-        var read = new BlockRead(unit, pageCount, limits);
+        var read = new BlockRead(unit, pageCount, options, limits);
         read.pages(document, unit.firstPage(), read.last(), deadline);
         return read.finish();
     }

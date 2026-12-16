@@ -106,6 +106,39 @@ describe("AccessibleDialog — outside clicks and the focus trap", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a dialog whose form was edited open on an outside click; Escape and Close still close it", () => {
+    const onClose = vi.fn();
+    const { getByTestId, rerender } = render(
+      <AccessibleDialog open onClose={onClose} title="T" testId="dlg" closeTestId="close">
+        <input data-testid="field" />
+      </AccessibleDialog>,
+    );
+    fireEvent.change(getByTestId("field"), { target: { value: "half a name" } });
+    fireEvent.mouseDown(getByTestId("dlg-overlay"));
+    fireEvent.click(getByTestId("dlg-overlay"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(getByTestId("close"));
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // Opened again, it starts clean: an outside click closes it.
+    rerender(
+      <AccessibleDialog open={false} onClose={onClose} title="T" testId="dlg">
+        <input data-testid="field" />
+      </AccessibleDialog>,
+    );
+    rerender(
+      <AccessibleDialog open onClose={onClose} title="T" testId="dlg">
+        <input data-testid="field" />
+      </AccessibleDialog>,
+    );
+    fireEvent.mouseDown(getByTestId("dlg-overlay"));
+    fireEvent.click(getByTestId("dlg-overlay"));
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
   it("wraps Tab over the enabled controls only", () => {
     const { getByTestId } = render(
       <AccessibleDialog open onClose={vi.fn()} title="T" testId="dlg" closeTestId="close">

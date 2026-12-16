@@ -182,6 +182,49 @@ describe("GroupDiscussion", () => {
     await run;
   });
 
+  it("does not count a refusal sent as the first frame as accepted", async () => {
+    // As RestGroupConversation answers a start it refuses after opening the
+    // stream (an exhausted team budget, a group with no members): 200, then one
+    // `group_error`.
+    const stream = feed();
+    const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events }) });
+    const run = discussion.start("q");
+    const accepted = discussion.whenAccepted();
+    stream.send("group_error", { error: "Team budget exhausted" });
+    await expect(accepted).resolves.toBe(false);
+    expect(discussion.getSnapshot()).toMatchObject({ state: "FAILED", connected: false, error: "Team budget exhausted" });
+    stream.end();
+    await run;
+  });
+
+  it("does not count a refused continuation as accepted either", async () => {
+    const stream = feed();
+    const discussion = new GroupDiscussion({
+      groupId: "g1",
+      transport: transport({ continueRound: () => stream.events }),
+    });
+    const run = discussion.continueRound("gc-1", "follow-up", { id: "gc-1", transcript: [] } as never);
+    const accepted = discussion.whenAccepted();
+    stream.send("group_error", { error: "Attachment quota exceeded" });
+    await expect(accepted).resolves.toBe(false);
+    stream.end();
+    await run;
+  });
+
+  it("counts a continuation that failed after the server took it as accepted", async () => {
+    const stream = feed();
+    const discussion = new GroupDiscussion({
+      groupId: "g1",
+      transport: transport({ continueRound: () => stream.events }),
+    });
+    const run = discussion.continueRound("gc-1", "follow-up", { id: "gc-1", transcript: [] } as never);
+    const accepted = discussion.whenAccepted();
+    stream.send("group_error", { error: "The continuation could not be completed.", admitted: true });
+    await expect(accepted).resolves.toBe(true);
+    stream.end();
+    await run;
+  });
+
   it("appends a continued round to the stored transcript instead of replacing it", async () => {
     const stream = feed();
     const continueRound = vi.fn().mockReturnValue(stream.events);

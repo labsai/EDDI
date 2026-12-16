@@ -48,8 +48,15 @@ public final class DocumentsConfigValidator {
     public static final Set<String> LIVE_KEYS = Set.of(
             // --- WP-0.1: the block exists; no key is available yet ---
             // --- WP-1.2: converseWithAgent(…, attachments) ---
-            "sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth"
-    // --- end WP-1.2 ---
+            "sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth",
+            // --- end WP-1.2 ---
+            // --- WP-2a.6: describeDocument / readDocumentUnit, the split they show ---
+            "structure=OFF", "structure=ON_DEMAND", "split.strategy", "split.pagesPerUnit", "split.maxUnitTokens", "split.minUnitTokens",
+            "split.maxUnits",
+            // --- end WP-2a.6 ---
+            // --- WP-2b.2b: embedded images in a unit's blocks ---
+            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"
+    // --- end WP-2b.2b ---
     );
 
     /**

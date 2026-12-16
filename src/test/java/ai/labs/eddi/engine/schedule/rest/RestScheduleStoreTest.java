@@ -3316,6 +3316,34 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void fireNow_continuationChecksTheConnectionOfTheCurrentVersion() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var continuation = makeCronSchedule("i4");
+        continuation.setMetadata(RagIngestionSchedules.continuationMetadata("kb-1", "src-1"));
+        when(scheduleStore.readSchedule("i4")).thenReturn(continuation);
+        var source = new IngestionSource();
+        source.setId("src-1");
+        var current = new RagConfiguration();
+        current.setSources(List.of(source));
+        var ragStore = mock(IRagStore.class);
+        var currentId = mock(IResourceStore.IResourceId.class);
+        when(currentId.getVersion()).thenReturn(4);
+        when(ragStore.getCurrentResourceId("kb-1")).thenReturn(currentId);
+        when(ragStore.read("kb-1", 4)).thenReturn(current);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUse(source);
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", access);
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i4"));
+        verify(ragStore, never()).read("kb-1", 1);
+        verify(ragStore).read("kb-1", 4);
+        verify(access).requireMayUse(source);
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
     void fireNow_ingestionWhoseKnowledgeBaseCannotBeRead_isRefusedNotWavedThrough() throws Exception {
         asEditor("editor-1");
         enforcedGuard();

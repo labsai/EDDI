@@ -57,12 +57,21 @@ class DocumentsConfigValidatorTest {
 
     /** The design leaves whose key is not available in this version. */
     static Stream<List<String>> nonLiveDesignLeaves() throws Exception {
-        return designLeaves().filter(leaf -> !DocumentsConfigValidator.LIVE_KEYS.contains(leaf.get(0)));
+        // Live as a key, or with this value: structure=OFF is live, AUTO_EXPAND is not.
+        return designLeaves().filter(leaf -> !liveWithDesignValue(leaf));
     }
 
     /** The design leaves whose key is available in this version. */
     static Stream<List<String>> liveDesignLeaves() throws Exception {
-        return designLeaves().filter(leaf -> DocumentsConfigValidator.LIVE_KEYS.contains(leaf.get(0)));
+        return designLeaves().filter(DocumentsConfigValidatorTest::liveWithDesignValue);
+    }
+
+    private static boolean liveWithDesignValue(List<String> leaf) {
+        try {
+            return DocumentsConfigValidator.isLive(leaf.get(0), MAPPER.readTree(leaf.get(1)), DocumentsConfigValidator.LIVE_KEYS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -135,6 +144,16 @@ class DocumentsConfigValidatorTest {
                 .containsAll(Set.of("sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
         assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live; page rendering stays unavailable")
+    void embeddedImageKeysAreLive() {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.pageRender"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
     @Nested

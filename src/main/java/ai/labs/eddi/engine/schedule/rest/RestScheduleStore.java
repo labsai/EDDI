@@ -862,7 +862,11 @@ public class RestScheduleStore implements IRestScheduleStore {
         Integer version = RagIngestionSchedules.ragConfigVersion(metadata);
         RagConfiguration knowledgeBase;
         try {
-            // The version processScheduledFire reads.
+            // The version the fire reads: a continuation names none and drains the current
+            // one.
+            if (RagIngestionSchedules.isContinuation(metadata)) {
+                version = ragStore.getCurrentResourceId(ragConfigId).getVersion();
+            }
             knowledgeBase = ragStore.read(ragConfigId, version == null ? 1 : version);
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
             throw new ForbiddenException("The knowledge base this schedule runs could not be read to check the "

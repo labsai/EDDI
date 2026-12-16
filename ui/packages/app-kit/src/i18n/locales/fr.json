@@ -325,15 +325,15 @@
     "runOnNoCodes": "Une liste « Exécuter sur les codes » vide ne correspond à aucun code de statut : cette instruction ne s'exécute donc jamais.",
     "useDefaultCodes": "Utiliser les valeurs par défaut",
     "httpCodeFilterDefaults": "Les champs vides utilisent les codes par défaut qui y sont affichés.",
-    "scopeSecretUnsupported": "(non stocké dans le coffre ici)",
-    "scopeSecretWarning": "La portée « secret » n'est pas stockée dans le coffre pour cette instruction : la valeur est enregistrée en clair. Choisissez une autre portée et conservez les identifiants dans le coffre des secrets.",
     "skipNone": "aucun — aucun code n'est ignoré",
     "runSkipConflict": "{{codes}} figure aussi dans la liste à ignorer : cette instruction ne s'exécute donc jamais pour ce code.",
     "httpCodeFilterSkipSet": "Un champ « Exécuter sur les codes » vide utilise 200, 201 ; un champ « Ignorer les codes » vide n'ignore rien.",
     "useDefaultSkipCodes": "Utiliser la liste à ignorer par défaut",
     "scope": "Portée",
     "retryIdempotency": "{{method}} n’est pas idempotent : une requête rejouée a peut-être déjà été traitée (commande, paiement ou message en double). N’activez les nouvelles tentatives que si le point de terminaison ignore les répétitions, par exemple grâce à une clé d’idempotence.",
-    "bodyEscapeHelp": "Les valeurs sont insérées telles quelles, sauf si le serveur est configuré pour les échapper : une valeur contenant un guillemet peut donc sortir d’une chaîne JSON. Pour l’échapper vous-même, enveloppez-la dans json:serialize sans ajouter de guillemets, par exemple {json:serialize(memory.current.input)}."
+    "bodyEscapeHelp": "Les valeurs sont insérées telles quelles, sauf si le serveur est configuré pour les échapper : une valeur contenant un guillemet peut donc sortir d’une chaîne JSON. Pour l’échapper vous-même, enveloppez-la dans json:serialize sans ajouter de guillemets, par exemple {json:serialize(memory.current.input)}.",
+    "scopeSecretHint": "Coffre-fort : la propriété contient une référence ${vault:…}, jamais la valeur elle-même. Seule une valeur texte peut être placée dans le coffre-fort, et le tour échoue si le coffre-fort n'est pas configuré.",
+    "scopeSecretToObjectPath": "Une valeur placée dans le coffre-fort ne peut pas aussi être écrite dans un chemin : videz « Vers le chemin d'objet », sinon le tour échoue."
   },
   "llmEditor": {
     "unknownType": "{{type}} (personnalisé)"
@@ -486,7 +486,6 @@
     "cost": "Coût",
     "copy": "Copier le prompt",
     "copied": "Copié !",
-    "replay": "Rejouer ce tour",
     "toolCalls": "Appels d'outils",
     "step": "Étape",
     "roleSystem": "Prompt système",
@@ -495,7 +494,9 @@
     "roleTool": "Résultat d'outil",
     "collapse": "Réduire",
     "showMore": "Afficher plus",
-    "temperature": "Temp"
+    "temperature": "Temp",
+    "rerunLast": "Relancer le dernier tour",
+    "rerunOnlyLast": "Seul le dernier tour peut être relancé."
   },
   "groups": {
     "closeConfirmDescription": "La clôture met définitivement fin à toutes les conversations des membres et nettoie les agents éphémères. Aucune relance ni continuation n'est ensuite possible. Cette action est irréversible.",

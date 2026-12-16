@@ -520,6 +520,7 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | `409` `STORE_PROBE_FAILED` | The collection rejected a search with a vector of the new size, does not exist, or could not be reached | Unchanged |
 | `409` `TABLE_BUSY` | pgvector, size change: the table stayed in use past the lock timeout | Vectors and record unchanged; content hashes forgotten |
 | `409` (no `code`, `sourceId`) | A run is in flight for that source | Unchanged |
+| `403` (no `code`) | The vault grant of a secret the vector store uses is not open to knowledge-base work. Checked before the knowledge base is marked; the error names the secret. `503` instead while that secret is being changed, `400` when it does not exist | Unchanged (content hashes forgotten when the grant changed while the re-embed ran) |
 | `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
 | `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
 | `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |
@@ -1083,7 +1084,92 @@ inside a connection string as well, is not a move and keeps the state. Documents
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
-run, so its chunks stayed retrievable with nothing left to list or delete them.
+run, so its chunks stayed retrievable with nothing left to list or delete them. An update whose
+removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
+is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
+upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
+update or ingestion run, and at startup, until it succeeds. If the state store rejects the record
+itself, nothing owes the removal any more: no later update, run or startup retries it, the server log
+says the removal "could not be recorded for a retry", and the chunks stay retrievable until an
+operator removes them from the vector store by hand.
+
+- **What the record keeps:** only the vector store's type, parameters, name and layout, and the
+  source's id, name and type: no embedding settings and no other sources. Literal credentials inside
+  `storeParameters` are kept, because the removal needs them; put them in the vault.
+- **Where it is owed:** the record is pinned to a digest of the physical store the vectors were in,
+  with `${vars:…}` expanded. If the parameters later resolve to another store, the removal is held
+  rather than performed there, and the store is opened from the very expansion that was checked, so
+  a variable repointed during the retry cannot move the delete. A vault secret whose value changes
+  behind the same reference is not detected by this pin. A pgvector table named with a schema in one
+  place and without one in the other (`public.docs` and `docs`), or named without a schema under two
+  logins (`user`), may or may not be the same table, so the removal stays held until both name it the
+  same way, with its schema, or its chunks are removed by hand. Editing the live configuration does
+  not settle a record that is already pinned: the retry keeps using the target saved with it, so
+  changing `docs` to `public.docs` there still compares as ambiguous. Qualify both names *before* a
+  removal is recorded. For one already recorded, removing the chunks by hand does not clear the
+  record either: it is settled by the retry, which needs the destination to compare as the same
+  one, or by deleting the record from the state store (`rag_ingestion_pending_cleanups`). A bare table name records the login
+  it was written for, so changing a pgvector store's `user` also makes every source embed again on its
+  next run; the default table name (`eddi_kbid_<id>`) carries no schema, so this applies to it too.
+  Collection names of MongoDB Atlas and Qdrant are compared with their case (`Facts` and `facts` are
+  two collections). A MongoDB Atlas connection string is compared by its hosts only: its user name,
+  password and options do not make another destination, and the digest holds none of them. Hosts
+  written differently (an SRV name instead of a seed list) still compare as two destinations; the
+  order of the seed hosts does not matter, they are sorted before comparing.
+- **Retries run under the source's run claim** and re-read the stored configuration. A source added
+  back under the same id and type at the same store takes its documents over, and the record is
+  dropped. Added back at another store, only the old store's vectors are removed. Added back with
+  the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
+  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed, when the
+  owed removal is at the same store or cannot be told apart from it; one owed at a store that is
+  certainly another does not block the run. The
+  run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
+  repointed between the request and the run cannot let it write where the removal is owed. Uploaded
+  files are deleted only in the version the retry listed, and the version check is part of the
+  delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
+  MongoDB): a file of the same name uploaded to a source re-added meanwhile — identical bytes
+  included — is a version of its own and is kept, however close to the delete it lands. Each of those
+  deletes is also made under the retry's claim, which the store checks (PostgreSQL: a row lock on the
+  claim held until the commit; MongoDB: the claim is read right before each copy is deleted), so a
+  retry whose claim was reaped and taken over deletes no further file. Uploads are
+  therefore not refused while a cleanup is owed. (PostgreSQL adds a `version` column to
+  `rag_ingested_files` automatically; a file stored before it has none and is matched by having
+  none.)
+- **The claim is held for as long as the retry runs.** A delete at the vector store can take longer
+  than the claim's lease (the source's time budget plus 15 minutes), and a claim that expired
+  meanwhile would admit a run whose chunks the delete then takes. So a heartbeat renews the claim
+  every minute, a full lease ahead, while the retry works; a run is admitted only once a claim has
+  been reaped, and the store orders a renewal and a reap of the same claim. If a renewal finds the
+  claim reaped, or the claim cannot be confirmed before its last confirmed deadline (less two
+  minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
+  state for that destination embeds again. What no lease can do is recall a delete already sent: a
+  node frozen, or cut off from the state store, for a whole lease while its delete still runs can
+  still race a run admitted after the claim was reaped. The same limit applies to the files: the
+  claim is checked before each uploaded file is deleted; on MongoDB there is a short window between
+  that check and the delete itself (PostgreSQL does both in one transaction), so a claim that expires
+  inside it can still lose one file's delete race, and an in-flight vector delete is not recalled.
+  Only the files listed, each in the version listed, are ever deleted; a
+  same-name replacement is kept.
+- **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
+  record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves
+  the store at all: a store variable repointed or removed since does not keep the files.
+- **Only the state the removed vectors belonged to is forgotten.** The record remembers the generation
+  of the source's ingestion state (only one written at the destination it owes); a source re-added
+  under the same id and run since keeps its own document state and run history. That generation's
+  content hashes are forgotten *before* the vectors are deleted, so a purge that fails afterwards
+  leaves state that embeds again rather than state that vouches for deleted chunks. A removal that
+  loses its claim (see above) also makes any state for the same destination embed again, since its
+  delete may have taken chunks a run wrote meanwhile. Ingestion state also records the destination it was written for:
+  a run at another destination (a repointed `${vars:…}` included) embeds every document again instead
+  of trusting hashes and validators written for the old store.
+- **The startup sweep** handles up to 500 records per boot, least recently attempted first, so
+  records that stay refused do not block the rest.
+- **The recurring sweep** repeats that pass every `eddi.rag.ingestion.cleanup-sweep-interval`
+  (default 15 minutes), so a record beyond the first 500, or one whose grant was restored after boot,
+  is reached without a restart. Each retry takes the source's claim, so every node may run it.
+- **A run that meets an owed removal is refused, not made to wait.** A crawl replacing an upload of
+  the same id (or the reverse) at the same store is answered `409` at once while the removal is owed;
+  the removal is retried in the background, and the run can be started again once it has settled.
 
 **A source is recognised by its `id`, and failing that by its `name` and `type`.** The `id` is
 generated by the server, so a body written by hand, or the documented one above, carries none, and
@@ -1335,7 +1421,8 @@ base, kept current without anyone exporting anything.
   "googleDrive": {
     "connection": "google-drive-sa",
     "sharedDriveId": "0ABcdEFghIJklUk9PVA",
-    "folderIds": ["1xYzAbCdEfGhIjKlMnOpQrStUvWxYz012"],
+    "folders": [{ "path": "Support/Handbook" }, { "id": "1xYzAbCdEfGhIjKlMnOpQrStUvWxYz012", "label": "Runbooks" }],
+    "excludeFolders": [{ "path": "Support/Handbook/Archive" }],
     "includeSubfolders": true,
     "mimeTypes": ["google-docs", "google-sheets", "google-slides", "pdf", "docx", "text"],
     "excludeNamePatterns": ["*DRAFT*", "~$*"]
@@ -1347,7 +1434,9 @@ base, kept current without anyone exporting anything.
 | --- | --- | --- |
 | `connection` | required | A **`SERVICE`-bound** connection, normally `OAUTH2_JWT_BEARER` with the service account's key (below). A `PER_USER` or `CALLER_SUPPLIED` connection is refused when the run starts, by name: an ingestion run has no user and no caller whose credential it could spend. Reading a person's own Drive is a later phase |
 | `sharedDriveId` | required | The Shared Drive's id, from its URL (`drive.google.com/drive/folders/<id>`). There is no "My Drive" option: a service account sees only what it was added to |
-| `folderIds` | `[]` (the whole drive) | At most 50 folders of that drive to read instead of all of it. Each must be a folder of `sharedDriveId`, which is checked before every run |
+| `folders` | `[]` (the whole drive) | Folders of that drive to read instead of all of it, each `{"path": "Sales/Offers"}` from the drive's root or `{"id": "…"}` — exactly one of the two — with an optional `label` for people. See [Scoping by folder](#scoping-by-folder) |
+| `excludeFolders` | `[]` | Folders, in the same two forms, whose **whole subtree** is not read. Exclusion wins over inclusion at any depth. At most 50 |
+| `folderIds` | `[]` | The older form of `folders`: ids only. Still read, as `{"id": …}` entries, for configurations and ZIPs written before `folders` existed. `folders` and `folderIds` together name at most 50 folders |
 | `includeSubfolders` | `true` | Read the folders' subfolders too, breadth-first |
 | `mimeTypes` | `[]` (all) | The formats to read: `google-docs`, `google-sheets`, `google-slides`, `pdf`, `docx`, `xlsx`, `pptx`, `text`, `markdown`, `csv`, `html` |
 | `excludeNamePatterns` | `[]` | File-name globs to skip, **case-insensitive**: `*` is any run of characters (it crosses the `/` a Drive name may contain), `?` exactly one |
@@ -1385,6 +1474,80 @@ disable the source or clear its `cron`, since every save checks every connection
 They can remove the source, though, when no other source of the knowledge base names that connection: the
 saved document then names it nowhere. Revoking the service account's access to the drive stops the reads
 at Google's end.
+
+#### Scoping by folder
+
+- **By path.** A path is matched from the drive's root one folder name at a time, against the
+  subfolders Drive lists for the level above. Names are compared in Unicode NFC — a name typed on one
+  system and stored decomposed by another is the same name — exactly first, and ignoring case only when
+  nothing matches exactly. A leading or trailing `/` is ignored. An empty name (`Sales//Offers`) or a
+  control character is refused when the knowledge base is saved, and a folder whose own name contains
+  `/` cannot be written as a path: name it by `id`.
+- **Two folders of one name refuse; they never guess.** A level with two folders that match is an
+  error naming both ids, and so is a path that does not exist. Either fails the run — read as "nothing
+  there", a typo would let a complete listing remove every document the folder held.
+- **The id is kept, so a rename does not move the scope.** The first run that sees a path records the
+  id it resolved to in the source's **ingestion state** (`rag_ingestion_sources.resolved_scope` on
+  PostgreSQL, `resolvedScope` on MongoDB) — never in the knowledge-base document, which a run does not
+  write. Later runs read the recorded id, so a folder renamed or moved within the drive keeps being read,
+  and the run logs where it is now: `'Sales/Offers' is now 'Sales/Quotes'` (a preview's message says it
+  too; the run history does not carry it). Only when the
+  recorded folder is gone — deleted, in the trash, moved to another drive — is the path resolved again; a
+  path that then resolves nowhere fails the run. Purging the source's state forgets the recorded ids.
+- **Exclusion wins.** An excluded folder is never listed, nor is anything under it. A folder in
+  `folders` that lies inside an excluded one is not read (the log and a preview say so), and a shortcut whose
+  target lies inside one is not followed — judged by where the target really is in the drive, which
+  costs one `files.get` per folder on its way up, and only when something is excluded. If every folder
+  in `folders` is excluded the run fails rather than list nothing. An exclusion whose path never
+  resolved fails the run too (a typo would read what was meant to stay out); one that resolved before
+  and whose folder has since gone is reported and ignored, since nothing is left to exclude.
+- **A scope change takes effect at the next complete listing.** Each run computes a signature of the
+  folder ids it reads and excludes, and of `includeSubfolders`. When it differs from the signature the
+  last completed reconciliation applied, the documents the complete listing did not see are removed at
+  once rather than after `tombstoneAfterMissedRuns` runs: taking a folder out of the scope is a
+  configuration change, not an outage. A folder put into the scope is simply read. A run whose listing
+  stops early — Drive's own rate limit, out of time, at `maxFiles` — removes nothing and leaves the
+  change pending, and so does a removal the vector store refuses. The embedding provider's throttle
+  does not stop a Drive listing, only the embedding after it (see [the work table](#the-work-table)),
+  so it does not hold the removal back. A rename is not a change; resolving a path to a different
+  folder is. A source whose state predates the signature records one on its first run without
+  fast-tracking anything.
+- **Retrieval applies the scope at once.** Every chunk records the chain of folders above its file
+  (`folderIds` metadata, `/top/…/parent/`). Agent retrieval, **Test Retrieval** and `/evaluate` drop
+  chunks of a Drive source that lie under an excluded folder, or under none of its folders to read,
+  judged against the source's **current** configuration — so a removed or excluded folder stops
+  answering as soon as the knowledge base is saved, also while a listing keeps stopping early (a source
+  that never completes a listing would otherwise answer from it for good). It is a post-filter, the same
+  on every vector store: the search asks for up to three times as many matches (at most 100 more) and
+  returns the first that pass, so a query whose best matches are mostly hidden can return fewer than
+  `maxResults`. What it cannot judge, it keeps until the next complete listing settles it:
+  - a **path** no run has resolved yet (a folder picked in the Manager is stored by id and applies at
+    once; a newly typed path waits for a run, and a typed root path lifts the root check meanwhile).
+    The same happens whenever the resolved paths cannot be read at retrieval time (a state-store error,
+    logged as a warning): retrieval fails open, so only what the configuration names by id applies.
+    Chunks under a folder excluded **by path** can then be returned, and a single included path lifts
+    the include-root restriction for the whole source, folders given by id included, until the read
+    succeeds again;
+  - chunks written **before chains were recorded**. The first run after the upgrade stamps them in
+    place (title, URL and chain are one citation fingerprint) on stores that can rewrite metadata —
+    in-memory and pgvector; on other stores they stay unstamped, and so are always returned whatever
+    the scope, until their file changes and is embedded again (the source is not re-embedded for it). Every
+    Google Doc, Sheet and Slides file is exported once on that run, because the chain is part of its
+    version token.
+  - A file reached through a **shortcut** carries the chain of the target's real ancestors, so an
+    exclusion of any of them applies at once. Only chunks written before that was recorded still carry
+    the chain of the folder holding the shortcut; an exclusion of the target's real parent hides those
+    at the next complete listing.
+
+**Picking folders.** `GET /ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=…`
+lists one level of the saved source's Shared Drive — `{"folders": [{"id", "name"}], "nextPageToken"}`,
+at most 200 a page, folders only: never a file, and nothing about any file's content. It reads with
+the source's own connection, so its binding and `baseUrlAllowlist` apply, and needs **EDIT** on the
+knowledge base, like running the source. `parentId` is `root` or a Drive id; a folder of another drive
+is a 400, a missing one a 404, and a drive or folder the service account cannot see a 422 (not a 403,
+which would read as the caller's own EDDI session being refused). Drive's throttling is a 429 with
+`Retry-After`. An unsaved source cannot be browsed: save it first. The Manager's source panel uses this
+for its **Browse the drive** dialog.
 
 #### Setting up the service account
 
@@ -1485,7 +1648,18 @@ at Google's end.
   drive's root, and lets the version comparison skip what has not changed. An unchanged drive costs its
   listing requests and nothing else. Because the listing is complete, a file that is deleted, trashed
   or moved out of scope is reconciled like a vanished web page: after `tombstoneAfterMissedRuns`
-  complete runs.
+  complete runs — or at the next complete run when the configured scope itself changed (see
+  [Scoping by folder](#scoping-by-folder)).
+- **Listed, then drained.** The listing queues each new or changed file in the source's
+  [work table](#the-work-table); the downloads and exports happen in the drain, under a claim, so a
+  throttle or a crash part-way leaves the rest queued rather than lost.
+- **Quota in units.** Drive counts a user's quota in units per minute, not requests: a listing or a
+  metadata read costs 100, a download or an export 200. Every call is charged first against a bucket
+  per connection that refills at `eddi.rag.throttle.googleDrive.units-per-minute` (default 250,000,
+  under Drive's 325,000); a call the bucket cannot pay for waits, within the run's deadline. The bucket
+  is per node; a 429 or a rate-limit 403 from Drive is shared through the same cooldown row as the
+  embedding throttle, so every node stops calling that connection until the time Drive asked for (one
+  minute when it named none). A download that meets it is deferred, not failed.
 - **Shortcuts.** Every listing is limited to the Shared Drive, so a shortcut to a folder elsewhere
   lists nothing and cannot widen the source. A shortcut to a folder inside it is followed once — the
   visited set is the cycle guard a shortcut back to a parent needs. A shortcut to a file is skipped:
@@ -1543,8 +1717,9 @@ at Google's end.
 | A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. The exception is `403` with reason `cannotDownloadFile` or `cannotExportFile`: that is a permanent property of the file (the owner disabled downloading or the type cannot be exported), not an authorization failure, so the file is not marked unreachable and repeated complete runs remove its chunks once `tombstoneAfterMissedRuns` is reached Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
 | The connection refuses the request (missing, `PER_USER`, target off its `baseUrlAllowlist`, revoked key) | Nothing is sent to Google. The run fails naming the connection and the rule |
 
-Before every run the drive and each listed folder are checked (`drives.get`, `files.get`), so a typo
-in an id or a service account that is not a member fails at once with that explanation.
+Before every run the drive and each configured folder are checked (`drives.get`, `files.get`), so a
+typo in an id or a path, or a service account that is not a member, fails at once with that
+explanation.
 
 **Known limits.**
 
@@ -1559,8 +1734,9 @@ in an id or a service account that is not a member fails at once with that expla
   little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
   source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
   if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
-  ingested from the part of the scope that was removed leave like any other file that stopped being
-  listed: after `tombstoneAfterMissedRuns` complete runs, and only once such runs happen. A purge
+  ingested from the part of the scope that was removed leave at the next complete listing, as for any
+  scope change (see [Scoping by folder](#scoping-by-folder)), not after `tombstoneAfterMissedRuns`
+  runs; until a run completes its listing they stay stored. A purge
   does not make this faster: purging the source's documents
   (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents?version=N`, refused with a 409 while the
   run still holds the source) forgets the state but removes no vectors. The first run after the purge
@@ -1603,7 +1779,10 @@ out unchanged.
 | ------ | ---- | ------ | ------- |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/run?version=N` | EDIT | Start a run (202 with its `runId`, or 409 if one is in flight) |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/preview?version=N` | EDIT | Crawl and report what would change, embedding nothing. Capped at 2 minutes and a small page count, and at three previews per instance — the rest get 429 with `Retry-After`. A `googleDrive` preview downloads nothing and returns a listing summary (files by format, bytes, skips) as its `message` |
+| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=` | EDIT | A `googleDrive` source's folder picker: one level of folders of its Shared Drive, at most 200 a page, through its own connection — never a file (see [Scoping by folder](#scoping-by-folder)) |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/runs?version=N&limit=20` | VIEW | Run history with counters, cost and errors — including the run in flight, whose counters move while it works |
+| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/work?version=N` | VIEW | The source's [work table](#the-work-table) by state: `queued`, `deferred`, `inFlight`, `done`, `failed`, and `nextAttemptAt` — when the next deferred document is due |
+| `POST` | `/ragstore/rags/{id}/sources/{sourceId}/retry-failed?version=N` | EDIT | Queue the documents that failed `eddi.rag.ingestion.work.max-attempts` times again (answers `{requeued}`) and wake the drain |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/schedule?version=N` | VIEW | The source's schedule: next and last fire, failure count, the scheduler's disable reason, and the recent fires with their errors |
 | `GET` | `/ragstore/rags/cron/preview?cron=...&count=3` | — | Whether a cron would be accepted on save (parseable, able to match a date, no more frequent than `eddi.schedule.min-interval-seconds`), and its next fire times in UTC |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/documents?version=N&q=&offset=&limit=` | VIEW | The documents the source has ingested — URL or file name, first and last embedded, missed runs, removed — most recent first, filterable |
@@ -1621,11 +1800,154 @@ embedding call each, while the document listing returns only ingestion state and
 
 Each run row carries, besides its counters, **why it stopped** (`stopReason`: `COMPLETED`, or the limit
 it hit — `PAGE_LIMIT`, `FETCH_LIMIT`, `BYTE_LIMIT`, `TIME_LIMIT` — or `CANCELLED`, which also covers a
-run that was superseded or reached its chunk budget), **what started it** (`trigger`: `MANUAL` or
-`SCHEDULED`; absent on rows written before it was recorded) and how many documents were **skipped** for
+run that was superseded or reached its chunk budget, or `THROTTLED`, below), **what started it** (`trigger`: `MANUAL`,
+`SCHEDULED`, or `CONTINUATION` for a run that drained what an earlier listing queued; absent on rows
+written before it was recorded) and how many documents were **skipped** for
 having no text worth embedding. A running run writes its counters every couple of seconds
 (`IIngestionStateStore.reportProgress`), fenced on the row still being `RUNNING`, so a late write can
 neither reopen nor overwrite a finished run. A run cancelled at shutdown keeps the counters it had got to.
+
+#### The work table
+
+A run does not fetch and embed each document the moment its source lists it. For a source whose
+documents are fetched on demand — **Google Drive** and **uploaded files** — the listing **queues** every
+new or changed document in the source's work table, and the run then **drains** the table: it claims
+due documents in small batches and processes them one by one. A crawled web page arrives with its
+content and is processed where it is found, as before; a preview queues nothing.
+
+The table is the document-state rows themselves (`rag_ingestion_documents` on PostgreSQL, its MongoDB
+twin), with work columns added: `work_state` (`PENDING`, `CLAIMED`, `DONE`, `POISON`), `work_version`,
+the version the listing saw, what the drain needs to fetch the document again (its hints and citation,
+the folder chain included), `not_before`, `attempts`, `last_error`, and the claim's owner and lease.
+Existing rows read as having no work; the columns are added on startup.
+
+- **A listing only lists.** It is cheap and complete, so it is no longer cut short by an embedding
+  provider's throttle, and a complete listing reconciles deletions even when the drain after it is
+  throttled. Queueing counts as seeing the document — it is never missed for being still queued — and
+  never touches what the document was last ingested as: its old chunks stay until new ones are
+  stored. A complete listing also withdraws the queued work of documents it no longer finds (gone, or
+  outside the folder scope now); a partial one withdraws nothing.
+- **Queueing is idempotent.** A document already queued, in flight or failed under the same version
+  keeps its row as it is — its `not_before` and attempt count included — so a cron listing the source
+  again does not undo a throttle's deferral. So does a document never ingested whose work is done at
+  that version (a file with no text): it is not downloaded again every run. A new version re-queues
+  it. A listing writes the table a page of up to 1,000 documents at a time.
+- **Claims are exclusive.** A claim is one atomic statement per row (`FOR UPDATE SKIP LOCKED` on
+  PostgreSQL, `findOneAndUpdate` on MongoDB), so two nodes never process the same document, and only
+  the run that owns the source can claim. A claim's lease outlasts its run's stale deadline; a run
+  releases its claims when it ends, and a claim held by any run other than the owning one is taken
+  over at once, so a release that did not land strands nothing.
+- **A crash loses a slice, not a run.** Whatever a run had not finished stays queued. When a dead run
+  is reaped its claims go back to pending at once (and a claim whose lease has passed can be taken in
+  any case). A document processed again after a crash is not embedded twice: its recorded version
+  makes it unchanged.
+- **Deferring is not failing.** A throttle — the embedding provider's, or Google Drive's — moves the
+  document's `not_before` to when the provider takes calls again (`resumeAfter`, or
+  `eddi.ingestion.throttle.cooldown` from now when it named no time). Nothing is counted as failed and
+  nothing is removed. A budget stop leaves the rest due for the next run. Only a real failure (a 5xx, a
+  timeout, a document that would not embed) counts an attempt, with a backoff of one minute doubling up
+  to an hour; after `eddi.rag.ingestion.work.max-attempts` (default 5) the document is **failed for
+  good** until its version changes or **Retry failed** queues it again. A file that has no text is a
+  verdict, not a failure, and is not retried.
+- **Continuations drain the rest.** When a run ends with work left, it arms the source's one-shot
+  **continuation** schedule, `rag-ingestion-cont:{ragConfigId}:{sourceId}`, for when the next document
+  is due. Its fire drains under the knowledge base's current configuration and lists nothing; it starts
+  no run when nothing is queued. A fire that finds the source's run slot held — by a run, or by a file
+  delete — arms the next one 30 seconds later, so it is never lost. Arming deletes the source's
+  continuation by name and writes the new one; two nodes arming at once can leave two one-shots, which
+  is harmless — the second finds the slot held or nothing queued. The scheduler's cluster-wide claim decides which node fires it, so a
+  backlog drains across the cluster, and a source without a `cron` still finishes what **Run now**
+  queued. As soon as a listing queues its first document, the run also arms a continuation for after
+  its claim lease, so a node that dies while listing or draining is followed up once its run is
+  reaped. Disabling or removing the source withdraws its continuation;
+  a purge removes the table with the rest of the source's state. One run per source works at a time.
+- **The orphan sweep waits** for a run that leaves nothing queued, deferred or failed: a queued document
+  still has only its old chunks, which the sweep would otherwise remove.
+
+`eddi.rag.ingestion.work.claim-batch` (default 20) sets how many documents a drain claims at a time.
+The Manager shows the table under the source's run controls, with **Retry failed** when something has
+failed for good.
+
+#### When the embedding provider throttles
+
+An embedding provider's quota belongs to its project, not to any document: once a free-tier Gemini key
+has spent its 100 requests a minute, every call fails until the window turns. Ingestion therefore treats
+a provider's "slow down" (HTTP 429) as a reason to **wait**, or to **stop and come back**, never as a
+failed document. Retrieval is not affected: a query embedding answers a user who is waiting, so it keeps
+the provider client's short retry and never sleeps on a throttle.
+
+- **The delay is the provider's.** Gemini says how long in its error body (`RetryInfo.retryDelay`,
+  for example `26s`); OpenAI and Gemini also write "retry in 13s" into the message, which is read when
+  there is no `RetryInfo`. With nothing to read, the wait is 30 seconds. An HTTP `Retry-After` header
+  is not available: the provider clients EDDI builds on keep the body of an error response, not its
+  headers.
+- **Minute or day.** Gemini names the quota that ran out
+  (`EmbedContentRequestsPerMinutePerUserPerProjectPerModel-FreeTier`, `…PerDay…`). A per-minute quota
+  is waited out, up to the embedding model's `maxRetries` times per call (default 5), as long as the
+  wait ends before the run's time budget does. A wait is never shorter than one second. A per-day
+  quota and — when no quota is named — any delay over 5 minutes stop the run at once.
+- **In batches.** A document is embedded in batches of at most `eddi.ingestion.embed-batch-size`
+  segments (default 100, the size Gemini takes per request), and each batch is waited out on its
+  own. A refused batch is the only thing sent again, so a document larger than one minute's quota
+  still finishes; it is stored only once all its batches are embedded.
+- **A spent balance is not a throttle.** OpenAI's `insufficient_quota` (or `billing_hard_limit_reached`)
+  means the account is out of credit, which no wait refills. The run stops at the first such answer as
+  `FAILED`, with an error that says to check the provider account's plan and billing; no document is
+  counted as failed.
+- **Stopping is not failing.** A run that cannot wait ends with `stopReason: THROTTLED` (the REST
+  outcome is `THROTTLED` too; the run's `status` stays `COMPLETED`). A throttle only stops embedding:
+  for a queued source (Drive, uploads) the listing was complete, so documents that left the source or
+  its scope **were removed** as on any complete run, and a `THROTTLED` run can report removed
+  documents. The document that hit the limit is
+  counted in `documentsThrottled` — not in `documentsFailed` — and deferred in the
+  [work table](#the-work-table) to `resumeAfter`; the drain stops, and nothing more is sent to the
+  provider during the run. Documents the drain did not reach stay queued. For a source processed where
+  it is listed (a crawl), the documents the source hands over after the stop count as throttled too,
+  the run's coverage is partial and **nothing is tombstoned**. Documents still in the source keep their
+  chunks either way. A document that has not changed still counts as unchanged after the
+  stop: it needs no provider call.
+- **One cooldown for everyone on the quota.** The throttle is recorded in a shared cooldown row
+  (`provider_cooldowns`, on both datastores) keyed by provider, endpoint host, model and credential
+  scope — the project when one is configured (`project`, or `quotaProject`), otherwise a truncated
+  SHA-256 of the key, which never appears in a row, a log line or a metric. Every ingestion call on any
+  node reads it first (cached for 5 seconds): a cooldown that ends within the run's deadline is waited
+  out; a longer one, or a daily one, stops the call without reaching the provider, and a drain that
+  finds it running claims nothing. Rows only move later; a passed one is ignored.
+- **`resumeAfter`** records when the provider takes calls again. For a rate limit it is the delay the
+  provider named, and absent when it named none (the 30 s fallback wait is a guess and is not
+  recorded). For a daily quota it is the provider's documented reset — Gemini's daily quotas reset at
+  midnight Pacific time — or, for a provider whose reset is not known, the delay it named or
+  `eddi.ingestion.throttle.daily-cooldown` (default 1 hour) from the stop. A stop judged daily only
+  because the provider asked for more than 5 minutes, naming no quota, keeps that delay.
+- **Scheduled runs wait for it.** Before a scheduled fire claims a run, lists the source or calls the
+  provider, it looks at the source's last run: if that run stopped `THROTTLED` and `resumeAfter` is
+  still ahead, the fire does nothing and its fire-log entry is `COMPLETED` with a note saying until
+  when (not a failure, so the schedule is never dead-lettered for it). A throttled run without a
+  `resumeAfter` holds scheduled runs for `eddi.ingestion.throttle.cooldown` (default 1 minute) from
+  when it finished. Without this a cron firing every ten minutes re-listed the whole source and spent
+  the provider's quota again on every fire, only to stop once more. **Run now** is an operator's
+  explicit choice and is not held back — it runs, and stops again if the provider still refuses.
+- **A continuation picks up the rest.** A source whose documents were queued (Drive, uploads) is woken
+  by its continuation at `resumeAfter` and drains what is left; a continuation the gate still holds is
+  armed again for when it opens. For a crawl, the source's next scheduled run after `resumeAfter`, or
+  the next **Run now**, lists the source again and finds the documents left over as new or changed. A
+  scheduled fire whose run is throttled writes no failed entry to the schedule's fire log.
+- **A cancelled run is not a throttled one.** A run interrupted while it waits — a shutdown, for
+  example — ends `CANCELLED`, not `THROTTLED`.
+- **Outside a source run.** An ingestion embedding call that has no run deadline of its own waits at
+  most `eddi.ingestion.throttle.unbound-max-wait` (default 10 s) in total, because it may be holding a
+  request thread; a REST request that meets the throttle answers `429 Too Many Requests` with a
+  `Retry-After` header. Direct ingestion (`POST /ragstore/rags/{id}/ingest`) runs on its own thread and
+  waits up to 10 minutes per document.
+
+For the providers whose client is langchain4j's own (`openai`, `ollama`, `mistral`, `gemini`), the
+ingestion-side model is built with the provider's own retries off and EDDI does the retrying —
+including a short backoff after a 5xx or a timeout — because langchain4j's retry waits half a second
+and ignores the delay the provider asked for. `azure-openai`, `vertex`, `bedrock` and `cohere` keep
+their SDK's retries; a throttle EDDI recognises after them is still waited out or stopped on as above.
+
+Two meters show it: `eddi.ingestion.throttled` counts documents left for later (tags `knowledgeBase`,
+`source`), and `eddi.provider.throttle.wait` times each wait (tag `provider`).
 
 A source with a `cron` gets a schedule named `rag-ingestion:{ragConfigId}:{sourceId}`, kept in step with
 the configuration whenever the knowledge base is saved and removed when it is deleted. `{sourceId}` is
@@ -1639,6 +1961,13 @@ its history and re-embedded everything.
 The knowledge-base editor has an **Ingestion Sources** section: add and remove sources, choose between
 **Website**, **Files** and **Google Drive**, edit the scope and the limits, and for a source that has been saved once,
 **Run now**, **Preview**, **Purge state** and the run history with its counters and errors.
+
+A **Google Drive** source lists its **folders to read** and **folders to leave out** as chips. A path
+typed in the field is added to either list; **Browse the drive** opens the saved source's drive as a
+lazy tree — one level is fetched when it is opened, 200 folders at a time — where each folder can be
+included or excluded. A picked folder is stored by id with its path as the label, so a later rename in
+Drive changes nothing. Browsing is disabled until the source is saved and while the editor has unsaved
+changes, because the tree is read with the saved connection.
 
 A **Files** source shows a drop zone instead of the crawl settings. Files can be dropped or chosen,
 several at once, and each is uploaded on its own request with its own progress bar — so a batch that
@@ -1934,6 +2263,10 @@ tighten it.
 - **`model` and `modelName` are the same parameter** — LLM tasks call it `modelName`, so either is
   accepted. Setting both to different values is refused.
 - **`timeout` is in milliseconds**, as it is for LLM tasks.
+- **`maxRetries` means two things.** For retrieval it is the provider client's own retry count. For
+  ingestion it is how often EDDI repeats one embedding call after a rate limit or a transient failure
+  (default 5), waiting as long as the provider asks — see
+  [When the embedding provider throttles](#when-the-embedding-provider-throttles).
 - **Every value may be a vault reference** (`${vault:…}`) or a global variable; both are resolved when
   the model is built, and an unresolvable reference fails the build rather than reaching the provider.
 - **An endpoint the provider cannot honour is an error, not a silent fallback.** Until 6.6 the
