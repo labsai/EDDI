@@ -151,7 +151,10 @@ x2), PostgreSQL not patching the JSONB copy (`PostgresConversationStateSwapIT`).
   out of order (a turn that moved to another node, a slow write) can no longer move the
   value backwards, at interval 0 as well; with the throttle on, the bound of less than one
   interval behind the last turn now holds across nodes, up to clock differences. Nothing
-  reads the field expecting it to fall.
+  reads the field expecting it to fall. Two caveats: a node whose clock runs ahead writes a
+  stamp that later, correct stamps no longer lower, so the retention sweep and the rating
+  window are off by that skew until real time catches up; and "never backwards" belongs to
+  the per-turn stamp, not to the field, since a full descriptor write can still lower it.
 - **Dead code:** `ConversationStepRunner.setConversationState` lost its last caller with the
   swap and is removed.
 
@@ -162,10 +165,8 @@ stored state goes through the end (ENDED stored, cache updated, timeout schedule
 nothing audited, nothing thrown) and through the swap (`null`); a pause that tries to
 commit after ENDED is stored is refused by the full replace and by the append; a pause
 commit and an end released together on two threads, 20 rounds, leave ENDED, no bookmark,
-and an audit exactly when the pause landed first. Released together the end won every
-round on both databases, so every other round starts the end 100 ms late; the test also
-requires both orders to occur (last run: 10 and 10 on each database). The order is not
-forced inside a round; the assertions hold for either. `DescriptorTouchParityTest.aTouchNeverMovesTheStampBackwards`
+and an audit exactly when the pause landed first (the order of each round is forced
+by a latch; see the second review entry below). `DescriptorTouchParityTest.aTouchNeverMovesTheStampBackwards`
 on both databases. The PostgreSQL swap with a NULL `conversation_state` or NULL `data` is
 not tested because the schema declares both `NOT NULL`.
 
@@ -173,3 +174,40 @@ not tested because the schema declares both `NOT NULL`.
 [`IResourceStorage.java`](../../src/main/java/ai/labs/eddi/datastore/IResourceStorage.java),
 [`MongoResourceStorage.java`](../../src/main/java/ai/labs/eddi/datastore/mongo/MongoResourceStorage.java),
 [`PostgresResourceStorage.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresResourceStorage.java)
+
+## 🐛 fix(engine): second review follow-ups to the end-state swap and the stamp (2026-12-17)
+
+**Repo:** EDDI (`refactor/perf-turn-bookkeeping`)
+
+### What changed and why
+
+- **The PostgreSQL stamp never casts a non-number.** The keep-the-larger test is now a
+  `CASE` whose first branch takes every value that is not a JSON number
+  (`jsonb_typeof(...) IS DISTINCT FROM 'number'`) and whose second, reached only for a
+  number, does the `::numeric` cast. `CASE` evaluates its branches in order; the former
+  `AND` relied on an evaluation order PostgreSQL does not promise.
+- **The descriptor-stamp fallback keeps a later stored value**
+  (`ConversationDescriptorStore.updateTimeStampByRewrite`): it skips the rewrite when the
+  stored value is not earlier. Neither shipped storage takes this path, and as a
+  read-modify-write it is not atomic, which the Javadoc of `raiseNumberField` now says.
+- **The default `swapConversationState` absorbs only an unknown state.** It recognises
+  `ConversationState.valueOf`'s refusal (`PreviousConversationState.unknownStateIn`), logs
+  the raw value through the same sanitiser the stores use, and rethrows every other
+  `IllegalArgumentException` before writing, as before.
+- **The pause-versus-end race is ordered by latches, not sleeps.** Half the rounds the
+  pause waits until the end's swap has stored ENDED (and must be refused), half the end
+  waits until the pause's write returned (and must terminate it, audited). The "both
+  orders occurred" assertion is gone, since the orders are forced; so are the tests'
+  `System.out` lines.
+- A stale `{@link #setNumberField}` in `IResourceStorage` and the import order in
+  `PostgresConversationMemoryStore` are fixed.
+
+### Tests
+
+`DescriptorTouchParityTest` on both databases: a stored string and a stored date (BSON
+date on MongoDB, ISO string on PostgreSQL) are replaced by the stamp, as a number;
+two concurrent stamps end at the later one (20 rounds). `PreviousConversationStateTest`:
+`parse` with null, empty, lower-case, padded and unknown input; `unknownStateIn`; the
+interface default writes past an unknown state and propagates any other failure without
+writing. `ConversationDescriptorStoreTest`: the fallback keeps a later value and raises an
+earlier one.

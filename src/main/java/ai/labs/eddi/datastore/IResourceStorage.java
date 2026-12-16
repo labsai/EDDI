@@ -344,6 +344,9 @@ public interface IResourceStorage<T> {
      *         it exists, also when the stored value was already larger
      * @throws UnsupportedOperationException
      *             when the backend cannot do it; callers fall back to a full write
+     *             (for a descriptor stamp: a read-modify-write that keeps the
+     *             larger value too, but is not atomic; both shipped storages
+     *             implement this)
      */
     default boolean raiseNumberField(String id, String fieldName, long value) {
         throw new UnsupportedOperationException(
@@ -352,9 +355,9 @@ public interface IResourceStorage<T> {
 
     /**
      * Sets top-level fields of the <em>current</em> version of a resource in place,
-     * in a single conditional write — like {@link #setNumberField}, nothing is read
-     * first, nothing is historized, and every other field and the version stay as
-     * they are.
+     * in a single conditional write — like {@link #raiseNumberField}, nothing is
+     * read first, nothing is historized, and every other field and the version stay
+     * as they are.
      * <p>
      * The condition makes it a compare-and-set: when {@code guardField} is not
      * null, the write happens only if the stored document's {@code guardField} is

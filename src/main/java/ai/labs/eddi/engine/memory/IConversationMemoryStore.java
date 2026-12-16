@@ -357,9 +357,14 @@ public interface IConversationMemoryStore {
         ConversationState previous;
         try {
             previous = getConversationState(conversationId);
-        } catch (IllegalArgumentException unknown) {
-            // A stored value this build does not know: the write still happens.
-            PreviousConversationState.warnUnknown(String.valueOf(unknown.getMessage()), conversationId, conversationState);
+        } catch (IllegalArgumentException failed) {
+            // Only a stored value this build does not know is absorbed (the write still
+            // happens); any other failure propagates as before.
+            String unknown = PreviousConversationState.unknownStateIn(failed);
+            if (unknown == null) {
+                throw failed;
+            }
+            PreviousConversationState.warnUnknown(unknown, conversationId, conversationState);
             previous = null;
         }
         setConversationState(conversationId, conversationState);

@@ -135,11 +135,19 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
         }
     }
 
-    /** For a storage backend that cannot update a single field. */
+    /**
+     * For a storage backend that cannot update a single field; neither shipped
+     * storage takes this path. Keeps a later stored value, as the single update
+     * does, but a read-modify-write is not atomic.
+     */
     private boolean updateTimeStampByRewrite(String conversationId, long now) {
         try {
             var resourceId = descriptorStore.getCurrentResourceId(conversationId);
             var descriptor = descriptorStore.readDescriptor(conversationId, resourceId.getVersion());
+            Date stored = descriptor.getLastModifiedOn();
+            if (stored != null && stored.getTime() >= now) {
+                return true;
+            }
             descriptor.setLastModifiedOn(new Date(now));
             descriptorStore.setDescriptor(conversationId, resourceId.getVersion(), descriptor);
             return true;

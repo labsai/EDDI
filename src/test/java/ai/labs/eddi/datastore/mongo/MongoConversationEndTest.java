@@ -56,7 +56,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 
@@ -183,7 +182,6 @@ class MongoConversationEndTest extends MongoTestBase {
         new ConversationEndHarness(store).service.endConversation(after, "user:alice");
         List<String> afterCommands = List.copyOf(commands);
 
-        System.out.println("END-COUNT mongo conversationmemories before=" + beforeCommands + " after=" + afterCommands);
         assertEquals(List.of("find", "update"), beforeCommands);
         assertEquals(List.of("findAndModify"), afterCommands);
     }
@@ -235,19 +233,16 @@ class MongoConversationEndTest extends MongoTestBase {
     }
 
     @Test
-    @DisplayName("a pause commit and an end on two threads: whichever lands first, the clean-up matches it (20 rounds, both orders)")
+    @DisplayName("a pause commit and an end on two threads: whichever lands first, the clean-up matches it (20 rounds, each order forced in half)")
     void concurrentPauseAndEnd() throws Exception {
-        int pauseFirst = 0;
         for (int round = 0; round < 20; round++) {
-            // Every other round the end starts a few milliseconds late, so both orders
-            // occur.
-            var outcome = ConversationEndHarness.racePauseAgainstEnd(store, round % 2 == 0 ? 0 : 100L);
+            // Half the rounds the end stores ENDED first, half the pause lands first.
+            boolean endFirst = round % 2 == 0;
+            var outcome = ConversationEndHarness.racePauseAgainstEnd(store, endFirst);
             assertEquals(ConversationState.ENDED, outcome.state(), "round " + round);
             assertNull(outcome.pauseReason(), "round " + round + ": no pause is left on an ended conversation");
-            assertEquals(outcome.pauseStored() ? 1 : 0, outcome.audits(), "round " + round + ": audited exactly when the pause landed first");
-            pauseFirst += outcome.pauseStored() ? 1 : 0;
+            assertEquals(!endFirst, outcome.pauseStored(), "round " + round + ": the pause lands only before ENDED is stored");
+            assertEquals(endFirst ? 0 : 1, outcome.audits(), "round " + round + ": audited exactly when the pause landed first");
         }
-        System.out.println("RACE mongo pauseFirst=" + pauseFirst + " endFirst=" + (20 - pauseFirst));
-        assertTrue(pauseFirst > 0 && pauseFirst < 20, "both orders occurred: " + pauseFirst + " of 20 with the pause first");
     }
 }

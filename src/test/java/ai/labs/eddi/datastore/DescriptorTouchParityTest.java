@@ -28,7 +28,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -56,7 +62,8 @@ class DescriptorTouchParityTest extends MongoTestBase {
      * A backend: its storage, and how it physically stored a descriptor's
      * lastModifiedOn.
      */
-    record Backend(IResourceStorage<ConversationDescriptor> storage, Function<String, String> storedType) {
+    record Backend(IResourceStorage<ConversationDescriptor> storage, Function<String, String> storedType,
+            BiConsumer<String, Object> rawWrite, List<Object> nonNumbers) {
     }
 
     static Stream<Arguments> storages() {
@@ -67,15 +74,35 @@ class DescriptorTouchParityTest extends MongoTestBase {
                         Object stored = getDatabase().getCollection(collection).find(new Document("_id", new ObjectId(id))).first()
                                 .get(DescriptorStore.FIELD_LAST_MODIFIED);
                         return stored == null ? null : stored.getClass().getSimpleName();
-                    });
+                    },
+                    (id, raw) -> getDatabase().getCollection(collection).updateOne(new Document("_id", new ObjectId(id)),
+                            new Document("$set", new Document(DescriptorStore.FIELD_LAST_MODIFIED, raw))),
+                    // A string and a BSON date: neither is a number, and $max would rank both above
+                    // one.
+                    List.of("not a date", new Date(9_000_000_000_000L)));
         };
         Supplier<Backend> postgres = () -> {
             String collection = "touch" + SEQ.incrementAndGet();
             DataSource dataSource = PostgresTestBase.createDataSourceInstance().get();
             return new Backend(new PostgresResourceStorage<>(dataSource, collection, SERIALIZATION, ConversationDescriptor.class),
-                    id -> postgresJsonType(dataSource, collection, id));
+                    id -> postgresJsonType(dataSource, collection, id), (id, raw) -> postgresRawWrite(dataSource, collection, id, raw),
+                    // JSON has no date type: an ISO date is a string, and a non-numeric string must
+                    // not fail a cast.
+                    List.of("not a date", "2286-11-20T17:46:40.000+00:00"));
         };
         return Stream.of(Arguments.of("mongo", mongo, "Long"), Arguments.of("postgres", postgres, "number"));
+    }
+
+    private static void postgresRawWrite(DataSource dataSource, String collection, String id, Object raw) {
+        String sql = "UPDATE resources SET data = jsonb_set(data, '{lastModifiedOn}', to_jsonb(?::text)) WHERE collection_name = ? AND id = ?::uuid";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, String.valueOf(raw));
+            ps.setString(2, collection);
+            ps.setString(3, id);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String postgresJsonType(DataSource dataSource, String collection, String id) {
@@ -147,6 +174,58 @@ class DescriptorTouchParityTest extends MongoTestBase {
 
         assertTrue(store.touchLastModified(id, 12_000L), backend);
         assertEquals(new Date(12_000L), store.readDescriptor(id, version).getLastModifiedOn(), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("storages")
+    void aStoredNonNumberIsReplaced(String backend, Supplier<Backend> factory, String numberType) throws Exception {
+        var backendUnderTest = factory.get();
+        var storage = backendUnderTest.storage();
+        var store = descriptorStoreOver(storage);
+        for (Object nonNumber : backendUnderTest.nonNumbers()) {
+            String id = store(storage, "alice", 1_000L);
+            int version = storage.getCurrentVersion(id);
+            backendUnderTest.rawWrite().accept(id, nonNumber);
+
+            assertTrue(store.touchLastModified(id, 5_000L), backend + " over " + nonNumber);
+
+            assertEquals(numberType, backendUnderTest.storedType().apply(id), backend + " over " + nonNumber);
+            assertEquals(new Date(5_000L), store.readDescriptor(id, version).getLastModifiedOn(), backend + " over " + nonNumber);
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("storages")
+    void concurrentTouchesEndAtTheLaterStamp(String backend, Supplier<Backend> factory) throws Exception {
+        var backendUnderTest = factory.get();
+        var storage = backendUnderTest.storage();
+        var store = descriptorStoreOver(storage);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 20; round++) {
+                String id = store(storage, "alice", 1_000L);
+                int version = storage.getCurrentVersion(id);
+                long earlier = 5_000L + round;
+                long later = 9_000L + round;
+                CountDownLatch go = new CountDownLatch(1);
+                // Alternate which value is submitted first; the two run concurrently.
+                long first = round % 2 == 0 ? earlier : later;
+                long second = round % 2 == 0 ? later : earlier;
+                Future<Boolean> a = pool.submit(() -> {
+                    go.await();
+                    return store.touchLastModified(id, first);
+                });
+                Future<Boolean> b = pool.submit(() -> {
+                    go.await();
+                    return store.touchLastModified(id, second);
+                });
+                go.countDown();
+                assertTrue(a.get(30, TimeUnit.SECONDS) && b.get(30, TimeUnit.SECONDS), backend);
+                assertEquals(new Date(later), store.readDescriptor(id, version).getLastModifiedOn(), backend + " round " + round);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @ParameterizedTest(name = "{0}")

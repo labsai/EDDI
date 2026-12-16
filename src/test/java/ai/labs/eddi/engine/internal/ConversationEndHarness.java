@@ -160,43 +160,52 @@ public final class ConversationEndHarness {
 
     /**
      * Commits a pause (from a snapshot loaded before either started) and ends the
-     * conversation on two threads released together. Whichever lands first, the
-     * result must match it: the pause stored and then terminated by the end
-     * (audited, bookmark cleared), or the pause refused because ENDED is already
-     * stored (nothing audited). The interleaving is not forced; the assertions hold
-     * for both. Released together, the end wins nearly every time (its single
-     * update is cheaper than the pause's document write), so a caller can delay the
-     * end by {@code endDelayMillis} to let some rounds land the other way.
+     * conversation on two threads, in an order forced by a latch rather than by
+     * timing. {@code endFirst}: the pause waits until the end's state swap has
+     * stored ENDED, and must then be refused (nothing audited). Otherwise the end
+     * waits until the pause's write has returned, and must then terminate it
+     * (audited, bookmark cleared).
      */
-    public static RaceOutcome racePauseAgainstEnd(IConversationMemoryStore store, long endDelayMillis) throws Exception {
+    public static RaceOutcome racePauseAgainstEnd(IConversationMemoryStore store, boolean endFirst) throws Exception {
         String id = seed(store, ConversationState.READY);
-        var harness = new ConversationEndHarness(store);
+        CountDownLatch endStored = new CountDownLatch(1);
+        CountDownLatch pauseWritten = new CountDownLatch(1);
+        IConversationMemoryStore endStore = spy(store);
+        doAnswer(inv -> {
+            try {
+                return inv.callRealMethod();
+            } finally {
+                endStored.countDown();
+            }
+        }).when(endStore).swapConversationState(eq(id), any(ConversationState.class));
+        var harness = new ConversationEndHarness(endStore);
         var pause = store.loadConversationMemorySnapshot(id);
         pause.setConversationState(ConversationState.AWAITING_HUMAN);
         pause.setHitlPauseReason(PAUSE_REASON);
-        CountDownLatch go = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<Boolean> pauseStored = pool.submit(() -> {
-                go.await();
                 try {
+                    if (endFirst && !endStored.await(30, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("the end never stored ENDED");
+                    }
                     store.storeConversationMemorySnapshot(pause);
                     return true;
                 } catch (IResourceStore.ResourceStoreException refused) {
                     return false;
+                } finally {
+                    pauseWritten.countDown();
                 }
             });
             Future<?> ended = pool.submit(() -> {
-                go.await();
-                if (endDelayMillis > 0) {
-                    Thread.sleep(endDelayMillis);
+                if (!endFirst && !pauseWritten.await(30, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("the pause never returned");
                 }
                 harness.service.endConversation(id, "user:alice");
                 return null;
             });
-            go.countDown();
-            boolean stored = pauseStored.get(30, TimeUnit.SECONDS);
-            ended.get(30, TimeUnit.SECONDS);
+            boolean stored = pauseStored.get(60, TimeUnit.SECONDS);
+            ended.get(60, TimeUnit.SECONDS);
             return new RaceOutcome(stored, store.getConversationState(id), store.loadConversationMemorySnapshot(id).getHitlPauseReason(),
                     harness.hitlApprovalAudits());
         } finally {

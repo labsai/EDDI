@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -106,6 +107,40 @@ class ConversationDescriptorStoreTest {
             store.updateTimeStamp("conv-1");
 
             assertNotNull(descriptor.getLastModifiedOn());
+            verify(internalStore).setDescriptor(eq("conv-1"), eq(1), eq(descriptor));
+        }
+
+        @Test
+        @DisplayName("the fallback never moves the stamp backwards: a later stored value is kept and not rewritten")
+        void fallbackKeepsALaterStoredValue() throws Exception {
+            doThrow(new UnsupportedOperationException()).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            IResourceStore.IResourceId resourceId = mockResourceId("conv-1", 1);
+            doReturn(resourceId).when(internalStore).getCurrentResourceId("conv-1");
+            ConversationDescriptor descriptor = new ConversationDescriptor();
+            Date later = new Date(System.currentTimeMillis() + 3_600_000L);
+            descriptor.setLastModifiedOn(later);
+            doReturn(descriptor).when(internalStore).readDescriptor("conv-1", 1);
+
+            store.updateTimeStamp("conv-1");
+
+            assertEquals(later, descriptor.getLastModifiedOn());
+            verify(internalStore, never()).setDescriptor(anyString(), anyInt(), any());
+        }
+
+        @Test
+        @DisplayName("the fallback raises an earlier stored value")
+        void fallbackRaisesAnEarlierStoredValue() throws Exception {
+            doThrow(new UnsupportedOperationException()).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            IResourceStore.IResourceId resourceId = mockResourceId("conv-1", 1);
+            doReturn(resourceId).when(internalStore).getCurrentResourceId("conv-1");
+            ConversationDescriptor descriptor = new ConversationDescriptor();
+            descriptor.setLastModifiedOn(new Date(1_000L));
+            doReturn(descriptor).when(internalStore).readDescriptor("conv-1", 1);
+            long before = System.currentTimeMillis();
+
+            store.updateTimeStamp("conv-1");
+
+            assertTrue(descriptor.getLastModifiedOn().getTime() >= before);
             verify(internalStore).setDescriptor(eq("conv-1"), eq(1), eq(descriptor));
         }
 

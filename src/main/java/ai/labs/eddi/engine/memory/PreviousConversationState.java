@@ -39,6 +39,17 @@ public final class PreviousConversationState {
         }
     }
 
+    private static final String UNKNOWN_CONSTANT = "No enum constant " + ConversationState.class.getCanonicalName() + ".";
+
+    /**
+     * The raw value when {@code failure} is {@link ConversationState#valueOf}
+     * refusing a name it does not know, else {@code null}.
+     */
+    public static String unknownStateIn(IllegalArgumentException failure) {
+        String message = failure == null ? null : failure.getMessage();
+        return message != null && message.startsWith(UNKNOWN_CONSTANT) ? message.substring(UNKNOWN_CONSTANT.length()) : null;
+    }
+
     /** Logs a previous state this build cannot interpret. */
     public static void warnUnknown(String raw, String conversationId, ConversationState written) {
         LOGGER.warnf("Conversation %s held state '%s', which this version does not know; it was replaced by %s and is treated as"
