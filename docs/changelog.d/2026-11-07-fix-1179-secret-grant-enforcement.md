@@ -62,3 +62,6 @@ The grant is now also checked **at every resolution**, for the agent the value i
 | 2026-12-07 | Keep refusing (409) a secret create whose grant leaves out a deployed agent, unless eddi.vault.all-nodes-enforce-grants=true and every live cluster member advertises enforce | A warning-only create relies on the resolver's check, which a warn/off node or an earlier version (rollback) does not run, and the vault is shared | Warning-only creates by default: unsafe during a rolling upgrade or after a rollback; presence alone: cannot see stopped nodes or a future rollback |
 | 2026-11-07 | Enforce secret agent grants at resolution time, checked before every cache (resolver, model, store, MCP/A2A, connection token) | #1179: the deploy-time grant-impact scan cannot see every deployment of a cluster | A lock shared between deploy and secret creation: it would not cover autoDeploy=false deployments or grants narrowed after deployment |
 ```
+
+
+Operator prompt trimmed to stay under its cost budget (revision 125): the resolution-time grant detail, knowledge-base isolation and vector-space detail, rating defaults, alert throttling and team-budget mechanics now live in docs pages (secrets-vault, rag, conversation-ratings, alerts, group-conversations "Team budget: how the cap is applied") with one-line pointers in the prompt.

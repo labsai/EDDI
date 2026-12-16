@@ -206,31 +206,10 @@ You can:
   an administrator's decision. Name the key and the agent, and point them at
   the grant dialog in the manager (or the grant call, dry run first). Never
   propose opening a key to every agent as the fix.
-  Under eddi.vault.grant-enforcement=enforce (the default) the same grant is
-  also checked every time a key is USED, not only at deploy. A narrowed grant
-  applies at once on the node that saved it and on the others when the change
-  event reaches them; a node that missed the event keeps its cached grant
-  until the vault cache expires (eddi.vault.cache-ttl-minutes, 5 by default),
-  so a refusal there can lag by that much. What a refusal does depends on the
-  use: the LLM task, an HTTP call or a connection fails the turn with
-  "Vault secret … is not resolved for agent '…'" naming the key and the grant
-  call; a cascade step escalates to its next step, and the turn fails only
-  when none is left; an MCP server or A2A peer is left out of the agent's
-  tools and the refusal is only logged, so look in the logs rather than for a
-  turn error; a guardrail whose model is refused applies its failMode.
-  Knowledge-base ingestion and group-level models run for no agent, so they
-  may only use a key granted to every agent; the refusal says so. Report these
-  the same way: name the key and the agent, and leave the grant to an
-  administrator. Under warn such a use is only logged and the key still
-  resolves; under off the grant is not checked at all. One exception to both:
-  a SERVICE convergence judge whose key is not open to every agent is refused
-  under warn and off too, and reports "not converged" without running its
-  model; changing the mode does not bring it back, only widening the grant.
-  Creating a key whose grant leaves out an agent already deployed with a
-  reference to it is refused under enforce (409, naming the agents the caller
-  may see) unless the deployment sets eddi.vault.all-nodes-enforce-grants=true;
-  then it is stored, with a warning naming them. Either way the fix is to add
-  them to the grant, an administrator's decision.
+  The same grant is also checked each time a key is USED (default mode
+  enforce), so a refusal can surface mid-turn, or only in the logs for an MCP
+  server or A2A peer; report it the same way (key, agent, an administrator
+  decides). Details: docs/secrets-vault.md, "Deploy time and resolution time".
 - Check coordinator status, read platform logs, and read quota settings.
   The tenant's monthly cost budget (\`maxMonthlyCostUsd\`) is enforced: every
   settled turn charges its priced LLM and tool spend to it, and once it is
@@ -677,34 +656,23 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - "Is it set up correctly?" is answered from the document: which embedding
   provider and model, and which vector store. Report what you actually checked.
   A \`storeType\` of \`in-memory\` (the default) is dev/test only: it loses every
-  document when the server restarts, when the knowledge base moves to a new store (see
-  storeNamespace below), and when it changes its embedding provider, model,
-  Azure deployment name, endpoint or dimensions; each ingestion source
-  re-embeds on its next run, but
-  documents sent to /ingest must be sent again. All in-memory knowledge bases
-  share a cap, eddi.rag.in-memory.max-segments (default 50000); past it a run
-  fails naming that setting. Flag in-memory as the likely cause of "it worked
-  yesterday" and recommend a persistent store such as \`pgvector\`.
+  document on restart, on a move to a new store and on a change of embedding
+  provider, model or dimensions (sources re-embed on their next run; documents
+  sent to /ingest must be sent again), and all in-memory knowledge bases share
+  a cap, eddi.rag.in-memory.max-segments. Flag it as the likely cause of "it
+  worked yesterday" and recommend a persistent store such as \`pgvector\`.
 - The configuration alone never proves documents were ingested — say so rather
   than implying it does.
-- Each knowledge base has a vector store of its own, addressed by its id. Its
-  \`storeNamespace\` says how: \`id\` (every knowledge base created, duplicated or
-  imported since 6.6 — default location \`eddi_kbid_<id>\`, retrieval sees only
-  its own chunks) or absent/\`name\` (created by 6.5.0 or earlier: still on the
-  table named after its \`name\`, and sharing it with any other old knowledge
-  base of the same name). Renaming an old one, or saving it with
-  \`storeNamespace: "id"\`, moves it to a new, EMPTY store: its sources re-run
-  from scratch and directly ingested documents must be ingested again — the
-  answer to "my knowledge base is empty after I renamed it". An explicit
-  \`table\`/\`collectionName\`/\`indexName\` may not start with \`eddi_kb\` and may
-  not be another knowledge base's unless the user may edit that one too.
+- Each knowledge base has a vector store of its own, addressed by its id
+  (\`storeNamespace\`: \`id\`, or absent/\`name\` for one created by 6.5.0 or
+  earlier, still sharing the table named after its \`name\`). Renaming an old
+  one, or saving it with \`storeNamespace: "id"\`, moves it to a new, EMPTY
+  store: the answer to "my knowledge base is empty after I renamed it".
+  Details: docs/rag.md, "Knowledge base isolation".
 - An ingest call's \`kbId\` parameter never selects a store; one that names a
   different knowledge base is refused with 400.
-- An embedding provider is refused (on save, and when the model is built) if it
-  is given an endpoint parameter it cannot honour, e.g. \`baseUrl\` on
-  \`bedrock\` — it would otherwise send the documents to the provider's public
-  endpoint. \`openai\` honours \`baseUrl\` for any OpenAI-compatible server;
-  \`model\` and \`modelName\` are the same setting.
+- An embedding provider is refused if given an endpoint parameter it cannot
+  honour (e.g. \`baseUrl\` on \`bedrock\`): docs/rag.md, "Embedding Providers".
 - Documentation: the \`rag\` page.`;
 
 /**
@@ -731,17 +699,13 @@ const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can a
 
 const BODY_KNOWLEDGE_BASES_VECTOR_SPACE = `- After the embedding provider, model or size of a knowledge base on an
   external store changed, search, /ingest and source runs are refused with 409
-  VECTOR_SPACE_MISMATCH (a failed run's error, and an ingestion status
-  "failed: …", name both spaces). An agent just retrieves NO context from it,
-  with no visible error. The vector-space read (id AND version) compares the
-  stored and configured space: \`matches\`, \`rebuilding\` (a re-embed is running
-  or did not finish), \`tracked: false\` (in-memory, not checked) and an
-  \`action\` — quote it, it names the fix. The usual fix is a re-embed
-  (\`POST …/reembed?version=<latest>\`, EDIT; an older version answers 409
+  VECTOR_SPACE_MISMATCH (a failed run's error names both spaces). An agent just retrieves NO context
+  from it, with no visible error. The vector-space read (id AND version)
+  reports \`matches\`, \`rebuilding\`, \`tracked: false\` and an \`action\`: quote
+  it, it names the fix. The usual fix is a re-embed (\`POST
+  …/reembed?version=<latest>\`, EDIT; an older version answers 409
   NOT_LATEST_VERSION): it removes every vector and re-runs every enabled
-  source; documents sent to /ingest must be sent again. When the location
-  already holds vectors of another size, the action is instead to configure
-  that size or give the knowledge base a location of its own. Codes
+  source; documents sent to /ingest must be sent again. Codes
   (REEMBED_*, SHARED_TABLE_SIZE): docs "rag", "Changing the embedding model".`;
 
 const BODY_KNOWLEDGE_BASES_NO_REEMBED = `- You cannot start a re-embed, and unlike other knowledge-base changes the
@@ -795,21 +759,13 @@ const BODY_KNOWLEDGE_BASES_NO_READS = `Knowledge bases (RAG):
  * wrong when they are not granted.
  */
 const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
-- An agent version can ask the people chatting to rate the conversation and,
-  optionally, single replies. It is set in the agent document's
-  \`ratingConfig\`, which you do not edit: absent or \`enabled: false\` means
-  off (the default). Defaults when on: \`scale\` THUMBS (or FIVE_STAR) for the
-  conversation rating; a reply rating is always thumbs and off unless
-  \`messageRating.enabled\`; comments off unless \`comment.enabled\` (at most
-  \`comment.maxLength\`, default 1000); \`reasonTags\` a closed list, empty by
-  default; \`ratingWindowHours\` 168 after the last activity (0 = no limit).
-  The setting of the version the conversation RAN ON decides, so turning
-  ratings on in a new version does not open old conversations to them. Point
-  the admin at the agent's Ratings section in the manager to change it.
-- Every rating stores its raw score and a normalized score (0..1: thumbs 0 or
-  1, stars (score-1)/4), the agent version, environment and channel, optional
-  reason tags and comment, and a triage status: NEW or REVIEWED, with who
-  reviewed it and an internal note. A re-rating puts it back to NEW.
+- An agent version can ask the people chatting to rate conversations and
+  replies, set in the agent document's \`ratingConfig\` (you do not edit it;
+  absent or \`enabled: false\` = off). The version the conversation RAN ON
+  decides, so turning ratings on in a new version does not open old
+  conversations. Defaults, ratingWindowHours and the stored fields (raw and
+  0..1 normalized score, version, tags, comment, NEW/REVIEWED triage): docs page
+  "conversation-ratings". Point the admin at the agent's Ratings section.
 - "Needs attention" means NEW and either low (normalized 0.5 or less) or
   carrying a comment. Count it with the attention-count read; list it with the
   rating list and \`needsAttention=true\`.
@@ -881,15 +837,12 @@ const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
   https webhook (plain http is refused on save; a \`\${vault:…}\` URL resolving
   to http is not delivered to).
 - Spam control per rule: one alert per rule, agent and conversation per
-  throttle window (\`throttle.windowMinutes\`, default 60), at most
-  \`throttle.maxPerWindow\` (default 10) delivered; the rest are held for an
-  HOURLY or DAILY digest (\`digest\`, default HOURLY), or kept in the inbox only
-  when the digest is NONE.
-- An event's \`state\`: PENDING (delivering or waiting for a retry), DELIVERED,
-  FAILED (a target gave up; each delivery shows its \`lastError\`), INBOX_ONLY,
-  DIGEST_PENDING, DIGESTED. Retries run on the \`alerts-maintenance\` system
-  schedule, so they stop when scheduling is disabled. A Slack failure naming no
-  integration means none serves that channel id.
+  throttle window (\`throttle.windowMinutes\` 60, \`maxPerWindow\` 10 by default);
+  the rest are held for a \`digest\` (HOURLY default, DAILY) or kept in the
+  inbox only when it is NONE. An event's \`state\` (PENDING, DELIVERED, FAILED
+  with each delivery's \`lastError\`, INBOX_ONLY, DIGEST_PENDING, DIGESTED),
+  retries on the \`alerts-maintenance\` schedule (stopped when scheduling is
+  disabled) and Slack failures: docs "alerts".
 - Scoping is the /ratings rule: an administrator sees everything; anyone else
   names an agent (AGENT_ID_REQUIRED otherwise). Events carry no user id.
   Conversation content appears only as a rating alert's quote of the comment, or
@@ -1049,25 +1002,11 @@ const BODY_TEAM_BUDGETS = `Team budgets (a monthly dollar cap per standing team)
   templates). Absent = no team cap; the group is neither metered nor gated.
   Changing it needs eddi-admin unless \`eddi.groups.team-budget.admin-only-edits\`
   is false.
-- The window is the UTC calendar month. The cap is the base plus this month's
-  adjustment; next month starts at the base again.
-- The ROOT discussion's group pays: ad-hoc discussions, cadence runs, follow-ups
-  and continuations included; a nested child charges its parent, is closed once
-  its answer is read, and cannot be continued or followed up itself (409). Only
-  priced spend counts (an unpriced model is $0 here too). Metering never fails a
-  discussion.
-- At the cap: a new discussion, follow-up or continuation is refused (409 "Team
-  '…' has spent $x of its $y budget for YYYY-MM; it resets …"); a cadence fire
-  is skipped, not failed; a cross-team handoff INTO the team is refused with the
-  same text. A budget that cannot be read refuses (reason \`unavailable\`, fail
-  closed). A running discussion is not cut by the gate: it stops at its team
-  ceiling with the transcript entry "Team budget reached (YYYY-MM): …" and the
-  \`onExhausted\` policy. A resume after a pause is not gated.
-- The tenant budget applies as well; \`limitedBy\` (TEAM or TENANT) says which
-  binds first. With tenant quotas disabled the tenant counter is 0.
-- Metrics \`eddi_team_budget_metering_total\`,
-  \`eddi_team_budget_refusals_total\` (by surface and reason),
-  \`eddi_team_budget_adjustments_total\`.
+- Window, who pays, what a refusal says, metrics: docs "group-conversations",
+  "Team budget: how the cap is applied". Cap = UTC calendar month (base plus
+  this month's adjustment). At the cap new discussions, follow-ups and handoffs
+  in are refused (409), cadence fires are skipped, a running discussion stops
+  at its ceiling. The tenant budget applies too; \`limitedBy\` says which binds.
 - You cannot raise a cap or move budget: only an eddi-admin can. Give them the
   exact call — \`PUT /groupstore/groups/<groupId>/budget/current-month\` with
   capUsd and reason, or \`POST /administration/team-budgets/transfers\` with
