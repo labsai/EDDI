@@ -65,3 +65,5 @@ The grant is now also checked **at every resolution**, for the agent the value i
 
 
 Operator prompt trimmed to stay under its cost budget (revision 125): the resolution-time grant detail, knowledge-base isolation and vector-space detail, rating defaults, alert throttling and team-budget mechanics now live in docs pages (secrets-vault, rag, conversation-ratings, alerts, group-conversations "Team budget: how the cap is applied") with one-line pointers in the prompt.
+
+The grant-creation policy now reads cluster membership with `ClusterPresence.currentMembersStrict()`, which throws on an unreadable presence record instead of leaving that member out, so an unreadable member keeps the create refusal.

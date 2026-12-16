@@ -100,7 +100,7 @@ public class VaultGrantCreatePolicy implements ClusterStartable {
         }
         List<Map<String, Object>> members;
         try {
-            members = presence.get().currentMembers();
+            members = presence.get().currentMembersStrict();
         } catch (RuntimeException e) {
             return "the cluster's members could not be read (" + e.getMessage() + ")";
         }

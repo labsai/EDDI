@@ -79,7 +79,7 @@ class VaultGrantCreatePolicyTest {
     @DisplayName("a cluster whose every live member advertises enforce may warn")
     void clusterAllEnforcingWarns() {
         when(clusterConfig.isNats()).thenReturn(true);
-        when(presence.currentMembers()).thenReturn(List.of(member("node-1", "enforce"), member("node-2", "enforce")));
+        when(presence.currentMembersStrict()).thenReturn(List.of(member("node-1", "enforce"), member("node-2", "enforce")));
 
         assertNull(policy("enforce", true).whyCreatesMustRefuse());
     }
@@ -88,12 +88,12 @@ class VaultGrantCreatePolicyTest {
     @DisplayName("a member in warn, or one that advertises nothing (an earlier version), keeps the refusal despite the assertion")
     void laggingMemberRefuses() {
         when(clusterConfig.isNats()).thenReturn(true);
-        when(presence.currentMembers()).thenReturn(List.of(member("node-1", "enforce"), member("node-2", "warn")));
+        when(presence.currentMembersStrict()).thenReturn(List.of(member("node-1", "enforce"), member("node-2", "warn")));
         String why = policy("enforce", true).whyCreatesMustRefuse();
         assertNotNull(why);
         assertTrue(why.contains("node-2=warn"), why);
 
-        when(presence.currentMembers()).thenReturn(List.of(member("node-1", "enforce"), member("node-3", null)));
+        when(presence.currentMembersStrict()).thenReturn(List.of(member("node-1", "enforce"), member("node-3", null)));
         why = policy("enforce", true).whyCreatesMustRefuse();
         assertNotNull(why);
         assertTrue(why.contains("node-3=not advertised"), why);
@@ -103,12 +103,12 @@ class VaultGrantCreatePolicyTest {
     @DisplayName("a member list that cannot be read, or an empty one, keeps the refusal")
     void unknownMembershipRefuses() {
         when(clusterConfig.isNats()).thenReturn(true);
-        when(presence.currentMembers()).thenThrow(new ClusterUnavailableException("NATS unreachable"));
+        when(presence.currentMembersStrict()).thenThrow(new ClusterUnavailableException("NATS unreachable"));
         assertNotNull(policy("enforce", true).whyCreatesMustRefuse());
 
         ClusterPresence empty = mock(ClusterPresence.class);
         when(presenceInstance.get()).thenReturn(empty);
-        when(empty.currentMembers()).thenReturn(List.of());
+        when(empty.currentMembersStrict()).thenReturn(List.of());
         assertNotNull(policy("enforce", true).whyCreatesMustRefuse());
     }
 
