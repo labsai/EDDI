@@ -708,7 +708,7 @@ conversation turns a node runs at once. Each in-flight turn holds its conversati
 | Memory limit | 3 GiB (Helm, base), 4 GiB (production overlay) | The heap is **75 %** of it (`JAVA_MAX_MEM_RATIO` in the image); the rest covers metaspace, thread stacks and direct buffers. Raise it for more turns per node |
 | Memory request | equal to the limit | Guaranteed QoS: the pod is not the first evicted under node pressure |
 | CPU | request 1 (2 in the production overlay), limit 4 | The JVM sizes its GC, virtual-thread carrier and Jlama threads from the **limit**; without one it sees every core on the node |
-| GC | G1 (`GC_CONTAINER_OPTIONS`) | Short pauses with hundreds of turns in flight. For heaps of 8 GB and more, `-XX:+UseZGC` |
+| GC | G1 with G1's own sizing ratios (`GC_CONTAINER_OPTIONS`, `GC_TIME_RATIO`, `GC_MIN_HEAP_FREE_RATIO`, `GC_MAX_HEAP_FREE_RATIO`) | Short pauses with hundreds of turns in flight; see [Garbage collector](#garbage-collector) for the alternatives |
 | Out of memory | the JVM exits (`-XX:+ExitOnOutOfMemoryError`) | The orchestrator restarts it instead of a half-working JVM holding its turns |
 
 Guidelines:
@@ -724,6 +724,64 @@ Guidelines:
 - **In-process Jlama models** are memory-mapped outside the heap: lower
   `JAVA_MAX_MEM_RATIO` and add the model size to the memory limit, see
   [LLM configuration](langchain.md).
+
+### Garbage collector
+
+The image's entrypoint (`run-java.sh` from the Red Hat base image) builds the JVM flags
+from environment variables. EDDI's image sets:
+
+| Variable | Value | Becomes |
+|---|---|---|
+| `GC_CONTAINER_OPTIONS` | `-XX:+UseG1GC` | the collector (the base image's own default is ParallelGC) |
+| `GC_TIME_RATIO` | `12` | `-XX:GCTimeRatio=12`, G1's default (the base image passes `4`) |
+| `GC_MIN_HEAP_FREE_RATIO` | `40` | `-XX:MinHeapFreeRatio=40`, the JVM default (the base image passes `10`) |
+| `GC_MAX_HEAP_FREE_RATIO` | `70` | `-XX:MaxHeapFreeRatio=70`, the JVM default (the base image passes `20`) |
+
+The base image passes the three ratios to **every** collector, with values tuned for
+ParallelGC; G1 honours them, and `GCTimeRatio=4` lets it spend up to a fifth of the time
+collecting so that it can keep the heap small. The image therefore puts G1's own values
+back. To choose a different collector, set these variables, for example:
+
+- **ParallelGC tuned for throughput:** `GC_CONTAINER_OPTIONS=-XX:+UseParallelGC`,
+  `GC_TIME_RATIO=19` (keep the two free ratios).
+- **Generational ZGC** (near-zero pauses, uses much more memory):
+  `GC_CONTAINER_OPTIONS=-XX:+UseZGC`; the ratio flags are ignored.
+
+> **Do not put `-XX:+Use…GC` in `JAVA_OPTS_APPEND`.** The image already selects G1 through
+> `GC_CONTAINER_OPTIONS`, so a second collector flag makes the JVM stop at startup with
+> "Multiple garbage collectors selected". And setting `JAVA_OPTS` replaces *everything*
+> the entrypoint generates — the collector, these ratios and the 75 % heap
+> (`JAVA_MAX_MEM_RATIO`) — leaving the JVM's own defaults (G1 only on 2 or more CPUs and
+> at least 1792 MB, the serial collector below that, and a heap of 25 % of memory).
+
+**Measured, locally, on one workload.** EDDI in a container with 4 CPUs and 3 GB, a
+three-member MongoDB replica set, 24 virtual users running 10-turn conversations against
+a mock LLM that answers instantly, 90 s warm-up and 90 s measured, median of four rounds
+with the variant order rotated:
+
+| Variant | EDDI CPU per turn | Time in GC pauses | Collections/s | Longest pause | Container memory peak |
+|---|---|---|---|---|---|
+| G1, base-image ratios (the image before the three ratio variables) | 10.0 ms | 2.6 % | 4.4 | 115 ms | 647 MB |
+| **G1, G1's own ratios (the image now)** | **8.9 ms** | **1.1 %** | **1.6** | 136 ms | 798 MB |
+| ParallelGC, base-image ratios (the base image's default) | 12.4 ms | 14.6 % | 26.9 | 265 ms | 2,034 MB |
+| ParallelGC, `GC_TIME_RATIO=19`, free ratios 40/70 | 9.4 ms | 4.6 % | 9.6 | 160 ms | 1,341 MB |
+| Generational ZGC | 9.1 ms | ~0 % | 0.17 | 0.15 ms | 2,780 MB |
+
+Read it with care:
+
+- The mock LLM answers at once, so the allocation rate per second is far above what a
+  deployment that waits on real models sees. The CPU per turn should carry over; the
+  share of time in GC pauses will be much lower in production for every variant.
+- Throughput differed by less than the run-to-run noise.
+- G1's ratios trade a larger heap for fewer collections. `MaxHeapFreeRatio=70` also makes
+  the JVM give memory back to the operating system less eagerly, so a pod's working set
+  stays nearer its peak. Keep the memory request equal to the limit (the default above),
+  so the pod is not scheduled on memory it may later claim. In the run above the live
+  data after a collection was about 65 MB; how the heap grows towards the limit with a
+  much larger live set was not measured.
+- With 1 CPU, G1 runs with a single worker thread. G1 has a fixed memory overhead
+  (remembered sets, card table, 1 MB regions on small heaps); containers far below 1 GB
+  were not measured.
 
 ### Upgrades replace the pod (no surge)
 

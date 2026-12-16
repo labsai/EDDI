@@ -255,7 +255,23 @@ ENV JAVA_MAX_MEM_RATIO=75
 # on a multi-GB heap one such pause stalls them all. G1 bounds pauses and is the JDK's
 # own server default. For heaps of 8 GB and more, generational ZGC (-XX:+UseZGC) keeps
 # pauses sub-millisecond; override this variable to choose it.
-ENV GC_CONTAINER_OPTIONS="-XX:+UseG1GC"
+#
+# The three ratios put back G1's own defaults. run-java.sh passes -XX:GCTimeRatio and
+# the two heap-free ratios to whatever collector is selected, with ParallelGC-tuned
+# defaults (4, 10, 20), and G1 honours them: GCTimeRatio=4 lets it spend up to 20 % of
+# the time collecting, so it keeps the heap small and collects far more often. With
+# G1's 12 / 40 / 70 a load test spent less CPU per turn and less time paused, for a
+# somewhat larger heap; docs/kubernetes.md has the numbers and the alternatives.
+#
+# Choose another collector through GC_CONTAINER_OPTIONS, never with -XX:+Use...GC in
+# JAVA_OPTS_APPEND: that would select two collectors and the JVM refuses to start
+# ("Multiple garbage collectors selected"). An operator-set JAVA_OPTS replaces
+# everything run-java.sh generates, these GC_* variables and JAVA_MAX_MEM_RATIO
+# included. DockerfileGcSettingsTest pins the four variables.
+ENV GC_CONTAINER_OPTIONS="-XX:+UseG1GC" \
+    GC_TIME_RATIO=12 \
+    GC_MIN_HEAP_FREE_RATIO=40 \
+    GC_MAX_HEAP_FREE_RATIO=70
 ENV JAVA_OPTS_APPEND="-Dquarkus.http.host=0.0.0.0 -Djava.util.logging.manager=org.jboss.logmanager.LogManager -Dfile.encoding=UTF8 -Deddi.docs.path=/deployments/docs"
 # for debugging:
 # ENV JAVA_OPTS_APPEND="-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"
