@@ -10,6 +10,7 @@ import com.fasterxml.jackson.core.JsonParser;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -611,6 +612,19 @@ public final class SecretRedactionFilter {
      * name-bound rules would rewrite ordinary sentences.
      */
     public static String redactCredentialShapes(String text) {
+        if (text == null || text.isEmpty() || !containsAnchor(text)) {
+            // Its passes are a subset of redact()'s, so the argument at ANCHORS
+            // holds for them unchanged.
+            return text;
+        }
+        return redactCredentialShapesFull(text);
+    }
+
+    /**
+     * {@link #redactCredentialShapes} without the anchor pre-scan — the reference
+     * the equivalence test compares the fast path against.
+     */
+    static String redactCredentialShapesFull(String text) {
         if (text == null || text.isEmpty()) {
             return text;
         }
@@ -691,6 +705,152 @@ public final class SecretRedactionFilter {
     }
 
     /**
+     * Literals at least one pass of {@link #redactFull} needs in order to match
+     * anything. {@link #redact} runs every pass when ANY of them occurs, and
+     * returns its input unchanged when none does.
+     * <p>
+     * Why that is exact and not an approximation: every pass returns its input
+     * unchanged (an equal string) when its pattern finds no match, so when no pass
+     * matches the original, each pass hands the next one the original again, and by
+     * induction the pipeline is the identity. It is therefore enough that each
+     * pass, read on the ORIGINAL input, needs one of these literals — one line per
+     * pass, each a literal every possible match contains:
+     * <ul>
+     * <li>{@code redactDigestCredentials} — {@code DIGEST_SCHEME} begins with
+     * {@code authorization};
+     * <li>{@code sk-ant-} and {@code sk-} rules — both contain {@code sk-};
+     * <li>bearer rule — {@code bearer};
+     * <li>Google key — {@code AIza}; xAI — {@code xai-}; Groq — {@code gsk_};
+     * <li>GitHub classic — {@code gh[pousr]_}, spelled out as its five literals;
+     * GitHub fine-grained — {@code github_pat_};
+     * <li>Slack — {@code xox}; AWS — {@code AKIA} or {@code ASIA}; bare JWT —
+     * {@code eyJ};
+     * <li>scheme rule — {@code authorization}; APIM rule —
+     * {@code subscription-key};
+     * <li>{@code redactConnectionStringPasswords} —
+     * {@code CONNECTION_STRING_PASSWORD} begins with one of {@code mongodb},
+     * {@code postgres}, {@code mysql}, {@code redis}, {@code amqp} (the optional
+     * {@code +srv}, {@code ql}, {@code s} suffixes only extend them);
+     * <li>{@code redactQuotedValues} and both {@link #RULES} — the name alternation
+     * {@code api[_-]?key|token|secret|password|authorization}, with
+     * {@code api[_-]?key} spelled out as {@code apikey}, {@code api_key},
+     * {@code api-key}. {@code redactQuotedValues} computes nothing it returns
+     * before its first match, and returns the message itself when there is none;
+     * <li>{@code redactCookieValues} — {@code COOKIE_HEADER} contains
+     * {@code cookie} (the optional {@code set-} only precedes it);
+     * <li>{@code redactBareBasicCredentials} — {@code BARE_BASIC} contains
+     * {@code basic}.
+     * </ul>
+     * Case: the {@code (?i)} patterns compile without {@code UNICODE_CASE}, and
+     * Java then folds ASCII letters only — no non-ASCII character (the Kelvin sign,
+     * a dotted or dotless I, a long s) matches an ASCII letter. Their anchors are
+     * written lower-case and compared with A–Z folded to a–z and nothing else
+     * folded; {@code '_'} and {@code '-'} are compared as they are. The anchors of
+     * patterns without {@code (?i)} are compared exactly. Folding more would only
+     * open the gate more often, never miss.
+     */
+    private static final List<Anchor> ANCHORS = List.of(
+            // case-insensitive: the (?i) patterns
+            new Anchor("authorization", true),
+            new Anchor("token", true),
+            new Anchor("secret", true),
+            new Anchor("password", true),
+            new Anchor("apikey", true),
+            new Anchor("api_key", true),
+            new Anchor("api-key", true),
+            new Anchor("bearer", true),
+            new Anchor("basic", true),
+            new Anchor("cookie", true),
+            new Anchor("subscription-key", true),
+            new Anchor("mongodb", true),
+            new Anchor("postgres", true),
+            new Anchor("mysql", true),
+            new Anchor("redis", true),
+            new Anchor("amqp", true),
+            // case-sensitive: the shape rules without (?i)
+            new Anchor("sk-", false),
+            new Anchor("AIza", false),
+            new Anchor("xai-", false),
+            new Anchor("gsk_", false),
+            new Anchor("ghp_", false),
+            new Anchor("gho_", false),
+            new Anchor("ghu_", false),
+            new Anchor("ghs_", false),
+            new Anchor("ghr_", false),
+            new Anchor("github_pat_", false),
+            new Anchor("xox", false),
+            new Anchor("AKIA", false),
+            new Anchor("ASIA", false),
+            new Anchor("eyJ", false));
+
+    /**
+     * {@link #ANCHORS} indexed by the ASCII character an occurrence can start with:
+     * a case-insensitive anchor under both cases of its first letter.
+     */
+    private static final Anchor[][] ANCHORS_BY_FIRST_CHAR = indexAnchors();
+
+    private static Anchor[][] indexAnchors() {
+        Anchor[][] index = new Anchor[128][0];
+        for (Anchor anchor : ANCHORS) {
+            char first = anchor.literal().charAt(0);
+            add(index, first, anchor);
+            if (anchor.ignoreCase() && first >= 'a' && first <= 'z') {
+                add(index, (char) (first - ('a' - 'A')), anchor);
+            }
+        }
+        return index;
+    }
+
+    private static void add(Anchor[][] index, char c, Anchor anchor) {
+        Anchor[] old = index[c];
+        Anchor[] grown = Arrays.copyOf(old, old.length + 1);
+        grown[old.length] = anchor;
+        index[c] = grown;
+    }
+
+    /**
+     * Whether any of {@link #ANCHORS} occurs in the text. One forward pass that
+     * allocates nothing: at each ASCII position only the anchors starting with that
+     * character are compared, each at most its own (short, fixed) length.
+     */
+    static boolean containsAnchor(String text) {
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char c = text.charAt(i);
+            if (c >= 128) {
+                continue;
+            }
+            for (Anchor anchor : ANCHORS_BY_FIRST_CHAR[c]) {
+                if (anchor.occursAt(text, i)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private record Anchor(String literal, boolean ignoreCase) {
+
+        /** The first character is already known to match. */
+        boolean occursAt(String text, int at) {
+            int length = literal.length();
+            if (at + length > text.length()) {
+                return false;
+            }
+            for (int k = 1; k < length; k++) {
+                char c = text.charAt(at + k);
+                if (ignoreCase && c >= 'A' && c <= 'Z') {
+                    c = (char) (c + ('a' - 'A'));
+                }
+                if (c != literal.charAt(k)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
      * Redact potential secret values from a log message.
      *
      * @param message
@@ -698,6 +858,18 @@ public final class SecretRedactionFilter {
      * @return the message with secrets replaced by {@code <REDACTED>}
      */
     public static String redact(String message) {
+        if (message == null || message.isEmpty() || !containsAnchor(message)) {
+            // No pass can match without one of its anchors: see ANCHORS.
+            return message;
+        }
+        return redactFull(message);
+    }
+
+    /**
+     * Every pass of {@link #redact}, without the anchor pre-scan. The slow path,
+     * and the reference the equivalence test compares the fast path against.
+     */
+    static String redactFull(String message) {
         if (message == null || message.isEmpty()) {
             return message;
         }
