@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskAttachmentR
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
@@ -208,6 +209,14 @@ public class DocumentSplitSource {
         }
         int index = pdfs.getFirst();
         Attachment file = attachments.get(index);
+
+        // A file a parent task passed down with a page range is already a part: its
+        // chapters, titles and estimate would be derived from the whole document, so
+        // the split steps aside and the part is handled by the ordinary task path.
+        AttachmentSelector handedDown = AttachmentSelector.fromAttachment(file);
+        if (handedDown != null && handedDown.pages() != null) {
+            return Outcome.note("Document split did not run: the file was handed down as a part of a larger document.");
+        }
 
         refuseHumanOutsideOwner(gc, config, file);
 

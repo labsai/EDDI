@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskStatus;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
@@ -34,7 +35,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -111,5 +114,28 @@ class DocumentSplitPipelineTest {
             String[] p = t.attachments().getFirst().pages().split("-");
             return Integer.parseInt(p[1]) - Integer.parseInt(p[0]) + 1;
         }).sum(), "every page once");
+    }
+
+    @Test
+    @DisplayName("a file handed down with a page range is not split: no chapter outside it is read or named")
+    void handedDownPartIsNotSplit() throws Exception {
+        var store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", CHAPTERS, GC);
+        var service = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        var source = new DocumentSplitSource(() -> service, DocumentSettings::none, StructureAvailability.inline(() -> service), null, null,
+                new TemplatingEngine(Engine.builder().addDefaults().build()));
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(new GroupMember("a", "A", 1, null)));
+        config.setDocumentSplit(new DocumentSplitConfig(true, KEEP_SMALL, null, null, null, null, null, null, null, null, null));
+        var part = new Attachment("application/pdf", "report.pdf", CHAPTERS.length, PDF);
+        part.getMetadata().put(AttachmentSelector.META_PAGES, "1-1");
+        var gc = new GroupConversation();
+        gc.setId(GC);
+        gc.setAttachments(new ArrayList<>(List.of(part)));
+
+        DocumentSplitSource.Outcome outcome = source.plan(gc, config);
+
+        assertFalse(outcome.ran());
+        assertEquals(0, outcome.tasks().size());
+        assertTrue(outcome.notes().getFirst().contains("handed down"), outcome.notes().toString());
     }
 }
