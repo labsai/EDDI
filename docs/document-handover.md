@@ -84,6 +84,15 @@ converse_with_agent("summarizer", "Summarize this chapter in 200 words.", null, 
 - **A shared part grants read access to the whole file.** The grant is on the file, not on the pages: the delegate can read any page with `readAttachment`. The part limits what is *sent*, not what may be *read*. Do not hand a part of a file to an agent that must not see the rest of it.
 - All delegation rules apply unchanged: only to a conversation this one started, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth`, and a file of a turn an input guardrail refused is never named, read or shared.
 
+## Splitting a document across a group
+
+A group can turn the chapters of one PDF into one task each, handed out to its members in document order with
+no LLM planning — `documentSplit` on the group. The chapters come from the same structure as
+`describeDocument`, cut by the group's own `split` (default `maxUnits` 40), and each task carries its
+chapter's pages, which the member receives whatever its own agent's split. More chapters than the team can
+take are merged into fewer tasks; the cost is estimated before any model call and the run refused above the
+group's cost ceiling. See [Chapter tasks from one document](group-conversations.md#chapter-tasks-from-one-document-documentsplit).
+
 ## Availability
 
 | Capability | Available when |
