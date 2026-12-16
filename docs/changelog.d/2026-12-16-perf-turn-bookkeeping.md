@@ -48,11 +48,11 @@ property ignored — each fails a test.
   one `UPDATE … FROM (SELECT … FOR UPDATE) … RETURNING` that also patches the JSONB copy.
   Narrow like `setConversationState`: no revision bump, no descriptor change. The
   interface default keeps the old read-then-write for any other store.
-- Per end of a plain conversation: two conversation-store calls on the end path become
-  one (counted with mocks). On MongoDB that is one query and one update replaced by one
-  findAndModify, so the measured 16 operations per end should become 15 — derived, not
-  re-measured against a database. REST's own existence read before the end (the 404)
-  is unchanged.
+- Per end of a plain conversation, measured against real databases on the conversation
+  collection: MongoDB `find` + `update` become one `findAndModify`, PostgreSQL `SELECT`
+  + `UPDATE` become one statement. The other stores the end touches (schedules,
+  descriptors, agents, deployments) are unchanged. REST's own existence read before
+  the end (the 404) is unchanged too.
 - **Not done: skipping the schedule clean-up for conversations that never armed
   anything.** Two blocking paths. (1) A cancelled turn that is never stored can create a
   standalone sub-agent that only its discarded memory names (`ConversationService.tearDownSubAgentsOfCommittedEnd`
@@ -78,6 +78,13 @@ property ignored — each fails a test.
   leaves (650,566 B). Exact "loaded size + tail" would therefore refuse some writes
   today's guard admits on long conversations and admit some it refuses on short ones.
   Both stores already compare an exact size plus the tail on a merged append retry.
+- **The walk when there is no limit.** `eddi.conversations.max-document-bytes` defaults to
+  14,680,064 (`@ConfigProperty` default in `ConversationService`; no other source sets
+  it). Set to `0` or below, both walks are already skipped: admission checks
+  `maxConversationDocumentBytes > 0` before calling, and
+  `ConversationStepRunner.requireWithinDocumentLimit` returns on `limit <= 0` before
+  estimating. With a limit far above the document the walk still runs, twice per turn,
+  since only the walk says how far below the limit the document is.
 - **Possible data bug, not fixed:** a full-document replace (undo, redo, rerun, a HITL
   commit) writes the rebuilt history and so drops `originWorkflowId` from every earlier
   step (the BSON of the replaced 140-step document is 568,057 B against 645,662 B
@@ -93,9 +100,23 @@ property ignored — each fails a test.
 
 `ConversationServiceEndedConversationTest.endReadsThePreviousStateInItsWrite` (one
 conversation-store call to end a plain conversation; mutation back to read-then-write
-fails it); the end tests that stubbed the read now stub the swap. Integration tests
-written, **not yet run** (no Docker): `MongoConversationTurnConcurrencyTest.swapReturnsThePreviousState`,
-`PostgresConversationStateSwapIT`.
+fails it); the end tests that stubbed the read now stub the swap. Against real
+databases (`MongoConversationEndTest`, `PostgresConversationEndIT`, built on
+`ConversationEndHarness`: a `ConversationService` over the real conversation store):
+ending a paused conversation returns `AWAITING_HUMAN` from the swap, audits the
+terminated approval and clears its bookmark; a pause committed while the end runs is
+cleaned up, while the old read-then-write order, replayed over the same store, leaves
+the bookmark and audits nothing; and the statements an end of a plain conversation
+sends to the conversation collection go from `find` + `update` (MongoDB) /
+`SELECT` + `UPDATE` (PostgreSQL) to one `findAndModify` / one `WITH … UPDATE … RETURNING`.
+`MongoConversationTurnConcurrencyTest.swapReturnsThePreviousState` and
+`PostgresConversationStateSwapIT` (which also reads the JSONB copy) check the store
+method itself; `HitlPauseResumeIT.pauseThenEndTerminatesTheApproval` ends a paused
+conversation through REST, and the new `PostgresHitlPauseResumeIT` runs that class on
+PostgreSQL. Mutations on the real stores, each caught: MongoDB returning the state after
+the write (`swapReturnsThePreviousState`, `MongoConversationEndTest` x2), PostgreSQL
+returning the new state (`PostgresConversationStateSwapIT`, `PostgresConversationEndIT`
+x2), PostgreSQL not patching the JSONB copy (`PostgresConversationStateSwapIT`).
 
 **Files:** [`IConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/IConversationMemoryStore.java),
 [`ConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryStore.java),

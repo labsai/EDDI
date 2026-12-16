@@ -31,7 +31,8 @@ class PostgresConversationStateSwapIT extends PostgresTestBase {
     @Test
     @DisplayName("sets the state, returns the previous one, leaves the revision alone")
     void swapReturnsThePreviousState() throws Exception {
-        var store = new PostgresConversationMemoryStore(createDataSourceInstance(),
+        var dataSource = createDataSource();
+        var store = new PostgresConversationMemoryStore(createDataSourceInstance(dataSource),
                 new JsonSerialization(SerializationCustomizer.configureObjectMapper(new ObjectMapper(), false)));
         var snapshot = new ConversationMemorySnapshot();
         snapshot.setAgentId("agent-swap");
@@ -50,6 +51,14 @@ class PostgresConversationStateSwapIT extends PostgresTestBase {
         assertEquals(ConversationState.ENDED, store.getConversationState(id));
         // The JSONB copy moves with the column, as setConversationState keeps it.
         assertEquals(ConversationState.ENDED, store.loadConversationMemorySnapshot(id).getConversationState());
+        try (var conn = dataSource.getConnection();
+                var ps = conn.prepareStatement("SELECT data->>'conversationState' FROM conversation_memories WHERE id = ?::uuid")) {
+            ps.setString(1, id);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                assertEquals("ENDED", rs.getString(1), "the JSONB copy of the state");
+            }
+        }
         assertEquals(revision, store.getRevision(id));
         assertNull(store.swapConversationState("00000000-0000-4000-8000-000000000000", ConversationState.ENDED));
         assertNull(store.swapConversationState("xyz", ConversationState.ENDED));
