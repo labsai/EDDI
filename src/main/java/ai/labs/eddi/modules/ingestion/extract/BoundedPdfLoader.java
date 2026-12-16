@@ -92,6 +92,13 @@ public final class BoundedPdfLoader {
      */
     public static final long DEFAULT_MAX_XREF_ENTRIES = 500_000;
 
+    /**
+     * Cross-reference sections a document may chain through {@code /Prev}: one per
+     * incremental save, so a genuine file has a handful, and each costs heap even
+     * when it holds no entry. One cap for every reader of an untrusted PDF.
+     */
+    public static final int MAX_XREF_SECTIONS = 1_000;
+
     private BoundedPdfLoader() {
     }
 
@@ -101,7 +108,8 @@ public final class BoundedPdfLoader {
      *
      * @throws UnreadableDocumentException
      *             if the file declares more than {@link #DEFAULT_MAX_XREF_ENTRIES}
-     *             cross-reference entries
+     *             cross-reference entries, or chains more than
+     *             {@link #MAX_XREF_SECTIONS} cross-reference sections
      * @throws IOException
      *             as {@code Loader.loadPDF} does, including
      *             {@link org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException}
@@ -125,14 +133,15 @@ public final class BoundedPdfLoader {
     static PDDocument load(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxXrefEntries,
                            boolean lenient)
             throws IOException {
-        return load(source, streamCache, maxXrefEntries, Long.MAX_VALUE, lenient);
+        return load(source, streamCache, maxXrefEntries, MAX_XREF_SECTIONS, lenient);
     }
 
     /**
-     * Like the overload without {@code maxSections}, and also refuses a document
-     * whose cross-reference sections (one per incremental save, along the
-     * {@code /Prev} chain) pass {@code maxSections}. That refusal is an
-     * {@link XrefSectionsExceeded}, thrown after {@code source} is closed.
+     * Like the overload without {@code maxSections}, which passes
+     * {@link #MAX_XREF_SECTIONS}: refuses a document whose cross-reference sections
+     * (one per incremental save, along the {@code /Prev} chain) pass
+     * {@code maxSections}, with an {@link UnreadableDocumentException} that names
+     * the cap.
      */
     static PDDocument load(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxXrefEntries,
                            long maxSections, boolean lenient)
@@ -143,6 +152,11 @@ public final class BoundedPdfLoader {
         } catch (XrefLimitExceeded e) {
             closeQuietly(source, e);
             throw tooManyObjects(maxXrefEntries, e);
+        } catch (XrefSectionsExceeded e) {
+            closeQuietly(source, e);
+            throw new UnreadableDocumentException("This PDF's internal index has more than " + maxSections
+                    + " sections, more than one document may have. Open it in a PDF viewer, save a new copy, and "
+                    + "upload that.", e);
         } catch (IOException | RuntimeException | Error e) {
             closeQuietly(source, e);
             throw e;
