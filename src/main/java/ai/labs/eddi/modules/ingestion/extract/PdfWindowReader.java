@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -48,15 +49,21 @@ import java.util.Map;
  * counts, text, records — never a page, a stream or a font.
  *
  * <p>
- * <b>Bounds per window.</b> Each window arms its own {@link PdfDecodeBudget} on
- * the calling thread — the budget is a {@code ThreadLocal}, so the operation
- * must not hand PDFBox work to another thread — and its own deadline, and
- * checks the page tree before the operation can iterate it
- * ({@link PdfStructureExtractor#requireReadablePageTree}). A budget overrun, a
+ * <b>Bounds per window, and one deadline for the read.</b> Each window arms its
+ * own {@link PdfDecodeBudget} on the calling thread — the budget is a
+ * {@code ThreadLocal}, so the operation must not hand PDFBox work to another
+ * thread — and checks the page tree before the operation can iterate it
+ * ({@link PdfStructureExtractor#requireReadablePageTree}). Time is bounded
+ * twice: a reader fixes its <b>read deadline</b> when it is made
+ * ({@link Options#readDeadline()}), so one reader serves one read, and every
+ * window first checks that deadline and then runs to the earlier of its own
+ * ({@link Options#windowDeadline()}) and the read's. A read of a hundred
+ * windows therefore cannot take a hundred window deadlines. A budget overrun, a
  * deadline, a stack overflow in the parser, an encrypted or unparseable file:
  * each refuses the window with an {@link UnreadableDocumentException} whose
- * message can be shown to a user, and the budget is checked again after the
- * operation however it ended, because PDFBox sometimes swallows the overrun.
+ * message can be shown to a user — the read deadline's says to ask for fewer
+ * pages — and the budget is checked again after the operation however it ended,
+ * because PDFBox sometimes swallows the overrun.
  *
  * <p>
  * <b>No brute-force repair of a large file.</b> When a file's cross-reference
@@ -66,6 +73,14 @@ import java.util.Map;
  * {@link Options#lenientParseMaxBytes()} is therefore parsed strictly, and
  * refused with a message when that fails. Smaller files are parsed leniently,
  * as on the upload path.
+ *
+ * <p>
+ * <b>One parser for every untrusted PDF.</b> Each window is parsed by
+ * {@link BoundedPdfLoader}, as every upload is: its caps on cross-reference
+ * entries, on the objects object streams declare and on cross-reference
+ * sections hold in every window, and {@link BoundedPdfLoader#requireWithinCap}
+ * is asked again after the operation, before its result is returned, because
+ * PDFBox swallows a refusal raised in a few places while it reads.
  */
 public final class PdfWindowReader {
 
@@ -79,6 +94,13 @@ public final class PdfWindowReader {
     public static final Duration DEFAULT_WINDOW_DEADLINE = Duration.ofSeconds(90);
 
     /**
+     * One whole read's deadline, every window and pass of it together:
+     * {@code eddi.documents.structure.read-deadline-seconds}. A turn's read; a
+     * background job sets its own, longer one.
+     */
+    public static final Duration DEFAULT_READ_DEADLINE = Duration.ofMinutes(10);
+
+    /**
      * Files above this size are parsed strictly. The default
      * {@code eddi.attachments.max-size-bytes}: a file at or below it may be held in
      * memory on today's path anyway, and is repaired there as it always was.
@@ -86,11 +108,12 @@ public final class PdfWindowReader {
     public static final long DEFAULT_LENIENT_PARSE_MAX_BYTES = 4L * 1024 * 1024;
 
     /**
-     * Cross-reference entries a strictly parsed file may declare. PDFBox holds each
-     * in a map, at roughly a hundred bytes, in every window; half a million is far
-     * more than a 5,000-page document needs and stays well inside a 256 MB heap.
+     * Cross-reference entries a file may declare: the upload path's cap
+     * ({@link BoundedPdfLoader#DEFAULT_MAX_XREF_ENTRIES}). PDFBox holds each in a
+     * map, at roughly a hundred bytes, in every window; half a million is far more
+     * than a 5,000-page document needs and stays well inside a 256 MB heap.
      */
-    public static final long DEFAULT_MAX_XREF_ENTRIES = 500_000;
+    public static final long DEFAULT_MAX_XREF_ENTRIES = BoundedPdfLoader.DEFAULT_MAX_XREF_ENTRIES;
 
     /**
      * Pages a document read in windows may have. Every window walks the whole page
@@ -98,13 +121,6 @@ public final class PdfWindowReader {
      * documents are planned for.
      */
     public static final int DEFAULT_MAX_PAGES = 10_000;
-
-    /**
-     * Cross-reference sections a document may chain through {@code /Prev}: one per
-     * incremental save, so a genuine file has a handful, and each costs heap even
-     * when it holds no entry.
-     */
-    static final int MAX_XREF_SECTIONS = 1_000;
 
     /** Heap the stream cache may use before it spills to the scratch directory. */
     static final long DEFAULT_MAIN_MEMORY_BYTES = 8L * 1024 * 1024;
@@ -121,16 +137,57 @@ public final class PdfWindowReader {
 
     private final Options options;
     private final StreamCacheCreateFunction streamCache;
+    private final Instant readDeadline;
 
+    /**
+     * A reader for one read: its read deadline starts now. Make a new one for each
+     * read.
+     */
     public PdfWindowReader(Options options) {
         this.options = options;
         this.streamCache = MemoryUsageSetting.setupMixed(options.mainMemoryBytes(),
                 options.mainMemoryBytes() + options.scratchBytes())
                 .setTempDir(options.scratchDir().toFile()).streamCache;
+        this.readDeadline = after(options.readDeadline());
     }
 
     public Options options() {
         return options;
+    }
+
+    /** When this reader's read must be done: fixed when the reader was made. */
+    public Instant readDeadline() {
+        return readDeadline;
+    }
+
+    /**
+     * Throws the read deadline's refusal once it has passed: for work of the read
+     * that runs outside a window.
+     */
+    public void requireBeforeReadDeadline() {
+        if (Instant.now().isAfter(readDeadline) || Thread.currentThread().isInterrupted()) {
+            throw new UnreadableDocumentException(readTooLong(options.readDeadline()));
+        }
+    }
+
+    /**
+     * {@code refusal}, or the read deadline's refusal in its place when it is a
+     * "took too long" and the read deadline has passed: the user is told the read
+     * as a whole ran out, not that a window did.
+     */
+    UnreadableDocumentException overrun(UnreadableDocumentException refusal) {
+        if (TOO_LONG.equals(refusal.getMessage()) && !Instant.now().isBefore(readDeadline)) {
+            return new UnreadableDocumentException(readTooLong(options.readDeadline()), refusal);
+        }
+        return refusal;
+    }
+
+    /** The read deadline's refusal: what happened, and what to do about it. */
+    static String readTooLong(Duration readDeadline) {
+        long minutes = Math.max(1, readDeadline.toMinutes());
+        return "Reading this PDF took longer than one read may take (" + minutes
+                + (minutes == 1 ? " minute" : " minutes") + "). Ask for fewer pages at a time; if that does not "
+                + "help, split it into smaller files and upload those.";
     }
 
     /**
@@ -147,15 +204,20 @@ public final class PdfWindowReader {
      *            the decode budget of <b>one window</b>
      * @param windowDeadline
      *            how long one window may take
+     * @param readDeadline
+     *            how long one read may take, all its windows and passes together,
+     *            counted from when its reader is made
      * @param lenientParseMaxBytes
      *            files above this size are parsed strictly
      * @param maxXrefEntries
-     *            cross-reference entries a strictly parsed file may declare
+     *            cross-reference entries, and objects its object streams declare, a
+     *            file may have
      * @param maxPages
      *            pages the document may have
      */
     public record Options(Path scratchDir, long mainMemoryBytes, long scratchBytes, long maxDecodedBytes,
-            Duration windowDeadline, long lenientParseMaxBytes, long maxXrefEntries, int maxPages) {
+            Duration windowDeadline, long lenientParseMaxBytes, long maxXrefEntries, int maxPages,
+            Duration readDeadline) {
 
         public Options {
             if (scratchDir == null) {
@@ -168,35 +230,52 @@ public final class PdfWindowReader {
             if (windowDeadline == null || windowDeadline.isNegative() || windowDeadline.isZero()) {
                 throw new IllegalArgumentException("windowDeadline must be positive");
             }
+            if (readDeadline == null || readDeadline.isNegative() || readDeadline.isZero()) {
+                throw new IllegalArgumentException("readDeadline must be positive");
+            }
         }
 
         /**
          * The defaults, with a window's decode budget and stream-cache scratch taken
-         * from {@code limits} as the upload path takes them.
+         * from {@code limits} as the upload path takes them, and the default read
+         * deadline.
          */
         public static Options of(Path scratchDir, ExtractionLimits limits, Duration windowDeadline) {
+            return of(scratchDir, limits, windowDeadline, null);
+        }
+
+        /** The same, with a read deadline; null for {@link #DEFAULT_READ_DEADLINE}. */
+        public static Options of(Path scratchDir, ExtractionLimits limits, Duration windowDeadline,
+                                 Duration readDeadline) {
             ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
             return new Options(scratchDir, DEFAULT_MAIN_MEMORY_BYTES, bounds.maxUncompressedBytes(),
                     bounds.maxDecodedBytes(), windowDeadline == null ? DEFAULT_WINDOW_DEADLINE : windowDeadline,
-                    DEFAULT_LENIENT_PARSE_MAX_BYTES, DEFAULT_MAX_XREF_ENTRIES, DEFAULT_MAX_PAGES);
+                    DEFAULT_LENIENT_PARSE_MAX_BYTES, DEFAULT_MAX_XREF_ENTRIES, DEFAULT_MAX_PAGES,
+                    readDeadline == null ? DEFAULT_READ_DEADLINE : readDeadline);
         }
 
         /** The same, with another strict-parse threshold. */
         public Options withLenientParseMaxBytes(long bytes) {
             return new Options(scratchDir, mainMemoryBytes, scratchBytes, maxDecodedBytes, windowDeadline, bytes,
-                    maxXrefEntries, maxPages);
+                    maxXrefEntries, maxPages, readDeadline);
         }
 
         /** The same, with another per-window deadline. */
         public Options withWindowDeadline(Duration deadline) {
             return new Options(scratchDir, mainMemoryBytes, scratchBytes, maxDecodedBytes, deadline,
-                    lenientParseMaxBytes, maxXrefEntries, maxPages);
+                    lenientParseMaxBytes, maxXrefEntries, maxPages, readDeadline);
+        }
+
+        /** The same, with another whole-read deadline. */
+        public Options withReadDeadline(Duration deadline) {
+            return new Options(scratchDir, mainMemoryBytes, scratchBytes, maxDecodedBytes, windowDeadline,
+                    lenientParseMaxBytes, maxXrefEntries, maxPages, deadline);
         }
 
         /** The same, with other caps on cross-reference entries and pages. */
         public Options withCaps(long xrefEntries, int pages) {
             return new Options(scratchDir, mainMemoryBytes, scratchBytes, maxDecodedBytes, windowDeadline,
-                    lenientParseMaxBytes, xrefEntries, pages);
+                    lenientParseMaxBytes, xrefEntries, pages, readDeadline);
         }
     }
 
@@ -207,6 +286,8 @@ public final class PdfWindowReader {
      *            1-based, inclusive
      * @param lastPage
      *            inclusive; {@link Integer#MAX_VALUE} for a whole-document pass
+     * @param deadline
+     *            the earlier of the window's own deadline and the read's
      */
     public record Window(int firstPage, int lastPage, Instant deadline) {
 
@@ -224,18 +305,21 @@ public final class PdfWindowReader {
 
     /**
      * Opens {@code pdf}, runs {@code op} on pages {@code firstPage..lastPage}, and
-     * closes it, all on the calling thread under this window's budget and deadline.
-     * The page range is the operation's to honour; it is checked to be a range, not
-     * against the document.
+     * closes it, all on the calling thread under this window's budget and deadline
+     * — the earlier of its own and the read's. The page range is the operation's to
+     * honour; it is checked to be a range, not against the document.
      *
      * @throws UnreadableDocumentException
-     *             when the window cannot be read within its bounds
+     *             when the window cannot be read within its bounds, or the read's
+     *             deadline has passed
      */
     public <T> T withWindow(Path pdf, int firstPage, int lastPage, WindowOp<T> op) {
         if (firstPage < 1 || lastPage < firstPage) {
             throw new IllegalArgumentException("Not a page range: " + firstPage + ".." + lastPage);
         }
-        Window window = new Window(firstPage, lastPage, Instant.now().plus(options.windowDeadline()));
+        requireBeforeReadDeadline();
+        Instant own = after(options.windowDeadline());
+        Window window = new Window(firstPage, lastPage, own.isBefore(readDeadline) ? own : readDeadline);
         try (var budget = PdfDecodeBudget.open(options.maxDecodedBytes())) {
             T result;
             try {
@@ -248,7 +332,7 @@ public final class PdfWindowReader {
                 if (budget.exceeded()) {
                     throw tooMuchToDecode(budget);
                 }
-                throw e;
+                throw overrun(e);
             }
             if (budget.exceeded()) {
                 throw tooMuchToDecode(budget);
@@ -275,17 +359,27 @@ public final class PdfWindowReader {
             }
             PdfStructureExtractor.requireReadablePageTree(document, window.deadline(), options.maxPages());
             T result = op.apply(document, window);
-            // PDFBox swallows some refusals while it reads (an object stream that
-            // declares too many objects, in lenient mode); the document remembers.
+            // PDFBox swallows a cap refusal raised in a few places while it reads (a
+            // font's space width among them): the result is not returned as if the
+            // file were whole.
             BoundedPdfLoader.requireWithinCap(document);
             return result;
         } catch (UnreadableDocumentException e) {
             throw e;
         } catch (IOException | RuntimeException e) {
+            // A cap refusal the operation let through as something else is still the
+            // cap's.
+            BoundedPdfLoader.requireWithinCap(document);
             throw new UnreadableDocumentException(NOT_A_PDF, e);
         }
     }
 
+    /**
+     * Parses the file through {@link BoundedPdfLoader}, leniently at or below
+     * {@link Options#lenientParseMaxBytes()} and strictly above it. The document
+     * owns the file's source and closes it with itself; on failure the loader has
+     * closed it.
+     */
     private PDDocument parse(Path pdf) {
         boolean lenient;
         RandomAccessRead source;
@@ -305,12 +399,9 @@ public final class PdfWindowReader {
             // entries (also those a lenient repair recovers and those an object
             // stream lists) and sections. The document owns the source from here and
             // closes it with itself; on any failure the loader has closed it.
-            return BoundedPdfLoader.load(source, streamCache, options.maxXrefEntries(), MAX_XREF_SECTIONS, lenient);
-        } catch (BoundedPdfLoader.XrefSectionsExceeded e) {
-            throw new UnreadableDocumentException("This PDF's internal index has more than " + MAX_XREF_SECTIONS
-                    + " sections, more than one document may have. Open it in a PDF viewer, save a new copy, and "
-                    + "upload that.", e);
+            return BoundedPdfLoader.load(source, streamCache, options.maxXrefEntries(), BoundedPdfLoader.MAX_XREF_SECTIONS, lenient);
         } catch (UnreadableDocumentException e) {
+            // A cap: the loader's own message, which names it.
             throw e;
         } catch (InvalidPasswordException e) {
             throw new UnreadableDocumentException(ENCRYPTED, e);
@@ -330,6 +421,15 @@ public final class PdfWindowReader {
             read = in.readNBytes(head, 0, head.length);
         }
         return new String(head, 0, read, StandardCharsets.ISO_8859_1).contains("%PDF-");
+    }
+
+    /** Now plus {@code duration}, or the end of time when that is past it. */
+    static Instant after(Duration duration) {
+        try {
+            return Instant.now().plus(duration);
+        } catch (ArithmeticException | DateTimeException e) {
+            return Instant.MAX;
+        }
     }
 
     static void requireBefore(Instant deadline) {

@@ -195,7 +195,7 @@ class PdfWindowReaderTest {
     @Test
     @DisplayName("a chain of more cross-reference sections than allowed is refused, though they hold no entry")
     void xrefSectionsBounded() {
-        Path chain = PdfFixtures.writeTo(dir.resolve("chain.pdf"), xrefChain(PdfWindowReader.MAX_XREF_SECTIONS + 10));
+        Path chain = PdfFixtures.writeTo(dir.resolve("chain.pdf"), xrefChain(BoundedPdfLoader.MAX_XREF_SECTIONS + 10));
         Path short_ = PdfFixtures.writeTo(dir.resolve("short.pdf"), xrefChain(5));
 
         for (var options : new PdfWindowReader.Options[]{reader.options(), reader.options().withLenientParseMaxBytes(16)}) {
@@ -210,7 +210,7 @@ class PdfWindowReaderTest {
      * One page, its objects in a first table, then {@code sections} empty
      * {@code xref 0 0} sections chained by {@code /Prev}.
      */
-    private static byte[] xrefChain(int sections) {
+    static byte[] xrefChain(int sections) {
         var file = new StringBuilder("%PDF-1.4\n");
         long[] offsets = new long[4];
         String[] objects = {"<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
