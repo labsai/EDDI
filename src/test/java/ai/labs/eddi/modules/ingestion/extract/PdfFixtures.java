@@ -383,6 +383,26 @@ public final class PdfFixtures {
     }
 
     /**
+     * One page and a structure tree whose {@code /K} is a chain of {@code depth}
+     * indirect arrays, each naming the next one twice, the last one holding a
+     * number: a few hundred bytes that a recursive clone without a visited set
+     * copies 2^depth times. Written by hand.
+     */
+    public static byte[] hostileStructureTree(int depth) {
+        List<byte[]> objects = new ArrayList<>();
+        objects.add(ascii("<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 4 0 R>>"));
+        objects.add(ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"));
+        objects.add(ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>"));
+        objects.add(ascii("<</Type/StructTreeRoot/K 5 0 R>>"));
+        for (int i = 0; i < depth; i++) {
+            int next = 6 + i;
+            objects.add(ascii("[" + next + " 0 R " + next + " 0 R]"));
+        }
+        objects.add(ascii("[1]"));
+        return rawPdf(objects);
+    }
+
+    /**
      * {@link #deepPageTree(int)} with its {@code startxref} pointing nowhere and
      * its cross-reference table unrecognisable, so PDFBox's parser rebuilds the
      * cross-reference table — and, doing so, walks the page tree recursively while

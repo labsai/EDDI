@@ -357,6 +357,37 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void aRangeLongerThanTheTextPageCapNamesThePagesActuallyRead() {
+            var capped = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()),
+                    new AttachmentTextExtractor(50_000, 2, AttachmentTextExtractor.DEFAULT_MAX_STREAM_BYTES),
+                    mock(OutboundHttp.class), sliceBuilder, workDir, new SimpleMeterRegistry(), 10 * MB, 20 * MB);
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            capped.forward(messages, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            String text = ((TextContent) contents(messages).get(1)).text();
+            assertTrue(text.contains("text of pages 3–4 of the requested 3–5 only"), text);
+            assertFalse(text.contains("Page 5 line"), text);
+            assertTrue(errors().stream().anyMatch(e -> e.contains("cut to pages 3–4")), errors().toString());
+        }
+
+        @Test
+        void textCutAtTheCharacterLimitIsNotLabelledAsTheWholeRange() {
+            var small = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()),
+                    new AttachmentTextExtractor(20, 100, AttachmentTextExtractor.DEFAULT_MAX_STREAM_BYTES),
+                    mock(OutboundHttp.class), sliceBuilder, workDir, new SimpleMeterRegistry(), 10 * MB, 20 * MB);
+            attach(part("3-5"));
+            List<ChatMessage> messages = question();
+
+            small.forward(messages, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            String text = ((TextContent) contents(messages).get(1)).text();
+            assertTrue(text.contains("text of pages 3–5 only, cut at the character limit before their end"), text);
+            assertTrue(errors().stream().anyMatch(e -> e.contains("cut at the character limit")), errors().toString());
+        }
+
+        @Test
         void aPartOfAnythingButAPdfSendsNothingOfTheFile() throws Exception {
             Attachment att = new Attachment("text/plain", "notes.txt", 10, REF);
             att.getMetadata().putAll(new AttachmentSelector(REF, "1-1", null, null).toMetadata());
@@ -409,6 +440,136 @@ class AttachmentForwarderPartsTest {
             assertEquals(1, contents(messages).size(), "only the question");
             verify(store, never()).load(any(), any());
             assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+
+        @Test
+        void theWholeFileAttachedAgainIsNotSentAndDoesNotReleaseIt() throws Exception {
+            // Turn 1: the file arrives and the input guardrail refuses the turn
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "report.pdf", pdf.length, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            // Turn 2: the whole file again, dropped, and the turn is accepted
+            attach(new Attachment("application/pdf", "report.pdf", pdf.length, REF));
+            List<ChatMessage> second = question();
+            forwarder().forward(second, memory, DOC_PROVIDER, DOC_MODEL);
+            memory.startNextStep();
+            // Turn 3: once more
+            attach(new Attachment("application/pdf", "report.pdf", pdf.length, REF));
+            List<ChatMessage> third = question();
+
+            forwarder().forward(third, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(second).size(), "only the question");
+            assertEquals(1, contents(third).size(), "only the question");
+            verify(store, never()).load(any(), any());
+            assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+
+        @Test
+        void anImageWithheldThenAttachedAgainIsNotReinlinedOrNamedOnALaterTurn() throws Exception {
+            // Turn 1: the image arrives and the input guardrail refuses the turn
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("image/png", "shot.png", 10, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            // Turn 2: attached again on an accepted turn, where it is dropped
+            attach(new Attachment("image/png", "shot.png", 10, REF));
+            forwarder().forward(question(), memory, TEXT_PROVIDER, TEXT_MODEL);
+            memory.startNextStep();
+            // Turn 3: no attachment of its own, on a model with vision
+            List<ChatMessage> third = question();
+
+            forwarder().forward(third, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            assertEquals(1, contents(third).size(), "only the question: no image, no note naming the file");
+            verify(store, never()).load(any(), any());
+        }
+
+        private static final String DERIVED_REF = "attachment://derived-slice";
+
+        private void withholdTheRootOnTurnOne() {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "report.pdf", pdf.length, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+        }
+
+        @Test
+        void aDerivedBlobNamedByItsBareReferenceIsWithheldWithItsRoot() throws Exception {
+            withholdTheRootOnTurnOne();
+            // A slice of the withheld file, named without doc.root: only the store
+            // knows whose view it is.
+            when(store.rootOf(DERIVED_REF, CONV)).thenReturn(REF);
+            attach(new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+            assertTrue(errors().stream().anyMatch(e -> e.contains("withheld")), errors().toString());
+        }
+
+        @Test
+        void aDerivedBlobOfAWithheldRootIsNotReinlinedOnALaterTurn() throws Exception {
+            withholdTheRootOnTurnOne();
+            when(store.rootOf(DERIVED_REF, CONV)).thenReturn(REF);
+            attach(new Attachment("image/png", "page.png", 10, DERIVED_REF));
+            forwarder().forward(question(), memory, TEXT_PROVIDER, TEXT_MODEL);
+            memory.startNextStep();
+            List<ChatMessage> third = question();
+
+            forwarder().forward(third, memory, TEXT_PROVIDER, TEXT_MODEL);
+
+            assertEquals(1, contents(third).size(), "only the question: no image, no note naming the file");
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        void aStoreThatCannotNameTheRootSendsNothingWhileFilesAreWithheld() throws Exception {
+            withholdTheRootOnTurnOne();
+            when(store.rootOf(DERIVED_REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"));
+            attach(new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        void anotherFileStaysSendableWhileOneIsWithheld() throws Exception {
+            withholdTheRootOnTurnOne();
+            String other = "attachment://other";
+            when(store.rootOf(other, CONV)).thenReturn(other);
+            when(store.load(other, CONV)).thenReturn(pdf);
+            attach(new Attachment("application/pdf", "other.pdf", pdf.length, other));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(2, contents(messages).size());
+            assertInstanceOf(PdfFileContent.class, contents(messages).get(1));
+        }
+
+        @Test
+        void aFileAcceptedBeforeItWasWithheldStaysSendable() throws Exception {
+            // Turn 1 accepted with the file; turn 2 refused with it; turn 3 sends it
+            attach(new Attachment("application/pdf", "report.pdf", pdf.length, REF));
+            memory.startNextStep();
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "report.pdf", pdf.length, REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            attach(new Attachment("application/pdf", "report.pdf", pdf.length, REF));
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(2, contents(messages).size());
+            assertInstanceOf(PdfFileContent.class, contents(messages).get(1));
         }
     }
 

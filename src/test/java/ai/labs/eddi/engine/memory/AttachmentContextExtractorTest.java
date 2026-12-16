@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -19,12 +20,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Unit tests for {@link AttachmentContextExtractor}.
@@ -712,6 +715,83 @@ class AttachmentContextExtractorTest {
             Attachment att = new Attachment("application/pdf", fileName, 0, ref);
             att.getMetadata().putAll(new AttachmentSelector(ref, pages, null, null).toMetadata());
             return att;
+        }
+
+        private static IAttachmentStore storeWhere(Map<String, String> rootOf, Set<String> views) throws Exception {
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            for (Map.Entry<String, String> entry : rootOf.entrySet()) {
+                when(store.rootOf(eq(entry.getKey()), any())).thenReturn(entry.getValue());
+                when(store.getDerivation(eq(entry.getKey()), any())).thenReturn(views.contains(entry.getKey())
+                        ? Optional.of(new Derivation(entry.getValue(), null, Derivation.Kind.TEXT_PART, "u1", null, null))
+                        : Optional.empty());
+            }
+            return store;
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedViewNamedByItsBareReferenceWithholdsItsRoot() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root"), Set.of("ref-slice"));
+
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedViewDoesNotWithholdARootAcceptedBefore() throws Exception {
+            // Most recent first: the root was accepted, then a bare view of it refused.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-root", "report.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root", "ref-root", "ref-root"), Set.of("ref-slice"));
+
+            assertEquals(Set.of("ref-slice"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_anAcceptedViewDoesNotReleaseItsRoot() throws Exception {
+            // Most recent first: a bare view was accepted, then the root refused.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-root", "report.pdf")), List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root", "ref-root", "ref-root"), Set.of("ref-slice"));
+
+            assertEquals(Set.of("ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedSpellingWithholdsTheStoresSpellingToo() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("REF-A", "a.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a"), Set.of());
+
+            assertEquals(Set.of("REF-A", "ref-a"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_aFileAcceptedUnderOneSpellingIsNotWithheldUnderAnother() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-a", "a.pdf")), List.of(stored("REF-A", "a.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a", "ref-a", "ref-a"), Set.of());
+
+            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+        }
+
+        @Test
+        void withheldStorageRefs_theStoreIsNotAskedWhenNoTurnWasRefused() {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-ok", "a.pdf")));
+            IAttachmentStore store = mock(IAttachmentStore.class);
+
+            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+            verifyNoInteractions(store);
+        }
+
+        @Test
+        void withheldStorageRefs_aStoreThatFailsLeavesTheRecordedReferences() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-blocked", "payload.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
         }
 
         @Test
