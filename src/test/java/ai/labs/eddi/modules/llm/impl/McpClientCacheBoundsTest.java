@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.secrets.SecretAccess;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -658,10 +659,12 @@ class McpClientCacheBoundsTest {
         var unnamed = new McpServerConfig();
         unnamed.setUrl(url);
 
-        var bridge = manager.resourceBridgeTools(unnamed);
+        var bridge = manager.resourceBridgeTools(unnamed, SecretAccess.outsideAgentGrants("test"));
         bridge.toolSpecs().forEach(spec -> assertFalse(spec.description().contains(secret), spec.description()));
         for (var executor : bridge.executors().values()) {
-            String result = executor.execute(ToolExecutionRequest.builder().name("x").arguments("{\"uri\":\"eddi://doc\"}").build(), null);
+            var failure = assertThrows(ToolFailureException.class,
+                    () -> executor.execute(ToolExecutionRequest.builder().name("x").arguments("{\"uri\":\"eddi://doc\"}").build(), null));
+            String result = failure.getMessage();
             assertTrue(result.contains("keyed-resources.example"), result);
             assertFalse(result.contains(secret), "the token must not reach the model: " + result);
         }

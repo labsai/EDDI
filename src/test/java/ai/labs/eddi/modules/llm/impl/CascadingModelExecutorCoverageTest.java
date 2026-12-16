@@ -218,7 +218,7 @@ class CascadingModelExecutorCoverageTest {
         task.setEnableBuiltInTools(true);
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
 
         AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
         when(orchestrator.executeIfToolsEnabled(any(), anyString(), anyList(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
