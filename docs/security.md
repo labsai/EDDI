@@ -78,16 +78,29 @@ The Keycloak admin console is at `http://localhost:8180/admin` — bound to `127
 | `quarkus.oidc.application-type` | Runtime       | `service`                           | Bearer-only mode (no login redirects)           |
 | `authorization.enabled`        | Runtime        | `${quarkus.oidc.tenant-enabled}`    | Fine-grained `@RolesAllowed` authorization      |
 | `quarkus.oidc.token.audience`  | Runtime        | `eddi-backend`                      | The `aud` an access token must carry            |
-| `quarkus.oidc.token-cache.max-size` | Runtime   | `1000`                              | Caches the per-request userinfo lookup (`0` disables) |
-| `quarkus.oidc.token-cache.time-to-live` | Runtime | `3M`                              | How long a cached entry stays valid |
+| `quarkus.oidc.token-cache.max-size` | Runtime   | `25000`                             | Caches the per-request userinfo lookup (`0` disables) |
+| `quarkus.oidc.token-cache.time-to-live` | Runtime | `3M`                              | Age after which the clean-up timer removes an entry |
 | `quarkus.oidc.token-cache.clean-up-timer-interval` | Runtime | `5M`                    | How often stale entries are swept |
 
 > **The token cache defers a revocation check, not a validation.** Signature, expiry and
 > audience are verified on every request, before the cache is consulted. What it caches is the
 > userinfo lookup — which doubles as the session-revocation check, since Keycloak refuses
-> userinfo for a logged-out session. So a session killed in Keycloak keeps working here for up
-> to `time-to-live` (3 minutes). Set `max-size=0` to disable the cache and pay a Keycloak
+> userinfo for a logged-out session. A cached entry is not age-checked when it is read; the
+> clean-up timer removes it once it is older than `time-to-live`. So a session killed in
+> Keycloak keeps working here for `time-to-live` plus up to one `clean-up-timer-interval`:
+> 3 to 8 minutes with the defaults. Set `max-size=0` to disable the cache and pay a Keycloak
 > round trip per request instead.
+
+> **Sizing the token cache.** `max-size` bounds memory; it has no security meaning, because an
+> entry is only added after its token was verified. When the cache is full, quarkus-oidc evicts
+> the oldest entry, so a cache smaller than its working set falls back to one userinfo call per
+> request. The working set is every access token first seen within the entry lifetime above —
+> with Keycloak's default 5-minute access tokens, about two entries per concurrently active
+> user. The default of 25,000 covers roughly 12,000 active users. Each entry holds the access
+> token plus the userinfo response and its parsed form, an estimated 3–5 KB, so a full cache
+> takes about 75–125 MB of heap, and only while that many users are active. For more users,
+> raise `QUARKUS_OIDC_TOKEN_CACHE_MAX_SIZE`; do not lengthen `time-to-live` to save calls, as
+> that widens the revocation window.
 
 > **Audience validation.** Quarkus verifies `aud` on an *access* token only when
 > `quarkus.oidc.token.audience` is set. Without it EDDI accepts any token the realm

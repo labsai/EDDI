@@ -17,3 +17,24 @@
 **Tests:** `mvnw clean compile` and the full unit suite on 4.0.2: 48,063 tests, 0 failures, 1 error, 25 skipped. The one error, `PostgresSubstringSearchIndexesTest.plannedSearchUsesTheIndex` ("The connection attempt failed" to the embedded PostgreSQL under full-suite load), passes when the class runs alone on both 4.0.2 and 4.0.1, so no test outcome differs between the two. Integration tests were not run (Docker unavailable); run `mvnw verify -DskipITs=false` before merging, with particular attention to the PostgreSQL ITs (pgjdbc 42.7.15), the Elasticsearch RAG ITs (client 9.5.7), the MCP ITs, the OIDC/Keycloak ITs and the graceful-shutdown ITs (shutdown ordering).
 
 **Files:** [`pom.xml`](../../pom.xml)
+
+## perf(auth): OIDC token cache sized for its working set (2026-12-16)
+
+**Repo:** EDDI (`chore/quarkus-4.0.2-token-cache`)
+
+### What changed and why
+
+- **`quarkus.oidc.token-cache.max-size` 1000 → 25000.** A load test with 12,000 concurrently active users (one turn every ~17 s each) spent about 1.3 ms of Keycloak CPU per turn, because most tokens fell outside a 1,000-entry cache and every such request paid a userinfo call.
+- **How the quarkus-oidc 4.0.x cache behaves** ([`MemoryCache`](https://github.com/quarkusio/quarkus/blob/4.0.2/extensions/oidc/runtime/src/main/java/io/quarkus/oidc/runtime/MemoryCache.java), [`DefaultTokenIntrospectionUserInfoCache`](https://github.com/quarkusio/quarkus/blob/4.0.2/extensions/oidc/runtime/src/main/java/io/quarkus/oidc/runtime/DefaultTokenIntrospectionUserInfoCache.java)):
+  - the key is `tenantId|<whole access token>`, the value the `UserInfo` (its JSON string and the parsed `JsonObject`);
+  - when full, `evictIfFull()` removes the oldest entry by insertion order, one at a time. Quarkus 3.40 cleared the whole cache instead (`clearCache()` when `prepareSpaceForNewCacheEntry()` failed); that changed in [f8d5214](https://github.com/quarkusio/quarkus/commit/f8d5214bfb), which 4.0.0 already contains;
+  - `get()` does not check an entry's age: the clean-up timer removes entries older than `time-to-live`. An entry therefore lives from the TTL up to the TTL plus one clean-up interval — **3 to 8 minutes** with EDDI's `3M` / `5M`, not "up to 3 minutes" as the comment and the docs said. That is the real session-revocation window; the values are unchanged, the wording is corrected;
+  - the userinfo cache is consulted only after the token's signature, expiry and audience were verified (`OidcIdentityProvider#getUserInfoAndCreateIdentity` runs `getUserInfoUni` after the primary token verification), so `max-size` has no security meaning; it is a memory bound.
+- **Sizing.** The working set is every token first seen within the entry lifetime. Keycloak's default access-token lifespan is 5 minutes (the shipped realm does not override it), so a user holds about two entries at peak; 12,000 active users need about 24,000. Estimated 3–5 KB per entry (1.5 KB token assumed, plus the userinfo JSON and its parsed form) gives 75–125 MB for a full cache, used only while that many users are active; the default pod limit is 3 Gi. No helm or k8s manifest overrides the key.
+- **Platform Operator:** no change. Its prompt and allow-list do not mention the token cache, and the operator reads `security.md` on demand.
+
+**Files:** [`application.properties`](../../src/main/resources/application.properties), [`security.md`](../security.md#configuration-properties), [`upgrading-from-6.4.md`](../upgrading-from-6.4.md)
+
+```decision-log
+| 2026-12-16 | OIDC token cache max-size 25000, TTL and clean-up interval unchanged | 12,000-user load test: most tokens missed the 1,000-entry cache, about 1.3 ms Keycloak CPU per turn | Lengthening the TTL (widens the revocation window); shortening the clean-up interval to shrink both memory and the window (left for a separate decision) |
+```

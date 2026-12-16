@@ -276,11 +276,13 @@ Keep authentication on, and change the Keycloak admin password first.
 
 ## 3. Authentication and OIDC: other changes
 
-- **Token cache.** `quarkus.oidc.token-cache.*` is new (1,000 entries, TTL `3M`). Signature,
-  expiry and audience are still checked on every request. What the cache defers is Keycloak's
-  userinfo call, which is also its session-revocation check, so a logged-out session keeps
-  working for up to three minutes. Lower `QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE` if that
-  matters.
+- **Token cache.** `quarkus.oidc.token-cache.*` is new (25,000 entries, TTL `3M`, swept every
+  `5M`). Signature, expiry and audience are still checked on every request. What the cache
+  defers is Keycloak's userinfo call, which is also its session-revocation check, so a
+  logged-out session keeps working for three to eight minutes (the TTL plus up to one sweep
+  interval). Lower `QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE` and
+  `QUARKUS_OIDC_TOKEN_CACHE_CLEAN_UP_TIMER_INTERVAL` if that matters; sizing is in
+  [Security](security.md#configuration-properties).
 - **`/mcp` is advertised as an OAuth protected resource** (RFC 9728), so MCP clients can sign
   themselves in. The metadata document is served anonymously at
   `/.well-known/oauth-protected-resource/mcp`.
