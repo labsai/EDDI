@@ -55,8 +55,11 @@ public final class DocumentsConfigValidator {
             "split.maxUnits",
             // --- end WP-2a.6 ---
             // --- WP-2b.2b: embedded images in a unit's blocks ---
-            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"
-    // --- end WP-2b.2b ---
+            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx",
+            // --- end WP-2b.2b ---
+            // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
+            "structure=AUTO_EXPAND", "unitForm"
+    // --- end WP-2b.3 ---
     );
 
     /**
