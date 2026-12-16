@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
+import ai.labs.eddi.modules.llm.tools.impl.DocumentImageTools;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -31,7 +32,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * {@code describeDocument} and {@code readDocumentUnit} — the document tools of
- * an LLM task whose {@code documents.structure} is not {@code OFF}.
+ * an LLM task whose {@code documents.structure} is not {@code OFF} — and
+ * {@code extractDocumentImages} when its {@code documents.images.mode} is set
+ * too.
  * <p>
  * <b>Gated by absence (I8).</b> The tools are assembled only when the task's
  * effective {@code documents.structure} is not {@code OFF} <em>and</em> the
@@ -105,7 +108,8 @@ class DocumentToolsProvider implements ToolSourceProvider {
         }
         EffectiveDocumentsConfig effective;
         try {
-            effective = EffectiveDocumentsConfig.resolve(task.getDocuments(), settings != null ? settings : DocumentSettings.none());
+            effective = EffectiveDocumentsConfig.resolve(task.getDocuments(), settings != null ? settings : DocumentSettings.none())
+                    .withContextLimit(task.getMaxContextTokens());
         } catch (RuntimeException e) {
             LOGGER.warnf("The documents block of LLM task '%s' could not be resolved (%s); no document tools this turn",
                     sanitize(String.valueOf(task.getId())), e.getClass().getSimpleName());
@@ -116,9 +120,19 @@ class DocumentToolsProvider implements ToolSourceProvider {
         }
         int maxReads = settings != null ? settings.toolsMaxReadsPerTurn() : DocumentSettings.DEFAULT_TOOLS_MAX_READS_PER_TURN;
         String taskId = task.getId() != null ? task.getId() : "default";
-        tools.add(new DocumentTools(memory, attachmentStore, structureService, textExtractor,
-                DocumentStructureService.splitConfig(effective.split()), TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId),
-                maxReads));
+        var split = DocumentStructureService.splitConfig(effective.split());
+        var documentTools = new DocumentTools(memory, attachmentStore, structureService, textExtractor, split,
+                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId), maxReads);
+        tools.add(documentTools);
+        // extractDocumentImages exists only for a task that takes images from
+        // documents: without images.mode the blocks hold no image to extract.
+        if (effective.images() != null && effective.images().mode() != null) {
+            int maxExtractions = settings != null
+                    ? settings.toolsMaxImageExtractionsPerTurn()
+                    : DocumentSettings.DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
+            tools.add(new DocumentImageTools(memory, attachmentStore, structureService, documentTools, split, effective.images(),
+                    TurnCounter.onStep(memory, DocumentImageTools.KEY_EXTRACTIONS_PREFIX + taskId), maxExtractions));
+        }
     }
 
     /**

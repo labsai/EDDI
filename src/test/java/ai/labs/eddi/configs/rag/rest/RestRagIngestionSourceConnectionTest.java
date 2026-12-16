@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
@@ -108,6 +109,26 @@ class RestRagIngestionSourceConnectionTest {
         assertThrows(ForbiddenException.class, () -> rest.runSource(KB_ID, SOURCE_ID, 2));
 
         verify(sourceIngestionService, never()).runAsync(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("retrying failed documents on a connection the caller may not use is a 403 and requeues nothing")
+    void retryOnForbiddenConnectionIsRefused() {
+        assertThrows(ForbiddenException.class, () -> rest.retryFailedDocuments(KB_ID, SOURCE_ID, 2));
+
+        verify(sourceIngestionService, never()).retryFailed(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("retrying under an old, usable version while the current one names a forbidden connection is a 403")
+    void retryChecksTheCurrentVersionToo() throws Exception {
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(2);
+        when(restRagStore.getCurrentResourceId(KB_ID)).thenReturn(current);
+
+        assertThrows(ForbiddenException.class, () -> rest.retryFailedDocuments(KB_ID, SOURCE_ID, 1));
+
+        verify(sourceIngestionService, never()).retryFailed(anyString(), any());
     }
 
     @Test

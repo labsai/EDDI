@@ -25,9 +25,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -112,6 +119,51 @@ class OAuthTokenServiceJwtBearerTest {
         verify(secretResolver).resolveWithBinding(eq("${vault:google-sa-key}"), any(), any());
         verify(secretResolver, never()).resolveValue(anyString(), any());
         verify(tokenClient, never()).clientCredentials(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a request pinned to another signing key does not join a flight under the old key, so it is not failed by it")
+    void anotherKeyDoesNotJoinAFailingFlight() throws Exception {
+        String oldKey = KEY_MATERIAL.replace("resolved", "old");
+        String newKey = KEY_MATERIAL.replace("resolved", "new");
+        when(secretResolver.resolveWithBinding(eq("${vault:old-key}"), any(), any())).thenReturn(new SecretResolver.BoundValue(oldKey, "binding-1"));
+        when(secretResolver.resolveWithBinding(eq("${vault:new-key}"), any(), any())).thenReturn(new SecretResolver.BoundValue(newKey, "binding-1"));
+        // The stored document names the key through a variable; the two copies below
+        // are
+        // that document with the variable resolved to different vault references.
+        var stored = connection();
+        stored.getOauth().setPrivateKey("${vars:key}");
+        when(connectionStore.readByName(anyString(), anyString())).thenReturn(stored);
+        var inOldFlight = new CountDownLatch(1);
+        var releaseOldFlight = new CountDownLatch(1);
+        when(tokenClient.jwtBearer(any(), eq(oldKey))).thenAnswer(i -> {
+            inOldFlight.countDown();
+            releaseOldFlight.await(10, TimeUnit.SECONDS);
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "key rejected");
+        });
+        when(tokenClient.jwtBearer(any(), eq(newKey))).thenReturn(new TokenResponse("ya29.new", null, Duration.ofHours(1), List.of()));
+        // The same stored connection, written with one key reference: the copies differ
+        // only in the key pinned.
+        var pinnedToOld = connection();
+        pinnedToOld.getOauth().setPrivateKey("${vault:old-key}");
+        pinnedToOld.getOauth().pinIdentityPrivateKey("${vars:key}");
+        var pinnedToNew = connection();
+        pinnedToNew.getOauth().setPrivateKey("${vault:new-key}");
+        pinnedToNew.getOauth().pinIdentityPrivateKey("${vars:key}");
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> oldRequest = threads.submit(() -> service.accessToken(pinnedToOld, ConnectionResolver.SERVICE_PRINCIPAL));
+            assertTrue(inOldFlight.await(10, TimeUnit.SECONDS), "the old key's flight is under way");
+
+            Future<String> newRequest = threads.submit(() -> service.accessToken(pinnedToNew, ConnectionResolver.SERVICE_PRINCIPAL));
+
+            assertEquals("ya29.new", newRequest.get(5, TimeUnit.SECONDS), "the replacement key acquires its own token while the old flight is open");
+            releaseOldFlight.countDown();
+            assertThrows(ExecutionException.class, () -> oldRequest.get(10, TimeUnit.SECONDS));
+        } finally {
+            releaseOldFlight.countDown();
+            threads.shutdownNow();
+        }
     }
 
     @Test

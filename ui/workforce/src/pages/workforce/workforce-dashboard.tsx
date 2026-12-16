@@ -15,7 +15,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
-import { useEnrichedGroupDescriptors, useDeleteGroup } from "@eddi/app-kit/hooks/use-groups";
+import { useAllEnrichedGroupDescriptors, useDeleteGroup } from "@eddi/app-kit/hooks/use-groups";
 import { useAllAgentDescriptors, groupAgentsByName } from "@eddi/app-kit/hooks/use-agents";
 import { Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
@@ -329,8 +329,8 @@ function WorkforceDashboard() {
 
 function AuthorDashboard() {
   const { t } = useTranslation();
-  const { data: boards, isLoading, isError, refetch } =
-    useEnrichedGroupDescriptors();
+  // Every task force, not the first page: pins and bulk delete act on all of them.
+  const { data: boards, isLoading, isError, refetch } = useAllEnrichedGroupDescriptors();
   const { pinned, togglePin, isPinned } = usePinnedGroups();
   const deleteGroup = useDeleteGroup();
   const navigate = useNavigate();

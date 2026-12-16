@@ -89,9 +89,9 @@ class GoogleDriveScopeChangePipelineTest {
         modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
             if (failOn != null && segments.stream().anyMatch(segment -> segment.text().contains(failOn))) {

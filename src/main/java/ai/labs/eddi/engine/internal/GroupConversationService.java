@@ -54,8 +54,10 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetContext;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
@@ -88,6 +90,7 @@ import ai.labs.eddi.engine.internal.groups.PhaseExecutionEngine;
 import ai.labs.eddi.engine.internal.groups.PhaseOutcome;
 import ai.labs.eddi.engine.internal.groups.RunningDiscussionWrites;
 import ai.labs.eddi.engine.internal.groups.ServiceConvergenceJudge;
+import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
 import ai.labs.eddi.engine.internal.groups.TaskForceEngine;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
@@ -340,6 +343,22 @@ public class GroupConversationService implements IGroupConversationService, User
     @ConfigProperty(name = "eddi.hitl.plan-hash.strict", defaultValue = "false")
     boolean planHashStrict = false;
 
+    /**
+     * Resolves a configured task's file parts (WP 3.1). Same field-injection
+     * pattern as {@link #approvalContextRenderer}: unresolvable in
+     * direct-construction unit tests, where a task that names file parts fails
+     * before it runs.
+     */
+    @Inject
+    Instance<DocumentStructureService> documentStructureService;
+
+    /**
+     * How many attachments a member turn takes; a task's file parts count against
+     * it. Field-injected with its default, like {@link #planHashStrict}.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
+    int attachmentsMaxPerTurn = 5;
+
     /** Whether every human group decision must carry the pause's plan hash. */
     public boolean planHashStrict() {
         return planHashStrict;
@@ -501,6 +520,10 @@ public class GroupConversationService implements IGroupConversationService, User
         this.taskForceEngine = new TaskForceEngine(memberTurnExecutor, templatingEngine, jsonSerialization, executorService, callerIdentityContext,
                 discussionControls, DEFAULT_AGENT_TIMEOUT_SECONDS, MEMBER_TURN_CANCEL_DRAIN_SECONDS);
         this.taskForceEngine.setSigningGuard(signingGuard);
+        // Lazily: both are field-injected, after this constructor.
+        this.taskForceEngine.setTaskAttachmentResolver(new TaskAttachmentResolver(
+                () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null,
+                () -> attachmentsMaxPerTurn));
         // Constructed last, same reasoning as memberTurnExecutor above: needs `this`
         // for the executeDiscussion/resolvePhases/cleanupEphemeralAgents callbacks
         // resumeDiscussion and cleanupAfterTerminalState make back into the facade.
@@ -663,6 +686,8 @@ public class GroupConversationService implements IGroupConversationService, User
 
         GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
+        requireSubmittedFilesStored(config, gc, attachments);
+        requireEveryPartDelivered(gc, attachments);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
         gc.setInheritedMaxTurns(inheritedMaxTurns);
         Runnable unlinkParent = () -> {
@@ -762,6 +787,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // Create the conversation synchronously so we can return its ID
         GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
         materializeAttachments(gc, attachments, null);
+        requireSubmittedFilesStored(config, gc, attachments);
 
         // Register the control token BEFORE submitting: the caller already has the
         // conversation ID, so a cancel can arrive before the executor thread runs —
@@ -918,6 +944,51 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     /**
+     * A task's file parts handed to a nested group are selected on purpose: the
+     * child must not run on fewer of them than were named. The binder drops a
+     * reference its source conversation cannot read, so the parts that survived are
+     * counted against those handed down; a part short fails the just-created child
+     * before it runs, as a quota refusal does.
+     */
+    void requireEveryPartDelivered(GroupConversation gc, List<Attachment> handed) throws GroupDiscussionException {
+        long selected = countParts(handed);
+        if (selected > countParts(gc.getAttachments())) {
+            failConversation(gc);
+            throw new GroupDiscussionException("A selected file part could not be delivered to the nested group");
+        }
+    }
+
+    /**
+     * A task names a file by its position among the discussion's attachments. The
+     * binder drops an attachment it cannot store, which would shift every later
+     * file one position earlier and run the task against another file with no
+     * error. When any task selects files, a discussion that did not keep every
+     * submitted attachment is therefore failed before it runs.
+     */
+    void requireSubmittedFilesStored(AgentGroupConfiguration config, GroupConversation gc, List<Attachment> submitted)
+            throws GroupDiscussionException {
+        if (submitted == null || config == null || config.getTasks() == null
+                || config.getTasks().stream().noneMatch(t -> t != null && !t.attachments().isEmpty())) {
+            return;
+        }
+        long sent = submitted.stream().filter(a -> a != null).count();
+        long kept = gc.getAttachments() == null ? 0 : gc.getAttachments().size();
+        if (kept < sent) {
+            failConversation(gc);
+            throw new GroupDiscussionException(
+                    "A submitted attachment could not be stored, so the file positions the group's tasks name would shift");
+        }
+    }
+
+    private static long countParts(List<Attachment> attachments) {
+        if (attachments == null) {
+            return 0;
+        }
+        return attachments.stream().filter(a -> a != null && a.getMetadata() != null && (a.getMetadata().containsKey(AttachmentSelector.META_PAGES)
+                || a.getMetadata().containsKey(AttachmentSelector.META_UNIT) || a.getMetadata().containsKey(AttachmentSelector.META_SPLIT))).count();
+    }
+
+    /**
      * Materialize discussion attachments and bind them to the group conversation.
      * Delegates to {@link GroupAttachmentBinder}; see its Javadoc for behavior.
      * Constructed per call (not cached) since {@link #attachmentStore} is a
@@ -966,6 +1037,23 @@ public class GroupConversationService implements IGroupConversationService, User
      */
     public void grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context) {
         attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context);
+    }
+
+    /**
+     * Grant and inject only a task's file parts (WP 3.1). Delegates to
+     * {@link GroupAttachmentBinder#grantAndInjectAttachments(GroupConversation, String, Map, List)};
+     * public for the same reason as the overload above.
+     */
+    public int grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                         List<AttachmentSelector> only) {
+        if (only != null && attachmentsMaxPerTurn > 0 && only.size() > attachmentsMaxPerTurn) {
+            // Resolved when the task was created, under the cap of that day: the limit
+            // may have been lowered since, and a turn never takes more than it allows.
+            LOGGER.warnf("A task's %d file parts exceed eddi.attachments.max-per-turn (%d); none was delivered", only.size(),
+                    attachmentsMaxPerTurn);
+            return only.size();
+        }
+        return attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
     }
 
     private GroupAttachmentBinder attachmentBinder() {
@@ -2303,6 +2391,17 @@ public class GroupConversationService implements IGroupConversationService, User
     public GroupConversation closeGroupConversation(String groupConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         return lifecycleOps().closeGroupConversation(groupConversationId);
+    }
+
+    /**
+     * Closes a nested child once its GROUP member's turn has read its answer,
+     * carrying its shared artifacts to {@code liveParent} instead of deleting them.
+     * Internal: not on {@link IGroupConversationService}, so no REST or MCP close
+     * reaches it. See {@link GroupLifecycleOps#closeNestedGroupConversation}.
+     */
+    public GroupConversation closeNestedGroupConversation(String childGroupConversationId, GroupConversation liveParent, String sourceLabel)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return lifecycleOps().closeNestedGroupConversation(childGroupConversationId, liveParent, sourceLabel);
     }
 
     @Override

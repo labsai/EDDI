@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -153,5 +155,20 @@ class RescueOptionsTest {
         assertThrows(IllegalArgumentException.class, () -> RescueOptions.validate(null, Map.of("a", "b.c"), "p"));
         assertThrows(IllegalArgumentException.class, () -> RescueOptions.validate(null, Map.of("a", "a"), "p"));
         assertThrows(IllegalArgumentException.class, () -> RescueOptions.validate(null, Map.of("", "a"), "p"));
+    }
+
+    @Test
+    @DisplayName("a null recoverFields entry or alias of a stored config is dropped, not an exception on every turn")
+    void nullEntriesAreDropped() {
+        var v = validation("wrap", "htmlResponseText");
+        v.setRecoverFields(Arrays.asList("htmlResponseText", null));
+        var aliases = new HashMap<String, String>();
+        aliases.put("text", "htmlResponseText");
+        aliases.put("broken", null);
+
+        RescueOptions options = RescueOptions.of(v, aliases);
+
+        assertEquals(List.of("htmlResponseText"), options.recoverFields());
+        assertEquals(Map.of("text", "htmlResponseText"), options.fieldAliases());
     }
 }

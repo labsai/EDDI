@@ -203,6 +203,9 @@ public class PdfSliceBuilder {
                 } catch (OverLimit e) {
                     throw new SliceTooLargeException(e.maxBytes);
                 }
+                // Saving reads every object the slice shares with the source; a cap
+                // refusal PDFBox swallowed on the way still refuses the slice.
+                BoundedPdfLoader.requireWithinCap(source);
             } finally {
                 for (PDDocument part : parts) {
                     closeQuietly(part);

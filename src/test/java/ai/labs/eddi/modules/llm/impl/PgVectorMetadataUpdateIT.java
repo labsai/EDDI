@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
@@ -62,7 +63,7 @@ class PgVectorMetadataUpdateIT {
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         SecretResolver secrets = mock(SecretResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(secrets.resolveSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secrets.resolveSecrets(any(), any())).thenAnswer(inv -> inv.getArgument(0));
         factory = new EmbeddingStoreFactory(variables, secrets);
     }
 
@@ -99,7 +100,7 @@ class PgVectorMetadataUpdateIT {
         // the factory puts around every pgvector store, must offer the update itself,
         // or a renamed document is embedded again. (The read lookup reads a table
         // that does not exist yet as empty and creates none.)
-        EmbeddingStore<TextSegment> store = factory.getOrCreateForIngestion(id, kb(layout));
+        EmbeddingStore<TextSegment> store = factory.getOrCreateForIngestion(id, kb(layout), SecretAccess.outsideAgentGrants("test"));
         var updates = assertInstanceOf(SegmentMetadataUpdates.class, store);
         assertEquals(columnType, metadataType("eddi_kbid_" + id));
         chunk(store, "doc-a", "Old", new float[]{1f, 0f, 0f});

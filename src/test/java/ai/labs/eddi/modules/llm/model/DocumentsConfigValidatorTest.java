@@ -146,6 +146,50 @@ class DocumentsConfigValidatorTest {
         assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
+    @Test
+    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live; page rendering stays unavailable")
+    void embeddedImageKeysAreLive() {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.pageRender"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.3 makes structure=AUTO_EXPAND and unitForm live; both save")
+    void autoExpandAndUnitFormAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("structure=AUTO_EXPAND", "unitForm")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"structure\":\"AUTO_EXPAND\",\"unitForm\":\"BLOCKS\"}"), PATH);
+        DocumentsConfigValidator.validate(parse("{\"unitForm\":\"AUTO\"}"), PATH);
+        assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(parse("{\"unitForm\":\"NATIVE\"}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-5a.2 makes library.enabled, library.promote and the scopes self and global live; team and the card keys stay unavailable")
+    void libraryKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.memoryCard", "library.maxCardsRecalled",
+                "library.retentionDays")) {
+            assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
+        }
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"promote\":\"NEVER\",\"scopes\":[\"self\",\"global\"]}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"TOOL\"}}"), PATH));
+        var team = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
+        assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
+        var card = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"memoryCard\":false}}"), PATH));
+        assertEquals(PATH + ".library.memoryCard is not available in this version", card.getMessage());
+        var promote = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
+        assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
+    }
+
     @Nested
     @DisplayName("not available in this version")
     class NotLive {

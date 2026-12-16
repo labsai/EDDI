@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.schedule.rest;
 
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.exception.ErrorResponses;
@@ -862,7 +863,11 @@ public class RestScheduleStore implements IRestScheduleStore {
         Integer version = RagIngestionSchedules.ragConfigVersion(metadata);
         RagConfiguration knowledgeBase;
         try {
-            // The version processScheduledFire reads.
+            // The version the fire reads: a continuation names none and drains the current
+            // one.
+            if (RagIngestionSchedules.isContinuation(metadata)) {
+                version = ragStore.getCurrentResourceId(ragConfigId).getVersion();
+            }
             knowledgeBase = ragStore.read(ragConfigId, version == null ? 1 : version);
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
             throw new ForbiddenException("The knowledge base this schedule runs could not be read to check the "
@@ -1297,6 +1302,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         } else if (HitlAutonomySchedules.claims(schedule)) {
             name = HitlAutonomySchedules.SCHEDULE_NAME;
             key = HitlAutonomySchedules.METADATA_TYPE_KEY;
+        } else if (DocumentJobSchedules.claims(schedule)) {
+            name = DocumentJobSchedules.SCHEDULE_NAME;
+            key = DocumentJobSchedules.METADATA_TYPE_KEY;
         } else if (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())) {
             name = AlertSchedules.SCHEDULE_NAME;
             key = AlertSchedules.METADATA_TYPE_KEY;
@@ -1318,6 +1326,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         }
         if (HitlAutonomySchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
             return "it runs the HITL earned-autonomy maintenance";
+        }
+        if (DocumentJobSchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it runs the background document job sweeper";
         }
         return "it runs alert retries, digests and retention";
     }
@@ -1375,6 +1386,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         if (HitlAutonomySchedules.isSystem(stored)) {
             return HitlAutonomySchedules.SCHEDULE_NAME;
         }
+        if (DocumentJobSchedules.isSystem(stored)) {
+            return DocumentJobSchedules.SCHEDULE_NAME;
+        }
         return AlertSchedules.SCHEDULE_NAME;
     }
 
@@ -1385,7 +1399,8 @@ public class RestScheduleStore implements IRestScheduleStore {
     public static boolean isSystemSchedule(ScheduleConfiguration schedule) {
         return schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata())
                 || AlertSchedules.SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
-                || HitlAutonomySchedules.isSystem(schedule) || HealthSchedules.isSystem(schedule));
+                || HitlAutonomySchedules.isSystem(schedule) || HealthSchedules.isSystem(schedule)
+                || DocumentJobSchedules.isSystem(schedule));
     }
 
     /**

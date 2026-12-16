@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -199,6 +200,18 @@ class ClusterPresenceTest {
         bucket.delete("n.node-a");
         mine.publishSafely();
         assertFalse(mine.isDuplicate());
+    }
+
+    @Test
+    @DisplayName("currentMembersStrict throws on an unreadable record instead of leaving the member out")
+    void strictMembersRefuseAnUnreadableRecord() throws Exception {
+        ClusterPresence presence = new ClusterPresence(connections("self", "b"), bucket, new SimpleMeterRegistry(), null,
+                Duration.ofSeconds(30)).withClock(clock::get);
+        bucket.put("n.a", JSON.writeValueAsBytes(Map.of("node", "a")));
+        assertEquals(1, presence.currentMembersStrict().size());
+        bucket.put("n.b", "{not json".getBytes());
+        assertEquals(1, presence.currentMembers().size(), "the lenient read drops it");
+        assertThrows(ClusterUnavailableException.class, presence::currentMembersStrict);
     }
 
     @Test

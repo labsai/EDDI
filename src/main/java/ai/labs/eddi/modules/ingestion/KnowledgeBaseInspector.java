@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -52,6 +53,12 @@ import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metad
  */
 @ApplicationScoped
 public class KnowledgeBaseInspector {
+
+    /**
+     * Inspection is not an agent; see
+     * {@code RagIngestionService.KNOWLEDGE_BASE_INGESTION}.
+     */
+    private static final SecretAccess INSPECTION = SecretAccess.withoutAgent("knowledge base inspection");
 
     private static final Logger LOGGER = Logger.getLogger(KnowledgeBaseInspector.class);
 
@@ -138,6 +145,9 @@ public class KnowledgeBaseInspector {
                 .limit(MAX_DOCUMENTS)
                 // The marker row the orphan sweep keeps is bookkeeping, not a document.
                 .filter(state -> !IngestionPipeline.SWEEP_MARKER.equals(state.documentId()))
+                // Nor is a row the work table created for a document still queued: it
+                // was never ingested, and would read as "removed" with no dates.
+                .filter(state -> !isQueuedOnly(state))
                 .map(state -> summarize(state, source, fileNames))
                 .filter(summary -> needle == null
                         || summary.documentId().toLowerCase(Locale.ROOT).contains(needle)
@@ -150,6 +160,14 @@ public class KnowledgeBaseInspector {
         int from = Math.min(Math.max(0, offset), matching.size());
         int to = Math.min(matching.size(), from + Math.max(1, limit));
         return new DocumentPage(matching.size(), truncated, matching.subList(from, to));
+    }
+
+    /**
+     * A row that exists only because the work table queued a document that was
+     * never ingested: no vectors, no content hash, no ingestion date.
+     */
+    static boolean isQueuedOnly(DocumentState state) {
+        return state.tombstoned() && state.contentHash() == null && state.lastIngestedAt() == null;
     }
 
     /** One chunk of text as the vector store holds it. */
@@ -259,12 +277,16 @@ public class KnowledgeBaseInspector {
     private List<EmbeddingMatch<TextSegment>> searchWith(String ragConfigId, RagConfiguration knowledgeBase, String text,
                                                          Filter narrowing, int maxResults, double minScore,
                                                          Set<String> clientCredentials) {
+        // The store's grant first: a store key the grant withholds would refuse the
+        // search anyway, after the query had been sent to (and paid for at) the
+        // embedding provider. The lookup below checks again.
+        embeddingStoreFactory.requireGranted(knowledgeBase, INSPECTION);
         if (vectorSpaceGuard != null) {
             // Before the query is embedded: no provider call for a search that cannot
             // be answered.
             vectorSpaceGuard.requireCompatible(ragConfigId, knowledgeBase);
         }
-        EmbeddingModel model = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.QUERY);
+        EmbeddingModel model = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.QUERY, INSPECTION);
         clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
         Embedding queryVector = model.embed(text).content();
         if (vectorSpaceGuard != null) {
@@ -281,7 +303,7 @@ public class KnowledgeBaseInspector {
                 .minScore(minScore)
                 .filter(filter)
                 .build();
-        EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase);
+        EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, INSPECTION);
         clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
         try {
             List<EmbeddingMatch<TextSegment>> matches = store.search(request).matches();
