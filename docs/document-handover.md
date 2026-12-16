@@ -210,6 +210,15 @@ Titles were written by a user or an agent, possibly in another conversation, so 
 
 Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
 
+## Splitting a document across a group
+
+A group can turn the chapters of one PDF into one task each, handed out to its members in document order with
+no LLM planning — `documentSplit` on the group. The chapters come from the same structure as
+`describeDocument`, cut by the group's own `split` (default `maxUnits` 40), and each task carries its
+chapter's pages, which the member receives whatever its own agent's split. More chapters than the team can
+take are merged into fewer tasks; the cost is estimated before any model call and the run refused above the
+group's cost ceiling. See [Chapter tasks from one document](group-conversations.md#chapter-tasks-from-one-document-documentsplit).
+
 ## In the Manager
 
 Open the LLM configuration and expand **Documents (PDF)** on the task:
