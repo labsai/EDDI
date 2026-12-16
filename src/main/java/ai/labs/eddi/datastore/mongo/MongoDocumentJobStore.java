@@ -296,9 +296,14 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         try {
             for (Document job : jobs.find(and(eq(F_ROOT, rootRef), ne(F_OWNER_KEY, newOwnerKey)))) {
                 Object id = job.get(F_ID);
+                // Only move the job if it still has the owner this read saw: a concurrent owner
+                // change must not be undone.
+                Object observedOwnerKey = job.get(F_OWNER_KEY);
                 try {
-                    if (jobs.updateOne(eq(F_ID, id), Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, scope.name()),
-                            Updates.set(F_UPDATED, date(Instant.now())))).getModifiedCount() > 0) {
+                    if (jobs.updateOne(and(eq(F_ID, id), eq(F_OWNER_KEY, observedOwnerKey)),
+                            Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, scope.name()),
+                                    Updates.set(F_UPDATED, date(Instant.now()))))
+                            .getModifiedCount() > 0) {
                         moved++;
                     }
                 } catch (MongoException e) {

@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.utils.LogCaptureSupport;
@@ -267,6 +268,8 @@ class DocumentSettingsDefaultsTest {
         var limits = new DocumentJobLimits(0, -1, 0, 0, 0, 0, Duration.ofSeconds(1));
         assertEquals(new DocumentJobLimits(1, 1, 1, 1, 1, 1, Duration.ofSeconds(30)), limits);
         assertEquals(Duration.ofSeconds(300), new DocumentJobLimits(1, 1, 1, 1, 1, 1, null).heartbeatStale());
+        // the sweeper scans only QUEUE_SCAN queued jobs, so the queue is capped there
+        assertEquals(IDocumentJobStore.QUEUE_SCAN, new DocumentJobLimits(1, 1, 1, 1, 5_000_000, 1, null).maxQueued());
         System.setProperty(DocumentJobLimits.MAX_CONCURRENT, "4");
         try {
             assertEquals(4, new DocumentSettings().jobLimits().maxConcurrent());

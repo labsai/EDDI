@@ -32,7 +32,9 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -340,25 +342,30 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     public int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope) {
         OwnerScope scope = newScope == null ? OwnerScope.CONVERSATION : newScope;
         ensureSchema();
-        List<String> ids = new ArrayList<>();
+        Map<String, String> observed = new LinkedHashMap<>();
         try (Connection connection = dataSourceInstance.get().getConnection()) {
-            try (PreparedStatement ps = connection.prepareStatement("SELECT id FROM document_jobs WHERE root_ref = ? AND owner_key <> ?")) {
+            try (PreparedStatement ps = connection
+                    .prepareStatement("SELECT id, owner_key FROM document_jobs WHERE root_ref = ? AND owner_key <> ?")) {
                 ps.setString(1, rootRef);
                 ps.setString(2, newOwnerKey);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        ids.add(rs.getString(1));
+                        observed.put(rs.getString(1), rs.getString(2));
                     }
                 }
             }
             int moved = 0;
-            for (String id : ids) {
-                try (PreparedStatement ps = connection
-                        .prepareStatement("UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ?")) {
+            for (Map.Entry<String, String> entry : observed.entrySet()) {
+                String id = entry.getKey();
+                // Only move the job if it still has the owner this read saw: a concurrent owner
+                // change must not be undone.
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
                     ps.setString(1, newOwnerKey);
                     ps.setString(2, scope.name());
                     ps.setObject(3, now());
                     ps.setString(4, id);
+                    ps.setString(5, entry.getValue());
                     moved += ps.executeUpdate();
                 } catch (SQLException e) {
                     if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {

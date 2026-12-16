@@ -160,7 +160,7 @@ public class DocumentJobSweeper {
                 if (allowance != Allowance.ALLOWED) {
                     continue;
                 }
-                var mine = store.claim(job.id(), me, now);
+                var mine = store.claim(job.id(), me, clock.instant());
                 if (mine.isEmpty()) {
                     continue;
                 }

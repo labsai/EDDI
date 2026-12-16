@@ -42,6 +42,10 @@ Processing a 5,000-page PDF cannot happen inside a chat turn, and the "the fire 
 
 `DocumentJobStoreContract` (create and read-back, idempotent key with the owner in it, 8 concurrent creates → one job, 8 concurrent claimers → one winner, fenced heartbeat and finish, stale recovery, round-robin order, cancels only active jobs, by root, by user, re-key with clash, re-open, counts) runs against MongoDB (`MongoDocumentJobStoreIT`), PostgreSQL (`PostgresDocumentJobStoreIT`) and the in-memory double (`InMemoryDocumentJobStoreTest`). `DocumentJobErasureIT` runs erasure (zero rows, running job stopped), root deletion and processing restriction on both databases. Plus `DocumentJobServiceTest`, `DocumentJobSweeperTest` (a no-op stage proves the machinery; recovery; every limit; round-robin fairness; cancel instead of claim; FAILED and PARTIAL; cancel mid-run), `DocumentJobGdprParticipantTest`, `DocumentJobLifecycleListenerTest`, `DocumentJobSchedulesTest`, a sweeper case in `ScheduleFireExecutorTest` and `RestScheduleStoreExpandedTest`, and a WP-4.3a block in `DocumentSettingsDefaultsTest`. Ten mutations were run and all caught: the claim's `QUEUED` condition (PostgreSQL), the owner dropped from the key (MongoDB), the claim counter dropped from the heartbeat/finish condition (both), the active-state filter dropped from `cancel` (both), erase without the cancel first, the guarded writes always allowed, the sweeper's `failStale` and its per-user skip removed.
 
+### Review follow-up
+
+`rekeyOwner` (MongoDB and PostgreSQL) now moves a job only if it still has the owner key it read, so two overlapping owner changes cannot restore an older key. `maxQueued` is capped at `IDocumentJobStore.QUEUE_SCAN`, the number of queued jobs the sweeper scans, so a long ineligible prefix cannot hide an eligible job.
+
 ### What's next
 
 WP-4.3b: `DocumentJobRunner` (one virtual thread per job under its own per-node semaphore, replacing the inline run), the `OUTLINE` and `STRUCTURE` stages, the per-day page counter (deleted by this participant) and the recovery IT.

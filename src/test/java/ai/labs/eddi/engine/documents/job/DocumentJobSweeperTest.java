@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -123,6 +124,41 @@ class DocumentJobSweeperTest {
         assertEquals(2, read.progress().windowsDone());
         assertEquals(0.0, gauge("eddi.document.jobs.queued"));
         assertTrue(sweeper.sweep().isEmpty(), "nothing left to do");
+    }
+
+    @Test
+    @DisplayName("each claim is stamped with the time of the claim, not of the sweep start")
+    void claimUsesTheCurrentTime() {
+        Instant[] tick = {NOW};
+        Clock moving = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return tick[0];
+            }
+        };
+        stages.clear();
+        stages.add(stage(Stage.OUTLINE, context -> {
+            tick[0] = tick[0].plusSeconds(600);
+            return context.progress();
+        }));
+        stages.add(stage(Stage.STRUCTURE, context -> context.progress()));
+        DocumentJobSweeper timed = new DocumentJobSweeper(store, service, () -> limits, new DocumentJobMetrics(registry), () -> ME, () -> stages,
+                moving);
+        DocumentJob first = queue("conv-1", "u1", NOW.minusSeconds(120));
+        DocumentJob second = queue("conv-2", "u2", NOW.minusSeconds(60));
+        timed.sweep();
+        assertEquals(NOW, store.read(first.id()).orElseThrow().heartbeatAt());
+        assertEquals(NOW.plusSeconds(600), store.read(second.id()).orElseThrow().heartbeatAt());
     }
 
     @Test

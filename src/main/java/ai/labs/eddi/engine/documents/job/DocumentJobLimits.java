@@ -56,7 +56,9 @@ public record DocumentJobLimits(int maxConcurrent, int maxConcurrentPerUser, int
         maxConcurrentPerUser = Math.max(1, maxConcurrentPerUser);
         maxConcurrentPerTeam = Math.max(1, maxConcurrentPerTeam);
         maxQueuedPerUser = Math.max(1, maxQueuedPerUser);
-        maxQueued = Math.max(1, maxQueued);
+        // The sweeper reads only QUEUE_SCAN queued jobs, so a larger queue could hide
+        // eligible jobs behind ineligible ones.
+        maxQueued = Math.min(IDocumentJobStore.QUEUE_SCAN, Math.max(1, maxQueued));
         maxAttempts = Math.max(1, maxAttempts);
         heartbeatStale = heartbeatStale == null || heartbeatStale.compareTo(MIN_HEARTBEAT_STALE) < 0
                 ? (heartbeatStale == null ? Duration.ofSeconds(DEFAULT_HEARTBEAT_STALE_SECONDS) : MIN_HEARTBEAT_STALE)
