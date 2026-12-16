@@ -5,6 +5,7 @@ import { UnsavedChangesDialog } from "@eddi/app-kit/components/ui/unsaved-change
 import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { EditorValidityContext, type EditorValidity } from "@eddi/app-kit/components/editors/editor-validity";
 import { JsonEditor } from "./json-editor";
+import { EditorSaveErrorContext } from "./editor-save-error";
 import type { DocumentValidator } from "./document-validators";
 import { VersionPicker, type VersionInfo } from "./version-picker";
 import { Save, Undo2, FileCode, FormInput, AlertCircle, GitCompareArrows, Rocket } from "lucide-react";
@@ -528,12 +529,16 @@ export function ConfigEditorLayout({
               (() => {
                 try {
                   const parsed = JSON.parse(editedData);
-                  return renderFormEditor(parsed, handleFormChange, readOnly, {
-                    resourceId,
-                    version: currentVersion,
-                    isDirty,
-                    saved: savedDocument,
-                  });
+                  return (
+                    <EditorSaveErrorContext.Provider value={saveError}>
+                      {renderFormEditor(parsed, handleFormChange, readOnly, {
+                        resourceId,
+                        version: currentVersion,
+                        isDirty,
+                        saved: savedDocument,
+                      })}
+                    </EditorSaveErrorContext.Provider>
+                  );
                 } catch {
                   return (
                     <div className="text-sm text-destructive" role="alert">
