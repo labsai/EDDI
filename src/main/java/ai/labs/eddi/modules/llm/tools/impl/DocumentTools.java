@@ -281,7 +281,7 @@ public class DocumentTools {
         return out.toString().stripTrailing();
     }
 
-    private static String describePart(AttachmentSelector selector, String fileName, SelectorResolver.PageRange range) {
+    static String describePart(AttachmentSelector selector, String fileName, SelectorResolver.PageRange range) {
         StringBuilder s = new StringBuilder();
         if (selector.unit() != null) {
             s.append("Unit ").append(selector.unit()).append(" of '").append(fileName).append("', ").append(pagesText(range)).append('.');
@@ -291,7 +291,7 @@ public class DocumentTools {
         return s.toString();
     }
 
-    private static String pagesText(SelectorResolver.PageRange range) {
+    static String pagesText(SelectorResolver.PageRange range) {
         return range.from() == range.to() ? "page " + range.from() : "pages " + range.from() + "–" + range.to();
     }
 
@@ -336,11 +336,11 @@ public class DocumentTools {
     // --- naming a file ---
 
     /** A file the model named: its root entry, or a refusal for the model. */
-    private record Lookup(ConversationListing.Entry root, String partText, String refusal) {
+    record Lookup(ConversationListing.Entry root, String partText, String refusal) {
     }
 
     /** A unit label or a page range. */
-    private record Part(String unit, String pages) {
+    record Part(String unit, String pages) {
     }
 
     /**
@@ -350,7 +350,7 @@ public class DocumentTools {
      * for {@code readDocumentUnit}. Anything else is "not found" — the same answer
      * whether the file exists elsewhere or nowhere.
      */
-    private Lookup lookup(String file) {
+    Lookup lookup(String file) {
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store,
                 AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), AttachmentContextExtractor.recordedDerived(memory));
         List<String> names = listing.displayNames();

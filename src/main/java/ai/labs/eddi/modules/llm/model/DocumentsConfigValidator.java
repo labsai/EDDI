@@ -57,6 +57,9 @@ public final class DocumentsConfigValidator {
             // --- WP-2b.2b: embedded images in a unit's blocks ---
             "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx",
             // --- end WP-2b.2b ---
+            // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
+            "structure=AUTO_EXPAND", "unitForm",
+            // --- end WP-2b.3 ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
