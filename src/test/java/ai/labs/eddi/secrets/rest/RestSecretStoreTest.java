@@ -51,6 +51,7 @@ class RestSecretStoreTest {
         when(secretProvider.isAvailable()).thenReturn(true);
         when(grantImpactAnalyzer.agentsLosingAccess(any(), any()))
                 .thenReturn(new VaultGrantImpactAnalyzer.GrantImpact(List.of(), true));
+        when(grantImpactAnalyzer.checkCreate(any(), any(), any(), any())).thenReturn(new VaultGrantImpactAnalyzer.CreateCheck(false, null));
         rest = new RestSecretStore(secretProvider, secretResolver, grantImpactAnalyzer);
     }
 

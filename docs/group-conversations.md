@@ -1806,6 +1806,26 @@ every ordinary write replaces the whole record and drops the token.
 
 If tenant quotas are enabled, `QuotaExceededException` is propagated regardless of the group's `onAgentFailure` policy — quota violations always abort the discussion to prevent runaway resource consumption.
 
+### Team budget: how the cap is applied
+
+A group's `teamBudget` (`monthlyBudgetUsd`, `onExhausted`, `oversight.teams`) caps a standing team's spend.
+Absent means no team cap: the group is neither metered nor gated. Changing it needs eddi-admin unless
+`eddi.groups.team-budget.admin-only-edits` is false.
+
+- **Window.** The UTC calendar month. The cap is the base plus this month's adjustment; next month starts at the base again.
+- **Who pays.** The ROOT discussion's group: ad-hoc discussions, cadence runs, follow-ups and continuations included. A nested
+  child charges its parent, is closed once its answer is read, and cannot be continued or followed up itself (409). Only priced
+  spend counts (an unpriced model is $0). Metering never fails a discussion.
+- **At the cap.** A new discussion, follow-up or continuation is refused (409, naming the team, what it spent, its budget, the
+  month and when it resets). A cadence fire is skipped, not failed. A cross-team handoff INTO the team is refused with the same
+  text. A budget that cannot be read refuses (reason `unavailable`, fail closed). A running discussion is not cut by the gate: it
+  stops at its team ceiling with the transcript entry "Team budget reached (YYYY-MM)" and the `onExhausted` policy (default: the
+  group's `protocol.onCostExceeded`, else SYNTHESIZE_NOW). A resume after a pause is not gated.
+- **Tenant budget.** It applies as well; `limitedBy` (TEAM or TENANT) says which binds first. With tenant quotas disabled the
+  tenant counter is 0.
+- **Metrics.** `eddi_team_budget_metering_total`, `eddi_team_budget_refusals_total` (by surface and reason),
+  `eddi_team_budget_adjustments_total`.
+
 ## Protocol Configuration
 
 ```json

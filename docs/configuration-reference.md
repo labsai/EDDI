@@ -455,6 +455,7 @@ Full guide: [secrets-vault.md](secrets-vault.md).
 |---|---|---|
 | `eddi.vault.master-key` | *(empty)* | KEK source. **Empty means the vault is inactive.** A `scope: "secret"` property setter then scrubs the plaintext, logs an ERROR and **fails the turn** with a `LifecycleException` naming `EDDI_VAULT_MASTER_KEY` — it never persists the value. (`AgentSetupService`'s own `vaultApiKey` path is the exception and still degrades; see [secrets-vault.md](secrets-vault.md).) |
 | `eddi.vault.grant-enforcement` | `enforce` | `off`, `warn` or `enforce`. An unrecognised value fails startup rather than silently disabling the check |
+| `eddi.vault.all-nodes-enforce-grants` | `false` | Under `enforce`, a secret *created* with an `allowedAgents` list that leaves out an agent already deployed with a reference to it is refused (**409**). `true` stores it instead and answers with a warning naming the agents — set it only when every node sharing this vault runs `enforce` on a version that checks grants at resolution, and you will not roll back to an earlier one while such secrets exist. On a cluster, a live member that does not advertise `enforce` keeps the refusal. See [secrets-vault.md](secrets-vault.md#agent-grants-allowedagents) |
 | `eddi.vault.allow-plaintext-remote-hosts` | `false` | A secret with an `allowedHosts` list is refused for `http://` or `ws://` to any host but loopback, even a listed one. `true` admits plaintext to a **listed** host, for an internal service reached over plain http; never to an unlisted one. See [secrets-vault.md](secrets-vault.md#destination-allow-list-allowedhosts) |
 | `eddi.vault.allow-weak-master-key` | `false` | Opt-out for the startup master-key strength gate, mirroring `eddi.security.allow-unauthenticated`. A weak or publicly-known master key (too short, too low-entropy, or a known demo/placeholder) normally **fails startup in production**; setting this `true` downgrades that to a WARN so a deployment already on a weak key can boot, rotate to a strong key via `POST /secretstore/secrets/admin/rotate-kek`, then remove the flag. Dev/test always warn regardless |
 | `eddi.vault.accept-unbound-legacy-data` | `true` | Whether a value sealed before ciphertexts were bound to their rows (no AAD) still opens through the legacy fallback. Every fallback attempt is counted in the cumulative `eddi_vault_legacy_unbound_opened_count_total` metric, including attempts that are then refused; after a `POST /secretstore/secrets/{tenantId}/rotate-dek` on every tenant, once its rate stays at zero (the rotation itself opens legacy rows, so compare against a baseline taken after it), set this `false` and an unbound value fails like any tampered ciphertext. See [secrets-vault.md](secrets-vault.md) |
@@ -642,6 +643,15 @@ Reading **large PDFs** from disk, a window of pages at a time — the machinery 
 > The upload cap and the forward cap are different numbers on purpose: a 20 MB
 > PDF may be stored and read on demand via the `readAttachment` tool without
 > being inlined into every prompt.
+
+Limits of the **personal document library**, enforced by the attachment store. A file put into a user's library leaves the conversation's and the user's upload quotas above and counts against these instead, with its image, table, audio and embedded-file views; text views never count. Nothing puts a file into a library yet — the tools and the REST surface come with later releases — so these properties have no effect until then. `0` or a negative value disables a limit.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.library.max-per-user` | `50` | Documents in one user's library, soft-removed ones included until they are purged. A full library refuses the next document with both numbers; nothing is evicted |
+| `eddi.documents.library.max-total-bytes-per-user` | `2147483648` (2 GiB) | Bytes in one user's library: the documents and their media views |
+| `eddi.documents.library.retention-days` | `365` | Days after its last opening that a library document saved without a retention of its own expires. `0` keeps such documents until they are removed |
+| `eddi.documents.library.max-grants-per-document` | `1000` | Conversations that may hold a library document open at once. Past it the conversation that was given access first loses it (opening again does not move a conversation's place) and simply opens the document again when it needs it; the conversation opening it now is never the one evicted. `0` disables the cap |
 
 ### Documents
 
