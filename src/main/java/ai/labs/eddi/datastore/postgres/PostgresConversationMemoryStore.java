@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
+import ai.labs.eddi.engine.memory.PreviousConversationState;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
@@ -1272,8 +1273,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             ps.setString(3, conversationState.name());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    String previous = rs.getString(1);
-                    return previous == null ? null : ConversationState.valueOf(previous);
+                    // Already written: an unknown value must not fail the end after the fact.
+                    return PreviousConversationState.parse(rs.getString(1), conversationId, conversationState);
                 }
                 return null;
             }

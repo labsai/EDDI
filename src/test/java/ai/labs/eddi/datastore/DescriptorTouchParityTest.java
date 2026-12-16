@@ -132,6 +132,25 @@ class DescriptorTouchParityTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("storages")
+    void aTouchNeverMovesTheStampBackwards(String backend, Supplier<Backend> factory) throws Exception {
+        var backendUnderTest = factory.get();
+        var storage = backendUnderTest.storage();
+        var store = descriptorStoreOver(storage);
+        String id = store(storage, "alice", 1_000L);
+        int version = storage.getCurrentVersion(id);
+
+        assertTrue(store.touchLastModified(id, 9_000L), backend);
+        // A stamp taken earlier that lands later (a turn that moved to another node, a
+        // slow write) is reported as done but leaves the newer value in place.
+        assertTrue(store.touchLastModified(id, 3_000L), backend);
+        assertEquals(new Date(9_000L), store.readDescriptor(id, version).getLastModifiedOn(), backend);
+
+        assertTrue(store.touchLastModified(id, 12_000L), backend);
+        assertEquals(new Date(12_000L), store.readDescriptor(id, version).getLastModifiedOn(), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("storages")
     void noLiveDescriptorMeansNoWrite(String backend, Supplier<Backend> factory) throws Exception {
         var backendUnderTest = factory.get();
         var storage = backendUnderTest.storage();

@@ -349,10 +349,19 @@ public interface IConversationMemoryStore {
      * cannot do better.
      *
      * @return the previous state; {@code null} when there is no such conversation
-     *         (nothing is written then) or it records no state
+     *         (nothing is written then), it records no state, or it records a state
+     *         this build does not know (logged at WARN with the raw value; the
+     *         write has happened, so nothing is thrown)
      */
     default ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
-        ConversationState previous = getConversationState(conversationId);
+        ConversationState previous;
+        try {
+            previous = getConversationState(conversationId);
+        } catch (IllegalArgumentException unknown) {
+            // A stored value this build does not know: the write still happens.
+            PreviousConversationState.warnUnknown(String.valueOf(unknown.getMessage()), conversationId, conversationState);
+            previous = null;
+        }
         setConversationState(conversationId, conversationState);
         return previous;
     }

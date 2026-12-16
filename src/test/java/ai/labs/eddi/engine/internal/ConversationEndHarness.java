@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
@@ -33,6 +34,11 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.mockito.ArgumentCaptor;
 
 import java.util.Date;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -60,18 +66,20 @@ public final class ConversationEndHarness {
     public static final String PAUSE_REASON = "a pause committed during the end";
 
     public final AuditLedgerService auditLedger = mock(AuditLedgerService.class);
+    public final IScheduleStore scheduleStore = mock(IScheduleStore.class);
+    @SuppressWarnings("unchecked")
+    public final ICache<String, ConversationState> stateCache = mock(ICache.class);
     public final ConversationService service;
 
-    @SuppressWarnings("unchecked")
     public ConversationEndHarness(IConversationMemoryStore store) {
         var cacheFactory = mock(ICacheFactory.class);
-        doReturn(mock(ICache.class)).when(cacheFactory).getCache("conversationState", ConversationService.CONVERSATION_STATE_CACHE_TTL);
+        doReturn(stateCache).when(cacheFactory).getCache("conversationState", ConversationService.CONVERSATION_STATE_CACHE_TTL);
         when(auditLedger.isEnabled()).thenReturn(true);
         when(auditLedger.submit(any())).thenReturn(true);
         service = new ConversationService(mock(IAgentFactory.class), store, mock(IConversationDescriptorStore.class),
                 mock(IUserMemoryStore.class), mock(IConversationCoordinator.class), mock(IConversationSetup.class), cacheFactory,
                 mock(IRuntime.class), mock(IContextLogger.class), auditLedger, mock(GdprComplianceService.class),
-                mock(TenantQuotaService.class), mock(IScheduleStore.class), mock(IAgentStore.class), mock(IJsonSerialization.class),
+                mock(TenantQuotaService.class), scheduleStore, mock(IAgentStore.class), mock(IJsonSerialization.class),
                 new SimpleMeterRegistry(), ConversationServiceTestFixtures.hitlResumeEvent(), new CallerIdentityContext(null, null), 30);
     }
 
@@ -144,6 +152,56 @@ public final class ConversationEndHarness {
         }).when(store).swapConversationState(eq(conversationId),
                 any(ConversationState.class));
         return store;
+    }
+
+    /** What one race between a pause commit and an end left behind. */
+    public record RaceOutcome(boolean pauseStored, ConversationState state, String pauseReason, long audits) {
+    }
+
+    /**
+     * Commits a pause (from a snapshot loaded before either started) and ends the
+     * conversation on two threads released together. Whichever lands first, the
+     * result must match it: the pause stored and then terminated by the end
+     * (audited, bookmark cleared), or the pause refused because ENDED is already
+     * stored (nothing audited). The interleaving is not forced; the assertions hold
+     * for both. Released together, the end wins nearly every time (its single
+     * update is cheaper than the pause's document write), so a caller can delay the
+     * end by {@code endDelayMillis} to let some rounds land the other way.
+     */
+    public static RaceOutcome racePauseAgainstEnd(IConversationMemoryStore store, long endDelayMillis) throws Exception {
+        String id = seed(store, ConversationState.READY);
+        var harness = new ConversationEndHarness(store);
+        var pause = store.loadConversationMemorySnapshot(id);
+        pause.setConversationState(ConversationState.AWAITING_HUMAN);
+        pause.setHitlPauseReason(PAUSE_REASON);
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> pauseStored = pool.submit(() -> {
+                go.await();
+                try {
+                    store.storeConversationMemorySnapshot(pause);
+                    return true;
+                } catch (IResourceStore.ResourceStoreException refused) {
+                    return false;
+                }
+            });
+            Future<?> ended = pool.submit(() -> {
+                go.await();
+                if (endDelayMillis > 0) {
+                    Thread.sleep(endDelayMillis);
+                }
+                harness.service.endConversation(id, "user:alice");
+                return null;
+            });
+            go.countDown();
+            boolean stored = pauseStored.get(30, TimeUnit.SECONDS);
+            ended.get(30, TimeUnit.SECONDS);
+            return new RaceOutcome(stored, store.getConversationState(id), store.loadConversationMemorySnapshot(id).getHitlPauseReason(),
+                    harness.hitlApprovalAudits());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     /**

@@ -12,9 +12,12 @@
   `ConversationDescriptorStore`, so both backends share it. A failed stamp, or one that
   found no live descriptor, is not recorded, so the next turn retries; the first turn an
   instance runs for a conversation always stamps. Bound: the stored value trails the
-  last turn by less than the interval (no trailing stamp). The listings and the
-  ended-conversation retention sweep (`RestConversationStore`) read the stamp; the idle
-  sweep ages conversations by their own step timestamps and is not affected.
+  last turn by less than the interval (no trailing stamp). Four readers see the lag: the
+  listings that sort on it, the ended-conversation retention sweep
+  (`RestConversationStore`), the rating window (`RestConversationRating.requireWithinWindow`,
+  which closes up to one interval early) and the `lastInteraction` of a conversation's
+  status (`RestConversationStore.lastInteractionOf`). The idle sweep ages conversations
+  by their own step timestamps and is not affected.
 - **The stamp stays where it was**, in the turn's completion callback before the
   conversation write and the answer, for every delivered outcome. Moving it after the
   answer was tried on this branch and reverted: the Workforce re-reads the chat list as
@@ -122,3 +125,49 @@ x2), PostgreSQL not patching the JSONB copy (`PostgresConversationStateSwapIT`).
 [`ConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryStore.java),
 [`PostgresConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresConversationMemoryStore.java),
 [`ConversationService.java`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationService.java)
+
+## 🐛 fix(engine): review follow-ups to the end-state swap and the stamp throttle (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-turn-bookkeeping`)
+
+### What changed and why
+
+- **An unknown previous state no longer fails the end after the write.** The swap
+  parsed the replaced state with `ConversationState.valueOf` after ENDED was stored, so a
+  state this build does not know (one a newer version wrote during a rolling deploy)
+  threw out of `endConversationMarked` and skipped the cache update, `markEndedStored`,
+  the HITL timeout delete, the continuation disarm and the audit. Both stores now hand the
+  raw value to `PreviousConversationState.parse`, which returns `null` for an unknown value
+  and logs it at WARN with the raw string; the interface default catches the same failure
+  from its separate read and still writes. The caller treats `null` as not awaiting
+  approval. An unknown value could be a newer pause-like state, but this version cannot
+  tell what its approval looks like, and ENDED is stored either way, so no approval can be
+  acted on afterwards; auditing a cancellation of a state it cannot read would write a
+  record it cannot vouch for, so the WARN with the raw value is the record.
+- **The `lastModifiedOn` stamp is monotonic.** `IResourceStorage.setNumberField` became
+  `raiseNumberField`: MongoDB uses a pipeline update that keeps a larger stored number
+  (not `$max`, which orders by BSON type and would never raise a stored date or string),
+  PostgreSQL a `CASE WHEN jsonb_typeof(...) = 'number' AND ... > ?`. Two stamps that land
+  out of order (a turn that moved to another node, a slow write) can no longer move the
+  value backwards, at interval 0 as well; with the throttle on, the bound of less than one
+  interval behind the last turn now holds across nodes, up to clock differences. Nothing
+  reads the field expecting it to fall.
+- **Dead code:** `ConversationStepRunner.setConversationState` lost its last caller with the
+  swap and is removed.
+
+### Tests
+
+On both databases (`MongoConversationEndTest`, `PostgresConversationEndIT`): an unknown
+stored state goes through the end (ENDED stored, cache updated, timeout schedule deleted,
+nothing audited, nothing thrown) and through the swap (`null`); a pause that tries to
+commit after ENDED is stored is refused by the full replace and by the append; a pause
+commit and an end released together on two threads, 20 rounds, leave ENDED, no bookmark,
+and an audit exactly when the pause landed first (the interleaving is not forced; the
+assertions hold for either order). `DescriptorTouchParityTest.aTouchNeverMovesTheStampBackwards`
+on both databases. The PostgreSQL swap with a NULL `conversation_state` or NULL `data` is
+not tested because the schema declares both `NOT NULL`.
+
+**Files:** [`PreviousConversationState.java`](../../src/main/java/ai/labs/eddi/engine/memory/PreviousConversationState.java),
+[`IResourceStorage.java`](../../src/main/java/ai/labs/eddi/datastore/IResourceStorage.java),
+[`MongoResourceStorage.java`](../../src/main/java/ai/labs/eddi/datastore/mongo/MongoResourceStorage.java),
+[`PostgresResourceStorage.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresResourceStorage.java)
