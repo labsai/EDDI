@@ -276,12 +276,19 @@ Keep authentication on, and change the Keycloak admin password first.
 
 ## 3. Authentication and OIDC: other changes
 
-- **Token cache.** `quarkus.oidc.token-cache.*` is new (25,000 entries, TTL `3M`, swept every
-  `5M`). Signature, expiry and audience are still checked on every request. What the cache
-  defers is Keycloak's userinfo call, which is also its session-revocation check, so a
-  logged-out session keeps working for three to eight minutes (the TTL plus up to one sweep
-  interval). Lower `QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE` and
-  `QUARKUS_OIDC_TOKEN_CACHE_CLEAN_UP_TIMER_INTERVAL` if that matters; sizing is in
+- **Token cache.** `quarkus.oidc.token-cache.*` is new (1,000 entries in 6.5, raised to 25,000
+  in a later release; TTL `3M`, swept every `5M`). Signature, expiry and audience are still
+  checked on every request. What the cache defers is Keycloak's userinfo call, which is also its
+  session-revocation check.
+  Revocation window: a cached entry is not age-checked when it is read; every
+  `clean-up-timer-interval` the timer removes entries older than `time-to-live`, so an entry
+  lives 3 to 8 minutes from insertion with the shipped values. A session logged out in Keycloak
+  therefore keeps working for 0 to 8 minutes after the logout, and never past its access token's
+  own expiry, which is verified on every request before the cache is read (5 minutes with
+  Keycloak's default tokens). A shorter `time-to-live` or `clean-up-timer-interval` shortens that
+  window at the price of more userinfo calls; a longer one lengthens it
+  (`QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE`, `QUARKUS_OIDC_TOKEN_CACHE_CLEAN_UP_TIMER_INTERVAL`).
+  Keep the clean-up interval set: without it no sweep runs. Sizing is in
   [Security](security.md#configuration-properties).
 - **`/mcp` is advertised as an OAuth protected resource** (RFC 9728), so MCP clients can sign
   themselves in. The metadata document is served anonymously at

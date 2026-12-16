@@ -175,7 +175,7 @@ service, **E**levation of privilege. The § numbers point at the plan.
 | Mongo aggregations and counts have one runtime layer | Allow-listed call sites, conformance suite, mutation checks (ADR DV-5) |
 | PgBouncer transaction pooling breaks session GUCs | Session mode, or `eddi.org.postgres-rls=off-i-understand` with a WARN, as a STOP decision per deployment (§8.4) |
 | `eddi.org.postgres-rls=off-i-understand` removes the database backstop | Only the application filter remains: this is a **single-layer** case, like the Mongo aggregations above. Treat it as a per-deployment STOP decision and prefer session-mode pooling to keep RLS on (§8.4) |
-| Revocation latency | Bounded by the 60 s membership cache and the 3-minute OIDC token cache (§9.3) |
+| Revocation latency | Bounded by the 60 s membership cache and the OIDC token cache: a logged-out session keeps working for 0 to 8 minutes, never past its access token's expiry (see [Security](security.md#configuration-properties)) (§9.3) |
 
 ## 6. Verification
 

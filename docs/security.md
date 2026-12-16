@@ -85,22 +85,32 @@ The Keycloak admin console is at `http://localhost:8180/admin` — bound to `127
 > **The token cache defers a revocation check, not a validation.** Signature, expiry and
 > audience are verified on every request, before the cache is consulted. What it caches is the
 > userinfo lookup — which doubles as the session-revocation check, since Keycloak refuses
-> userinfo for a logged-out session. A cached entry is not age-checked when it is read; the
-> clean-up timer removes it once it is older than `time-to-live`. So a session killed in
-> Keycloak keeps working here for `time-to-live` plus up to one `clean-up-timer-interval`:
-> 3 to 8 minutes with the defaults. Set `max-size=0` to disable the cache and pay a Keycloak
+> userinfo for a logged-out session. Set `max-size=0` to disable the cache and pay a Keycloak
 > round trip per request instead.
+>
+> **Revocation window:** a cached entry is not age-checked when it is read; every
+> `clean-up-timer-interval` the timer removes entries older than `time-to-live`, so an entry
+> lives 3 to 8 minutes from insertion with the shipped values. A session logged out in Keycloak
+> therefore keeps working for 0 to 8 minutes after the logout, and never past its access token's
+> own expiry, which is verified on every request before the cache is read (5 minutes with
+> Keycloak's default tokens). A shorter `time-to-live` or `clean-up-timer-interval` shortens that
+> window at the price of more userinfo calls; a longer one lengthens it.
+>
+> `max-size` bounds memory. With the clean-up timer running it does not affect the revocation
+> window, and an entry is only added after its token was verified. Without
+> `clean-up-timer-interval` no sweep runs and entries leave only by eviction, so `max-size` would
+> then decide how long a stale entry survives (still bounded by token expiry). The shipped
+> configuration sets the interval; keep it set.
 
-> **Sizing the token cache.** `max-size` bounds memory; it has no security meaning, because an
-> entry is only added after its token was verified. When the cache is full, quarkus-oidc evicts
+> **Sizing the token cache.** When the cache is full, quarkus-oidc evicts
 > the oldest entry, so a cache smaller than its working set falls back to one userinfo call per
 > request. The working set is every access token first seen within the entry lifetime above —
 > with Keycloak's default 5-minute access tokens, about two entries per concurrently active
 > user. The default of 25,000 covers roughly 12,000 active users. Each entry holds the access
 > token plus the userinfo response and its parsed form, an estimated 3–5 KB, so a full cache
 > takes about 75–125 MB of heap, and only while that many users are active. For more users,
-> raise `QUARKUS_OIDC_TOKEN_CACHE_MAX_SIZE`; do not lengthen `time-to-live` to save calls, as
-> that widens the revocation window.
+> raise `QUARKUS_OIDC_TOKEN_CACHE_MAX_SIZE` rather than lengthening `time-to-live`, which would
+> lengthen the revocation window.
 
 > **Audience validation.** Quarkus verifies `aud` on an *access* token only when
 > `quarkus.oidc.token.audience` is set. Without it EDDI accepts any token the realm
@@ -1501,6 +1511,30 @@ For audited false positives, EDDI provides override files at the repository root
 - **`.gitleaksignore`** — Suppress specific Gitleaks fingerprints with justification
 
 Both files should be reviewed periodically to ensure suppressions remain valid.
+
+### Dependency Advisories Assessed and Not Overridden
+
+Advisories in a BOM-managed dependency that were analysed and found unreachable, so the
+version follows the Quarkus BOM. Record the reasoning here so it is not redone, and revisit
+it when the code path it depends on changes.
+
+- **MongoDB Java driver, JAVA-6267 / CVE-2026-141347** ("remote code execution via
+  unvalidated discriminator-driven class loading in POJO decoding", fixed in driver
+  [5.16.0](https://github.com/mongodb/mongo-java-driver/releases/tag/r5.16.0); the Quarkus
+  4.0.2.1 BOM pins 5.14.0; assessed 2026-12-16). The flaw is in
+  `org.bson.codecs.pojo.DiscriminatorLookup`, which loads and initialises the class a document's
+  `_t` names. It is only consulted for a POJO class model with discriminators enabled
+  (`@BsonDiscriminator`, `enableDiscriminator(true)` or a convention that enables it). Not
+  reachable in EDDI: the driver's default codec registry holds no `PojoCodecProvider`, EDDI's own
+  client (`PersistenceModule`) adds only value, document, iterable, map and Jackson codecs, `src/main`
+  has no `@BsonDiscriminator`, and the MongoDB Atlas RAG store (`langchain4j-mongodb-atlas`)
+  registers its two POJOs without discriminators — a probe against the 5.14.0 jars decoding a
+  `_t` that names a class with a static initialiser never ran it. The quarkus-mongodb-client
+  extension's own client is never injected. **Trivy will still flag `org.mongodb:bson` 5.14.0
+  once the advisory is in its database** (it was not on the assessment date). Then either take
+  a Quarkus release whose BOM moves the driver to 5.16.0 or later, or pin every `org.mongodb`
+  artifact, `bson-record-codec` included, to one 5.x version in `pom.xml`. Re-assess if EDDI
+  ever adds a `PojoCodecProvider` or a `@BsonDiscriminator`.
 
 ### Installer Downloads
 
