@@ -294,7 +294,10 @@ public interface IAuditStore {
      * fallback exactly as before. An override must return {@link #NO_ENTRIES} only
      * when it KNOWS there are no rows — an UNSEQUENCED answer for rows that exist
      * must stay UNSEQUENCED, or a legacy chain would be re-seeded at 0 and re-issue
-     * positions its rows already hold.
+     * positions its rows already hold. So {@link #NO_ENTRIES} is decided by whether
+     * a row was found, never by the value read: a stored sequence of -2 — a corrupt
+     * or hand-edited row — must not read as "no rows". Every negative maximum
+     * answers {@link AuditEntry#UNSEQUENCED}.
      *
      * @param conversationId
      *            the conversation to ask about

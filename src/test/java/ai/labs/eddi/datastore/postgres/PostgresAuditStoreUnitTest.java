@@ -251,6 +251,33 @@ class PostgresAuditStoreUnitTest {
     }
 
     /**
+     * NO_ENTRIES comes from SQL NULL only, never from the value: a corrupt or
+     * hand-edited row holding -2 (the sentinel's own value) or -5 must still be
+     * counted, not read as "no rows" and re-seeded at 0.
+     */
+    @Test
+    void maxSequenceOrNoEntries_aStoredNegativeBelowMinusOneIsUnsequencedNotNoEntries() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.wasNull()).thenReturn(false);
+
+        when(resultSet.getLong(1)).thenReturn(-2L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-5L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /** No result row at all is a driver oddity, not "no rows": count them. */
+    @Test
+    void maxSequenceOrNoEntries_noResultRowIsUnsequenced() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /**
      * A driver that returns no row at all (rather than one NULL row) must reach the
      * same verdict as an empty chain. Reading a stale local variable, or falling
      * off the method, would hand the ledger a position it never verified — and the

@@ -10,6 +10,7 @@ import com.fasterxml.jackson.core.JsonParser;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -79,6 +80,11 @@ public final class SecretRedactionFilter {
      * Ordered list of redaction patterns. Each pattern has a compiled regex and a
      * replacement strategy.
      */
+    // ADDING A PATTERN: every pattern a pass searches free text with is also listed
+    // in PATTERNS (end of this class) and needs an anchor in ANCHORS. Without the
+    // anchor the fast path in redact() skips it; SecretRedactionFilterFastPathTest
+    // fails if a listed pattern matches a string the gate leaves closed.
+    //
     // Quantifiers below are POSSESSIVE (++, *+, {n,}+) to eliminate ReDoS
     // backtracking. This is behavior-preserving here: every quantified class is
     // followed by a literal that is NOT a member of the class (a '.', '}', a quote,
@@ -1543,6 +1549,30 @@ public final class SecretRedactionFilter {
             return value;
         }
         return REDACTED;
+    }
+
+    /**
+     * Every pattern a pass of {@link #redactFull} or
+     * {@link #redactCredentialShapesFull} searches free text with. A new pattern
+     * must be added here AND be given an anchor in {@link #ANCHORS}: the
+     * equivalence test asserts that no pattern in this list finds a match in a
+     * string for which {@link #containsAnchor} is false, which is what catches a
+     * pattern added without one.
+     * <p>
+     * Not listed, because each is applied only to a span a listed pattern has
+     * already matched: {@code SEPARATOR_AHEAD}, {@code FULLY_REDACTED_VALUE} and
+     * the {@code SecretReference} pattern behind {@link #isExempt}. Nor is
+     * {@code CREDENTIAL_FIELD_NAME}, which only {@link #isCredentialFieldName}
+     * uses. Declared last so every pattern it lists is initialised before it.
+     */
+    static final List<Pattern> PATTERNS = listPatterns();
+
+    private static List<Pattern> listPatterns() {
+        List<Pattern> patterns = new ArrayList<>();
+        SHAPE_RULES.forEach(rule -> patterns.add(rule.pattern()));
+        RULES.forEach(rule -> patterns.add(rule.pattern()));
+        patterns.addAll(List.of(QUOTED_VALUE_START, CONNECTION_STRING_PASSWORD, COOKIE_HEADER, DIGEST_SCHEME, BARE_BASIC));
+        return List.copyOf(patterns);
     }
 
     private record RedactionRule(Pattern pattern, String replacement) {

@@ -81,3 +81,29 @@
 **Files:** [`SecretRedactionFilter.java`](../../src/main/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilter.java),
 [`SecretRedactionFilterFastPathTest.java`](../../src/test/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilterFastPathTest.java),
 [`RedactionFastPathBenchmark.java`](../../src/test/java/ai/labs/eddi/secrets/sanitize/perf/RedactionFastPathBenchmark.java)
+
+## fix(audit): a stored sequence of -2 no longer reads as "no rows"; redaction gate review fixes (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-redaction-audit`)
+
+- **Audit seed sentinel:** `NO_ENTRIES` (-2) was derived from the value read. A corrupt or hand-edited row holding -2
+  (or, on PostgreSQL, any maximum of -2 or less) therefore read as "no rows" and seeded the chain at 0, which re-issued
+  positions and made verify report `BROKEN`. Now `NO_ENTRIES` is decided only by whether a row was found:
+  - MongoDB: no document returned, in the new `AuditStore.seedAnswer`.
+  - PostgreSQL: SQL NULL from `MAX`.
+
+  Every other negative value answers `UNSEQUENCED`, so the count fallback runs. A PostgreSQL result with no row at all
+  is `UNSEQUENCED` too. `maxSequence` keeps returning the raw value.
+- **Redaction gate tests:**
+  - `SecretRedactionFilter.PATTERNS` lists every pattern a pass searches free text with, and a comment above the
+    patterns says a new one must be added there and to the anchors. A new test asserts that no listed pattern matches
+    any of 200,000 generated strings, nor any collected test literal, for which the gate stays closed.
+  - The generator gains supplementary characters, lone surrogates, Unicode whitespace that `\s` does not match,
+    backslash runs up to 40 and keywords as the last characters of the string.
+  - A linear-time guard runs the pre-scan on six 1 MB adversarial inputs, each under 2 s.
+
+**Files:** [`AuditStore.java`](../../src/main/java/ai/labs/eddi/engine/audit/AuditStore.java),
+[`PostgresAuditStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresAuditStore.java),
+[`IAuditStore.java`](../../src/main/java/ai/labs/eddi/engine/audit/IAuditStore.java),
+[`SecretRedactionFilter.java`](../../src/main/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilter.java),
+[`SecretRedactionFilterFastPathTest.java`](../../src/test/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilterFastPathTest.java)

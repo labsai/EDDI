@@ -243,8 +243,22 @@ public class AuditStore implements IAuditStore {
      */
     @Override
     public long maxSequenceOrNoEntries(String conversationId) {
-        Document highest = findHighestSequence(conversationId);
-        return highest == null ? NO_ENTRIES : readSequence(highest);
+        return seedAnswer(findHighestSequence(conversationId));
+    }
+
+    /**
+     * {@link IAuditStore#NO_ENTRIES} only when no document was found — never
+     * derived from the value read. Any negative or non-numeric sequence (a legacy
+     * row, or a corrupt or hand-edited one holding -2 or less) answers
+     * {@link AuditEntry#UNSEQUENCED}, so the ledger counts the rows instead of
+     * re-issuing positions from 0.
+     */
+    static long seedAnswer(Document highest) {
+        if (highest == null) {
+            return NO_ENTRIES;
+        }
+        long sequence = readSequence(highest);
+        return sequence >= 0 ? sequence : AuditEntry.UNSEQUENCED;
     }
 
     @Override

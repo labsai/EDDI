@@ -15,6 +15,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -189,13 +191,7 @@ class SecretRedactionFilterFastPathTest {
         int fastPath = 0;
         int redacted = 0;
         for (int n = 0; n < 200_000; n++) {
-            StringBuilder sb = new StringBuilder();
-            int parts = 1 + random.nextInt(12);
-            for (int p = 0; p < parts; p++) {
-                String fragment = fragments.get(random.nextInt(fragments.size()));
-                sb.append(random.nextInt(4) == 0 ? randomCase(fragment, random) : fragment);
-            }
-            String s = sb.toString();
+            String s = generated(random, fragments);
             if (!SecretRedactionFilter.containsAnchor(s)) {
                 fastPath++;
             }
@@ -210,6 +206,74 @@ class SecretRedactionFilterFastPathTest {
         // Neither direction may be vacuous.
         assertTrue(fastPath > 20_000, "fast path taken only " + fastPath + " times");
         assertTrue(redacted > 20_000, "full pipeline redacted only " + redacted + " strings");
+    }
+
+    /**
+     * The property the gate rests on, checked pattern by pattern rather than
+     * through the pipeline's output: when the gate is closed, no pattern any pass
+     * searches with finds anything. This is what fails when a pattern is added to
+     * {@link SecretRedactionFilter#PATTERNS} without an anchor.
+     */
+    @Test
+    @DisplayName("a closed gate means no pattern of any pass finds a match")
+    void closedGateMeansNoPatternMatches() {
+        List<Pattern> patterns = SecretRedactionFilter.PATTERNS;
+        assertEquals(20, patterns.size(), "13 shape rules, 2 unquoted rules and 5 pass patterns");
+        Random random = new Random(7L);
+        List<String> fragments = fragments();
+        List<String> inputs = new ArrayList<>(existingTestInputs());
+        for (int n = 0; n < 200_000; n++) {
+            inputs.add(generated(random, fragments));
+        }
+        int closed = 0;
+        for (String s : inputs) {
+            if (SecretRedactionFilter.containsAnchor(s)) {
+                continue;
+            }
+            closed++;
+            for (Pattern pattern : patterns) {
+                assertFalse(pattern.matcher(s).find(), () -> "gate closed but " + pattern + " matches: " + s);
+            }
+        }
+        assertTrue(closed > 50_000, "the gate was closed for only " + closed + " inputs");
+    }
+
+    @Test
+    @DisplayName("a keyword, or a keyword and part of what must follow it, at the very end of the string")
+    void keywordsAtTheEndAreEquivalent() {
+        List<String> words = new ArrayList<>(KEYWORDS);
+        words.addAll(List.of("mongodb", "mongodb+srv", "postgres", "postgresql", "mysql", "redis", "rediss", "amqp", "amqps", "sk-", "eyJ",
+                "AKIA", "github_pat_", "xox"));
+        for (String word : words) {
+            for (String partial : List.of("", "\\", "\"", "'", " ", "\t", "\\\"", " \t", ":", "=", ":/", "://", " q", " " + "q".repeat(7),
+                    " " + "q".repeat(19))) {
+                for (String text : List.of(word + partial, FILLER + word + partial, FILLER + word.toUpperCase(Locale.ROOT) + partial)) {
+                    assertEquivalent(text);
+                }
+            }
+        }
+    }
+
+    /**
+     * The pre-scan must stay linear: each input is a megabyte built to make a
+     * careless follow check rescan the same run again and again.
+     */
+    @Test
+    @DisplayName("the pre-scan finishes on 1 MB adversarial inputs within a generous bound")
+    void preScanIsLinearOnAdversarialInputs() {
+        int megabyte = 1 << 20;
+        Map<String, String> inputs = new LinkedHashMap<>();
+        inputs.put("token repeated", "token".repeat(megabyte / 5));
+        inputs.put("bearer then spaces", "bearer" + " ".repeat(megabyte));
+        inputs.put("password then backslashes", "password" + "\\".repeat(megabyte));
+        inputs.put("token, backslashes, quote, repeated", ("token" + "\\".repeat(50) + "\"").repeat(megabyte / 56));
+        inputs.put("anchor first letters repeated", "atspbcmrxgAe".repeat(megabyte / 12));
+        String prefixes = "tokepasswosecreauthorizatiobearebasicookimongodpostgreredisamqgithub_paxoAKIeyAIzxaigsk";
+        inputs.put("anchor prefixes repeated", prefixes.repeat(megabyte / prefixes.length()));
+        for (var input : inputs.entrySet()) {
+            assertTimeoutPreemptively(Duration.ofSeconds(2), () -> assertFalse(SecretRedactionFilter.containsAnchor(input.getValue())),
+                    input.getKey());
+        }
     }
 
     // --- follow conditions of the credential words ----------------------------
@@ -360,7 +424,38 @@ class SecretRedactionFilterFastPathTest {
                 // digits, base64 and value runs
                 "0", "12345678", "1234567890123456", "dXNlcjpwdw==", "YTpi", "Zm9vYmFy", "q".repeat(8), "q".repeat(20),
                 "Q".repeat(16), "abcDEF012-_.+/=", "hello world", "the ", "a"));
+        // supplementary characters and lone surrogates
+        f.addAll(List.of(new String(Character.toChars(0x1F600)), new String(Character.toChars(0x1D400)),
+                String.valueOf((char) 0xD83D), String.valueOf((char) 0xDE00), "x" + (char) 0xDBFF));
+        // backslash runs longer than the grid's 8
+        for (int run : new int[]{9, 15, 16, 17, 31, 40}) {
+            f.add("\\".repeat(run));
+            f.add("token" + "\\".repeat(run) + "\":");
+        }
+        // Unicode whitespace that regex \s does NOT match, between a word and what
+        // follows it
+        for (char space : NON_REGEX_SPACES) {
+            String sp = String.valueOf(space);
+            f.addAll(List.of(sp, "token" + sp + ":", "password" + sp + "=", "cookie" + sp + ":", "authorization" + sp + "=",
+                    "bearer" + sp + "q".repeat(24), "basic" + sp + "dXNlcjpwdw==", "subscription-key" + sp + ":"));
+        }
         return f;
+    }
+
+    /**
+     * Unicode whitespace outside Java's ASCII-only {@code \s}, from numeric
+     * constants.
+     */
+    private static final char[] NON_REGEX_SPACES = {(char) 0x00A0, (char) 0x0085, (char) 0x2028, (char) 0x2029, (char) 0x3000};
+
+    private static String generated(Random random, List<String> fragments) {
+        StringBuilder sb = new StringBuilder();
+        int parts = 1 + random.nextInt(12);
+        for (int p = 0; p < parts; p++) {
+            String fragment = fragments.get(random.nextInt(fragments.size()));
+            sb.append(random.nextInt(4) == 0 ? randomCase(fragment, random) : fragment);
+        }
+        return sb.toString();
     }
 
     private static String randomCase(String s, Random random) {

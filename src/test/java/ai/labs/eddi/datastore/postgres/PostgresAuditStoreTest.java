@@ -333,6 +333,13 @@ class PostgresAuditStoreTest extends PostgresTestBase {
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_none"), "maxSequence's contract is unchanged");
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_legacy"));
         assertEquals(3L, store.maxSequence("conv_a"));
+
+        // a corrupt or hand-edited row holding the sentinel value, or below it, is
+        // counted
+        store.appendEntry(createEntry("conv_minus2", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-2L));
+        store.appendEntry(createEntry("conv_minus5", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-5L));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus2"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus5"));
     }
 
     // ─── Helpers ────────────────────────────────────────────────
