@@ -61,24 +61,48 @@ final class UnitImages {
     private final Map<Integer, List<Placement>> byPage = new TreeMap<>();
     private final Map<COSStream, Result> decoded = new IdentityHashMap<>();
     private final boolean truncated;
-    private int taken;
+    private final Allowance allowance;
 
     /**
      * Lists the images of pages {@code firstPage..lastPage}.
      */
     UnitImages(PDDocument document, int firstPage, int lastPage, BlockOptions.Images options, Instant deadline,
-            ImageNormalizer normalizer)
+            ImageNormalizer normalizer, Allowance allowance)
             throws IOException {
+        this.allowance = allowance;
         this.options = options;
         this.deadline = deadline;
         this.normalizer = normalizer;
         this.limits = ImageLimits.defaults().withMaxPixels(options.maxPixels()).withMaxEdgePx(options.maxEdgePx());
-        PdfImageCollector.Collection collection = PdfImageCollector.collect(document, firstPage, lastPage, limits,
-                deadline);
-        for (Placement placement : collection.images()) {
-            byPage.computeIfAbsent(placement.page(), page -> new ArrayList<>()).add(placement);
+        // The unit's draw allowance is what earlier windows left of it, as one pass
+        // over all the pages would have it. The collector reads a limit of 0 as "the
+        // default", so an empty allowance asks for one draw, and drops it.
+        int remaining = allowance.remainingDraws(limits.maxImages());
+        PdfImageCollector.Collection collection = PdfImageCollector.collect(document, firstPage, lastPage,
+                limits.withMaxImages(Math.max(1, remaining)), deadline);
+        boolean cut = collection.truncated();
+        if (remaining <= 0) {
+            cut = cut || !collection.images().isEmpty();
+        } else {
+            for (Placement placement : collection.images()) {
+                byPage.computeIfAbsent(placement.page(), page -> new ArrayList<>()).add(placement);
+            }
+            allowance.listed += collection.images().size();
         }
-        this.truncated = collection.truncated();
+        this.truncated = cut;
+    }
+
+    /**
+     * What one unit's read has used of its image caps, carried across the windows
+     * of a read so the caps hold for the unit and not for each window.
+     */
+    static final class Allowance {
+        private int listed;
+        private int taken;
+
+        private int remainingDraws(int max) {
+            return max - listed;
+        }
     }
 
     /** Whether the listing stopped at a cap before the last page. */
@@ -107,12 +131,12 @@ final class UnitImages {
             }
             String caption = CaptionFinder.find(lines, placement.x(), placement.y(), placement.width(),
                     placement.height());
-            if (taken >= options.maxPerUnit()) {
+            if (allowance.taken >= options.maxPerUnit()) {
                 blocks.add(placeholder(placement, caption, "this part's limit of " + options.maxPerUnit()
                         + (options.maxPerUnit() == 1 ? " image" : " images") + " was reached"));
                 continue;
             }
-            taken++;
+            allowance.taken++;
             Result result = placement.inline()
                     ? normalizer.normalize(placement, limits, deadline)
                     : decoded.computeIfAbsent(placement.stream(), stream -> normalizer.normalize(placement, limits,

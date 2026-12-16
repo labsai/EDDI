@@ -5,8 +5,11 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
+import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
@@ -23,7 +26,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -111,6 +116,44 @@ class PdfStructureExtractorWindowedTest {
                         name + ", unit " + unit.id() + " in windows of " + windowPages);
             }
         }
+    }
+
+    @Test
+    @DisplayName("the per-unit image cap holds across windows: the read keeps what the array read keeps")
+    void imageCapAcrossWindows() {
+        byte[] pdf = PdfFixtures.imageBombMany(4, 1, 64);
+        Path file = PdfFixtures.writeTo(dir.resolve("doc.pdf"), pdf);
+        var unit = new DocumentUnit("u1", null, 1, null, 1, 4, 0, 0, 0, 0);
+
+        List<ExtractedImage> keptByArray = new ArrayList<>();
+        List<Block> expected = extractor.blocks(pdf, unit, imageOptions(keptByArray, 2), null);
+        assertEquals(2, keptByArray.size(), "the array read keeps the cap's worth");
+        assertEquals(2, expected.stream().filter(b -> b instanceof TextBlock t && t.text().contains("limit of 2"))
+                .count(), "and the rest are placeholders");
+
+        for (int windowPages : new int[]{1, 2, 3, 50}) {
+            List<ExtractedImage> kept = new ArrayList<>();
+            List<Block> blocks = extractor.blocks(file, unit, imageOptions(kept, 2), null, reading, windowPages);
+            assertEquals(expected, blocks, "windows of " + windowPages);
+            assertEquals(2, kept.size(), "images kept in windows of " + windowPages);
+        }
+    }
+
+    private static BlockOptions imageOptions(List<ExtractedImage> kept, int maxPerUnit) {
+        ImageSink sink = new ImageSink() {
+            @Override
+            public Kept accept(ExtractedImage image) {
+                kept.add(image);
+                return Kept.KEPT;
+            }
+
+            @Override
+            public void notExtracted(int page, String reason) {
+                // not needed
+            }
+        };
+        return BlockOptions.withImages(new BlockOptions.Images(maxPerUnit, ImageLimits.DEFAULT_MAX_EDGE_PX, 48,
+                ImageLimits.DEFAULT_MAX_PIXELS, Set.of(), sink));
     }
 
     @Test

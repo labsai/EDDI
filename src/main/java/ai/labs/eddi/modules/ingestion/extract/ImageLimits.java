@@ -59,6 +59,11 @@ public record ImageLimits(long maxPixels, int maxEdgePx, long maxEncodedBytes, i
         return new ImageLimits(pixels, maxEdgePx, maxEncodedBytes, maxImages, maxOperators);
     }
 
+    /** The same limits with a different cap on images listed. */
+    public ImageLimits withMaxImages(int images) {
+        return new ImageLimits(maxPixels, maxEdgePx, maxEncodedBytes, images, maxOperators);
+    }
+
     /** The same limits with a different longest edge, as the designer sets it. */
     public ImageLimits withMaxEdgePx(int edge) {
         return new ImageLimits(maxPixels, edge, maxEncodedBytes, maxImages, maxOperators);

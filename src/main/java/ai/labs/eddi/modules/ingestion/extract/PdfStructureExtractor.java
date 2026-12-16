@@ -1111,6 +1111,8 @@ public class PdfStructureExtractor {
         private boolean cut;
         private boolean stopped;
         private boolean imagesTruncated;
+        /** The unit's image caps, spent across all of its windows. */
+        private final UnitImages.Allowance imageAllowance = new UnitImages.Allowance();
 
         /**
          * @throws UnreadableDocumentException
@@ -1152,7 +1154,7 @@ public class PdfStructureExtractor {
             // its images when the page ends: a caption needs the page's lines.
             UnitImages images = options.images() == null
                     ? null
-                    : new UnitImages(document, from, to, options.images(), deadline, normalizer);
+                    : new UnitImages(document, from, to, options.images(), deadline, normalizer, imageAllowance);
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
             stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
