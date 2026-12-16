@@ -17,6 +17,7 @@
 - A text model gets `BLOCKS` for a part only when the task takes images; with images off the blocks would add nothing over the range's text, so `RANGE_TEXT` stays. `unitForm` concerns parts: a whole file a document model can read is still sent whole.
 - An expansion's text budget is the larger of `eddi.attachments.extraction.max-chars` / 4 and `split.maxUnitTokens`, so it never sends more text than the file's flat text would have, and always at least one unit.
 - `eddi.document.structure.duration` is tagged with the split strategy and timed where a structure is extracted, not around forwarding.
+- The assembler renders the PDF extractor's `NoteBlock` ("read stopped at page N") in reading order inside the retrieved-data fence, so a truncated part is no longer announced as the whole requested range.
 - `tokens-per-image` defaults to 1600 (about a 1568-pixel image on the providers that publish a figure); the plan gave no value.
 
 **What's next:** WP-2b.5 (Manager controls and the operator text for `AUTO_EXPAND`, `unitForm` and the image keys; operator revision bump), WP-2b.4 (page/region renders). Open: for a model without vision, figure names still decode and store the images each read; the three per-window gaps of the image work (decode cache, decode budget and deadline per window, no `Path` census) are not hit, since forwarding reads byte arrays.

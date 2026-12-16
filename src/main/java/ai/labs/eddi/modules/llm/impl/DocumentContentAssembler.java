@@ -8,6 +8,7 @@ import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageNormalizer;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.impl.DocumentForwardPlanner.Capabilities;
@@ -192,6 +193,15 @@ public final class DocumentContentAssembler {
                 if (text.text() != null && !text.text().isBlank()) {
                     line(data, text.text().strip());
                     count("TEXT");
+                }
+                continue;
+            }
+            if (block instanceof NoteBlock note) {
+                // The extractor's own notice ("read stopped at page N"): without it the
+                // header names the whole requested range while the text ends early.
+                if (note.text() != null && !note.text().isBlank()) {
+                    line(data, note.text().strip());
+                    count("NOTE");
                 }
                 continue;
             }

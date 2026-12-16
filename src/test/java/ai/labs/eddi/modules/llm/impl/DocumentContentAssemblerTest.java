@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.ForwardBudget;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
@@ -113,6 +114,19 @@ class DocumentContentAssemblerTest {
             assertTrue(text(contents.get(4)).contains("After figure 2.2"));
             assertEquals(2, calls.get());
             assertEquals("image/png", ((ImageContent) contents.get(1)).image().mimeType());
+        }
+
+        @Test
+        @DisplayName("an extractor note (the read stopped early) is kept, in reading order, inside the data fence")
+        void extractorNoteIsKept() {
+            List<Block> blocks = List.of(new TextBlock(3, 10f, 0, "Page three text", false),
+                    new NoteBlock(3, 20f, 1, "[Page 4 and later not read: the part reached its character limit]"));
+
+            List<Content> contents = new DocumentContentAssembler(null).assemble(blocks, HEADER, BLIND, roomy(), null);
+
+            String all = allText(contents);
+            assertTrue(all.contains("Page three text\n[Page 4 and later not read: the part reached its character limit]\n[end of retrieved context "),
+                    all);
         }
 
         @Test
