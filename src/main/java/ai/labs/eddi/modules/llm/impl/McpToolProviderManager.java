@@ -1558,7 +1558,7 @@ public class McpToolProviderManager {
     }
 
     /** An absolute http(s) or ws(s) URL inside free text. */
-    private static final Pattern URL_IN_TEXT = Pattern.compile("(?i)\\b(?:https?|wss?)://[^\\s'\"<>]+");
+    private static final Pattern URL_IN_TEXT = Pattern.compile("(?i)\\b(?:https?|wss?)://[^\\s\"<>]+");
 
     /**
      * The longest URL {@link UriRedactor} is asked to reduce; a longer one is

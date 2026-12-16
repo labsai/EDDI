@@ -35,4 +35,14 @@ class McpToolProviderManagerRedactionTest {
         assertFalse(message.contains("xxxx"), message);
         assertEquals("connect failed: " + McpToolProviderManager.LONG_URL_REDACTED + " refused", message);
     }
+
+    @Test
+    @DisplayName("an apostrophe in the URL path does not end the match before the credential parameter")
+    void apostropheInPathKeepsRedacting() {
+        String message = McpToolProviderManager
+                .redactedMessage(new RuntimeException("connect failed: https://host.example/o'hare/mcp?access_token=SECRET3 refused"));
+
+        assertFalse(message.contains("SECRET3"), message);
+        assertTrue(message.startsWith("connect failed: "), message);
+    }
 }
