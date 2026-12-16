@@ -162,8 +162,10 @@ stored state goes through the end (ENDED stored, cache updated, timeout schedule
 nothing audited, nothing thrown) and through the swap (`null`); a pause that tries to
 commit after ENDED is stored is refused by the full replace and by the append; a pause
 commit and an end released together on two threads, 20 rounds, leave ENDED, no bookmark,
-and an audit exactly when the pause landed first (the interleaving is not forced; the
-assertions hold for either order). `DescriptorTouchParityTest.aTouchNeverMovesTheStampBackwards`
+and an audit exactly when the pause landed first. Released together the end won every
+round on both databases, so every other round starts the end 100 ms late; the test also
+requires both orders to occur (last run: 10 and 10 on each database). The order is not
+forced inside a round; the assertions hold for either. `DescriptorTouchParityTest.aTouchNeverMovesTheStampBackwards`
 on both databases. The PostgreSQL swap with a NULL `conversation_state` or NULL `data` is
 not tested because the schema declares both `NOT NULL`.
 

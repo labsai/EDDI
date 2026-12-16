@@ -212,7 +212,7 @@ class PostgresConversationEndIT extends PostgresTestBase {
         for (int round = 0; round < 20; round++) {
             // Every other round the end starts a few milliseconds late, so both orders
             // occur.
-            var outcome = ConversationEndHarness.racePauseAgainstEnd(store, round % 2 == 0 ? 0 : 5L + round);
+            var outcome = ConversationEndHarness.racePauseAgainstEnd(store, round % 2 == 0 ? 0 : 100L);
             assertEquals(ConversationState.ENDED, outcome.state(), "round " + round);
             assertNull(outcome.pauseReason(), "round " + round + ": no pause is left on an ended conversation");
             assertEquals(outcome.pauseStored() ? 1 : 0, outcome.audits(), "round " + round + ": audited exactly when the pause landed first");
