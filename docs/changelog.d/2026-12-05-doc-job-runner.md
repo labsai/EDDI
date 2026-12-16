@@ -26,6 +26,10 @@ A large document is processed by a background job, never inside a turn, and neve
 - **A postponement that counts as an attempt is bounded**: nothing else fails a queued job, so once such a run has used `eddi.documents.processing.max-attempts` claims the job ends `FAILED`, naming the property.
 - **A postponement gives the attempt back**, so a job waiting for the next day is never failed by `max-attempts`; an unreachable attachment store does not give it back, so a cause that never goes away ends in `FAILED`.
 
+### Org binding
+
+`DocumentJobRunner` wraps its launcher with `OrgPropagation`, so a run started on a virtual thread keeps the org binding of whoever started it (`OrgHandOffGuardTest`); `DocumentJobRunnerTest` checks that the binding reaches the launched work.
+
 ### Plan deviations
 
 - The plan names `DocumentJobRunnerTest` and `DocumentJobRecoveryIT`; besides those, `PdfStructureExtractorPartsTest` checks the assembled manifest and stored text against a single read of the same bytes, for the fixture set the windowed tests use.

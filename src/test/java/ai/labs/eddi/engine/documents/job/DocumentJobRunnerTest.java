@@ -21,6 +21,8 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobService.Request;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.WindowPart;
@@ -51,6 +53,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -588,5 +591,25 @@ class DocumentJobRunnerTest {
         DocumentJob failed = read(job);
         assertEquals(State.FAILED, failed.state());
         assertTrue(failed.reason().contains("eddi.documents.processing.max-attempts"), failed.reason());
+    }
+
+    @Test
+    @DisplayName("a run handed to another thread carries the org binding of whoever started it")
+    void launchedRunKeepsTheOrgBinding() throws Exception {
+        AtomicReference<Optional<OrgId>> seen = new AtomicReference<>();
+        DocumentJobRunner threaded = new DocumentJobRunner(service, jobs, () -> store, workDir, () -> runLimits, () -> WINDOW,
+                () -> PdfWindowReader.DEFAULT_WINDOW_DEADLINE, () -> maxPartBytes, metrics, task -> {
+                    Thread thread = new Thread(task);
+                    thread.start();
+                    try {
+                        thread.join();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }, 2, clock);
+
+        OrgContext.runAs(OrgId.DEFAULT, () -> threaded.launch(() -> seen.set(OrgContext.current())));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), seen.get());
     }
 }

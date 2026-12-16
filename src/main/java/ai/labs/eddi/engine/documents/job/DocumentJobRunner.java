@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Refused;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import io.micrometer.core.instrument.Timer;
@@ -121,7 +122,8 @@ public class DocumentJobRunner {
         this.windowDeadline = windowDeadline;
         this.maxPartBytes = maxPartBytes;
         this.metrics = metrics;
-        this.launcher = launcher;
+        // a run is handed to another thread: carry the org binding of whoever starts it
+        this.launcher = OrgPropagation.wrap(launcher);
         this.permits = new Semaphore(Math.max(1, permits));
         this.clock = clock;
     }
