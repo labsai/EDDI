@@ -76,8 +76,13 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
         NONE
     }
 
+    /**
+     * Whether the agent may put files into the library itself: {@link #TOOL} gives
+     * it {@code saveToLibrary}; {@link #NEVER} leaves saving to the user, through
+     * REST and the Manager.
+     */
     public enum Promote {
-        TOOL
+        TOOL, NEVER
     }
 
     public enum OnReady {
