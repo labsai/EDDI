@@ -40,3 +40,15 @@
 [`AuditStore.java`](../../src/main/java/ai/labs/eddi/engine/audit/AuditStore.java),
 [`PostgresAuditStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresAuditStore.java),
 [`audit-ledger.md`](../audit-ledger.md)
+
+## test(audit): HMAC microbenchmark, and why `AuditHmac` keeps `Mac.getInstance` per entry (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-redaction-audit`)
+
+- **What changed:** `AuditHmacBenchmark` (test sources, run with `main`) times `computeHmac` on a v5 entry against the
+  same canonical string signed with a clone of a pre-initialised `Mac`. `Mac.getInstance` plus `init` cost about
+  0.35-0.65 µs of 15-19 µs on a 2 KB entry (about 3 %), and the cloned variant was within noise of the current code in
+  every round, so the change was not made: the bar was 10 % on the 2 KB entry. Canonicalisation and the digest itself
+  are the cost.
+
+**Files:** [`AuditHmacBenchmark.java`](../../src/test/java/ai/labs/eddi/engine/audit/perf/AuditHmacBenchmark.java)
