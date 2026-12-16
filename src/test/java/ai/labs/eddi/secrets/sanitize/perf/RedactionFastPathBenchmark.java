@@ -131,6 +131,9 @@ public final class RedactionFastPathBenchmark {
         String prompt4k = prompt.substring(0, 4000);
         String withWords = prompt4k.substring(0, 1800) + " Each guest gets a token of thanks with the basic plan. "
                 + prompt4k.substring(1856);
+        String prose = prompt4k.substring(0, 1000) + " Keep every answer under 300 tokens; the token budget is strict. "
+                + prompt4k.substring(1000, 2000) + " Guests on the basic plan read the password policy first. "
+                + prompt4k.substring(2000, 3000) + " The surprise is a secret until Friday. " + prompt4k.substring(3000, 3830);
         String json = "{\"url\":\"https://api.example.com/v1/forecast\",\"method\":\"POST\",\"headers\":{\"Content-Type\":"
                 + "\"application/json\"},\"body\":{\"city\":\"Lisbon\",\"days\":3},\"apiKey\":\"" + "k".repeat(32) + "\"}";
         String log = "2026-12-16 10:15:42,118 INFO  [ai.labs.eddi.engine.runtime.internal.ConversationService] (executor-thread-7) "
@@ -141,6 +144,7 @@ public final class RedactionFastPathBenchmark {
         m.put("3 4k with 'token' and 'basic plan'", withWords);
         m.put("4 JSON body with apiKey", json);
         m.put("5 typical log line", log);
+        m.put("6 4k with token, basic plan, password policy, secret", prose);
         return m;
     }
 }

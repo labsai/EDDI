@@ -52,3 +52,32 @@
   are the cost.
 
 **Files:** [`AuditHmacBenchmark.java`](../../src/test/java/ai/labs/eddi/engine/audit/perf/AuditHmacBenchmark.java)
+
+## perf(secrets): a credential word in prose no longer opens the redaction gate (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-redaction-audit`)
+
+- **What changed:** for each credential word, the pre-scan in `SecretRedactionFilter` now checks what every pattern
+  using that word requires right after it, not only whether the word occurs:
+  - `token`, `secret`, `password`, the three `api[_-]?key` spellings, `authorization`, `cookie` and
+    `subscription-key` need backslashes, at most one quote, regex whitespace and then `=` or `:`.
+  - `bearer` needs whitespace and 20 value characters; `basic` needs whitespace and 8 base64 characters.
+  - The connection-string schemes need `://`, directly or after their optional suffix.
+  - The provider prefixes stay plain literals.
+
+  A system prompt that mentions "300 tokens", "basic plan", "password policy" or "secret" now takes the fast path.
+  Before, it ran the whole pipeline: about 1.3 ms for 4,000 characters.
+- **Why it stays exact:** each condition is the pattern text that follows the word, loosened (backslashes are skipped
+  and the quote is optional). So the gate opens whenever a match is possible, and sometimes when it is not. The proof
+  comment above `ANCHORS` names the pattern each condition comes from, one line per pass. Whitespace means exactly
+  regex `\s` without `UNICODE_CHARACTER_CLASS`.
+- **Tests:** `SecretRedactionFilterFastPathTest` adds:
+  - a grid of 251,748 strings: every keyword × 0-8 backslashes × no quote, `"` or `'` × every whitespace run of 0-3
+    characters from the six whitespace characters × `=`, `:` or another character;
+  - the bearer and Basic value lengths around their floors;
+  - the schemes in front of near-misses of `://`;
+  - prose that must leave the gate closed and return the same instance.
+
+**Files:** [`SecretRedactionFilter.java`](../../src/main/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilter.java),
+[`SecretRedactionFilterFastPathTest.java`](../../src/test/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilterFastPathTest.java),
+[`RedactionFastPathBenchmark.java`](../../src/test/java/ai/labs/eddi/secrets/sanitize/perf/RedactionFastPathBenchmark.java)

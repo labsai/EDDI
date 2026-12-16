@@ -705,42 +705,66 @@ public final class SecretRedactionFilter {
     }
 
     /**
-     * Literals at least one pass of {@link #redactFull} needs in order to match
-     * anything. {@link #redact} runs every pass when ANY of them occurs, and
-     * returns its input unchanged when none does.
+     * What at least one pass of {@link #redactFull} needs in order to match
+     * anything: a literal, and for the credential WORDS also what must follow it.
+     * {@link #redact} runs every pass when ANY anchor occurs, and returns its input
+     * unchanged when none does.
      * <p>
      * Why that is exact and not an approximation: every pass returns its input
      * unchanged (an equal string) when its pattern finds no match, so when no pass
      * matches the original, each pass hands the next one the original again, and by
-     * induction the pipeline is the identity. It is therefore enough that each
-     * pass, read on the ORIGINAL input, needs one of these literals — one line per
-     * pass, each a literal every possible match contains:
+     * induction the pipeline is the identity. It is therefore enough that every
+     * possible match of each pass, read on the ORIGINAL input, contains an anchor
+     * occurrence — the literal at some position, with its follow condition true
+     * just after it. Each follow condition below is implied by the pattern text
+     * that follows the word in every pattern that uses it, so it can only open the
+     * gate more often than a match would, never less. One line per pass:
      * <ul>
-     * <li>{@code redactDigestCredentials} — {@code DIGEST_SCHEME} begins with
-     * {@code authorization};
+     * <li>{@code redactDigestCredentials} — {@code DIGEST_SCHEME}:
+     * {@code authorization["']?+\s*+[:=]}, which satisfies
+     * {@link Follow#SEPARATOR};
      * <li>{@code sk-ant-} and {@code sk-} rules — both contain {@code sk-};
-     * <li>bearer rule — {@code bearer};
+     * <li>bearer rule — {@code bearer\s++[A-Za-z0-9\-_.+/=]{20,}+}:
+     * {@link Follow#BEARER_VALUE};
      * <li>Google key — {@code AIza}; xAI — {@code xai-}; Groq — {@code gsk_};
      * <li>GitHub classic — {@code gh[pousr]_}, spelled out as its five literals;
      * GitHub fine-grained — {@code github_pat_};
      * <li>Slack — {@code xox}; AWS — {@code AKIA} or {@code ASIA}; bare JWT —
      * {@code eyJ};
-     * <li>scheme rule — {@code authorization}; APIM rule —
-     * {@code subscription-key};
+     * <li>scheme rule — {@code authorization["']?+\s*+[:=]}, then the scheme word,
+     * so {@code authorization} with {@link Follow#SEPARATOR} (its {@code basic},
+     * {@code bearer} and {@code token} come after that and need no anchor of their
+     * own);
+     * <li>APIM rule — {@code subscription-key["']?+\s*+[:=]}:
+     * {@link Follow#SEPARATOR};
      * <li>{@code redactConnectionStringPasswords} —
-     * {@code CONNECTION_STRING_PASSWORD} begins with one of {@code mongodb},
-     * {@code postgres}, {@code mysql}, {@code redis}, {@code amqp} (the optional
-     * {@code +srv}, {@code ql}, {@code s} suffixes only extend them);
-     * <li>{@code redactQuotedValues} and both {@link #RULES} — the name alternation
-     * {@code api[_-]?key|token|secret|password|authorization}, with
-     * {@code api[_-]?key} spelled out as {@code apikey}, {@code api_key},
-     * {@code api-key}. {@code redactQuotedValues} computes nothing it returns
-     * before its first match, and returns the message itself when there is none;
-     * <li>{@code redactCookieValues} — {@code COOKIE_HEADER} contains
-     * {@code cookie} (the optional {@code set-} only precedes it);
-     * <li>{@code redactBareBasicCredentials} — {@code BARE_BASIC} contains
-     * {@code basic}.
+     * {@code (?:mongodb(?:\+srv)?+|postgres(?:ql)?+|mysql|rediss?+|amqps?+)://}:
+     * the scheme word, then {@code ://} directly or after its optional suffix
+     * ({@link Follow#SCHEME});
+     * <li>{@code redactQuotedValues} — {@code QUOTED_VALUE_START}: the name
+     * alternation {@code api[_-]?key|token|secret|password|authorization} (spelled
+     * out as seven literals), then {@code (?:\\*+["'])?+\s*+[=:]} —
+     * {@link Follow#SEPARATOR}. It computes nothing it returns before its first
+     * match, and returns the message itself when there is none;
+     * <li>first {@link #RULES} rule — the same names, then
+     * {@code (?:\\{7}|\\{3}|\\)?+["']\s*+:} — {@link Follow#SEPARATOR};
+     * <li>second {@link #RULES} rule — the same names, then
+     * {@code (?:\\*+["'])?+\s*+[=:]} — {@link Follow#SEPARATOR};
+     * <li>{@code redactCookieValues} — {@code COOKIE_HEADER}:
+     * {@code (set-)?+cookie(?:\\*+["'])?+\s*+[:=]} — {@code cookie} with
+     * {@link Follow#SEPARATOR} (the optional {@code set-} only precedes it);
+     * <li>{@code redactBareBasicCredentials} — {@code BARE_BASIC}:
+     * {@code basic\s++[A-Za-z0-9+/]{8,}+} — {@link Follow#BASIC_VALUE}.
      * </ul>
+     * No other use of these words reaches free text: {@code CREDENTIAL_FIELD_NAME}
+     * backs {@link #isCredentialFieldName} only, {@link #maskCredentialValue} scans
+     * nothing, and the {@code Bearer\s} of {@code notAlreadyRedacted} and
+     * {@code FULLY_REDACTED_VALUE} only ever narrows a match that already exists.
+     * <p>
+     * Whitespace is what {@code \s} means in these patterns, which compile without
+     * {@code UNICODE_CHARACTER_CLASS}: space, tab, line feed, vertical tab, form
+     * feed, carriage return — {@link #isRegexSpace}.
+     * <p>
      * Case: the {@code (?i)} patterns compile without {@code UNICODE_CASE}, and
      * Java then folds ASCII letters only — no non-ASCII character (the Kelvin sign,
      * a dotted or dotless I, a long s) matches an ASCII letter. Their anchors are
@@ -748,25 +772,29 @@ public final class SecretRedactionFilter {
      * folded; {@code '_'} and {@code '-'} are compared as they are. The anchors of
      * patterns without {@code (?i)} are compared exactly. Folding more would only
      * open the gate more often, never miss.
+     * <p>
+     * Cost stays linear: a follow check reads a run of backslashes, quotes and
+     * whitespace (which no anchor starts with, so the next anchor's own check
+     * begins after it) or a bounded count of value characters (20 or 8).
      */
     private static final List<Anchor> ANCHORS = List.of(
             // case-insensitive: the (?i) patterns
-            new Anchor("authorization", true),
-            new Anchor("token", true),
-            new Anchor("secret", true),
-            new Anchor("password", true),
-            new Anchor("apikey", true),
-            new Anchor("api_key", true),
-            new Anchor("api-key", true),
-            new Anchor("bearer", true),
-            new Anchor("basic", true),
-            new Anchor("cookie", true),
-            new Anchor("subscription-key", true),
-            new Anchor("mongodb", true),
-            new Anchor("postgres", true),
-            new Anchor("mysql", true),
-            new Anchor("redis", true),
-            new Anchor("amqp", true),
+            new Anchor("authorization", true, Follow.SEPARATOR),
+            new Anchor("token", true, Follow.SEPARATOR),
+            new Anchor("secret", true, Follow.SEPARATOR),
+            new Anchor("password", true, Follow.SEPARATOR),
+            new Anchor("apikey", true, Follow.SEPARATOR),
+            new Anchor("api_key", true, Follow.SEPARATOR),
+            new Anchor("api-key", true, Follow.SEPARATOR),
+            new Anchor("bearer", true, Follow.BEARER_VALUE),
+            new Anchor("basic", true, Follow.BASIC_VALUE),
+            new Anchor("cookie", true, Follow.SEPARATOR),
+            new Anchor("subscription-key", true, Follow.SEPARATOR),
+            new Anchor("mongodb", true, Follow.SCHEME, "+srv"),
+            new Anchor("postgres", true, Follow.SCHEME, "ql"),
+            new Anchor("mysql", true, Follow.SCHEME, ""),
+            new Anchor("redis", true, Follow.SCHEME, "s"),
+            new Anchor("amqp", true, Follow.SCHEME, "s"),
             // case-sensitive: the shape rules without (?i)
             new Anchor("sk-", false),
             new Anchor("AIza", false),
@@ -829,25 +857,126 @@ public final class SecretRedactionFilter {
         return false;
     }
 
-    private record Anchor(String literal, boolean ignoreCase) {
+    /** What must follow an anchor's literal for any pass to be able to match. */
+    private enum Follow {
+        /** Nothing: the literal alone. */
+        NONE,
+        /**
+         * Any backslashes, at most one quote, any whitespace, then {@code =} or
+         * {@code :} — implied by {@code (?:\\*+["'])?+\s*+[=:]}, by
+         * {@code (?:\\{7}|\\{3}|\\)?+["']\s*+:} and by {@code ["']?+\s*+[:=]}. The
+         * quote is taken when present, as each of those possessive groups takes it.
+         */
+        SEPARATOR,
+        /** {@code \s++} then 20 of {@code [A-Za-z0-9\-_.+/=]}. */
+        BEARER_VALUE,
+        /** {@code \s++} then 8 of {@code [A-Za-z0-9+/]}. */
+        BASIC_VALUE,
+        /** {@code ://}, directly or after the anchor's optional suffix. */
+        SCHEME
+    }
+
+    private record Anchor(String literal, boolean ignoreCase, Follow follow, String suffix) {
+
+        Anchor(String literal, boolean ignoreCase) {
+            this(literal, ignoreCase, Follow.NONE, "");
+        }
+
+        Anchor(String literal, boolean ignoreCase, Follow follow) {
+            this(literal, ignoreCase, follow, "");
+        }
 
         /** The first character is already known to match. */
         boolean occursAt(String text, int at) {
             int length = literal.length();
-            if (at + length > text.length()) {
+            if (!regionMatches(text, at + 1, literal, 1, ignoreCase)) {
                 return false;
             }
-            for (int k = 1; k < length; k++) {
-                char c = text.charAt(at + k);
-                if (ignoreCase && c >= 'A' && c <= 'Z') {
-                    c = (char) (c + ('a' - 'A'));
-                }
-                if (c != literal.charAt(k)) {
-                    return false;
-                }
-            }
-            return true;
+            int after = at + length;
+            return switch (follow) {
+                case NONE -> true;
+                case SEPARATOR -> separatorFollows(text, after);
+                case BEARER_VALUE -> valueFollows(text, after, 20, true);
+                case BASIC_VALUE -> valueFollows(text, after, 8, false);
+                case SCHEME -> regionMatches(text, after, "://", 0, false)
+                        || (!suffix.isEmpty() && regionMatches(text, after, suffix, 0, true)
+                                && regionMatches(text, after + suffix.length(), "://", 0, false));
+            };
         }
+    }
+
+    /**
+     * Whether {@code literal} from {@code from} on occurs at {@code at}; with
+     * {@code ignoreCase} the text's A–Z are folded (the literal is lower-case).
+     */
+    private static boolean regionMatches(String text, int at, String literal, int from, boolean ignoreCase) {
+        int count = literal.length() - from;
+        if (at + count > text.length()) {
+            return false;
+        }
+        for (int k = 0; k < count; k++) {
+            char c = text.charAt(at + k);
+            if (ignoreCase && c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != literal.charAt(from + k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * {@link Follow#SEPARATOR}: backslashes, an optional quote, whitespace, [=:].
+     */
+    private static boolean separatorFollows(String text, int at) {
+        int length = text.length();
+        int i = at;
+        while (i < length && text.charAt(i) == '\\') {
+            i++;
+        }
+        if (i < length && (text.charAt(i) == '"' || text.charAt(i) == '\'')) {
+            i++;
+        }
+        while (i < length && isRegexSpace(text.charAt(i))) {
+            i++;
+        }
+        return i < length && (text.charAt(i) == '=' || text.charAt(i) == ':');
+    }
+
+    /**
+     * At least one whitespace, then {@code count} value characters: the bearer
+     * class ({@code [A-Za-z0-9\-_.+/=]}) or the Basic class
+     * ({@code [A-Za-z0-9+/]}).
+     */
+    private static boolean valueFollows(String text, int at, int count, boolean bearerClass) {
+        int length = text.length();
+        int i = at;
+        while (i < length && isRegexSpace(text.charAt(i))) {
+            i++;
+        }
+        if (i == at) {
+            return false;
+        }
+        for (int k = 0; k < count; k++, i++) {
+            if (i >= length) {
+                return false;
+            }
+            char c = text.charAt(i);
+            boolean base = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
+            if (!base && !(bearerClass && (c == '-' || c == '_' || c == '.' || c == '='))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Regex {@code \s} without {@code UNICODE_CHARACTER_CLASS}: space, tab, line
+     * feed, vertical tab, form feed, carriage return.
+     */
+    static boolean isRegexSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
     }
 
     /**

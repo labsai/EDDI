@@ -212,6 +212,129 @@ class SecretRedactionFilterFastPathTest {
         assertTrue(redacted > 20_000, "full pipeline redacted only " + redacted + " strings");
     }
 
+    // --- follow conditions of the credential words ----------------------------
+
+    /** Every character regex \s means here; the vertical tab from a constant. */
+    private static final String[] REGEX_SPACES = {" ", "\t", "\n", String.valueOf((char) 0x0B), "\f", "\r"};
+
+    private static final List<String> KEYWORDS = List.of("authorization", "token", "secret", "password", "apikey", "api_key", "api-key",
+            "cookie", "set-cookie", "subscription-key", "bearer", "basic");
+
+    /** Every whitespace sequence of length 0 to 3 over {@link #REGEX_SPACES}. */
+    private static List<String> spaceRuns() {
+        List<String> runs = new ArrayList<>(List.of(""));
+        List<String> previous = List.of("");
+        for (int length = 1; length <= 3; length++) {
+            List<String> next = new ArrayList<>();
+            for (String run : previous) {
+                for (String space : REGEX_SPACES) {
+                    next.add(run + space);
+                }
+            }
+            runs.addAll(next);
+            previous = next;
+        }
+        return runs;
+    }
+
+    @Test
+    @DisplayName("every keyword x 0-8 backslashes x quote x 0-3 whitespace x separator is equivalent")
+    void keywordFollowerGridIsEquivalent() {
+        List<String> runs = spaceRuns();
+        assertEquals(259, runs.size());
+        String[] quotes = {"", "\"", "'"};
+        String[] separators = {"=", ":", "x"};
+        int n = 0;
+        int opened = 0;
+        int redacted = 0;
+        for (String keyword : KEYWORDS) {
+            for (int backslashes = 0; backslashes <= 8; backslashes++) {
+                for (String quote : quotes) {
+                    for (String run : runs) {
+                        for (String separator : separators) {
+                            String word = n % 2 == 0 ? keyword : keyword.toUpperCase(Locale.ROOT);
+                            String valueQuote = quote.isEmpty() ? "\"" : quote;
+                            String tail = switch (n % 3) {
+                                case 0 -> "q".repeat(24);
+                                case 1 -> valueQuote + "q".repeat(12) + valueQuote;
+                                default -> " dXNlcjpwdw==";
+                            };
+                            String s = "note " + word + "\\".repeat(backslashes) + quote + run + separator + tail + " end";
+                            n++;
+                            if (SecretRedactionFilter.containsAnchor(s)) {
+                                opened++;
+                            }
+                            String full = SecretRedactionFilter.redactFull(s);
+                            if (!full.equals(s)) {
+                                redacted++;
+                            }
+                            assertEquals(full, SecretRedactionFilter.redact(s), () -> "differs for: " + s);
+                            assertEquals(SecretRedactionFilter.redactCredentialShapesFull(s), SecretRedactionFilter.redactCredentialShapes(s),
+                                    () -> "redactCredentialShapes differs for: " + s);
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(KEYWORDS.size() * 9 * 3 * 259 * 3, n);
+        assertTrue(redacted > 10_000, "only " + redacted + " grid strings are redacted at all");
+        assertTrue(n - opened > 10_000, "the gate stayed closed for only " + (n - opened) + " grid strings");
+    }
+
+    @Test
+    @DisplayName("bearer and basic followed by whitespace and values of every length up to the floor are equivalent")
+    void valueLengthBoundariesAreEquivalent() {
+        for (String word : List.of("bearer", "Basic", "BEARER")) {
+            for (String run : spaceRuns()) {
+                for (int length = 0; length <= 22; length++) {
+                    for (String value : List.of("q".repeat(length), "dXNlcjpwdw==dXNlcjpwdw==".substring(0, Math.min(length, 24)),
+                            "a-b_c.d+e/f=".repeat(2).substring(0, Math.min(length, 24)))) {
+                        String s = "x " + word + run + value + " y";
+                        assertEquals(SecretRedactionFilter.redactFull(s), SecretRedactionFilter.redact(s), () -> "differs for: " + s);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("connection-string schemes with and without their suffix, before every near-miss of :// are equivalent")
+    void schemeFollowersAreEquivalent() {
+        Map<String, String> suffixes = Map.of("mongodb", "+srv", "postgres", "ql", "mysql", "", "redis", "s", "amqp", "s");
+        for (var entry : suffixes.entrySet()) {
+            for (String suffix : List.of("", entry.getValue(), entry.getValue().toUpperCase(Locale.ROOT), "x")) {
+                for (String separator : List.of("://", "//", ":/", ":", " ://", ":\\/\\/", "")) {
+                    for (String word : List.of(entry.getKey(), entry.getKey().toUpperCase(Locale.ROOT))) {
+                        String s = "db " + word + suffix + separator + "u:pw12345@host/db";
+                        assertEquivalent(s);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("prose that only mentions a credential word leaves the gate closed and returns the same instance")
+    void proseKeepsTheGateClosed() {
+        List<String> prose = List.of(
+                "Each answer must stay under 500 tokens, and every token counts.",
+                "Users on the basic plan get three agents; the basic tier is free.",
+                "Follow the password policy: twelve characters, rotated yearly.",
+                "The office runs a secret santa every December, and the secret is kept.",
+                "Send me a cookie recipe, and remember that the cookie jar is empty.",
+                "I am the bearer of news, and bearer bonds are a thing of the past.",
+                "Ask for an API key in settings; the apikey field and api_key docs explain it.",
+                "Authorization is granted by the team lead after a short review.",
+                "We store data in mongodb and postgres, cache in redis and queue in amqp, as mysql did before.",
+                "The subscription-key header is described in the APIM documentation.");
+        for (String text : prose) {
+            String big = FILLER + text + " " + FILLER;
+            assertFalse(SecretRedactionFilter.containsAnchor(big), () -> "gate opened for: " + text);
+            assertSame(big, SecretRedactionFilter.redact(big));
+            assertSame(big, SecretRedactionFilter.redactCredentialShapes(big));
+        }
+    }
+
     private static void assertEquivalent(String s) {
         assertEquals(SecretRedactionFilter.redactFull(s), SecretRedactionFilter.redact(s), () -> "differs for: " + s);
         assertEquals(SecretRedactionFilter.redactCredentialShapesFull(s), SecretRedactionFilter.redactCredentialShapes(s),
