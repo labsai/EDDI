@@ -109,7 +109,8 @@
             </dependency>
             <!-- Override guava to fix GHSA-xxph-c9ww-hj94 (uncontrolled allocation when
                  CompactHashMap/CompactHashSet/MapMakerInternalMap are deserialized, <=33.7.1).
-                 Managed at 33.6.0-jre; pulled in by langchain4j-qdrant (gRPC). -->
+                 The Quarkus 4.0.2.1 BOM manages 33.7.2-jre, which already has the fix; the pin
+                 stays above it. Pulled in by langchain4j-qdrant (gRPC). -->
             <dependency>
                 <groupId>com.google.guava</groupId>
                 <artifactId>guava</artifactId>
@@ -127,7 +128,7 @@
                 <version>2.8.5</version>
             </dependency>
             <!-- Override jackson-core to fix GHSA-r7wm-3cxj-wff9 (async parser DoS, <2.22.1).
-                 Managed transitively by the Quarkus BOM at 2.22.0. Trivy blocks the image
+                 Managed transitively by the Quarkus BOM at 2.21.9 (4.0.2.1). Trivy blocks the image
                  push on this, so it must be overridden here rather than waiting for the BOM. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
@@ -137,7 +138,7 @@
             <!-- Override jackson-databind to fix GHSA-5gvw-p9qm-jgwh (@JsonView bypassed for
                  @JsonUnwrapped containers) and GHSA-5jmj-h7xm-6q6v (case-insensitive
                  deserialization bypasses per-property @JsonIgnoreProperties), both <2.22.1.
-                 Managed by the Quarkus BOM at 2.22.0, same as jackson-core above. Neither is
+                 Managed by the Quarkus BOM at 2.21.9, same as jackson-core above. Neither is
                  reachable from our code — @JsonView is unused and every @JsonIgnoreProperties
                  is class-level ignoreUnknown — but OpenSSF Scorecard counts advisories
                  regardless of reachability. 2.22.3 also fixes CVE-2026-91776 and CVE-2026-91777
@@ -150,7 +151,7 @@
             </dependency>
             <!-- Keep the two jackson-dataformat modules we declare on the same patch
                  as jackson-core/databind above. The Quarkus BOM manages the whole
-                 Jackson family at 2.22.0; overriding only core and databind for the
+                 Jackson family at 2.21.9; overriding only core and databind for the
                  advisories leaves csv and xml a patch behind their own core. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>
