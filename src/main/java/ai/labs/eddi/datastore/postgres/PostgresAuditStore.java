@@ -430,6 +430,18 @@ public class PostgresAuditStore implements IAuditStore {
 
     @Override
     public long maxSequence(String conversationId) {
+        long max = maxSequenceOrNoEntries(conversationId);
+        return max == NO_ENTRIES ? AuditEntry.UNSEQUENCED : max;
+    }
+
+    /**
+     * One {@code MAX(sequence)}: SQL NULL means no row, because {@code sequence} is
+     * {@code NOT NULL DEFAULT -1} and a MAX over one or more rows is therefore
+     * never NULL — legacy rows (added before the column, given -1) answer -1, which
+     * is {@link AuditEntry#UNSEQUENCED}.
+     */
+    @Override
+    public long maxSequenceOrNoEntries(String conversationId) {
         ensureSchema();
         String sql = "SELECT MAX(sequence) FROM audit_ledger WHERE conversation_id = ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -439,10 +451,10 @@ public class PostgresAuditStore implements IAuditStore {
                     long max = rs.getLong(1);
                     // MAX over an empty set is SQL NULL, which getLong reports as 0 —
                     // indistinguishable from a real position 0 without wasNull().
-                    return rs.wasNull() ? AuditEntry.UNSEQUENCED : max;
+                    return rs.wasNull() ? NO_ENTRIES : max;
                 }
             }
-            return AuditEntry.UNSEQUENCED;
+            return NO_ENTRIES;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to read max audit sequence", e);
         }

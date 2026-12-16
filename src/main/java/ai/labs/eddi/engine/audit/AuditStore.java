@@ -221,12 +221,30 @@ public class AuditStore implements IAuditStore {
 
     @Override
     public long maxSequence(String conversationId) {
-        Document highest = collection.find(new Document(F_CONVERSATION_ID, conversationId))
+        Document highest = findHighestSequence(conversationId);
+        return highest == null ? AuditEntry.UNSEQUENCED : readSequence(highest);
+    }
+
+    /** The conversation's document with the highest sequence, or null for none. */
+    private Document findHighestSequence(String conversationId) {
+        return collection.find(new Document(F_CONVERSATION_ID, conversationId))
                 .sort(new Document(F_SEQUENCE, -1))
                 .projection(new Document(F_SEQUENCE, 1))
                 .limit(1)
                 .first();
-        return highest == null ? AuditEntry.UNSEQUENCED : readSequence(highest);
+    }
+
+    /**
+     * The same single read as {@link #maxSequence}: no document at all is
+     * {@link IAuditStore#NO_ENTRIES}; a document without a numeric sequence (a
+     * legacy row — a missing field sorts last on a descending sort, so the first
+     * document lacks one only when every row does) is
+     * {@link AuditEntry#UNSEQUENCED}.
+     */
+    @Override
+    public long maxSequenceOrNoEntries(String conversationId) {
+        Document highest = findHighestSequence(conversationId);
+        return highest == null ? NO_ENTRIES : readSequence(highest);
     }
 
     @Override

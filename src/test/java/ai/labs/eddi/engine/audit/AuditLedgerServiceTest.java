@@ -53,6 +53,7 @@ class AuditLedgerServiceTest {
         // "position 0 is taken" and turns into a first sequence of 1. Tests that
         // care about the seed override this.
         when(auditStore.maxSequence(anyString())).thenReturn(AuditEntry.UNSEQUENCED);
+        when(auditStore.maxSequenceOrNoEntries(anyString())).thenCallRealMethod();
         // The batched read the flush-time collision check uses is the interface's
         // per-conversation default here, so every maxSequence stub below applies.
         when(auditStore.maxSequences(anyCollection())).thenCallRealMethod();
@@ -1394,6 +1395,8 @@ class AuditLedgerServiceTest {
 
         assertEquals(AuditEntry.UNSEQUENCED, storeWithoutSequenceSupport.maxSequence("conv-a"),
                 "0 would read as 'position 0 is taken' and silently shift the whole chain");
+        assertEquals(AuditEntry.UNSEQUENCED, storeWithoutSequenceSupport.maxSequenceOrNoEntries("conv-a"),
+                "a store that does not override it never claims NO_ENTRIES, so the count fallback stays");
         assertFalse(storeWithoutSequenceSupport.supportsSequence(),
                 "and such a store must not be handed sequences at all");
     }
@@ -1447,6 +1450,54 @@ class AuditLedgerServiceTest {
         List<AuditEntry> written = captor.getValue();
         assertEquals(10L, written.getFirst().sequence(),
                 "the chain must resume past the highest stored position, not at the row count");
+    }
+
+    /**
+     * A brand-new conversation: the store says it holds no row at all, so the chain
+     * starts at 0 on that one read and the count — which could only say 0 — is
+     * never asked.
+     */
+    @Test
+    @DisplayName("a conversation with no stored rows is seeded at 0 from one read, without the count")
+    void aNewConversationIsSeededWithoutTheCount() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        doReturn(IAuditStore.NO_ENTRIES).when(auditStore).maxSequenceOrNoEntries("conv-new");
+        service = createService(true, "master-key-1234567890");
+
+        service.submit(entry("id-1", "conv-new", "agent-1"));
+        service.submit(entry("id-2", "conv-new", "agent-1"));
+        verify(auditStore, times(1)).maxSequenceOrNoEntries("conv-new");
+        service.flush();
+
+        var captor = ArgumentCaptor.forClass(List.class);
+        verify(auditStore).appendBatch(captor.capture());
+        @SuppressWarnings("unchecked")
+        List<AuditEntry> written = captor.getValue();
+        assertEquals(List.of(0L, 1L), written.stream().map(AuditEntry::sequence).toList());
+        verify(auditStore, never()).countByConversation(anyString());
+    }
+
+    /**
+     * Rows that exist but carry no sequence (legacy rows) still seed from the count
+     * — NO_ENTRIES is the only answer that skips it.
+     */
+    @Test
+    @DisplayName("rows without a sequence still seed the chain from the row count")
+    void legacyRowsStillSeedFromTheCount() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        doReturn(AuditEntry.UNSEQUENCED).when(auditStore).maxSequenceOrNoEntries("conv-legacy");
+        when(auditStore.countByConversation("conv-legacy")).thenReturn(5L);
+        service = createService(true, "master-key-1234567890");
+
+        service.submit(entry("id-1", "conv-legacy", "agent-1"));
+        service.flush();
+
+        var captor = ArgumentCaptor.forClass(List.class);
+        verify(auditStore).appendBatch(captor.capture());
+        @SuppressWarnings("unchecked")
+        List<AuditEntry> written = captor.getValue();
+        assertEquals(5L, written.getFirst().sequence());
+        verify(auditStore, times(1)).countByConversation("conv-legacy");
     }
 
     /**

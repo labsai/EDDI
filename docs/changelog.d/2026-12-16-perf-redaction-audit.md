@@ -21,3 +21,22 @@
 
 **Files:** [`SecretRedactionFilter.java`](../../src/main/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilter.java),
 [`SecretRedactionFilterFastPathTest.java`](../../src/test/java/ai/labs/eddi/secrets/sanitize/SecretRedactionFilterFastPathTest.java)
+
+## perf(audit): a new conversation's sequence seed takes one store read, not two (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-redaction-audit`)
+
+- **What changed:** `IAuditStore.maxSequenceOrNoEntries` answers `maxSequence` plus `NO_ENTRIES` when the store holds
+  no row for the conversation, from the same single read. `AuditLedgerService.seedSequence` uses it: a conversation
+  with no rows starts at 0 without the `countByConversation` read that could only have returned 0. Rows without a
+  sequence (legacy) still answer `UNSEQUENCED` and still seed from the count, and the default method delegates to
+  `maxSequence`, so a store that does not override it keeps the count fallback.
+- **Stores:** MongoDB — no document is `NO_ENTRIES`, a top document without a numeric sequence is `UNSEQUENCED`.
+  PostgreSQL — `MAX(sequence)` is NULL only for no rows, because the column is `NOT NULL DEFAULT -1`, so legacy rows
+  answer -1. `maxSequence`'s own contract is unchanged on both.
+
+**Files:** [`IAuditStore.java`](../../src/main/java/ai/labs/eddi/engine/audit/IAuditStore.java),
+[`AuditLedgerService.java`](../../src/main/java/ai/labs/eddi/engine/audit/AuditLedgerService.java),
+[`AuditStore.java`](../../src/main/java/ai/labs/eddi/engine/audit/AuditStore.java),
+[`PostgresAuditStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresAuditStore.java),
+[`audit-ledger.md`](../audit-ledger.md)

@@ -970,8 +970,13 @@ public class AuditLedgerService implements UserErasureParticipant {
         // recorded unsequenced. The flag is cleared for this one read and restored.
         boolean interrupted = Thread.interrupted();
         try {
-            long max = auditStore.maxSequence(conversationId);
-            return max >= 0 ? max + 1 : auditStore.countByConversation(conversationId);
+            long max = auditStore.maxSequenceOrNoEntries(conversationId);
+            if (max >= 0) {
+                return max + 1;
+            }
+            // No row at all (a new conversation): the count could only say 0, so it
+            // is not read. Rows without a sequence still seed from the count.
+            return max == IAuditStore.NO_ENTRIES ? 0 : auditStore.countByConversation(conversationId);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
