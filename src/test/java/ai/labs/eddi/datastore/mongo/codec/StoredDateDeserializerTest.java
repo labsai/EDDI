@@ -83,10 +83,22 @@ class StoredDateDeserializerTest {
             holder.d = new Date(millis);
             String written = FAST.readTree(FAST.writeValueAsBytes(holder)).get("d").asText();
             assertTrue(WRITTEN.matcher(written).matches(), written);
-            if (millis > -11_000_000_000_000L) {
-                assertEquals(millis, StoredDateDeserializer.parse(written), written);
-            }
+            assertEquals(millis, StoredDateDeserializer.parse(written), written);
         }
+    }
+
+    @Test
+    @DisplayName("the year-1600 boundary: the first millisecond of 1600 takes the fast path, the last of 1599 delegates; both as Jackson reads them")
+    void yearSixteenHundredBoundary() {
+        long first = -11_676_096_000_000L;
+        assertEquals(first, StoredDateDeserializer.parse("1600-01-01T00:00:00.000+00:00"));
+        assertEquals(first + 1, StoredDateDeserializer.parse("1600-01-01T00:00:00.001+00:00"));
+        assertEquals(Long.MIN_VALUE, StoredDateDeserializer.parse("1599-12-31T23:59:59.999+00:00"));
+        for (String text : List.of("1600-01-01T00:00:00.000+00:00", "1600-01-01T00:00:00.001+00:00", "1599-12-31T23:59:59.999+00:00")) {
+            assertSame(new BsonDocument("d", new BsonString(text)), Holder.class);
+        }
+        assertEquals(first - 1, outcome(FAST, bytes(new RawBsonDocument(new BsonDocument("d", new BsonString("1599-12-31T23:59:59.999+00:00")),
+                new BsonDocumentCodec())), Holder.class));
     }
 
     @Test

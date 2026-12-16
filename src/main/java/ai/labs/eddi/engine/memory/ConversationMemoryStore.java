@@ -644,7 +644,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      * history is neither re-serialized nor re-sent.
      * <p>
      * Encoded once, to BSON bytes: the Jackson codec produces bytes and pipes them
-     * into a {@link BsonBinaryWriter} as one copy, and {@link #rawAppendUpdate}
+     * into a {@code BsonBinaryWriter} as one copy, and {@link #rawAppendUpdate}
      * cuts the update out of those bytes. The update used to be built from a
      * {@link BsonDocument} tree of the same encoding, which the driver then walked
      * and serialised a second time.
@@ -756,18 +756,26 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             reader.readStartDocument();
             while (true) {
                 int elementStart = input.getPosition();
-                if (reader.readBsonType() == BsonType.END_OF_DOCUMENT) {
+                BsonType type = reader.readBsonType();
+                if (type == BsonType.END_OF_DOCUMENT) {
                     break;
                 }
                 String name = reader.readName();
                 int valueStart = input.getPosition();
                 reader.skipValue();
                 int end = input.getPosition();
-                present.add(name);
+                if (!present.add(name)) {
+                    // A tree keeps the last of two equal keys; copied verbatim, both would
+                    // reach $set and the server would refuse the whole update.
+                    throw new IllegalStateException("The encoded snapshot carries the top-level key '" + name
+                            + "' twice; the append cannot $set it");
+                }
                 if (KEY_CONVERSATION_STEPS.equals(name)) {
+                    requireArray(type);
                     stepsStart = valueStart;
                     stepsEnd = end;
                 } else if (KEY_CONVERSATION_OUTPUTS.equals(name)) {
+                    requireArray(type);
                     outputsStart = valueStart;
                     outputsEnd = end;
                 } else if (!APPEND_HANDLED_KEYS.contains(name)) {
@@ -781,9 +789,9 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             }
         }
         if (stepsStart < 0 || outputsStart < 0) {
-            throw new BsonInvalidOperationException("The encoded snapshot carries no " + (stepsStart < 0
-                    ? KEY_CONVERSATION_STEPS
-                    : KEY_CONVERSATION_OUTPUTS) + " array");
+            // What BsonDocument.getArray answered for an absent key.
+            throw new BsonInvalidOperationException("Document does not contain key "
+                    + (stepsStart < 0 ? KEY_CONVERSATION_STEPS : KEY_CONVERSATION_OUTPUTS));
         }
 
         BasicOutputBuffer out = new BasicOutputBuffer(bytes.length + 256);
@@ -835,6 +843,17 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         long tailBytes = 4L + 1 + KEY_CONVERSATION_STEPS.length() + 1 + (stepsEnd - stepsStart) + 1 + KEY_CONVERSATION_OUTPUTS.length() + 1
                 + (outputsEnd - outputsStart) + 1;
         return new RawAppendUpdate(new RawBsonDocument(out.getInternalBuffer(), 0, out.getPosition()), tailBytes);
+    }
+
+    /**
+     * What {@code BsonValue.asArray()} answered for a value of another type (a
+     * {@code null} included): the step and output tails must be arrays, or the
+     * copied {@code $each} would be malformed.
+     */
+    private static void requireArray(BsonType type) {
+        if (type != BsonType.ARRAY) {
+            throw new BsonInvalidOperationException(String.format("Value expected to be of type %s is of unexpected type %s", BsonType.ARRAY, type));
+        }
     }
 
     /**

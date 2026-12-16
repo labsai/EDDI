@@ -11,14 +11,22 @@ import ai.labs.eddi.engine.memory.ConversationMemoryStoreTestAccess;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.internal.connection.FieldTrackingBsonWriter;
+import com.mongodb.internal.validator.MappedFieldNameValidator;
+import com.mongodb.internal.validator.NoOpFieldNameValidator;
+import com.mongodb.internal.validator.UpdateFieldNameValidator;
 import org.bson.BsonBinaryWriter;
+import org.bson.BsonBinaryWriterSettings;
 import org.bson.BsonDocument;
 import org.bson.Document;
+import org.bson.BsonWriterSettings;
 import org.bson.RawBsonDocument;
 import org.bson.codecs.Codec;
 import org.bson.codecs.EncoderContext;
 import org.bson.codecs.configuration.CodecRegistry;
 import org.bson.io.BasicOutputBuffer;
+
+import java.util.Map;
 
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static org.mockito.Mockito.mock;
@@ -71,18 +79,63 @@ public final class AppendEncodingBenchmark {
                 rawCodec.encode(new BsonBinaryWriter(out), update, EncoderContext.builder().build());
                 sink += out.getPosition();
             };
+            // End to end: the update object the collection hands the driver, encoded as the
+            // sync driver 5.14 encodes the "u" field of an update command
+            // (SplittablePayload.WriteRequestEncoder): codecRegistry.get(update.getClass())
+            // into a FieldTrackingBsonWriter around the command's BsonBinaryWriter, whose
+            // validator checks the update's top-level names (UpdateFieldNameValidator).
+            Runnable e2eTree = () -> {
+                BsonDocument encoded = ConversationMemoryStoreTestAccess.encodeWithTailOnly(store, snapshot, baseline);
+                // Operations.bulkWrite: toBsonDocument(update) of the combined updates.
+                BsonDocument update = ConversationMemoryStoreTestAccess.treeAppendUpdate(encoded, null).toBsonDocument(BsonDocument.class, registry);
+                sink += driverEncode(registry, update);
+            };
+            Runnable e2eRaw = () -> {
+                // A RawBsonDocument is its own toBsonDocument().
+                BsonDocument update = ConversationMemoryStoreTestAccess
+                        .rawAppendUpdate(ConversationMemoryStoreTestAccess.encodeWithTailOnlyRaw(store, snapshot, baseline), null)
+                        .toBsonDocument(BsonDocument.class, registry);
+                sink += driverEncode(registry, update);
+            };
             int iterations = 20_000;
             for (int w = 0; w < 3; w++) {
                 time(tree, iterations);
                 time(raw, iterations);
+                time(e2eTree, iterations);
+                time(e2eRaw, iterations);
             }
             for (int r = 1; r <= rounds; r++) {
                 double t = time(tree, iterations);
                 double n = time(raw, iterations);
-                System.out.printf("  round %d: tree %.2f us/op, raw %.2f us/op (%.1f%%)%n", r, t, n, 100.0 * (t - n) / t);
+                double et = time(e2eTree, iterations);
+                double en = time(e2eRaw, iterations);
+                System.out.printf("  round %d: tree %.2f, raw %.2f us/op (%.1f%%); end-to-end tree %.2f, raw %.2f us/op (%.1f%%)%n", r, t, n,
+                        100.0 * (t - n) / t, et, en, 100.0 * (et - en) / et);
             }
         }
         System.out.println("sink " + sink);
+    }
+
+    /** Writes {q: {}, u: update} the way the driver writes one update statement. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int driverEncode(CodecRegistry registry, BsonDocument update) {
+        BasicOutputBuffer out = new BasicOutputBuffer();
+        try (BsonBinaryWriter writer = new BsonBinaryWriter(new BsonWriterSettings(), new BsonBinaryWriterSettings(), out,
+                new MappedFieldNameValidator(NoOpFieldNameValidator.INSTANCE, Map.of("u", new UpdateFieldNameValidator())))) {
+            writer.writeStartDocument();
+            writer.writeName("q");
+            writer.writeStartDocument();
+            writer.writeEndDocument();
+            writer.writeName("u");
+            Codec codec = registry.get(update.getClass());
+            FieldTrackingBsonWriter tracking = new FieldTrackingBsonWriter(writer);
+            codec.encode(tracking, update, EncoderContext.builder().build());
+            if (!tracking.hasWrittenField()) {
+                throw new IllegalStateException("empty update");
+            }
+            writer.writeEndDocument();
+        }
+        return out.getPosition();
     }
 
     private static double time(Runnable task, int iterations) {

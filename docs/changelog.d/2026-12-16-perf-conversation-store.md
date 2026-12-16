@@ -43,3 +43,19 @@ The PostgreSQL store's mapper writes `Date` as epoch milliseconds (`{"d":1795002
 `StoredDateDeserializerTest` (2050 cases): the mapper writes the fast shape (with and without millis, before 1970) and writing is byte-identical with and without the module; strings decode to the same instant or the same exception type as the standard deserializer — the written shape, 2000 random written dates from 1653 to 9900, other ISO forms, `Z`, `+0000`, other offsets, two- and four-digit fractions, Feb 29 in leap and common years, Feb 30, month 0/13, day 0, hour 24, minute and second 60, 1582 and 1500 and year 1, empty, blank, padded, non-digit and full-width digits; numbers, BSON datetimes, null and documents; a `@JsonFormat` property; and that the production mapper resolves `Date` to the new deserializer. Mutation-checked: dropping the module registration fails 1 case, accepting any offset fails 3.
 
 **Files:** [`StoredDateDeserializer.java`](../../src/main/java/ai/labs/eddi/datastore/mongo/codec/StoredDateDeserializer.java), [`PersistenceModule.java`](../../src/main/java/ai/labs/eddi/datastore/bootstrap/PersistenceModule.java), [`StoredDateDeserializerTest.java`](../../src/test/java/ai/labs/eddi/datastore/mongo/codec/StoredDateDeserializerTest.java), [`DecodeBenchmark.java`](../../src/test/java/ai/labs/eddi/perf/DecodeBenchmark.java)
+
+## 🛡️ perf(memory): review follow-ups to the raw MongoDB append (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-conversation-store`)
+
+### What changed and why
+
+- **Malformed tails fail as before.** `rawAppendUpdate` checks that `conversationSteps` and `conversationOutputs` are present and of BSON type array and otherwise throws the `BsonInvalidOperationException` (same message) that `BsonDocument.getArray` threw on the tree. Without the check a `null` element would have produced an array type byte with no value, a malformed `$each`.
+- **A duplicate top-level key fails in the store.** The tree kept the last of two equal keys; copied verbatim both would reach `$set` and the server would refuse the update. The raw path now throws an `IllegalStateException` naming the key before anything is sent. The snapshot class cannot produce one today.
+- **End-to-end benchmark.** `AppendEncodingBenchmark` also encodes the update object as the sync driver 5.14 encodes the `u` field of an update statement (`codecRegistry.get(update.getClass())` into a `FieldTrackingBsonWriter` around a `BsonBinaryWriter` with the update field-name validator), so the raw update goes through the `pipe(BsonBinaryReader)` path the driver takes. 7 alternated rounds, tree → raw: 56 KB 96.4–110.5 µs → 44.0–65.0 µs (41–56 % less); 398 KB 87.8–93.7 µs → 36.3–39.8 µs (56–60 % less).
+
+### Tests
+
+- `ConversationMemoryStoreRawAppendTest` (16): adds non-ASCII field names and values with supplementary characters to the byte comparison, missing and non-array tails (same exception type and message as the tree), and the duplicate-key case on a hand-built raw document. Mutation-checked: dropping either array check, or the duplicate check, fails its test.
+- `StoredDateDeserializerTest` (2051): the written-shape test now asserts the fast path for its ~1621 instant too, and a boundary test pins the first milliseconds of 1600 (fast path) and the last of 1599 (delegated), both equal to Jackson's result. Mutation-checked: a bound of 1700 fails 2 tests, 1500 fails 4.
+- `MongoConversationMemoryStoreTest`: `rawAppendMatchesTreeAppendAndFullReplace` now runs on the production mapper and codec registry (`PersistenceModule`), and `mergedRawAppendRechecksTheSizeWithTailBytes` covers a merged retry: at exactly stored size + `tailBytes` it lands and forgets the baseline, one byte less is refused. Neither has run yet (Docker unavailable locally); CI runs them.

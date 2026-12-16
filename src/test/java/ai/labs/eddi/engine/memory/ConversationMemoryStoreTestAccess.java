@@ -33,4 +33,9 @@ public final class ConversationMemoryStoreTestAccess {
     public static RawBsonDocument rawAppendUpdate(RawBsonDocument encoded, Long fenceToken) {
         return ConversationMemoryStore.rawAppendUpdate(encoded, fenceToken).update();
     }
+
+    /** The {@code tailBytes} the raw append computes for {@code snapshot}. */
+    public static long rawAppendTailBytes(ConversationMemoryStore store, ConversationMemorySnapshot snapshot, int baseline) {
+        return ConversationMemoryStore.rawAppendUpdate(store.encodeWithTailOnlyRaw(snapshot, baseline), snapshot.getFenceToken()).tailBytes();
+    }
 }

@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.bootstrap.PersistenceModule;
 import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
@@ -1670,32 +1671,35 @@ class MongoConversationMemoryStoreTest {
      * as a full replace (B) and as the tree-built update the append used before
      * (C). A and C must be byte-for-byte the same document; A and B must hold the
      * same bytes under every key (the replace re-orders fields and marks itself in
-     * {@code _histRev}).
+     * {@code _histRev}). Runs on the production mapper and codec registry
+     * ({@link PersistenceModule}), not the copy this class builds for the rest.
      */
     @Test
     @DisplayName("raw append leaves the document byte-for-byte as the tree-built append did, and as a full replace holds it")
     void rawAppendMatchesTreeAppendAndFullReplace() throws Exception {
+        MongoDatabase production = productionDatabase();
+        var productionStore = new ConversationMemoryStore(production);
         for (Long fenceToken : new Long[]{null, 9L}) {
-            String a = insertBase();
-            String b = insertBase();
-            String c = insertBase();
+            String a = insertBase(productionStore);
+            String b = insertBase(productionStore);
+            String c = insertBase(productionStore);
 
             var appended = nextTurn(a, 9, fenceToken);
-            store.storeConversationMemorySnapshot(appended);
+            productionStore.storeConversationMemorySnapshot(appended);
             assertEquals(10, appended.getPersistedStepCount(), "the write took the append path");
 
             var replaced = nextTurn(b, ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT, fenceToken);
-            store.storeConversationMemorySnapshot(replaced);
+            productionStore.storeConversationMemorySnapshot(replaced);
 
             var tree = nextTurn(c, 9, fenceToken);
-            var treeStore = new ConversationMemoryStore(database);
-            var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(ConversationMemoryStoreTestAccess.encodeWithTailOnly(treeStore, tree, 9),
-                    fenceToken);
-            assertEquals(1, database.getCollection("conversationmemories").updateOne(new Document("_id", new ObjectId(c)), update).getMatchedCount());
+            var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(
+                    ConversationMemoryStoreTestAccess.encodeWithTailOnly(productionStore, tree, 9), fenceToken);
+            assertEquals(1,
+                    production.getCollection("conversationmemories").updateOne(new Document("_id", new ObjectId(c)), update).getMatchedCount());
 
-            Map<String, byte[]> docA = rawElements(a);
-            Map<String, byte[]> docB = rawElements(b);
-            Map<String, byte[]> docC = rawElements(c);
+            Map<String, byte[]> docA = rawElements(production, a);
+            Map<String, byte[]> docB = rawElements(production, b);
+            Map<String, byte[]> docC = rawElements(production, c);
             docA.remove("_id");
             docB.remove("_id");
             docC.remove("_id");
@@ -1709,12 +1713,55 @@ class MongoConversationMemoryStoreTest {
         }
     }
 
-    private String insertBase() throws Exception {
+    /**
+     * A merged append — the turn lost the race to another append and is re-applied
+     * on top of it — re-checks the size as the stored size plus {@code tailBytes},
+     * which the raw path computes from the copied array lengths. At exactly that
+     * limit the retry lands (and the snapshot forgets its baseline); one byte less
+     * and it is refused, leaving the winner's document as it was.
+     */
+    @Test
+    @DisplayName("a merged raw append re-checks the size with the tail bytes it pushes")
+    void mergedRawAppendRechecksTheSizeWithTailBytes() throws Exception {
+        MongoDatabase production = productionDatabase();
+        var productionStore = new ConversationMemoryStore(production);
+        for (int slack : new int[]{0, -1}) {
+            String id = insertBase(productionStore);
+            productionStore.storeConversationMemorySnapshot(nextTurn(id, 9, null));
+            long stored = rawDocument(production, id).getByteBuffer().remaining();
+
+            var loser = nextTurn(id, 9, null);
+            long tail = ConversationMemoryStoreTestAccess.rawAppendTailBytes(productionStore, loser, 9);
+            loser.setMaxDocumentBytes(stored + tail + slack);
+            if (slack == 0) {
+                productionStore.storeConversationMemorySnapshot(loser);
+                assertEquals(ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT, loser.getPersistedStepCount(), "merged");
+                assertEquals(1L, loser.getRevision(), "a merged append leaves the snapshot on its loaded revision");
+                assertEquals(11, rawDocument(production, id).getArray("conversationSteps").size());
+            } else {
+                assertThrows(ConversationTooLargeException.class, () -> productionStore.storeConversationMemorySnapshot(loser));
+                assertEquals(10, rawDocument(production, id).getArray("conversationSteps").size());
+            }
+        }
+    }
+
+    /** The test database with the production BSON mapper and codec registry. */
+    private static MongoDatabase productionDatabase() {
+        return database.withCodecRegistry(PersistenceModule.createCodecRegistry(PersistenceModule.createBsonObjectMapper()));
+    }
+
+    private static RawBsonDocument rawDocument(MongoDatabase db, String id) {
+        RawBsonDocument raw = db.getCollection("conversationmemories", RawBsonDocument.class).find(new Document("_id", new ObjectId(id))).first();
+        assertNotNull(raw);
+        return raw;
+    }
+
+    private static String insertBase(ConversationMemoryStore target) throws Exception {
         var base = convertConversationMemory(ConversationCorpus.memory(9, 5));
         base.setConversationId(null);
         base.setId(null);
         base.setPersistedStepCount(ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT);
-        return store.storeConversationMemorySnapshot(base);
+        return target.storeConversationMemorySnapshot(base);
     }
 
     private static ConversationMemorySnapshot nextTurn(String id, int persistedStepCount, Long fenceToken) {
@@ -1732,10 +1779,8 @@ class MongoConversationMemoryStoreTest {
      * The stored document's top-level elements (type, name, value), in order, as
      * raw bytes.
      */
-    private static Map<String, byte[]> rawElements(String id) {
-        RawBsonDocument raw = database.getCollection("conversationmemories", RawBsonDocument.class)
-                .find(new Document("_id", new ObjectId(id))).first();
-        assertNotNull(raw);
+    private static Map<String, byte[]> rawElements(MongoDatabase db, String id) {
+        RawBsonDocument raw = rawDocument(db, id);
         ByteBuffer buffer = raw.getByteBuffer().asNIO();
         byte[] bytes = new byte[buffer.remaining()];
         buffer.get(bytes);

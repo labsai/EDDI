@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.datastore.bootstrap.PersistenceModule;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -11,13 +12,21 @@ import ai.labs.eddi.perf.ConversationCorpus;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import org.bson.BsonArray;
+import org.bson.BsonBinaryWriter;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
+import org.bson.BsonInvalidOperationException;
+import org.bson.BsonNull;
+import org.bson.BsonString;
 import org.bson.Document;
 import org.bson.RawBsonDocument;
 import org.bson.codecs.BsonDocumentCodec;
 import org.bson.codecs.configuration.CodecRegistry;
+import org.bson.io.BasicOutputBuffer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -31,6 +40,8 @@ import java.util.stream.Stream;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -89,7 +100,58 @@ class ConversationMemoryStoreRawAppendTest {
                     s.setOrigin(null);
                     s.getConversationProperties().clear();
                     s.getPendingLongTermWrites().clear();
+                }),
+                new Shape("non-ASCII names and values, supplementary characters", 4, 3, null, s -> {
+                    s.getConversationProperties().put("gr\u00f6\u00dfe-\ud83d\ude00",
+                            new Property("gr\u00f6\u00dfe-\ud83d\ude00", "\u043a\u043b\u044e\u0447 \ud834\udd1e \u4e2d\u6587",
+                                    Property.Scope.conversation));
+                    s.getConversationOutputs().getLast().put("\u043a\u043b\u044e\u0447-\ud834\udd1e", "\ud83d\ude00 caf\u00e9");
+                    s.setUserId("\u00fcser-\ud83d\udc4d");
                 }));
+    }
+
+    @Test
+    @DisplayName("a missing or non-array step/output element fails as BsonDocument.getArray failed on the tree")
+    void missingAndNonArrayTails() {
+        var arrays = new BsonDocument("schemaVersion", new BsonInt32(3)).append("conversationSteps", new BsonArray())
+                .append("conversationOutputs", new BsonArray());
+        for (String key : List.of("conversationSteps", "conversationOutputs")) {
+            var missing = arrays.clone();
+            missing.remove(key);
+            assertSameFailure(missing);
+            var notArray = arrays.clone();
+            notArray.put(key, BsonNull.VALUE);
+            assertSameFailure(notArray);
+            var document = arrays.clone();
+            document.put(key, new BsonDocument("0", new BsonString("x")));
+            assertSameFailure(document);
+        }
+    }
+
+    private static void assertSameFailure(BsonDocument encoded) {
+        var tree = assertThrows(BsonInvalidOperationException.class, () -> ConversationMemoryStore.treeAppendUpdate(encoded, null));
+        var raw = assertThrows(BsonInvalidOperationException.class,
+                () -> ConversationMemoryStore.rawAppendUpdate(new RawBsonDocument(encoded, new BsonDocumentCodec()), null));
+        assertEquals(tree.getMessage(), raw.getMessage(), encoded.toJson());
+    }
+
+    @Test
+    @DisplayName("a top-level key encoded twice fails in the store, naming the key, instead of at the server")
+    void duplicateTopLevelKey() {
+        BasicOutputBuffer out = new BasicOutputBuffer();
+        try (BsonBinaryWriter writer = new BsonBinaryWriter(out)) {
+            writer.writeStartDocument();
+            writer.writeString("userId", "first");
+            writer.writeStartArray("conversationSteps");
+            writer.writeEndArray();
+            writer.writeStartArray("conversationOutputs");
+            writer.writeEndArray();
+            writer.writeString("userId", "second");
+            writer.writeEndDocument();
+        }
+        var raw = new RawBsonDocument(out.toByteArray());
+        var failure = assertThrows(IllegalStateException.class, () -> ConversationMemoryStore.rawAppendUpdate(raw, null));
+        assertTrue(failure.getMessage().contains("'userId'"), failure.getMessage());
     }
 
     @ParameterizedTest(name = "{0}")
