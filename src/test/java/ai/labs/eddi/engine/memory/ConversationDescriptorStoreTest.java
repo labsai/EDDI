@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -115,6 +117,107 @@ class ConversationDescriptorStoreTest {
                     .when(internalStore).getCurrentResourceId("missing");
 
             assertDoesNotThrow(() -> store.updateTimeStamp("missing"));
+        }
+    }
+
+    // ==================== stamp throttle ====================
+
+    @Nested
+    @DisplayName("updateTimeStamp with eddi.conversations.last-modified-min-interval-seconds")
+    class StampThrottleTests {
+
+        private final AtomicLong nanos = new AtomicLong(1_000_000_000L);
+
+        private void advanceSeconds(long seconds) {
+            nanos.addAndGet(TimeUnit.SECONDS.toNanos(seconds));
+        }
+
+        /** Ten turns, one second apart; returns how many stamps reached the store. */
+        private int tenTurnsOneSecondApart() {
+            for (int turn = 0; turn < 10; turn++) {
+                store.updateTimeStamp("conv-1");
+                advanceSeconds(1);
+            }
+            return mockingDetails(internalStore).getInvocations().stream()
+                    .filter(i -> i.getMethod().getName().equals("touchLastModified")).toList().size();
+        }
+
+        @Test
+        @DisplayName("interval 0 (the default): every turn stamps")
+        void intervalZeroStampsEveryTurn() {
+            doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            store.configureStampThrottle(0, nanos::get);
+
+            assertEquals(10, tenTurnsOneSecondApart());
+        }
+
+        @Test
+        @DisplayName("the configured property takes effect through the bean's @PostConstruct")
+        void configuredPropertyIsApplied() {
+            doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            store.lastModifiedMinIntervalSeconds = 60;
+            store.initStampThrottle();
+
+            store.updateTimeStamp("conv-1");
+            store.updateTimeStamp("conv-1");
+
+            verify(internalStore, times(1)).touchLastModified(eq("conv-1"), anyLong());
+        }
+
+        @Test
+        @DisplayName("a directly constructed store has no throttle")
+        void noThrottleWithoutConfiguration() {
+            doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+
+            assertEquals(10, tenTurnsOneSecondApart());
+        }
+
+        @Test
+        @DisplayName("interval 4: ten turns a second apart stamp on turns 1, 5 and 9")
+        void intervalSkipsStampsWithinIt() {
+            doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            store.configureStampThrottle(4, nanos::get);
+
+            assertEquals(3, tenTurnsOneSecondApart());
+        }
+
+        @Test
+        @DisplayName("each conversation is throttled on its own")
+        void perConversation() {
+            doReturn(true).when(internalStore).touchLastModified(anyString(), anyLong());
+            store.configureStampThrottle(60, nanos::get);
+
+            store.updateTimeStamp("conv-1");
+            store.updateTimeStamp("conv-2");
+            store.updateTimeStamp("conv-1");
+
+            verify(internalStore, times(1)).touchLastModified(eq("conv-1"), anyLong());
+            verify(internalStore, times(1)).touchLastModified(eq("conv-2"), anyLong());
+        }
+
+        @Test
+        @DisplayName("a failed stamp does not start the interval: the next turn stamps")
+        void failedStampIsRetried() {
+            doThrow(new IllegalStateException("db down")).doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            store.configureStampThrottle(60, nanos::get);
+
+            store.updateTimeStamp("conv-1");
+            store.updateTimeStamp("conv-1");
+            store.updateTimeStamp("conv-1");
+
+            verify(internalStore, times(2)).touchLastModified(eq("conv-1"), anyLong());
+        }
+
+        @Test
+        @DisplayName("a missing live descriptor does not start the interval either")
+        void missingDescriptorIsRetried() {
+            doReturn(false).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            store.configureStampThrottle(60, nanos::get);
+
+            store.updateTimeStamp("conv-1");
+            store.updateTimeStamp("conv-1");
+
+            verify(internalStore, times(2)).touchLastModified(eq("conv-1"), anyLong());
         }
     }
 

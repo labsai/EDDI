@@ -14,11 +14,17 @@ import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor.TitleSource;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -44,14 +50,59 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
     @Inject
     Instance<ConversationDescriptorMemo> descriptorMemoInstance;
 
+    /**
+     * The shortest time, in seconds, between two stamps of one conversation's
+     * {@code lastModifiedOn} from this node; {@code 0} (the default, and what a
+     * directly constructed instance gets) stamps on every turn. See
+     * {@link #updateTimeStamp}.
+     */
+    @ConfigProperty(name = "eddi.conversations.last-modified-min-interval-seconds", defaultValue = "0")
+    long lastModifiedMinIntervalSeconds;
+
+    /**
+     * Upper bound on the conversations whose last stamp this node remembers. An
+     * evicted entry costs one extra stamp, never a missed one; at roughly 200 bytes
+     * an entry this stays under 5 MB.
+     */
+    static final long STAMP_MEMO_MAX_ENTRIES = 20_000;
+
+    /**
+     * The conversations this node stamped within the interval; {@code null} when
+     * the interval is 0. An entry expires once the interval has passed since its
+     * stamp.
+     */
+    private volatile Cache<String, Boolean> recentlyStamped;
+
     @Inject
     public ConversationDescriptorStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
         descriptorStore = new DescriptorStore<>(storageFactory, documentBuilder, ConversationDescriptor.class);
     }
 
+    @PostConstruct
+    void initStampThrottle() {
+        configureStampThrottle(lastModifiedMinIntervalSeconds, Ticker.systemTicker());
+    }
+
+    /** Sets up (or, at {@code seconds <= 0}, switches off) the stamp throttle. */
+    void configureStampThrottle(long seconds, Ticker ticker) {
+        recentlyStamped = seconds <= 0
+                ? null
+                : Caffeine.newBuilder().maximumSize(STAMP_MEMO_MAX_ENTRIES).expireAfterWrite(Duration.ofSeconds(seconds)).ticker(ticker)
+                        .build();
+    }
+
     /**
      * Stamps the conversation's {@code lastModifiedOn}, which the retention sweep
      * and the listings sort and filter on, with one update of that field.
+     * <p>
+     * With {@code eddi.conversations.last-modified-min-interval-seconds} above 0, a
+     * conversation this node stamped successfully less than that long ago is not
+     * stamped again. The stored value then trails the conversation's last turn by
+     * less than the interval: the first turn a node runs for a conversation always
+     * stamps, a failed stamp is not remembered (the next turn retries), and there
+     * is no trailing stamp, so the last turn before a pause can be up to the
+     * interval older than what is stored. Each node keeps its own record, so a
+     * conversation moving between nodes is stamped more often, never less.
      * <p>
      * This used to be a read-modify-write: the current id, the descriptor read
      * twice over and a version-checked replace of the whole document — three reads
@@ -61,28 +112,40 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
      */
     @Override
     public void updateTimeStamp(String conversationId) {
+        Cache<String, Boolean> throttle = recentlyStamped;
+        if (throttle != null && conversationId != null && throttle.getIfPresent(conversationId) != null) {
+            return;
+        }
         ConversationDescriptorMemo.forget(descriptorMemoInstance, conversationId);
         long now = System.currentTimeMillis();
+        boolean stamped;
         try {
-            if (!descriptorStore.touchLastModified(conversationId, now)) {
+            stamped = descriptorStore.touchLastModified(conversationId, now);
+            if (!stamped) {
                 LOGGER.debugf("No live descriptor to stamp for conversation %s", sanitize(conversationId));
             }
         } catch (UnsupportedOperationException e) {
-            updateTimeStampByRewrite(conversationId, now);
+            stamped = updateTimeStampByRewrite(conversationId, now);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not update lastModifiedOn of conversation %s: %s", sanitize(conversationId), e.getMessage());
+            stamped = false;
+        }
+        if (stamped && throttle != null && conversationId != null) {
+            throttle.put(conversationId, Boolean.TRUE);
         }
     }
 
     /** For a storage backend that cannot update a single field. */
-    private void updateTimeStampByRewrite(String conversationId, long now) {
+    private boolean updateTimeStampByRewrite(String conversationId, long now) {
         try {
             var resourceId = descriptorStore.getCurrentResourceId(conversationId);
             var descriptor = descriptorStore.readDescriptor(conversationId, resourceId.getVersion());
             descriptor.setLastModifiedOn(new Date(now));
             descriptorStore.setDescriptor(conversationId, resourceId.getVersion(), descriptor);
+            return true;
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
             LOGGER.debugf("No live descriptor to stamp for conversation %s", sanitize(conversationId));
+            return false;
         }
     }
 
