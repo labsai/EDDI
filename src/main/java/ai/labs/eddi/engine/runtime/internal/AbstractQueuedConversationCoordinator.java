@@ -285,15 +285,23 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
     }
 
     /**
+     * The error text every dead-letter sink stores. An exception message routinely
+     * carries a resolved URL or a provider's error body, and dead letters are
+     * served by the dead-letter REST endpoints: credential shapes are redacted with
+     * the rules the logs use, the same way for the node-local ring and the shared
+     * stream.
+     */
+    protected static String deadLetterError(Throwable failure, String fallback) {
+        return failure.getMessage() != null ? SecretRedactionFilter.redact(failure.getMessage()) : fallback;
+    }
+
+    /**
      * The in-memory ring buffer; also the cluster coordinator's degraded fallback.
      *
      * @return the id of the entry recorded
      */
     protected final String recordLocalDeadLetter(String conversationId, Throwable failure, Callable<Void> task) {
-        // An exception message routinely carries a resolved URL or a provider's error
-        // body, and this entry is served by the dead-letter REST endpoints: credential
-        // shapes are redacted with the rules the logs use.
-        String error = failure.getMessage() != null ? SecretRedactionFilter.redact(failure.getMessage()) : "unknown";
+        String error = deadLetterError(failure, "unknown");
         long timestamp = System.currentTimeMillis();
         String payload = deadLetterPayload(conversationId, error, timestamp);
 

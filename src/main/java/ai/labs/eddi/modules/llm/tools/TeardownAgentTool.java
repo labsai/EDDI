@@ -16,6 +16,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -107,6 +108,23 @@ public class TeardownAgentTool {
     /** The descriptor store a permanent delete flags and records through. */
     public TeardownAgentTool withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
         this.descriptorStore = descriptorStore;
+        return this;
+    }
+
+    /**
+     * The running discussion this member belongs to, or null. A teardown is
+     * recorded on it at once: its {@code maxCreatedAgentsPerDiscussion} reservation
+     * counts the live created-agent list, so a slot freed only when the member's
+     * turn ended refused a replacement created in the same turn.
+     */
+    private GroupConversation liveDiscussion;
+
+    /**
+     * The running discussion the calling member belongs to; a teardown frees its
+     * discussion-wide creation slot there immediately. {@code null}: none.
+     */
+    public TeardownAgentTool withLiveDiscussion(GroupConversation liveDiscussion) {
+        this.liveDiscussion = liveDiscussion;
         return this;
     }
 
@@ -533,6 +551,11 @@ public class TeardownAgentTool {
         tornDownAgentIds.add(agentId);
         createdAgentIds.remove(agentId);
         retainedAgentIds.remove(agentId);
+        if (liveDiscussion != null) {
+            // The discussion-wide creation cap counts the live list, which otherwise
+            // learns of the teardown only when this member's turn ends.
+            liveDiscussion.recordTeardown(agentId);
+        }
     }
 
     /**

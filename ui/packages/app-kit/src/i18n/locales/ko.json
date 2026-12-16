@@ -323,15 +323,15 @@
     "runOnNoCodes": "비어 있는 \"실행할 코드\" 목록은 어떤 상태 코드와도 일치하지 않으므로 이 명령은 실행되지 않습니다.",
     "useDefaultCodes": "기본값 사용",
     "httpCodeFilterDefaults": "비어 있는 필드는 표시된 기본 코드를 사용합니다.",
-    "scopeSecretUnsupported": "(여기서는 볼트에 저장되지 않음)",
-    "scopeSecretWarning": "이 명령에서는 secret 범위가 볼트에 저장되지 않으며 값이 평문으로 저장됩니다. 다른 범위를 선택하고 자격 증명은 시크릿 볼트에 보관하세요.",
     "skipNone": "없음 — 건너뛰는 코드 없음",
     "runSkipConflict": "{{codes}}이(가) 건너뛰기 목록에도 있으므로 이 명령은 해당 코드에서 실행되지 않습니다.",
     "httpCodeFilterSkipSet": "\"실행할 코드\"가 비어 있으면 200, 201을 사용하고, \"건너뛸 코드\"가 비어 있으면 아무것도 건너뛰지 않습니다.",
     "useDefaultSkipCodes": "기본 건너뛰기 목록 사용",
     "scope": "범위",
     "retryIdempotency": "{{method}}은(는) 멱등이 아닙니다. 재시도한 요청이 이미 처리되었을 수 있습니다(중복 주문, 결제, 메시지). 멱등성 키 등으로 엔드포인트가 반복을 무시할 때만 재시도를 켜세요.",
-    "bodyEscapeHelp": "서버가 이스케이프하도록 설정되어 있지 않으면 값은 그대로 삽입되므로 따옴표가 포함된 값이 JSON 문자열을 벗어날 수 있습니다. 직접 이스케이프하려면 앞뒤에 따옴표 없이 json:serialize로 감싸세요. 예: {json:serialize(memory.current.input)}"
+    "bodyEscapeHelp": "서버가 이스케이프하도록 설정되어 있지 않으면 값은 그대로 삽입되므로 따옴표가 포함된 값이 JSON 문자열을 벗어날 수 있습니다. 직접 이스케이프하려면 앞뒤에 따옴표 없이 json:serialize로 감싸세요. 예: {json:serialize(memory.current.input)}",
+    "scopeSecretHint": "보관소에 저장: 속성에는 값 자체가 아닌 ${vault:…} 참조가 들어갑니다. 텍스트 값만 보관할 수 있으며, 보관소가 구성되지 않으면 턴이 실패합니다.",
+    "scopeSecretToObjectPath": "보관소에 저장하는 값은 경로에도 쓸 수 없습니다. \"대상 객체 경로\"를 비우세요. 그렇지 않으면 턴이 실패합니다."
   },
   "llmEditor": {
     "unknownType": "{{type}} (사용자 지정)"
@@ -353,6 +353,7 @@
     "valuePlaceholder": "Secret 값 입력…",
     "store": "Secret 저장",
     "storeSuccess": "Secret \"{{key}}\" 저장됨",
+    "storeGrantWarning": "시크릿 \"{{key}}\"을(를) 저장했습니다 — 권한을 확인하세요",
     "descriptionLabel": "설명 (선택)",
     "allowedHosts": "허용된 대상",
     "allowedHostsAdd": "허용 호스트 추가",
@@ -483,7 +484,6 @@
     "cost": "비용",
     "copy": "프롬프트 복사",
     "copied": "복사됨!",
-    "replay": "이 턴 다시 재생",
     "toolCalls": "도구 호출",
     "step": "단계",
     "roleSystem": "시스템 프롬프트",
@@ -492,7 +492,9 @@
     "roleTool": "도구 결과",
     "collapse": "접기",
     "showMore": "더 보기",
-    "temperature": "온도"
+    "temperature": "온도",
+    "rerunLast": "마지막 턴 다시 실행",
+    "rerunOnlyLast": "마지막 턴만 다시 실행할 수 있습니다."
   },
   "groups": {
     "closeConfirmDescription": "종료하면 모든 멤버 대화가 영구적으로 종료되고 임시 에이전트가 정리됩니다. 더 이상의 후속 조치나 계속 진행이 불가능합니다. 되돌릴 수 없습니다.",

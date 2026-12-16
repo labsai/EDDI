@@ -169,7 +169,7 @@ class A2AFileEgressLoopTest {
         var spec = ToolSpecification.builder().name(TOOL).description("Reviews documents")
                 .parameters(JsonObjectSchema.builder().addStringProperty("message").build()).build();
         ToolExecutor plain = (_, _) -> "text only";
-        when(a2aToolProviderManager.discoverTools(any())).thenReturn(new A2AToolProviderManager.A2AToolsResult(List.of(spec),
+        when(a2aToolProviderManager.discoverTools(any(), any())).thenReturn(new A2AToolProviderManager.A2AToolsResult(List.of(spec),
                 Map.of(TOOL, plain), Map.of(), Map.of(TOOL, new PeerBinding(new RemoteEndpoint(URL, RemoteDialect.V1_0), peerConfig))));
         when(a2aToolProviderManager.filePolicy(any())).thenReturn(new EgressGate.Policy(true, Set.of(), 5, 10_485_760L));
         when(a2aToolProviderManager.executeWithFiles(any(), anyString(), anyList()))
@@ -183,7 +183,7 @@ class A2AFileEgressLoopTest {
         when(memory.getConversationId()).thenReturn(CONV);
         when(memory.getUserId()).thenReturn(USER_ID);
         when(memory.getCurrentStep()).thenReturn(currentStep);
-        when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any()))
+        when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> inv.getArgument(2));
         when(tenantQuotaService.getDefaultTenantId()).thenReturn("t");
         when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);

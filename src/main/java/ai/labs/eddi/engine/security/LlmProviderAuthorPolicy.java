@@ -248,6 +248,28 @@ public class LlmProviderAuthorPolicy {
     }
 
     /**
+     * Whether {@link #requireMayAuthor} would refuse a <em>new</em> LLM
+     * configuration whose task runs on {@code provider}, written by a caller who is
+     * or is not an administrator. For code that writes such a configuration for
+     * somebody (a sub-agent's setup) and can refuse up front instead of failing
+     * half-way through.
+     */
+    public boolean refusesNewProvider(String provider, boolean callerIsAdmin) {
+        if (!authorizationEnabled || callerIsAdmin || provider == null) {
+            return false;
+        }
+        return restrictedProviders.contains(provider.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * As {@link #refusesNewProvider}, for a new configuration that turns content
+     * logging on.
+     */
+    public boolean refusesNewContentLogging(boolean callerIsAdmin) {
+        return authorizationEnabled && !callerIsAdmin && !contentLoggingEditorsAllowed;
+    }
+
+    /**
      * What a document asks for that needs an administrator, each bound to the
      * element (task, step) that sets it.
      */

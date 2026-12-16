@@ -58,6 +58,7 @@ import {
 import {
   AgentConversation,
   initialConversationState,
+  latestStepMark,
   RECONNECT_DELAYS_MS,
   STOP_VERIFY_DELAYS_MS,
   type AgentConversationState,
@@ -1400,9 +1401,57 @@ async function loadConversationIntoStore(
   // and the load ticket, so these are the values that identify this install.
   if (snapshot.conversationState === "IN_PROGRESS") {
     void followExecutingTurn(conversationId, store.getState().conversationEpoch, latestLoadRequest);
+  } else if (chatConversation.isDraining(conversationId)) {
+    // A say turn never persists IN_PROGRESS: while it runs, the read above
+    // answers READY with the step before it, so the turn the user left running
+    // (its stream still draining) is in neither the read nor the state. Follow
+    // it until a read holds a newer step.
+    void followDetachedTurn(
+      conversationId,
+      store.getState().conversationEpoch,
+      latestLoadRequest,
+      stepMarkOf(snapshot),
+    );
   }
 
   return snapshot;
+}
+
+/** The controller's mark of a read's latest stored step, for the Manager's snapshot type. */
+function stepMarkOf(snapshot: SimpleConversationMemorySnapshot): string | null {
+  return latestStepMark(snapshot as unknown as Partial<ConversationSnapshot>);
+}
+
+/**
+ * Re-read a reopened conversation whose last turn is still running from a
+ * stream that was detached when the user left it, until a read holds a step
+ * newer than the one installed (or the stream has ended), then install that
+ * read. The input shows as processing meanwhile, so the question is not sent a
+ * second time. Stops without writing once anything else replaces the transcript.
+ */
+async function followDetachedTurn(conversationId: string, epoch: number, request: number, baseline: string | null) {
+  const store = useChatStore;
+  const owns = () => request === latestLoadRequest && store.getState().conversationEpoch === epoch;
+  store.getState().setProcessing(true);
+  const deadline = Date.now() + EXECUTING_TURN_FOLLOW_MS;
+  try {
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, EXECUTING_TURN_POLL_MS));
+      if (!owns()) return;
+      const stillRunning = chatConversation.isDraining(conversationId);
+      const snapshot = await readConversation("production", "", conversationId, false);
+      if (!owns()) return;
+      const moved = stepMarkOf(snapshot) !== baseline;
+      if ((moved && snapshot.conversationState !== "IN_PROGRESS") || !stillRunning) {
+        installSnapshot(snapshot);
+        return;
+      }
+    }
+  } catch {
+    // Unreadable: keep what is on screen; a reload shows the rest.
+  } finally {
+    if (owns()) store.getState().setProcessing(false);
+  }
 }
 
 /** How often a reopened conversation whose turn is still executing is re-read. */
@@ -1473,8 +1522,51 @@ function adoptConversationState(snapshot: SimpleConversationMemorySnapshot): voi
 export function clearChatPause(conversationId: string | null, state?: ConversationState): void {
   const chatState = useChatStore.getState();
   if (!conversationId || chatState.conversationId !== conversationId) return;
+  // Once per pause: the pause notice (onResolved) and the decision that ended
+  // it (useResumeConversation) both report it, and a second call would start a
+  // second follow of the same resumed turn. A conversation that was not paused
+  // here has nothing to unlock, and its controller holds no pause either.
+  if (!chatState.isPaused) return;
   chatState.setPaused(false, null);
   chatConversation.pauseResolved(state);
+  // A pause decided elsewhere is resumed by the decider's /resume, on no
+  // stream this page holds: nothing would bring its reply here until a reload,
+  // and the composer would unlock while the resumed turn still runs. A known
+  // end state (a cancel) has nothing to show.
+  if (state === undefined) void showResolvedPause(conversationId);
+}
+
+/**
+ * Re-read a conversation whose pause was just decided elsewhere and show what
+ * the resumed turn did. While the turn is still executing (approval-status
+ * reports a pause resolved as soon as it reads IN_PROGRESS) the composer stays
+ * locked and the turn is followed until it settles. Writes nothing once the
+ * transcript on screen has been replaced by anything else.
+ */
+async function showResolvedPause(conversationId: string): Promise<void> {
+  const store = useChatStore;
+  const epoch = store.getState().conversationEpoch;
+  const request = latestLoadRequest;
+  const owns = () =>
+    request === latestLoadRequest &&
+    store.getState().conversationEpoch === epoch &&
+    store.getState().conversationId === conversationId;
+  store.getState().setProcessing(true);
+  let following = false;
+  try {
+    const snapshot = await readConversation("production", "", conversationId, false);
+    if (!owns()) return;
+    if (snapshot.conversationState === "IN_PROGRESS") {
+      following = true;
+      void followExecutingTurn(conversationId, epoch, request);
+      return;
+    }
+    installSnapshot(snapshot);
+  } catch {
+    // Unreadable: keep what is on screen; a reload shows the rest.
+  } finally {
+    if (!following && owns()) store.getState().setProcessing(false);
+  }
 }
 
 /**
@@ -1653,6 +1745,11 @@ async function moveStepAndReload(move: "undo" | "redo"): Promise<boolean> {
   const { selectedAgentId, conversationId } = store.getState();
   if (!selectedAgentId || !conversationId) throw new Error("No active conversation");
   if (stepMoveInFlight) return false;
+  // The transcript ends in a turn that was stopped: the server stored nothing
+  // of it, so its last step is the turn BEFORE the one on screen. Undoing the
+  // turn the user is looking at takes it off the screen; `/undo` would take
+  // back the earlier turn as well.
+  if (move === "undo" && chatConversation.dropDiscardedTurn()) return true;
   stepMoveInFlight = true;
   try {
     const moved = move === "undo"
@@ -1724,13 +1821,28 @@ export function useEndConversation() {
   });
 }
 
-/** Rerun the last conversation step (retry after error), then reload. */
+/**
+ * Rerun the last conversation step (retry after error), then reload.
+ *
+ * Resolves `null` when the transcript ended in a stopped turn the server did
+ * not store: `/rerun` re-executes the last STORED step, the turn before it, so
+ * that turn is sent again as the new turn it is instead. The resend is started,
+ * not awaited: it is an ordinary streamed turn, and while this mutation is
+ * pending the panel offers no Stop.
+ */
 export function useRerunConversation() {
   const store = useChatStore;
   return useMutation({
     mutationFn: async () => {
       const { selectedAgentId, conversationId } = store.getState();
       if (!selectedAgentId || !conversationId) throw new Error("No active conversation");
+
+      if (chatConversation.discardedTurn) {
+        // The turn is under way (the controller marks it processing before the
+        // first await); its failures are presented by the controller.
+        void chatConversation.retry();
+        return null;
+      }
 
       // Trigger server-side re-execution
       await rerunLastStep(conversationId);

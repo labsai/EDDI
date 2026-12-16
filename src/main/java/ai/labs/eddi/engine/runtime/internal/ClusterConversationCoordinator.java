@@ -339,7 +339,7 @@ public class ClusterConversationCoordinator extends AbstractQueuedConversationCo
 
     @Override
     protected void routeToDeadLetter(String conversationId, Throwable failure, Callable<Void> task) {
-        String error = failure.getMessage() != null ? failure.getMessage() : failure.getClass().getSimpleName();
+        String error = deadLetterError(failure, failure.getClass().getSimpleName());
         long timestamp = System.currentTimeMillis();
         Map<String, Object> turn = describe(task);
         DeadLetterClassifier.Classification classification = DeadLetterClassifier.classify(failure, turn);

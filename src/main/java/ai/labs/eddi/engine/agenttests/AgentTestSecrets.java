@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantChecker;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -103,8 +104,10 @@ public class AgentTestSecrets {
      * The one call into {@link SecretResolver}, kept on its own so a change of its
      * signature is a one-line change here.
      */
-    private String resolveVaultValue(String reference) {
-        return secretResolver.resolveValue(reference);
+    private String resolveVaultValue(String reference, String agentId) {
+        // For the agent under test: the resolver enforces the secret's grant for that
+        // agent, bound to the same vault state as the value it reads.
+        return secretResolver.resolveValue(reference, SecretAccess.agent(agentId));
     }
 
     private String resolveReference(String key, String reference, String agentId) throws UnavailableSecretException {
@@ -122,7 +125,14 @@ public class AgentTestSecrets {
         if (!SecretMetadata.grantsAllAgents(metadata.allowedAgents()) && !metadata.allowedAgents().contains(agentId)) {
             throw new UnavailableSecretException(where + " is not granted to the agent under test (" + agentId + ")");
         }
-        String value = resolveVaultValue(reference);
+        String value;
+        try {
+            value = resolveVaultValue(reference, agentId);
+        } catch (SecretResolver.SecretChangingException e) {
+            throw new UnavailableSecretException(where + " could not be resolved: the secret was being changed; try again");
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new UnavailableSecretException(where + " is not granted to the agent under test (" + agentId + ")");
+        }
         if (value == null || value.equals(reference) || SecretReference.isVaultReference(value)) {
             throw new UnavailableSecretException(where + " could not be resolved");
         }

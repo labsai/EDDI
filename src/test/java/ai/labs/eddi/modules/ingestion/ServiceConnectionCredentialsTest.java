@@ -175,13 +175,13 @@ class ServiceConnectionCredentialsTest {
         // resolver also refusing.
         ConnectionResolver resolver = mock(ConnectionResolver.class);
         when(resolver.bindingOf(anyString())).thenReturn(Optional.of(Binding.PER_USER));
-        when(resolver.resolve(anyString(), any(), any())).thenReturn(new ResolvedCredential("Authorization", "Bearer alice"));
+        when(resolver.resolve(anyString(), any(), any(), any())).thenReturn(new ResolvedCredential("Authorization", "Bearer alice"));
 
         var failure = assertThrows(SourceException.class,
                 () -> new ServiceConnectionCredentials(resolver).resolve("google-drive-sa", DRIVE_URL));
 
         assertEquals(SourceError.Kind.AUTH, failure.error().kind());
-        verify(resolver, never()).resolve(anyString(), any(), any());
+        verify(resolver, never()).resolve(anyString(), any(), any(), any());
     }
 
     @Test

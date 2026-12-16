@@ -2676,6 +2676,12 @@ export const handlers = [
             truncationStrategy: "truncate",
             perToolLimits: { webscraper: 2000 },
           },
+          // PDF documents (EDDI 6.7+): only keys the backend accepts in this version.
+          documents: {
+            structure: "ON_DEMAND",
+            split: { strategy: "OUTLINE", maxUnits: 40 },
+            sharing: { delegation: true },
+          },
         },
       ],
     });
@@ -3054,6 +3060,23 @@ export const handlers = [
         trigger: "SCHEDULED",
       },
     ]);
+  }),
+
+  // The source's work table by state, and the retry of its failed documents.
+  http.get("*/ragstore/rags/:id/sources/:sourceId/work", ({ params }) => {
+    return HttpResponse.json({
+      sourceId: params.sourceId,
+      queued: 0,
+      deferred: 0,
+      inFlight: 0,
+      done: 42,
+      failed: 0,
+      nextAttemptAt: null,
+    });
+  }),
+
+  http.post("*/ragstore/rags/:id/sources/:sourceId/retry-failed", ({ params }) => {
+    return HttpResponse.json({ sourceId: params.sourceId, requeued: 0 });
   }),
 
   http.post("*/ragstore/rags/:id/sources/:sourceId/run", () => {

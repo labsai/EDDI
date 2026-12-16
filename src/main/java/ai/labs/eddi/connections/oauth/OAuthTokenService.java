@@ -383,10 +383,16 @@ public class OAuthTokenService implements AccessTokenSupplier {
     /**
      * The OAuth identity is part of the key: a caller that already sees a changed
      * client, endpoint, scope, audience or key must not join a flight still
-     * acquiring a token for the previous one.
+     * acquiring a token for the previous one. So is the credential the copy is
+     * pinned to ({@code clientCredentialReference}): two copies of one stored
+     * connection can sign with different keys (a discovery request pinned to a
+     * replacement while an acquisition still holds the old, rejected one), and a
+     * request must not inherit the failure of a flight that never used its key.
      */
     private static String flightKey(String tenantId, ConnectionConfiguration connection, String principal) {
-        return tenantId + "|" + connection.getName() + "|" + principal + "|" + OAuthConfig.identityFingerprint(connection.getOauth());
+        OAuthConfig oauth = connection.getOauth();
+        String credential = oauth == null ? "" : String.valueOf(oauth.clientCredentialReference(connection.getAuthType()));
+        return tenantId + "|" + connection.getName() + "|" + principal + "|" + OAuthConfig.identityFingerprint(oauth) + "|" + credential;
     }
 
     /**

@@ -477,6 +477,16 @@ public final class ModelOutputParser {
         StringBuilder out = new StringBuilder();
         int n = text.length();
         int i = from;
+        // Quotes that could close the value in a malformed reply (see weakEnd): the
+        // last one before a closing brace or a trailing comma, and the first one
+        // before the next key with the comma missing. Each as the value length and
+        // the index after the quote, or -1.
+        int braceLength = -1;
+        int braceEnd = -1;
+        int keyLength = -1;
+        int keyEnd = -1;
+        // Asked once, not per candidate, so the read stays linear.
+        boolean closedReply = endsWithClosingBrace(text);
         while (i < n) {
             char c = text.charAt(i);
             if (c == '\\') {
@@ -512,14 +522,133 @@ public final class ModelOutputParser {
                 continue;
             }
             if (c == '"' && endsValue(text, i + 1)) {
+                if (keyEnd >= 0) {
+                    // A comma was missing before the next key: what follows it is that
+                    // member, not this value.
+                    out.setLength(keyLength);
+                    end[0] = keyEnd;
+                    return out.toString();
+                }
                 end[0] = i + 1;
                 return out.toString();
+            }
+            if (c == '"') {
+                int weak = weakEnd(text, i + 1, closedReply);
+                if (weak == WEAK_BRACE) {
+                    braceLength = out.length();
+                    braceEnd = i + 1;
+                } else if (weak == WEAK_NEXT_KEY && keyEnd < 0 && nextMemberIsComplete(text, i + 1)) {
+                    keyLength = out.length();
+                    keyEnd = i + 1;
+                }
             }
             out.append(c);
             i++;
         }
+        // No strong end, but a quote that closes the value in one of the common
+        // malformations: a missing comma before the next key, a trailing comma or text
+        // after the closing brace. Ending there keeps that residue ("Hello\",}") out
+        // of the value; a reply that was simply cut off has no such quote.
+        if (keyEnd >= 0) {
+            out.setLength(keyLength);
+            end[0] = keyEnd;
+            return capped(out, maxChars);
+        }
+        if (braceEnd >= 0) {
+            out.setLength(braceLength);
+            end[0] = braceEnd;
+            return capped(out, maxChars);
+        }
         end[0] = n;
         return capped(out, maxChars);
+    }
+
+    /**
+     * Whether what follows a quote that might close a value, with the comma
+     * missing, really is the next member rather than quoted text inside the value:
+     * the key's value, when it is a string, must close at its first unescaped quote
+     * with a real end after it. {@code "summary": "fake" inside} is a quotation,
+     * not a member; {@code "title":"t"} then the end of the object is one. A value
+     * that is not a string, or text cut off before the value, counts as complete.
+     */
+    private static boolean nextMemberIsComplete(String text, int afterQuote) {
+        int keyStart = skipWhitespace(text, afterQuote);
+        var key = NEXT_KEY.matcher(text).region(keyStart, text.length());
+        if (!key.lookingAt()) {
+            return false;
+        }
+        int valueStart = skipWhitespace(text, key.end());
+        if (valueStart >= text.length() || text.charAt(valueStart) != '"') {
+            return true;
+        }
+        int i = valueStart + 1;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (c == '"') {
+                return endsValue(text, i + 1);
+            }
+            i++;
+        }
+        // cut off inside the value: nothing contradicts it
+        return true;
+    }
+
+    /** {@link #weakEnd}: no weak end. */
+    private static final int WEAK_NONE = 0;
+    /** {@link #weakEnd}: a closing brace or a trailing comma follows the quote. */
+    private static final int WEAK_BRACE = 1;
+    /** {@link #weakEnd}: the next key follows the quote with no comma between. */
+    private static final int WEAK_NEXT_KEY = 2;
+
+    /**
+     * How a quote followed by {@code text[from..]} may close a value in a reply
+     * that is malformed after it, where {@link #endsValue} sees no end: a comma and
+     * then the closing brace (a trailing comma), a closing brace followed by
+     * anything (text after the object), or whitespace and the next quoted key with
+     * no comma before it (a missing comma) in a reply whose last character, a
+     * closing code fence aside, is a closing brace.
+     */
+    private static int weakEnd(String text, int from, boolean closedReply) {
+        int i = skipWhitespace(text, from);
+        if (i >= text.length()) {
+            return WEAK_NONE;
+        }
+        char c = text.charAt(i);
+        if (c == '}') {
+            return WEAK_BRACE;
+        }
+        if (c == ',') {
+            int next = skipWhitespace(text, i + 1);
+            return next < text.length() && text.charAt(next) == '}' ? WEAK_BRACE : WEAK_NONE;
+        }
+        return c == '"' && i > from && closedReply && NEXT_KEY.matcher(text).region(i, text.length()).lookingAt() ? WEAK_NEXT_KEY : WEAK_NONE;
+    }
+
+    /**
+     * Whether the text ends with {@code }}, ignoring whitespace and a closing code
+     * fence.
+     */
+    private static boolean endsWithClosingBrace(String text) {
+        int last = lastNonWhitespace(text, text.length());
+        if (last >= FENCE.length() - 1 && text.startsWith(FENCE, last - FENCE.length() + 1)) {
+            last = lastNonWhitespace(text, last - FENCE.length() + 1);
+        }
+        return last >= 0 && text.charAt(last) == '}';
+    }
+
+    /**
+     * The index of the last non-whitespace character before {@code before}, or -1.
+     */
+    private static int lastNonWhitespace(String text, int before) {
+        int i = before - 1;
+        while (i >= 0 && Character.isWhitespace(text.charAt(i))) {
+            i--;
+        }
+        return i;
     }
 
     private static String capped(StringBuilder out, int maxChars) {

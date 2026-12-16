@@ -24,11 +24,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -88,6 +90,21 @@ class QuickReplyProvenanceTest {
 
         String parsed = turnTwoAnswering(memory, "Approve");
         assertTrue(parsed != null && parsed.contains("approve_refund"), "the agent's own quick reply stopped working: " + parsed);
+    }
+
+    @Test
+    @DisplayName("an agent's quick reply whose value is '*' and whose expressions are blank or absent never yields the wildcard")
+    void starValueGeneratesNoWildcard() throws Exception {
+        for (Map<String, Object> reply : List.<Map<String, Object>>of(Map.of("value", "*", "expressions", ""), Map.of("value", "*"),
+                Map.of("value", " * "))) {
+            var context = new Context(Context.ContextType.object, List.of(reply));
+            context.setServerGenerated(true);
+            var memory = turnOneOffering(context);
+
+            String parsed = turnTwoAnswering(memory, "*");
+            assertFalse(parsed != null && Arrays.stream(parsed.split(",")).anyMatch(ExpressionProvider::readsAsWildcard),
+                    "the wildcard was parsed for " + reply + ": " + parsed);
+        }
     }
 
     @Test

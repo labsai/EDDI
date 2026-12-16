@@ -6,7 +6,7 @@ import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import * as chatApi from "@eddi/app-kit/lib/api/chat";
 import { ChatPanel } from "@eddi/app-kit/components/chat/chat-panel";
-import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
+import { clearChatPause, useChatStore } from "@eddi/app-kit/hooks/use-chat";
 
 /**
  * A pause decided elsewhere, then a next turn that pauses again.
@@ -92,5 +92,116 @@ describe("ChatPanel — a pause resolved elsewhere, then a second pause", () => 
     expect(screen.getByText("second request")).toBeInTheDocument();
     expect(screen.getByText("Waiting for approval two")).toBeInTheDocument();
     expect(screen.queryByText(/was not sent/i)).toBeNull();
+  });
+});
+
+/**
+ * Approved in the inbox (or by the timeout policy): the decider's /resume runs
+ * the turn, on no stream this page holds. The notice reports the pause resolved
+ * as soon as approval-status reads IN_PROGRESS. Clearing only the banner left
+ * the reply off screen until a reload and unlocked the composer under a turn
+ * that was still running.
+ */
+describe("ChatPanel — a pause approved elsewhere", () => {
+  beforeAll(() => {
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useChatStore.getState().reset();
+    useChatStore.setState({ streamingEnabled: false });
+  });
+
+  /** A full read as the backend answers it: one step per output, the paused turn last. */
+  function conversation(conversationState: string, reply: string) {
+    return {
+      ...snapshot(conversationState, reply),
+      conversationSteps: [
+        { conversationStep: [{ key: "output:text:0", value: "Welcome" }] },
+        { conversationStep: [{ key: "input:initial", value: "Refund my order" }, { key: "output:text:0", value: reply }] },
+      ],
+      conversationOutputs: [
+        { output: [{ type: "text", text: "Welcome" }] },
+        { input: "Refund my order", output: [{ type: "text", text: reply }] },
+      ],
+    };
+  }
+
+  it("keeps the composer locked while the resumed turn runs, then shows its reply", async () => {
+    // What the conversation reads as: paused, then running the approved turn, then done.
+    let phase: "paused" | "running" | "done" = "paused";
+    server.use(
+      http.get("*/agents/:conversationId", ({ params }) => {
+        if (params.conversationId === DESCRIPTORS) return undefined;
+        if (phase === "paused") return HttpResponse.json(conversation("AWAITING_HUMAN", "Waiting for approval"));
+        if (phase === "running") return HttpResponse.json(conversation("IN_PROGRESS", "Waiting for approval"));
+        return HttpResponse.json(conversation("READY", "Refund issued: 42 EUR"));
+      }),
+    );
+    renderWithProviders(<ChatPanel />, {
+      initialRoute: "/manage/chat?agentId=agent1&conversationId=conv-1",
+    });
+    await waitFor(() => expect(useChatStore.getState().isPaused).toBe(true));
+    const user = userEvent.setup();
+
+    phase = "running";
+    await user.click(screen.getByRole("button", { name: "resolved elsewhere" }));
+    // Still running: the turn is shown as in progress, so nothing is sent into it.
+    await waitFor(() => expect(useChatStore.getState().isProcessing).toBe(true));
+    expect(screen.queryByTestId("chat-send")).not.toBeInTheDocument();
+
+    phase = "done";
+    expect(await screen.findByText("Refund issued: 42 EUR", {}, { timeout: 5000 })).toBeInTheDocument();
+    await waitFor(() => expect(useChatStore.getState().isProcessing).toBe(false));
+  });
+
+  it("shows the reply at once when the resumed turn had already finished", async () => {
+    let decided = false;
+    server.use(
+      http.get("*/agents/:conversationId", ({ params }) => {
+        if (params.conversationId === DESCRIPTORS) return undefined;
+        return HttpResponse.json(
+          decided ? conversation("READY", "Refund issued: 42 EUR") : conversation("AWAITING_HUMAN", "Waiting for approval"),
+        );
+      }),
+    );
+    renderWithProviders(<ChatPanel />, {
+      initialRoute: "/manage/chat?agentId=agent1&conversationId=conv-1",
+    });
+    await waitFor(() => expect(useChatStore.getState().isPaused).toBe(true));
+
+    decided = true;
+    await userEvent.setup().click(screen.getByRole("button", { name: "resolved elsewhere" }));
+    expect(await screen.findByText("Refund issued: 42 EUR")).toBeInTheDocument();
+  });
+
+  it("follows one pause once, though both the notice and the decision report it", async () => {
+    let decided = false;
+    let readsAfterDecision = 0;
+    server.use(
+      http.get("*/agents/:conversationId", ({ params }) => {
+        if (params.conversationId === DESCRIPTORS) return undefined;
+        if (decided) readsAfterDecision++;
+        return HttpResponse.json(
+          decided ? conversation("READY", "Refund issued: 42 EUR") : conversation("AWAITING_HUMAN", "Waiting for approval"),
+        );
+      }),
+    );
+    renderWithProviders(<ChatPanel />, {
+      initialRoute: "/manage/chat?agentId=agent1&conversationId=conv-1",
+    });
+    await waitFor(() => expect(useChatStore.getState().isPaused).toBe(true));
+
+    decided = true;
+    // The notice sees the pause resolved, and the decision made from this page
+    // (useResumeConversation.onSuccess) reports the same pause.
+    await userEvent.setup().click(screen.getByRole("button", { name: "resolved elsewhere" }));
+    clearChatPause("conv-1");
+
+    expect(await screen.findByText("Refund issued: 42 EUR")).toBeInTheDocument();
+    await waitFor(() => expect(useChatStore.getState().isProcessing).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(readsAfterDecision).toBe(1);
   });
 });

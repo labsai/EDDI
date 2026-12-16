@@ -130,5 +130,6 @@
   "conversation.send.notStoredTooLarge": "⚠️ 에이전트가 이번 차례를 실행했지만 대화가 가득 차서 답변을 저장하지 못했습니다. 메시지는 위에 그대로 있습니다. 계속하려면 새 대화를 시작하세요.",
   "conversation.send.notStoredRejected": "⚠️ 에이전트가 이번 차례를 실행했지만 대화가 데이터를 받아들이지 않아 답변을 저장하지 못했습니다. 다시 보내도 해결되지 않습니다.",
   "conversation.send.notStoredConflict": "⚠️ 에이전트가 이번 차례를 실행했지만 그사이 대화가 바뀌어 답변을 저장하지 못했습니다. 대화를 다시 불러온 뒤 메시지를 다시 보내세요.",
-  "conversation.send.conversationFull": "⚠️ 메시지가 전송되지 않았습니다 — 이 대화는 가득 찼습니다. 계속하려면 새 대화를 시작하세요."
+  "conversation.send.conversationFull": "⚠️ 메시지가 전송되지 않았습니다 — 이 대화는 가득 찼습니다. 계속하려면 새 대화를 시작하세요.",
+  "conversation.stop.discarded": "이 메시지와 그때까지 도착한 답변은 저장되지 않았습니다. 이 턴이 끝나기 전에 중지되었습니다. 계속하려면 다시 보내거나 수정하세요."
 }

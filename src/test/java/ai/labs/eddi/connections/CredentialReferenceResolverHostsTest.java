@@ -50,6 +50,16 @@ class CredentialReferenceResolverHostsTest {
         secretResolver = mock(SecretResolver.class);
         when(secretResolver.resolveValue(anyString(), any())).thenReturn("plaintext");
         allowlist = mock(VaultHostAllowlist.class);
+        // The record a value is read from: each reference is read once, and the check
+        // handed to the read is run on that record's metadata before the value is
+        // released.
+        when(secretResolver.resolveWithBinding(anyString(), any(), any())).thenAnswer(i -> {
+            Consumer<SecretMetadata> check = i.getArgument(2);
+            if (check != null) {
+                check.accept(withHosts(List.of()));
+            }
+            return new SecretResolver.BoundValue("plaintext", "binding");
+        });
         resolver = new CredentialReferenceResolver(secretResolver, globalVariableResolver, allowlist);
     }
 
@@ -57,7 +67,7 @@ class CredentialReferenceResolverHostsTest {
     @DisplayName("a destination the secret does not allow is refused as TARGET_NOT_ALLOWED, before anything is resolved")
     void refusedDestination() {
         doThrow(new VaultHostAllowlist.HostNotAllowedException("not on allowedHosts")).when(allowlist)
-                .requireAllowed(eq(Set.of("${vault:jira-token}")), eq("https://attacker.example/api"), anyString());
+                .requireAllowed(eq("${vault:jira-token}"), any(SecretMetadata.class), eq("https://attacker.example/api"), anyString());
 
         var error = assertThrows(ConnectionException.class,
                 () -> resolver.resolveVaultBackedFor("${vault:jira-token}", "https://attacker.example/api", "jira", "client secret",
@@ -87,9 +97,9 @@ class CredentialReferenceResolverHostsTest {
 
         resolver.resolveVaultBackedFor("${vars:cred}", "https://api.example.com", "jira", "client secret", SecretAccess.outsideAgentGrants("test"));
 
-        verify(allowlist).requireAllowed(eq(Set.of("${vault:allowed-key}")), eq("https://api.example.com"), anyString());
-        verify(secretResolver).resolveValue(eq("${vault:allowed-key}"), any());
-        verify(secretResolver, never()).resolveValue(eq("${vault:other-key}"), any());
+        verify(allowlist).requireAllowed(eq("${vault:allowed-key}"), any(SecretMetadata.class), eq("https://api.example.com"), anyString());
+        verify(secretResolver).resolveWithBinding(eq("${vault:allowed-key}"), any(), any());
+        verify(secretResolver, never()).resolveWithBinding(eq("${vault:other-key}"), any(), any());
     }
 
     @Test
@@ -100,8 +110,20 @@ class CredentialReferenceResolverHostsTest {
 
         resolver.resolveRequiredFor("Bearer ${vars:cred}", "https://api.example.com", "jira", "credential", SecretAccess.outsideAgentGrants("test"));
 
-        verify(secretResolver).resolveValue(eq("Bearer ${vault:allowed-key}"), any());
-        verify(secretResolver, never()).resolveValue(eq("Bearer ${vault:other-key}"), any());
+        verify(secretResolver).resolveWithBinding(eq("${vault:allowed-key}"), any(), any());
+        verify(secretResolver, never()).resolveWithBinding(eq("${vault:other-key}"), any(), any());
+    }
+
+    @Test
+    @DisplayName("the literal text around each vault reference is kept, and each reference is read with its own record check")
+    void surroundingTextIsPreserved() {
+        when(secretResolver.resolveWithBinding(eq("${vault:user}"), any(), any())).thenReturn(new SecretResolver.BoundValue("alice", "b1"));
+        when(secretResolver.resolveWithBinding(eq("${vault:pw}"), any(), any())).thenReturn(new SecretResolver.BoundValue("s3cret", "b2"));
+
+        String resolved = resolver.resolveRequiredFor("Basic ${vault:user}:${vault:pw}!", "https://api.example.com", "jira", "credential",
+                SecretAccess.outsideAgentGrants("test"));
+
+        assertEquals("Basic alice:s3cret!", resolved);
     }
 
     @Test

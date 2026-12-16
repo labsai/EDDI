@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
 import ai.labs.eddi.engine.health.HealthRollupService;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
@@ -90,6 +92,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * schedule's</li>
  * <li>{@code hitlAutonomyType=maintenance} — HITL oversight maintenance (sample
  * expiry, earned-autonomy evaluation, retention)</li>
+ * <li>{@code documentJobType=sweeper} — the document job sweeper: stale jobs
+ * re-queued, queued ones claimed ({@link DocumentJobSweeper})</li>
  * <li>{@code emailPoll=true} — a mailbox poll of an email channel
  * integration</li>
  * <li>{@code ragIngestion=true} — a crawl of a knowledge base's source</li>
@@ -144,6 +148,9 @@ public class ScheduleFireExecutor {
 
     @Inject
     HealthRollupService healthRollupService;
+
+    @Inject
+    DocumentJobSweeper documentJobSweeper;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -316,6 +323,12 @@ public class ScheduleFireExecutor {
             // HITL oversight maintenance fast-path (sample expiry, earned-autonomy
             // evaluation, retention) — a system job like alert maintenance.
             return fireHitlAutonomyMaintenance(schedule, instanceId, attemptNumber);
+        }
+        if (DocumentJobSchedules.isSweeper(md)) {
+            // Document job sweeper fast-path — a system job like alert maintenance. The
+            // fire re-queues stale jobs, claims queued ones and hands them to the runner,
+            // then returns; the job records, not this fire, are what recovery rests on.
+            return fireDocumentJobSweep(schedule, instanceId, attemptNumber);
         }
         if (ConversationContinuations.isContinuationSchedule(md)) {
             // Self-continuation fast-path: the next turn of one conversation, armed by
@@ -1029,18 +1042,28 @@ public class ScheduleFireExecutor {
             // than crawl: the fire runs with no caller and no access check of its own,
             // and the REST route to the same action requires EDIT on the knowledge
             // base. Thrown so the existing catch records it like any other failure.
-            String expectedName = RagIngestionSchedules.scheduleName(
-                    RagIngestionSchedules.ragConfigId(md), RagIngestionSchedules.sourceId(md));
+            boolean continuation = RagIngestionSchedules.isContinuation(md);
+            String expectedName = continuation
+                    ? RagIngestionSchedules.continuationName(RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.sourceId(md))
+                    : RagIngestionSchedules.scheduleName(RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.sourceId(md));
             if (schedule.getName() == null || !schedule.getName().equals(expectedName)) {
                 throw new IllegalStateException("This ingestion schedule's name does not match the knowledge "
                         + "base and source in its metadata");
             }
 
-            var report = ragSourceIngestionService.processScheduledFire(
-                    RagIngestionSchedules.ragConfigId(md),
-                    RagIngestionSchedules.ragConfigVersion(md),
-                    RagIngestionSchedules.sourceId(md),
-                    finished -> logFailedRun(schedule, instanceId, attemptNumber, startedAt, finished));
+            // A continuation drains the source's work table; the cron lists it.
+            var report = continuation
+                    ? ragSourceIngestionService.processContinuationFire(
+                            RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.sourceId(md),
+                            finished -> logFailedRun(schedule, instanceId, attemptNumber, startedAt, finished))
+                    : ragSourceIngestionService.processScheduledFire(
+                            RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.ragConfigVersion(md),
+                            RagIngestionSchedules.sourceId(md),
+                            finished -> logFailedRun(schedule, instanceId, attemptNumber, startedAt, finished));
             cost = report.costUsd();
             if (report.isSuccess() || isBenignOutcome(report)) {
                 // ALREADY_RUNNING and SKIPPED are outcomes, not failures. A run can
@@ -1057,6 +1080,15 @@ public class ScheduleFireExecutor {
                             schedule.getId(), report.message());
                     return logIngestionFire(schedule, instanceId, attemptNumber, startedAt, status, null, 0.0,
                             false);
+                }
+                if (report.outcome() == IngestionReport.Outcome.THROTTLED && report.runId() == null) {
+                    // Held back by the throttle gate: nothing ran and nothing failed. The
+                    // reason goes into the fire log's text, as an email poll's outage does,
+                    // so the fire log says why this fire did no work.
+                    LOGGER.infof("[SCHEDULE] Ingestion for schedule '%s' (id=%s) did not run: %s",
+                            schedule.getName(), schedule.getId(), report.message());
+                    return logIngestionFire(schedule, instanceId, attemptNumber, startedAt, status,
+                            report.message(), 0.0, false);
                 }
                 if (!report.isSuccess()) {
                     LOGGER.infof("[SCHEDULE] Ingestion for schedule '%s' (id=%s) did not run: %s",
@@ -1155,7 +1187,11 @@ public class ScheduleFireExecutor {
      */
     private static boolean isBenignOutcome(IngestionReport report) {
         var outcome = report.outcome();
-        return outcome == IngestionReport.Outcome.ALREADY_RUNNING || outcome == IngestionReport.Outcome.SKIPPED;
+        // THROTTLED: the embedding provider's quota stopped the run, which says
+        // nothing about the schedule. Not benign, every throttled run would add a
+        // FAILED row to the fire log (and a synchronous fire would count as failed).
+        return outcome == IngestionReport.Outcome.ALREADY_RUNNING || outcome == IngestionReport.Outcome.SKIPPED
+                || outcome == IngestionReport.Outcome.THROTTLED;
     }
 
     /**
@@ -1217,6 +1253,36 @@ public class ScheduleFireExecutor {
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", interrupted);
+    }
+
+    /**
+     * One pass of the document job sweeper. Like alert maintenance, a pass that did
+     * nothing writes no fire log.
+     */
+    private ScheduleFireLog fireDocumentJobSweep(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        boolean worthLogging;
+        try {
+            DocumentJobSweeper.Result result = documentJobSweeper.sweep();
+            worthLogging = !result.isEmpty();
+            if (worthLogging) {
+                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d", result.failed(),
+                        result.requeued(), result.claimed(), result.finished(), result.cancelled());
+            }
+        } catch (Exception e) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = failureMessage(e);
+            worthLogging = true;
+            LOGGER.warnf(e, "[SCHEDULE] Document job sweep failed (schedule %s)", schedule.getId());
+        }
+        boolean interrupted = Thread.interrupted();
+        if (!worthLogging) {
+            restoreInterrupt(interrupted);
+            return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        }
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document job sweep", interrupted);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
