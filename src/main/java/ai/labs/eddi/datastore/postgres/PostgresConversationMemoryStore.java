@@ -1252,6 +1252,36 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
     }
 
+    /**
+     * One statement: the row is locked by the sub-select, so the state it returns
+     * is the one the update replaced.
+     */
+    @Override
+    public ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        String sql = "WITH previous AS (SELECT id, conversation_state FROM conversation_memories WHERE id = ?::uuid FOR UPDATE) "
+                + "UPDATE conversation_memories c SET conversation_state = ?, "
+                + "data = jsonb_set(c.data, '{conversationState}', to_jsonb(?::text)) "
+                + "FROM previous WHERE c.id = previous.id RETURNING previous.conversation_state";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            ps.setString(2, conversationState.name());
+            ps.setString(3, conversationState.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    String previous = rs.getString(1);
+                    return previous == null ? null : ConversationState.valueOf(previous);
+                }
+                return null;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to set conversation state", e);
+        }
+    }
+
     @Override
     public void setConversationEndReason(String conversationId, String endReason) {
         if (!PostgresIds.isStorableId(conversationId)) {

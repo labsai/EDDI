@@ -340,6 +340,24 @@ public interface IConversationMemoryStore {
     void setConversationState(String conversationId, ConversationState conversationState);
 
     /**
+     * {@link #setConversationState}, returning the state the conversation held
+     * right before the write — one atomic operation in the stores EDDI ships, so no
+     * write can land between the read and the set. Narrow like
+     * {@link #setConversationState}: no revision bump, no descriptor change.
+     * <p>
+     * The default reads, then writes (two operations, not atomic), for a store that
+     * cannot do better.
+     *
+     * @return the previous state; {@code null} when there is no such conversation
+     *         (nothing is written then) or it records no state
+     */
+    default ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        ConversationState previous = getConversationState(conversationId);
+        setConversationState(conversationId, conversationState);
+        return previous;
+    }
+
+    /**
      * Record why a conversation ended, as a narrow field update that — like
      * {@link #setConversationState} — does not bump the document revision.
      * Best-effort by contract: a caller ends the conversation first and a failure
