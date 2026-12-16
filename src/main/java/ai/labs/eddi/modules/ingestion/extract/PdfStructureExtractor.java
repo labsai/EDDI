@@ -1122,6 +1122,7 @@ public class PdfStructureExtractor {
                         + "has " + pageCount + (pageCount == 1 ? " page" : " pages") + ": it belongs to another file.");
             }
             this.unit = unit;
+            this.options = options;
             this.limits = limits;
             this.last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
             this.read = unit.firstPage() - 1;
