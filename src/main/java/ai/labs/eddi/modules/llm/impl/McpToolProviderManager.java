@@ -1558,7 +1558,17 @@ public class McpToolProviderManager {
     }
 
     /** An absolute http(s) or ws(s) URL inside free text. */
-    private static final Pattern URL_IN_TEXT = Pattern.compile("(?i)\\b(?:https?|wss?)://[^\\s'\"<>]{1,2048}");
+    private static final Pattern URL_IN_TEXT = Pattern.compile("(?i)\\b(?:https?|wss?)://[^\\s'\"<>]+");
+
+    /**
+     * The longest URL {@link UriRedactor} is asked to reduce; a longer one is
+     * replaced whole, so no tail of it (a credential parameter after padding) is
+     * left in the text.
+     */
+    static final int MAX_REDACTED_URL_CHARS = 2048;
+
+    /** What stands in for a URL too long to reduce. */
+    static final String LONG_URL_REDACTED = "[URL redacted: too long]";
 
     /**
      * A failure's message for the model and the log, with every URL in it reduced
@@ -1573,7 +1583,9 @@ public class McpToolProviderManager {
         Matcher url = URL_IN_TEXT.matcher(message);
         StringBuilder out = new StringBuilder();
         while (url.find()) {
-            url.appendReplacement(out, Matcher.quoteReplacement(UriRedactor.redactUri(url.group())));
+            String found = url.group();
+            String replacement = found.length() > MAX_REDACTED_URL_CHARS ? LONG_URL_REDACTED : UriRedactor.redactUri(found);
+            url.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }
         url.appendTail(out);
         return out.toString();
