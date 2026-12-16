@@ -230,8 +230,8 @@ class PostgresAuditStoreUnitTest {
     }
 
     /**
-     * The seed read: NULL (no row) is NO_ENTRIES, so the ledger skips the count;
-     * -1 (rows that predate the sequence column) stays UNSEQUENCED, so it does not.
+     * The seed read: NULL (no row) is NO_ENTRIES, so the ledger skips the count; -1
+     * (rows that predate the sequence column) stays UNSEQUENCED, so it does not.
      */
     @Test
     void maxSequenceOrNoEntries_tellsNoRowsFromLegacyRows() throws Exception {
