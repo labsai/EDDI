@@ -260,8 +260,8 @@ ENV JAVA_MAX_MEM_RATIO=75
 # the two heap-free ratios to whatever collector is selected, with ParallelGC-tuned
 # defaults (4, 10, 20), and G1 honours them: GCTimeRatio=4 lets it spend up to 20 % of
 # the time collecting, so it keeps the heap small and collects far more often. With
-# G1's 12 / 40 / 70 a load test spent less CPU per turn and less time paused, for a
-# somewhat larger heap; docs/kubernetes.md has the numbers and the alternatives.
+# G1's 12 / 40 / 70 a local load test collected far less often and spent less time
+# paused, for somewhat more memory; docs/kubernetes.md has the numbers and their limits.
 #
 # Choose another collector through GC_CONTAINER_OPTIONS, never with -XX:+Use...GC in
 # JAVA_OPTS_APPEND: that would select two collectors and the JVM refuses to start

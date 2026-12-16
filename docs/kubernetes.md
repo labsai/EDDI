@@ -740,10 +740,11 @@ from environment variables. EDDI's image sets:
 The base image passes the three ratios to **every** collector, with values tuned for
 ParallelGC; G1 honours them, and `GCTimeRatio=4` lets it spend up to a fifth of the time
 collecting so that it can keep the heap small. The image therefore puts G1's own values
-back. To choose a different collector, set these variables, for example:
+back. To choose a different collector, set these variables. Two options, neither measured
+against the image's setting:
 
 - **ParallelGC tuned for throughput:** `GC_CONTAINER_OPTIONS=-XX:+UseParallelGC`,
-  `GC_TIME_RATIO=19` (keep the two free ratios).
+  `GC_TIME_RATIO=19` (keep the two free ratios). Its full collections stop every thread.
 - **Generational ZGC** (near-zero pauses, uses much more memory):
   `GC_CONTAINER_OPTIONS=-XX:+UseZGC`; the ratio flags are ignored.
 
@@ -754,35 +755,38 @@ back. To choose a different collector, set these variables, for example:
 > (`JAVA_MAX_MEM_RATIO`) — leaving the JVM's own defaults (G1 only on 2 or more CPUs and
 > at least 1792 MB, the serial collector below that, and a heap of 25 % of memory).
 
-**Measured, locally, on one workload.** EDDI in a container with 4 CPUs and 3 GB, a
-three-member MongoDB replica set, 24 virtual users running 10-turn conversations against
-a mock LLM that answers instantly, 90 s warm-up and 90 s measured, median of four rounds
-with the variant order rotated:
+**Measured locally, on one workload.** The product image built from this repository's
+Dockerfile, a three-member MongoDB replica set and a mock LLM that answers instantly,
+90 s warm-up and 90 s measured; G1 with the base image's ratios (4 / 10 / 20) against G1's
+own (12 / 40 / 70). Median, with the range over the rounds in brackets:
 
-| Variant | EDDI CPU per turn | Time in GC pauses | Collections/s | Longest pause | Container memory peak |
-|---|---|---|---|---|---|
-| G1, base-image ratios (the image before the three ratio variables) | 10.0 ms | 2.6 % | 4.4 | 115 ms | 647 MB |
-| **G1, G1's own ratios (the image now)** | **8.9 ms** | **1.1 %** | **1.6** | 136 ms | 798 MB |
-| ParallelGC, base-image ratios (the base image's default) | 12.4 ms | 14.6 % | 26.9 | 265 ms | 2,034 MB |
-| ParallelGC, `GC_TIME_RATIO=19`, free ratios 40/70 | 9.4 ms | 4.6 % | 9.6 | 160 ms | 1,341 MB |
-| Generational ZGC | 9.1 ms | ~0 % | 0.17 | 0.15 ms | 2,780 MB |
+| Setup | Time in GC pauses | Collections per second | Longest pause | Container memory peak |
+|---|---|---|---|---|
+| 4 CPUs / 3 GB, 24 users, 10-turn conversations, 4 rounds | 3.56 % (2.79–3.95) → 1.21 % (1.04–1.28) | 5.1 → 1.5 | 94 ms (87–105) → 141 ms (114–184) | 683 MB (677–688) → 763 MB (749–843) |
+| 4 CPUs / 3 GB, 8 users, 100-turn conversations, 3 rounds | 1.84 % (1.53–6.83) → 1.00 % (0.97–1.13) | 3.1 → 1.3 | 131 ms (89–134) → 103 ms (77–117) | 772 MB (670–775) → 799 MB (794–849) |
+| 1 CPU / 1 GB, 6 users, 10-turn conversations, 3 rounds | 7.64 % (5.99–8.83) → 1.38 % (1.18–1.84) | 3.0 → 0.9 | 385 ms (209–681) → 267 ms (264–328) | 466 MB (422–501) → 502 MB (495–524) |
+| 1 CPU / 512 MB, 3 users, 10-turn conversations, 1 round | 9.25 % → 3.11 % | 5.7 → 1.5 | 208 ms → 205 ms | 420 MB → 435 MB |
 
-Read it with care:
+What this establishes and what it does not:
 
+- **Established:** G1's own ratios collect far less often and spend less time paused in
+  total, for 15–80 MB more container memory at the median (80 MB on the busiest setup). The small containers were not worse:
+  no errors and no out-of-memory exit, also at 512 MB. On the busiest setup the longest
+  single pause was longer (141 ms against 94 ms median).
+- **Not established:** CPU per turn and throughput. Other jobs loaded the host during most
+  rounds and the same variant swung by up to 2x between rounds; the medians favour G1's
+  ratios, but the difference is within that noise. GC statistics and memory peaks are not
+  affected by the contention.
 - The mock LLM answers at once, so the allocation rate per second is far above what a
-  deployment that waits on real models sees. The CPU per turn should carry over; the
-  share of time in GC pauses will be much lower in production for every variant.
-- Throughput differed by less than the run-to-run noise.
-- G1's ratios trade a larger heap for fewer collections. `MaxHeapFreeRatio=70` also makes
-  the JVM give memory back to the operating system less eagerly, so a pod's working set
-  stays nearer its peak. Keep the memory request equal to the limit (the default above),
-  so the pod is not scheduled on memory it may later claim. In the run above the live
-  data after a collection was about 65 MB; how the heap grows towards the limit with a
-  much larger live set was not measured.
-- With 1 CPU, G1 runs with a single worker thread. G1 has a fixed memory overhead
-  (remembered sets, card table, 1 MB regions on small heaps); containers far below 1 GB
-  were not measured.
-
+  deployment that waits on real models sees; the share of time in GC pauses will be lower
+  in production with either setting. Confirm on a production-like setup before relying
+  on this default.
+- `MaxHeapFreeRatio=70` makes the JVM give memory back to the operating system less
+  eagerly, so a pod's working set stays nearer its peak. Keep the memory request equal to
+  the limit (the default above). The live data after a collection was 40–90 MB in these
+  runs; how the heap grows towards the limit with a much larger live set was not measured.
+- With 1 CPU, G1 runs with a single worker thread; it ran without errors at 1 GB and at
+  512 MB above.
 ### Upgrades replace the pod (no surge)
 
 With in-memory messaging the EDDI Deployment uses the **`Recreate`** strategy (Helm
