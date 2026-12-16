@@ -10,6 +10,7 @@ import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
+import ai.labs.eddi.engine.memory.ConversationMemoryStoreTestAccess;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext.Item;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
@@ -34,10 +35,14 @@ import com.mongodb.MongoClientSettings;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoDatabase;
+import ai.labs.eddi.perf.ConversationCorpus;
 import de.undercouch.bson4jackson.BsonFactory;
 import de.undercouch.bson4jackson.BsonParser;
 import java.time.Instant;
+import org.bson.BsonBinaryReader;
+import org.bson.BsonType;
 import org.bson.Document;
+import org.bson.RawBsonDocument;
 import org.bson.types.ObjectId;
 import java.util.LinkedHashMap;
 import org.bson.codecs.*;
@@ -47,6 +52,8 @@ import org.testcontainers.mongodb.MongoDBContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.Date;
@@ -56,6 +63,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.mongodb.ConnectionString;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static org.bson.codecs.configuration.CodecRegistries.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1651,5 +1659,99 @@ class MongoConversationMemoryStoreTest {
         var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
         step.setWorkflows(new ArrayList<>(List.of(workflow)));
         return step;
+    }
+
+    // ─── Raw append encoding (the update is cut out of the encoded bytes) ───────
+
+    /**
+     * The append's update is cut out of the snapshot's encoded bytes instead of
+     * being built from a decoded tree. Three conversations start from the same
+     * stored document; the same next turn is written to them as the raw append (A),
+     * as a full replace (B) and as the tree-built update the append used before
+     * (C). A and C must be byte-for-byte the same document; A and B must hold the
+     * same bytes under every key (the replace re-orders fields and marks itself in
+     * {@code _histRev}).
+     */
+    @Test
+    @DisplayName("raw append leaves the document byte-for-byte as the tree-built append did, and as a full replace holds it")
+    void rawAppendMatchesTreeAppendAndFullReplace() throws Exception {
+        for (Long fenceToken : new Long[]{null, 9L}) {
+            String a = insertBase();
+            String b = insertBase();
+            String c = insertBase();
+
+            var appended = nextTurn(a, 9, fenceToken);
+            store.storeConversationMemorySnapshot(appended);
+            assertEquals(10, appended.getPersistedStepCount(), "the write took the append path");
+
+            var replaced = nextTurn(b, ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT, fenceToken);
+            store.storeConversationMemorySnapshot(replaced);
+
+            var tree = nextTurn(c, 9, fenceToken);
+            var treeStore = new ConversationMemoryStore(database);
+            var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(ConversationMemoryStoreTestAccess.encodeWithTailOnly(treeStore, tree, 9),
+                    fenceToken);
+            assertEquals(1, database.getCollection("conversationmemories").updateOne(new Document("_id", new ObjectId(c)), update).getMatchedCount());
+
+            Map<String, byte[]> docA = rawElements(a);
+            Map<String, byte[]> docB = rawElements(b);
+            Map<String, byte[]> docC = rawElements(c);
+            docA.remove("_id");
+            docB.remove("_id");
+            docC.remove("_id");
+            assertEquals(List.copyOf(docA.keySet()), List.copyOf(docC.keySet()), "same fields in the same order");
+            docA.forEach((key, bytes) -> assertArrayEquals(docC.get(key), bytes, "raw vs tree append, field " + key));
+
+            docA.remove("_histRev");
+            docB.remove("_histRev");
+            assertEquals(new TreeSet<>(docB.keySet()), new TreeSet<>(docA.keySet()), "same fields as the full replace");
+            docA.forEach((key, bytes) -> assertArrayEquals(docB.get(key), bytes, "append vs full replace, field " + key));
+        }
+    }
+
+    private String insertBase() throws Exception {
+        var base = convertConversationMemory(ConversationCorpus.memory(9, 5));
+        base.setConversationId(null);
+        base.setId(null);
+        base.setPersistedStepCount(ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT);
+        return store.storeConversationMemorySnapshot(base);
+    }
+
+    private static ConversationMemorySnapshot nextTurn(String id, int persistedStepCount, Long fenceToken) {
+        var next = convertConversationMemory(ConversationCorpus.memory(10, 5));
+        next.setId(id);
+        next.setConversationId(id);
+        next.setRevision(1L);
+        next.setHistoryRevision(1L);
+        next.setPersistedStepCount(persistedStepCount);
+        next.setFenceToken(fenceToken);
+        return next;
+    }
+
+    /**
+     * The stored document's top-level elements (type, name, value), in order, as
+     * raw bytes.
+     */
+    private static Map<String, byte[]> rawElements(String id) {
+        RawBsonDocument raw = database.getCollection("conversationmemories", RawBsonDocument.class)
+                .find(new Document("_id", new ObjectId(id))).first();
+        assertNotNull(raw);
+        ByteBuffer buffer = raw.getByteBuffer().asNIO();
+        byte[] bytes = new byte[buffer.remaining()];
+        buffer.get(bytes);
+        Map<String, byte[]> elements = new LinkedHashMap<>();
+        try (BsonBinaryReader reader = new BsonBinaryReader(ByteBuffer.wrap(bytes))) {
+            reader.readStartDocument();
+            while (true) {
+                int start = reader.getBsonInput().getPosition();
+                if (reader.readBsonType() == BsonType.END_OF_DOCUMENT) {
+                    break;
+                }
+                String name = reader.readName();
+                reader.skipValue();
+                elements.put(name, Arrays.copyOfRange(bytes, start, reader.getBsonInput().getPosition()));
+            }
+        }
+        return elements;
     }
 }

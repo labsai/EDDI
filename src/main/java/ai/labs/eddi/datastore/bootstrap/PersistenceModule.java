@@ -74,10 +74,7 @@ public class PersistenceModule {
     public MongoDatabase provideMongoDB(@ConfigProperty(name = "mongodb.connectionString") String connectionString,
                                         @ConfigProperty(name = "mongodb.database") String database,
                                         MeterRegistry meterRegistry) {
-        BsonFactory bsonFactory = new BsonFactory();
-        bsonFactory.enable(BsonParser.Feature.HONOR_DOCUMENT_LENGTH);
-
-        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.nearest(), connectionString, bsonFactory, meterRegistry),
+        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.nearest(), connectionString, meterRegistry),
                 DRIVER_INFO);
         this.mongoClient = client;
 
@@ -109,16 +106,31 @@ public class PersistenceModule {
         }
     }
 
-    private MongoClientSettings buildMongoClientOptions(ReadPreference readPreference, String connectionString, BsonFactory bsonFactory,
-                                                        MeterRegistry meterRegistry) {
-
+    /**
+     * The mapper behind every Jackson-encoded MongoDB document: BSON via
+     * bson4jackson, dates written as ISO-8601 strings. Public so tests and
+     * benchmarks run against exactly this configuration instead of a copy of it.
+     */
+    public static ObjectMapper createBsonObjectMapper() {
+        BsonFactory bsonFactory = new BsonFactory();
+        bsonFactory.enable(BsonParser.Feature.HONOR_DOCUMENT_LENGTH);
         var objectMapper = new ObjectMapper(bsonFactory);
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         new SerializationCustomizer(false).customize(objectMapper);
-        CodecRegistry codecRegistry = fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
+        return objectMapper;
+    }
+
+    /** The client's codec registry around {@code bsonObjectMapper}. */
+    public static CodecRegistry createCodecRegistry(ObjectMapper bsonObjectMapper) {
+        return fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
                 fromCodecs(new URIStringCodec(), new RawBsonDocumentCodec()), fromProviders(new ValueCodecProvider(), new BsonValueCodecProvider(),
-                        new DocumentCodecProvider(), new IterableCodecProvider(), new MapCodecProvider(), new JacksonProvider(objectMapper)));
+                        new DocumentCodecProvider(), new IterableCodecProvider(), new MapCodecProvider(), new JacksonProvider(bsonObjectMapper)));
+    }
+
+    private MongoClientSettings buildMongoClientOptions(ReadPreference readPreference, String connectionString, MeterRegistry meterRegistry) {
+
+        CodecRegistry codecRegistry = createCodecRegistry(createBsonObjectMapper());
 
         ConnectionString parsedConnectionString = new ConnectionString(connectionString);
         return MongoClientSettings.builder().applyConnectionString(parsedConnectionString).codecRegistry(codecRegistry)
