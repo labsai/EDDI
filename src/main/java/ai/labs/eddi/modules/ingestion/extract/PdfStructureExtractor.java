@@ -628,6 +628,10 @@ public class PdfStructureExtractor {
      *             as {@link #manifest} does
      */
     public ImageCensus imageCensus(byte[] pdf, ExtractionLimits limits) {
+        return imageCensus(pdf, limits, ImageLimits.defaults());
+    }
+
+    ImageCensus imageCensus(byte[] pdf, ExtractionLimits limits, ImageLimits imageLimits) {
         if (pdf == null) {
             throw new UnreadableDocumentException("This file could not be read as a PDF.");
         }
@@ -635,7 +639,7 @@ public class PdfStructureExtractor {
         return guarded(pdf, bounds, true, (document, pageNumbers, deadline) -> {
             int pageCount = pageNumbers.size();
             int looked = Math.min(pageCount, bounds.maxParts());
-            var collection = PdfImageCollector.collect(document, 1, looked, ImageLimits.defaults(), deadline);
+            var collection = PdfImageCollector.collect(document, 1, looked, imageLimits, deadline);
             var census = new ImageFilters.Census();
             int count = 0;
             for (PdfImageCollector.Placement placement : collection.images()) {
@@ -664,14 +668,20 @@ public class PdfStructureExtractor {
      */
     public ImageCensus imageCensus(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading,
                                    int windowPages) {
+        return imageCensus(pdf, limits, reading, windowPages, ImageLimits.defaults());
+    }
+
+    ImageCensus imageCensus(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading,
+                            int windowPages, ImageLimits imageLimits) {
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
         var reader = new PdfWindowReader(reading);
         int pageCount = prepare(pdf, bounds, reader, windowPages, true);
         int looked = Math.min(pageCount, bounds.maxParts());
         var census = new ImageFilters.Census();
-        int maxDraws = ImageLimits.defaults().maxImages();
+        int maxDraws = imageLimits.maxImages();
         var listing = new Object() {
             int listed;
+            long operators;
             boolean stopped;
             boolean truncated;
         };
@@ -683,10 +693,20 @@ public class PdfStructureExtractor {
                 // a limit of 0 as "the default", so an empty allowance asks for one
                 // draw, and drops it.
                 int remaining = maxDraws - listing.listed;
+                // The operator allowance is the read's too: a hostile document must not
+                // get a fresh 5,000,000 operators for every window. With none left and
+                // pages still to read, the listing is cut, as one pass would cut it.
+                long operatorsLeft = imageLimits.maxOperators() - listing.operators;
+                if (operatorsLeft <= 0) {
+                    listing.truncated = true;
+                    listing.stopped = true;
+                    return null;
+                }
                 var collection = PdfImageCollector.collect(document, window.firstPage(), window.lastPage(),
-                        ImageLimits.defaults().withMaxImages(Math.max(1, remaining)), window.deadline());
+                        imageLimits.withMaxImages(Math.max(1, remaining)).withMaxOperators(operatorsLeft), window.deadline());
+                listing.operators += collection.operators();
                 if (remaining <= 0) {
-                    if (!collection.images().isEmpty()) {
+                    if (collection.truncated() || !collection.images().isEmpty()) {
                         listing.truncated = true;
                         listing.stopped = true;
                     }

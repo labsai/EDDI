@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -110,5 +113,40 @@ class PdfStructureExtractorWindowedCensusTest {
                 new ExtractionLimits(200_000, 500, 5_000, 64, 1024 * 1024), reading, 50));
         assertTrue(scanned.getMessage().contains("compressed stream that expands"), scanned.getMessage());
         assertThrows(IllegalArgumentException.class, () -> extractor.imageCensus(file, null, reading, 0));
+    }
+
+    @Test
+    @DisplayName("the operator allowance is the read's, not each window's: windows of one page truncate as the whole read does")
+    void operatorAllowanceCarriesAcrossWindows() throws IOException {
+        byte[] pdf = PdfFixtures.figures(2);
+        long all;
+        try (PDDocument document = Loader.loadPDF(pdf)) {
+            all = PdfImageCollector.collect(document, 1, 2, ImageLimits.defaults(), Instant.now().plus(Duration.ofMinutes(1))).operators();
+        }
+        // Each page alone fits under this cap; both together do not.
+        ImageLimits tight = ImageLimits.defaults().withMaxOperators(all - 1);
+        Path file = PdfFixtures.writeTo(dir.resolve("doc.pdf"), pdf);
+
+        PdfStructureExtractor.ImageCensus expected = extractor.imageCensus(pdf, null, tight);
+        assertTrue(expected.truncated(), "the whole read exceeds the operator cap");
+        assertEquals(expected, extractor.imageCensus(file, null, reading, 2, tight));
+        assertEquals(expected, extractor.imageCensus(file, null, reading, 1, tight));
+    }
+
+    @Test
+    @DisplayName("a window that exceeds the operator cap once the draw cap is spent keeps truncated")
+    void operatorCapAfterDrawCapIsTruncated() throws IOException {
+        byte[] pdf = PdfFixtures.figures(2);
+        PdfImageCollector.Collection first;
+        try (PDDocument document = Loader.loadPDF(pdf)) {
+            first = PdfImageCollector.collect(document, 1, 1, ImageLimits.defaults(), Instant.now().plus(Duration.ofMinutes(1)));
+        }
+        // Page 1 uses the draw allowance exactly; page 2 runs out of operators before
+        // its first draw, so its window comes back empty and truncated.
+        ImageLimits tight = ImageLimits.defaults().withMaxImages(first.images().size()).withMaxOperators(first.operators() + 2);
+        Path file = PdfFixtures.writeTo(dir.resolve("doc.pdf"), pdf);
+
+        assertTrue(extractor.imageCensus(pdf, null, tight).truncated());
+        assertTrue(extractor.imageCensus(file, null, reading, 1, tight).truncated());
     }
 }
