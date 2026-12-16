@@ -37,14 +37,14 @@ public final class ConversationCorpus {
         Random random = new Random(seed);
         var memory = new ConversationMemory("6763f0d2a1b2c3d4e5f60718", "6763f0d2a1b2c3d4e5f60719", 3, "user-42");
         for (int p = 0; p < 12; p++) {
-            memory.getConversationProperties().put("slot" + p, new Property("slot" + p, "value " + text(random, 40),
-                    p % 3 == 0 ? Property.Scope.longTerm : Property.Scope.conversation));
+            putProperty(memory, new Property("slot" + p, "value " + text(random, 40),
+                    p % 3 == 0 ? Property.Scope.longTerm : Property.Scope.conversation), PROPERTY_TIME);
         }
         Map<String, Object> profile = new LinkedHashMap<>();
         profile.put("name", "Ana Müller");
         profile.put("tier", "gold");
         profile.put("visits", 17);
-        memory.getConversationProperties().put("profile", new Property("profile", profile, Property.Scope.longTerm));
+        putProperty(memory, new Property("profile", profile, Property.Scope.longTerm), PROPERTY_TIME);
         for (int i = 0; i < steps; i++) {
             if (i > 0) {
                 memory.startNextStep();
@@ -55,6 +55,20 @@ public final class ConversationCorpus {
         memory.setRevision(steps);
         memory.setPersistedStepCount(steps - 1);
         return memory;
+    }
+
+    private static final Date PROPERTY_TIME = new Date(1_764_999_000_000L);
+
+    /**
+     * Sets a conversation property as {@code ConversationProperties.put} does, but
+     * with the step entry it mirrors stamped {@code at} instead of the current
+     * time, so two conversations built alike are byte-for-byte alike.
+     */
+    public static void putProperty(ConversationMemory memory, Property property, Date at) {
+        memory.getConversationProperties().put(property.getName(), property);
+        if (property.getScope() != Property.Scope.step) {
+            memory.getCurrentStep().storeData(new Data<>("properties:" + property.getName(), List.of(property), List.of(List.of(property)), at));
+        }
     }
 
     private static void fill(ConversationMemory memory, int i, Random random) {

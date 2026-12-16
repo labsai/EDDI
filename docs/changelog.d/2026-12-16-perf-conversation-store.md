@@ -59,3 +59,18 @@ The PostgreSQL store's mapper writes `Date` as epoch milliseconds (`{"d":1795002
 - `ConversationMemoryStoreRawAppendTest` (16): adds non-ASCII field names and values with supplementary characters to the byte comparison, missing and non-array tails (same exception type and message as the tree), and the duplicate-key case on a hand-built raw document. Mutation-checked: dropping either array check, or the duplicate check, fails its test.
 - `StoredDateDeserializerTest` (2051): the written-shape test now asserts the fast path for its ~1621 instant too, and a boundary test pins the first milliseconds of 1600 (fast path) and the last of 1599 (delegated), both equal to Jackson's result. Mutation-checked: a bound of 1700 fails 2 tests, 1500 fails 4.
 - `MongoConversationMemoryStoreTest`: `rawAppendMatchesTreeAppendAndFullReplace` now runs on the production mapper and codec registry (`PersistenceModule`), and `mergedRawAppendRechecksTheSizeWithTailBytes` covers a merged retry: at exactly stored size + `tailBytes` it lands and forgets the baseline, one byte less is refused. Neither has run yet (Docker unavailable locally); CI runs them.
+
+## 🧪 test(memory): the raw append against a real MongoDB (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-conversation-store`)
+
+### What changed and why
+
+The container tests of the raw append ran for the first time once Docker was back, and two of them failed for a reason in the test corpus, not in the append: `ConversationProperties.put` mirrors each property into the current step as `properties:<key>` stamped with the current time, so two conversations built from `ConversationCorpus` minutes apart were not byte-for-byte alike. `ConversationCorpus.putProperty` stamps that entry with a fixed date.
+
+- `MongoConversationMemoryStoreTest#threeAppendsAndARerunMatchTheTreePath` (new): three turns in a row, each re-loaded from the stored document and appended, then a rerun (full replace), once through the raw append and once through the old tree-built update, without and with a fence token, starting from a stored HITL bookmark the first turn clears. After every append the two documents are byte-for-byte the same.
+- `mergedRawAppendRechecksTheSizeWithTailBytes` now takes its expected tail size from the tree path's `bsonSize`, so it checks the raw arithmetic instead of repeating it.
+
+Mutations against the real server: dropping the `$unset` of the cleared HITL fields fails `threeAppendsAndARerunMatchTheTreePath`; computing `tailBytes` one byte short fails `mergedRawAppendRechecksTheSizeWithTailBytes`. Writing `$inc _rev` as int32 is caught only by the unit byte comparison: the server adds an int32 1 to the stored int64 and leaves an int64, so the stored document is identical.
+
+**Found, not changed (pre-existing on `main`):** loading a conversation restores its properties with `putAll` while step 0 is current, which mirrors every property into step 0 as a `properties:<key>` entry stamped with the load time — including properties that only appeared later. An append never writes step 0, so this stays in memory; a full-document replace (rerun, undo, redo, HITL commit) persists those entries into step 0 of the stored document. The rerun comparison above ignores exactly those timestamps.

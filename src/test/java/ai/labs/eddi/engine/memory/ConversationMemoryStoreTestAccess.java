@@ -38,4 +38,12 @@ public final class ConversationMemoryStoreTestAccess {
     public static long rawAppendTailBytes(ConversationMemoryStore store, ConversationMemorySnapshot snapshot, int baseline) {
         return ConversationMemoryStore.rawAppendUpdate(store.encodeWithTailOnlyRaw(snapshot, baseline), snapshot.getFenceToken()).tailBytes();
     }
+
+    /**
+     * The tail size as the tree path computed it ({@code bsonSize} of the two
+     * encoded tails): an expectation independent of the raw path's arithmetic.
+     */
+    public static long treeTailBytes(ConversationMemoryStore store, ConversationMemorySnapshot snapshot, int baseline) {
+        return ConversationMemoryStore.treeTailBytes(store.encodeWithTailOnly(snapshot, baseline));
+    }
 }

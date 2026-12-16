@@ -10,6 +10,7 @@ import ai.labs.eddi.datastore.bootstrap.PersistenceModule;
 import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.memory.ConversationMemoryStoreTestAccess;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
@@ -20,6 +21,8 @@ import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -41,6 +44,7 @@ import de.undercouch.bson4jackson.BsonFactory;
 import de.undercouch.bson4jackson.BsonParser;
 import java.time.Instant;
 import org.bson.BsonBinaryReader;
+import org.bson.BsonDocument;
 import org.bson.BsonType;
 import org.bson.Document;
 import org.bson.RawBsonDocument;
@@ -65,6 +69,7 @@ import java.util.Set;
 
 import com.mongodb.ConnectionString;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
 import static org.bson.codecs.configuration.CodecRegistries.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1716,9 +1721,11 @@ class MongoConversationMemoryStoreTest {
     /**
      * A merged append — the turn lost the race to another append and is re-applied
      * on top of it — re-checks the size as the stored size plus {@code tailBytes},
-     * which the raw path computes from the copied array lengths. At exactly that
-     * limit the retry lands (and the snapshot forgets its baseline); one byte less
-     * and it is refused, leaving the winner's document as it was.
+     * which the raw path computes from the copied array lengths. The expectation is
+     * the tree path's {@code bsonSize} of the two tails, so the arithmetic is
+     * checked rather than repeated. At exactly that limit the retry lands (and the
+     * snapshot forgets its baseline); one byte less and it is refused, leaving the
+     * winner's document as it was.
      */
     @Test
     @DisplayName("a merged raw append re-checks the size with the tail bytes it pushes")
@@ -1731,7 +1738,7 @@ class MongoConversationMemoryStoreTest {
             long stored = rawDocument(production, id).getByteBuffer().remaining();
 
             var loser = nextTurn(id, 9, null);
-            long tail = ConversationMemoryStoreTestAccess.rawAppendTailBytes(productionStore, loser, 9);
+            long tail = ConversationMemoryStoreTestAccess.treeTailBytes(productionStore, loser, 9);
             loser.setMaxDocumentBytes(stored + tail + slack);
             if (slack == 0) {
                 productionStore.storeConversationMemorySnapshot(loser);
@@ -1798,5 +1805,132 @@ class MongoConversationMemoryStoreTest {
             }
         }
         return elements;
+    }
+
+    /**
+     * Three turns in a row, each re-loaded from the stored document and appended,
+     * then a rerun (a full-document replace), written once through the raw append
+     * and once through the tree-built update the append used before. After every
+     * write both documents must be byte-for-byte the same (but for {@code _id}).
+     * Runs without and with a fence token; the stored conversation starts with a
+     * HITL bookmark that the first turn clears (so the append must {@code $unset}
+     * it).
+     */
+    @Test
+    @DisplayName("three re-loaded appends and a rerun read back identically on the raw and the tree path")
+    void threeAppendsAndARerunMatchTheTreePath() throws Exception {
+        MongoDatabase production = productionDatabase();
+        var productionStore = new ConversationMemoryStore(production);
+        for (Long fenceToken : new Long[]{null, 4L}) {
+            String raw = insertBookmarked(productionStore);
+            String tree = insertBookmarked(productionStore);
+            for (int turn = 1; turn <= 3; turn++) {
+                var rawTurn = reloadedTurn(productionStore, raw, turn, fenceToken);
+                productionStore.storeConversationMemorySnapshot(rawTurn);
+                assertEquals(9 + turn, rawTurn.getPersistedStepCount(), "turn " + turn + " took the append path");
+
+                var treeTurn = reloadedTurn(productionStore, tree, turn, fenceToken);
+                int baseline = treeTurn.getPersistedStepCount();
+                var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(
+                        ConversationMemoryStoreTestAccess.encodeWithTailOnly(productionStore, treeTurn, baseline), fenceToken);
+                assertEquals(1, production.getCollection("conversationmemories")
+                        .updateOne(new Document("_id", new ObjectId(tree)).append("_rev", treeTurn.getRevision()), update).getMatchedCount());
+                assertSameDocument(production, raw, tree, "after turn " + turn);
+            }
+            for (String id : List.of(raw, tree)) {
+                var memory = convertConversationMemorySnapshot(productionStore.loadConversationMemorySnapshot(id));
+                memory.getCurrentStep().storeData(new Data<>("output:text:rerun", "rerun answer é😀", null, new Date(1_765_200_000_000L), true));
+                memory.setFenceToken(fenceToken);
+                var rerun = convertConversationMemory(memory);
+                assertEquals(rerun.getConversationSteps().size(), rerun.getPersistedStepCount(), "a rerun does not grow the history");
+                productionStore.storeConversationMemorySnapshot(rerun);
+            }
+            assertSameAfterReload(production, raw, tree);
+            var reloaded = productionStore.loadConversationMemorySnapshot(raw);
+            assertEquals(12, reloaded.getConversationSteps().size());
+            assertNull(reloaded.getHitlPauseReason(), "the cleared bookmark stays cleared");
+        }
+    }
+
+    private static String insertBookmarked(ConversationMemoryStore target) throws Exception {
+        var base = convertConversationMemory(ConversationCorpus.memory(9, 11));
+        base.setConversationId(null);
+        base.setId(null);
+        base.setPersistedStepCount(ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT);
+        base.setHitlPauseReason("needs approval");
+        base.setHitlPausedAt(Instant.parse("2026-12-16T08:00:00.250Z"));
+        base.setHitlPauseType("turn");
+        return target.storeConversationMemorySnapshot(base);
+    }
+
+    /**
+     * Loads the stored conversation, starts a new step and fills it
+     * deterministically.
+     */
+    private static ConversationMemorySnapshot reloadedTurn(ConversationMemoryStore target, String id, int turn, Long fenceToken) {
+        var memory = (ConversationMemory) convertConversationMemorySnapshot(target.loadConversationMemorySnapshot(id));
+        if (turn == 1) {
+            memory.setHitlPauseReason(null);
+            memory.setHitlPausedAt(null);
+            memory.setHitlPauseType(null);
+        }
+        memory.startNextStep();
+        var at = new Date(1_765_100_000_000L + turn * 1000L);
+        memory.getCurrentStep().storeData(new Data<>("input", "turn " + turn + " grüß 𝄞", null, at, true));
+        memory.getCurrentStep().storeData(new Data<Object>("audit:cost", 0.001 * turn, null, at, false));
+        memory.getCurrentStep().getConversationOutput().put("input", "turn " + turn);
+        ConversationCorpus.putProperty(memory, new Property("turn", "value " + turn, Property.Scope.conversation), at);
+        memory.setFenceToken(fenceToken);
+        return convertConversationMemory(memory);
+    }
+
+    /**
+     * After a full-document replace both documents must match too, with one
+     * pre-existing exception that has nothing to do with the append: loading a
+     * conversation mirrors every property into the step that is current while the
+     * properties are restored — step 0 — as {@code properties:<key>} entries
+     * stamped with the load time ({@code ConversationProperties.putAll}), and a
+     * full replace persists them. Those timestamps differ between the two loads;
+     * everything else must be byte-for-byte the same.
+     */
+    private static void assertSameAfterReload(MongoDatabase db, String a, String b) {
+        Map<String, byte[]> docA = rawElements(db, a);
+        Map<String, byte[]> docB = rawElements(db, b);
+        for (var key : List.of("_id", "conversationSteps")) {
+            docA.remove(key);
+            docB.remove(key);
+        }
+        assertEquals(List.copyOf(docB.keySet()), List.copyOf(docA.keySet()), "same fields in the same order after the rerun");
+        docA.forEach((key, bytes) -> assertArrayEquals(docB.get(key), bytes, "field " + key + " after the rerun"));
+        var stepsA = rawDocument(db, a).getArray("conversationSteps");
+        var stepsB = rawDocument(db, b).getArray("conversationSteps");
+        assertEquals(stepsB.size(), stepsA.size());
+        for (int i = 0; i < stepsA.size(); i++) {
+            assertEquals(withoutLoadStampedProperties(stepsB.get(i).asDocument(), i), withoutLoadStampedProperties(stepsA.get(i).asDocument(), i),
+                    "step " + i + " after the rerun");
+        }
+    }
+
+    private static BsonDocument withoutLoadStampedProperties(BsonDocument step, int index) {
+        BsonDocument copy = BsonDocument.parse(step.toJson());
+        if (index == 0) {
+            for (var workflow : copy.getArray("workflows")) {
+                for (var result : workflow.asDocument().getArray("lifecycleTasks")) {
+                    if (result.asDocument().getString("key").getValue().startsWith("properties:")) {
+                        result.asDocument().remove("timestamp");
+                    }
+                }
+            }
+        }
+        return copy;
+    }
+
+    private static void assertSameDocument(MongoDatabase db, String a, String b, String when) {
+        Map<String, byte[]> docA = rawElements(db, a);
+        Map<String, byte[]> docB = rawElements(db, b);
+        docA.remove("_id");
+        docB.remove("_id");
+        assertEquals(List.copyOf(docB.keySet()), List.copyOf(docA.keySet()), "same fields in the same order " + when);
+        docA.forEach((key, bytes) -> assertArrayEquals(docB.get(key), bytes, "field " + key + " " + when));
     }
 }
