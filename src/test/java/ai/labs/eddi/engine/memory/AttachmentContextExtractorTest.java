@@ -951,6 +951,36 @@ class AttachmentContextExtractorTest {
         }
 
         @Test
+        void withheldFiles_saysWhenTheStoreCouldNotResolveARefusedReference() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore down = mock(IAttachmentStore.class);
+            when(down.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, down);
+
+            assertEquals(Set.of("ref-slice"), files.refs());
+            assertTrue(files.unresolved(), "a miss against this set does not clear a file");
+        }
+
+        @Test
+        void withheldFiles_isResolvedWhenTheStoreAnswersOrTheBlobIsGone() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-gone", "old.pdf")));
+            withhold(memory, 0);
+            withhold(memory, 1);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.rootOf(eq("ref-slice"), any())).thenReturn("ref-root");
+            when(store.getDerivation(eq("ref-slice"), any()))
+                    .thenReturn(Optional.of(new Derivation("ref-root", null, Derivation.Kind.TEXT_PART, "u1", null, null)));
+            when(store.rootOf(eq("ref-gone"), any())).thenThrow(new IAttachmentStore.AttachmentNotFoundException("ref-gone"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, store);
+
+            assertEquals(Set.of("ref-slice", "ref-root", "ref-gone"), files.refs());
+            assertFalse(files.unresolved());
+        }
+
+        @Test
         void withheldStorageRefs_emptyWithoutWithheldTurns() {
             assertTrue(AttachmentContextExtractor.withheldStorageRefs(null).isEmpty());
             assertTrue(AttachmentContextExtractor.withheldStorageRefs(memoryWithSteps(List.of(stored("ref-ok", "a.pdf")))).isEmpty());

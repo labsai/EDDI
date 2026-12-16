@@ -311,8 +311,8 @@ public class AttachmentForwarder {
         // Read only when a stored file is present, whole or in part: only those can
         // name a file an input guardrail withheld on an earlier turn.
         Withheld withheld = new Withheld(attachments.stream().anyMatch(a -> a.getStorageRef() != null && !a.getStorageRef().isBlank())
-                ? AttachmentContextExtractor.withheldStorageRefs(memory, attachmentStore)
-                : Set.of());
+                ? AttachmentContextExtractor.withheldFiles(memory, attachmentStore)
+                : new AttachmentContextExtractor.WithheldFiles(Set.of(), false));
         BlocksRequest blocks = new BlocksRequest(documents, new ForwardBudget(maxForwardBytes, maxAggregateBytes, aggregate,
                 documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents)),
                 capabilityService.supportsVision(provider, model, visionOverride), record);
@@ -377,7 +377,7 @@ public class AttachmentForwarder {
         // turn attached it again: that turn's step still lists it, so without this
         // it would be re-inlined or named here. A file accepted before the refused
         // turn is not in the set and stays eligible.
-        Withheld withheld = new Withheld(AttachmentContextExtractor.withheldStorageRefs(memory, attachmentStore));
+        Withheld withheld = new Withheld(AttachmentContextExtractor.withheldFiles(memory, attachmentStore));
         if (!withheld.refs.isEmpty()) {
             earlier = earlier.stream().filter(att -> !isWithheld(att, withheld, memory.getConversationId())).toList();
             if (earlier.isEmpty()) {
@@ -1076,7 +1076,10 @@ public class AttachmentForwarder {
      * attachment: a client can name a derived blob (a slice, a split part) by its
      * bare reference, without {@code doc.root}, and the store serves it through its
      * root. Asked only when the conversation withholds something. A store that
-     * cannot say is taken as withheld: the file is not sent on a guess.
+     * cannot say is taken as withheld: the file is not sent on a guess. That holds
+     * for both sides of the comparison: when the store could not resolve a refused
+     * reference of the history, no stored file is sent on a miss, whatever its own
+     * record says.
      */
     private boolean isWithheld(Attachment att, Withheld withheld, String conversationId) {
         String ref = att.getStorageRef();
@@ -1084,6 +1087,12 @@ public class AttachmentForwarder {
             return false;
         }
         if (withheld.refs.contains(ref) || withheld.refs.contains(rootRefOf(att))) {
+            return true;
+        }
+        if (withheld.unresolved) {
+            // The store could not say what a refused reference is a view of, so a
+            // miss against the set proves nothing: this file's root, or a sibling
+            // view of it, may be what was refused.
             return true;
         }
         AttachmentContextExtractor.StoredIdentity recorded = AttachmentContextExtractor.recordedIdentity(att);
@@ -1119,10 +1128,13 @@ public class AttachmentForwarder {
      */
     private static final class Withheld {
         final Set<String> refs;
+        /** The store could not resolve a refused reference the set was built from. */
+        final boolean unresolved;
         final Map<String, Boolean> byStoreRoot = new HashMap<>();
 
-        Withheld(Set<String> refs) {
-            this.refs = refs;
+        Withheld(AttachmentContextExtractor.WithheldFiles files) {
+            this.refs = files.refs();
+            this.unresolved = files.unresolved();
         }
     }
 

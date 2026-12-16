@@ -591,15 +591,38 @@ public final class AttachmentContextExtractor {
      * steps only.
      */
     public static Set<String> withheldStorageRefs(IConversationMemory memory, IAttachmentStore store) {
+        return withheldFiles(memory, store).refs();
+    }
+
+    /**
+     * The withheld references of a conversation, and whether the store failed to
+     * resolve one of the recorded references they were built from.
+     * <p>
+     * Unresolved, the set may hold a refused view under its own reference only,
+     * without its root. A file that is not in the set is then not known to be clear
+     * of it: its root or a sibling view may be what was refused. A caller that
+     * sends files on a miss must not send on one made against an unresolved set.
+     */
+    public record WithheldFiles(Set<String> refs, boolean unresolved) {
+    }
+
+    /**
+     * {@link #withheldStorageRefs(IConversationMemory, IAttachmentStore)}, with
+     * whether every recorded reference could be resolved.
+     */
+    public static WithheldFiles withheldFiles(IConversationMemory memory, IAttachmentStore store) {
         if (memory == null) {
-            return Set.of();
+            return new WithheldFiles(Set.of(), false);
         }
         if (store == null || !anyInputWithheld(memory)) {
-            return withheldStorageRefs(memory);
+            return new WithheldFiles(withheldStorageRefs(memory), false);
         }
         String conversationId = memory.getConversationId();
         Map<String, Optional<StoredIdentity>> known = new HashMap<>();
-        return withheldStorageRefs(memory, ref -> known.computeIfAbsent(ref, r -> lookUp(store, r, conversationId)).orElse(null));
+        boolean[] unresolved = {false};
+        Set<String> refs = withheldStorageRefs(memory,
+                ref -> known.computeIfAbsent(ref, r -> lookUp(store, r, conversationId, unresolved)).orElse(null));
+        return new WithheldFiles(refs, unresolved[0]);
     }
 
     private static boolean anyInputWithheld(IConversationMemory memory) {
@@ -614,7 +637,7 @@ public final class AttachmentContextExtractor {
         return ConversationLogGenerator.isInputWithheldWithinTurn(memory.getCurrentStep());
     }
 
-    private static Optional<StoredIdentity> lookUp(IAttachmentStore store, String ref, String conversationId) {
+    private static Optional<StoredIdentity> lookUp(IAttachmentStore store, String ref, String conversationId, boolean[] unresolved) {
         // Asked a second time when the store did not answer: a reference left as
         // recorded withholds less than it should, if it is a view of a file.
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -636,6 +659,7 @@ public final class AttachmentContextExtractor {
                 }
             }
         }
+        unresolved[0] = true;
         return Optional.empty();
     }
 

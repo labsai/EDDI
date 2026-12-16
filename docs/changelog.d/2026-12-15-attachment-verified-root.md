@@ -32,6 +32,14 @@
   record, it is resolved through the store when a turn is refused, as before this change. A blob that is gone or
   belongs to another conversation by the second read is still refused, and a failed derivation read records no root
   either, since a root without the view flag would count the slice as the root itself.
+- **A miss against refusal history the store could not resolve sends nothing** (second review of #1672). A refused
+  view from a step without a record is looked up when the withheld set is built. If that lookup fails, the set holds
+  the view under its own reference only. The forwarder then let a file's own record decide: a recorded root, or a
+  sibling view, missed the set and was sent. `withheldFiles` now reports whether a lookup failed
+  (`WithheldFiles.unresolved`), and the forwarder sends no stored file on a miss while it is set. This withholds
+  more than is refused for as long as the store fails twice in a row on such a reference; the next turn resolves it.
+  The other readers of the set (`readAttachment`, sharing, egress, the document tools) still take a miss as clear,
+  as they did before this change.
 - **Cost moves to intake.** Every stored attachment on every turn costs two more store reads when it is taken in;
   the reads after a refused turn go away for attachments recorded this way.
 - **Visible in detailed snapshots.** A step's attachment now shows the root reference of a derived blob the client
