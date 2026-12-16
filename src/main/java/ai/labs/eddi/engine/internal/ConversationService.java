@@ -2394,7 +2394,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                             meterTurnCost(returnConversationMemory);
                             reportCancelledTurnAsInterrupted(conversationId, returnConversationMemory, memorySnapshot);
                             recordTurnOutcome(returnConversationMemory, memorySnapshot, inputData);
-                            // lastModifiedOn is stamped once the turn is delivered (completeTurn).
+                            conversationDescriptorStore.updateTimeStamp(conversationId);
                             // Titles the conversation on the turn of its first usable message;
                             // a model-written title is generated in the background. Never throws.
                             if (conversationTitleService != null) {
@@ -4350,30 +4350,21 @@ public class ConversationService implements IConversationService, UserErasurePar
                               Consumer<SimpleConversationMemorySnapshot> clientCompletion,
                               Consumer<SimpleConversationMemorySnapshot> notStoredCompletion) {
         processingTurn.deferredDelivery.defer(committedState -> {
-            try {
-                TurnError notStored = processingTurn.deferredDelivery.notStored();
-                if (notStored != null) {
-                    // S4: carries no answer — every surface (MCP, Slack, sub-agent tools,
-                    // group members) reads the turn as failed, none as a reply.
-                    TurnNotStored.withoutAnswer(memorySnapshot, notStored);
-                    processingTurn.release();
-                    notStoredCompletion.accept(memorySnapshot);
-                    return;
-                }
-                if (committedState != null) {
-                    memorySnapshot.setConversationState(committedState);
-                }
-                cacheConversationState(conversationId, memorySnapshot.getConversationState());
+            TurnError notStored = processingTurn.deferredDelivery.notStored();
+            if (notStored != null) {
+                // S4: carries no answer — every surface (MCP, Slack, sub-agent tools,
+                // group members) reads the turn as failed, none as a reply.
+                TurnNotStored.withoutAnswer(memorySnapshot, notStored);
                 processingTurn.release();
-                clientCompletion.accept(memorySnapshot);
-            } finally {
-                // After the caller has its answer, not before: the stamp is a descriptor
-                // write the answer does not depend on, and it used to run in the
-                // pipeline's callback, ahead of the conversation write and the reply.
-                // Every delivered outcome stamps, as every turn that reached the callback
-                // did before; only the moment moved.
-                conversationDescriptorStore.updateTimeStamp(conversationId);
+                notStoredCompletion.accept(memorySnapshot);
+                return;
             }
+            if (committedState != null) {
+                memorySnapshot.setConversationState(committedState);
+            }
+            cacheConversationState(conversationId, memorySnapshot.getConversationState());
+            processingTurn.release();
+            clientCompletion.accept(memorySnapshot);
         });
     }
 

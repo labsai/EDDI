@@ -72,12 +72,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The conversation's {@code lastModifiedOn} stamp is a descriptor write the
- * answer does not depend on. It ran in the pipeline's callback, before the
- * conversation write and therefore before the reply, on every turn; it now runs
- * once the turn is delivered. Runs a whole {@code say} through the real
- * {@link BaseRuntime}, as {@link ConversationServiceTurnStoreReadsTest} does,
- * and counts the descriptor store's stamps.
+ * The conversation's {@code lastModifiedOn} stamp lands before the caller is
+ * answered: the Workforce re-reads the chat list as soon as a turn finishes and
+ * orders it by that value, so a stamp written after the answer could show a
+ * stale order. Runs a whole {@code say} through the real {@link BaseRuntime},
+ * as {@link ConversationServiceTurnStoreReadsTest} does, and counts the
+ * descriptor store's stamps.
  */
 class ConversationServiceLastModifiedStampTest {
 
@@ -179,9 +179,9 @@ class ConversationServiceLastModifiedStampTest {
 
     @Test
     @Timeout(60)
-    @DisplayName("no stamp on the reply path: none has run when the caller gets the answer, one runs after it")
+    @DisplayName("the descriptor is stamped once, before the caller gets the answer")
     @SuppressWarnings("unchecked")
-    void stampsAfterTheReplyNotBefore() throws Exception {
+    void stampsBeforeTheReply() throws Exception {
         CountDownLatch answered = new CountDownLatch(1);
         AtomicInteger stampsWhenAnswered = new AtomicInteger(-1);
         AtomicInteger storesWhenAnswered = new AtomicInteger(-1);
@@ -201,7 +201,7 @@ class ConversationServiceLastModifiedStampTest {
 
         assertTrue(answered.await(20, TimeUnit.SECONDS), "the turn should have answered");
         assertEquals(1, storesWhenAnswered.get(), "the conversation is written before the answer");
-        assertEquals(0, stampsWhenAnswered.get(), "the descriptor is not stamped before the answer");
+        assertEquals(1, stampsWhenAnswered.get(), "the descriptor is stamped before the answer");
         verify(descriptorStore, timeout(20_000).times(1)).updateTimeStamp(CONVERSATION_ID);
     }
 }
