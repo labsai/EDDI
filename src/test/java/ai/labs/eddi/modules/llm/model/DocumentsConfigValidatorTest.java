@@ -156,6 +156,30 @@ class DocumentsConfigValidatorTest {
         assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
+    @Test
+    @DisplayName("WP-5a.2 makes library.enabled, library.promote and the scopes self and global live; team and the card keys stay unavailable")
+    void libraryKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.memoryCard", "library.maxCardsRecalled",
+                "library.retentionDays")) {
+            assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
+        }
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"promote\":\"NEVER\",\"scopes\":[\"self\",\"global\"]}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"TOOL\"}}"), PATH));
+        var team = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
+        assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
+        var card = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"memoryCard\":false}}"), PATH));
+        assertEquals(PATH + ".library.memoryCard is not available in this version", card.getMessage());
+        var promote = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
+        assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
+    }
+
     @Nested
     @DisplayName("not available in this version")
     class NotLive {
