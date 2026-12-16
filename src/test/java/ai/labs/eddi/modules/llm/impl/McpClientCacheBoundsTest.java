@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.secrets.SecretAccess;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -614,6 +615,59 @@ class McpClientCacheBoundsTest {
         down.set(true);
         holder[0] = manager;
         return tools;
+    }
+
+    @Test
+    @DisplayName("a build its builder's own turn interrupted is retried by the waiters and not counted by the breaker")
+    void interruptedBuildIsRetriedByTheWaiters() throws Exception {
+        String url = "http://interrupted.example/mcp";
+        var gate = new CountDownLatch(1);
+        var attempts = new AtomicInteger();
+        var manager = manager(16, c -> {
+            if (attempts.incrementAndGet() == 1) {
+                buildStarted.countDown();
+                await(gate);
+                // What a tool timeout's cancel(true) leaves behind in the handshake.
+                throw new IllegalStateException("handshake aborted", new InterruptedException("tool call timed out"));
+            }
+            return recordingClient(c.getUrl());
+        });
+
+        Future<McpClient> builder = pool.submit(() -> manager.getOrCreateClient(config(url)));
+        assertTrue(buildStarted.await(10, TimeUnit.SECONDS));
+        int baseline = manager.buildWaiterCount(config(url));
+        Future<McpClient> waiter = pool.submit(() -> manager.getOrCreateClient(config(url)));
+        awaitCondition(() -> manager.buildWaiterCount(config(url)) == baseline + 1, () -> {
+        });
+        gate.countDown();
+
+        var builderFailure = assertThrows(ExecutionException.class, () -> builder.get(10, TimeUnit.SECONDS));
+        assertEquals("handshake aborted", builderFailure.getCause().getMessage(), "the builder keeps its own failure");
+        assertTrue(waiter.get(10, TimeUnit.SECONDS) != null, "the waiter built a client of its own");
+        assertEquals(2, attempts.get());
+        assertEquals(0, manager.recentFailureCount(config(url)), "an interrupted build says nothing about the server");
+    }
+
+    @Test
+    @DisplayName("the resource bridge names an unnamed server by its redacted URL, in descriptions and in errors")
+    void resourceBridgeRedactsAnUnnamedServer() {
+        String secret = "fixturefixturefixture";
+        String url = "http://keyed-resources.example/mcp?access_token=" + secret;
+        var manager = manager(16, c -> {
+            throw new IllegalStateException("connection refused: " + c.getUrl());
+        });
+        var unnamed = new McpServerConfig();
+        unnamed.setUrl(url);
+
+        var bridge = manager.resourceBridgeTools(unnamed, SecretAccess.outsideAgentGrants("test"));
+        bridge.toolSpecs().forEach(spec -> assertFalse(spec.description().contains(secret), spec.description()));
+        for (var executor : bridge.executors().values()) {
+            var failure = assertThrows(ToolFailureException.class,
+                    () -> executor.execute(ToolExecutionRequest.builder().name("x").arguments("{\"uri\":\"eddi://doc\"}").build(), null));
+            String result = failure.getMessage();
+            assertTrue(result.contains("keyed-resources.example"), result);
+            assertFalse(result.contains(secret), "the token must not reach the model: " + result);
+        }
     }
 
     @Test

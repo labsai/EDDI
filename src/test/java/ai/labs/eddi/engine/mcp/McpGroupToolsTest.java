@@ -354,6 +354,15 @@ class McpGroupToolsTest {
 
         assertTrue(result.startsWith("{\"error\":\"Failed to create group from template: "), result);
         assertFalse(result.contains("INTERNAL"), result);
+        assertTrue(result.contains("roleAssignments is not valid JSON (line 1, column"), "it names the argument and where: " + result);
+    }
+
+    @Test
+    void createGroupFromTemplate_roleAssignmentsOfTheWrongShape_saySo() throws Exception {
+        String result = tools.create_group_from_template("research-pod", null, "[\"a1\"]");
+
+        assertTrue(result.contains("a JSON argument does not have the expected shape"), result);
+        assertFalse(result.contains("INTERNAL"), result);
     }
 
     /**
@@ -529,6 +538,25 @@ class McpGroupToolsTest {
 
         assertNotNull(result);
         verify(groupConversationService).listGroupConversations("g1", 0, 20);
+    }
+
+    @Test
+    void listGroupConversations_oversizedPageKeepsConversationIds() throws Exception {
+        GroupConversation gc = new GroupConversation();
+        gc.setId("gc-big");
+        gc.setGroupId("g1");
+        gc.setState(GroupConversation.GroupConversationState.IN_PROGRESS);
+        gc.setOriginalQuestion("what now?");
+        when(groupConversationService.listGroupConversations("g1", 0, 20)).thenReturn(List.of(gc));
+        when(jsonSerialization.serialize(any())).thenReturn("[{\"id\":\"gc-big\",\"transcript\":\"" + "x".repeat(150_000) + "\"}]");
+
+        String result = tools.list_group_conversations("g1", null, null);
+
+        assertTrue(result.length() <= 100_000);
+        assertTrue(result.contains("gc-big"), "the ID survives so the caller can read the conversation");
+        assertTrue(result.contains("IN_PROGRESS"));
+        assertTrue(result.contains("what now?"));
+        assertFalse(result.contains("xxxxxxxxxx"), "no transcript");
     }
 
     @Test

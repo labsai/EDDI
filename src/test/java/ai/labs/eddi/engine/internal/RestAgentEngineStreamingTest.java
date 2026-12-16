@@ -35,6 +35,7 @@ import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -921,6 +922,16 @@ class RestAgentEngineStreamingTest {
             assertTrue(payload.contains("\"code\":\"quota_accounting_unavailable\""), payload);
             assertTrue(payload.contains("Quota accounting unavailable"), payload);
             assertFalse(payload.contains("\"message\":\"\""), payload);
+        }
+
+        @Test
+        @DisplayName("a turn refused because the node drains or is at capacity → capacity_exceeded, retryable, not an internal error")
+        void rejectedTurnIsRetryable() throws Exception {
+            String payload = errorPayloadFor(new RejectedExecutionException("This node is shutting down; retry against another node"));
+
+            assertTrue(payload.contains("\"code\":\"capacity_exceeded\""), payload);
+            assertTrue(payload.contains("\"retryable\":true"), payload);
+            assertFalse(payload.contains("Internal server error"), payload);
         }
 
         @Test

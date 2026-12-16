@@ -230,6 +230,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         return this;
     }
 
+    /**
+     * Handed to {@code create_sub_agent}, which refuses what the LLM store would;
+     * {@code null} in hand-built tests.
+     */
+    private CreateSubAgentTool.AuthoringCheck authoringCheck;
+
+    DynamicAgentToolsProvider withAuthoringCheck(CreateSubAgentTool.AuthoringCheck authoringCheck) {
+        this.authoringCheck = authoringCheck;
+        return this;
+    }
+
     DynamicAgentToolsProvider(AgentSetupService agentSetupService, CapabilityRegistryService capabilityRegistryService,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
             IDeploymentStore deploymentStore, LiveDiscussionRegistry liveDiscussionRegistry,
@@ -478,7 +489,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     groupConversationId != null && liveDiscussionRegistry != null
                             ? liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId).orElse(null)
                             : null)
-                    .withChangeContext(changeContext));
+                    .withChangeContext(changeContext)
+                    .withAuthoringCheck(authoringCheck));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
             anyDynamicToolAdded = true;
@@ -578,7 +590,10 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             tools.add(new TeardownAgentTool(agentFactory, agentStore, deploymentStore, sharedCreatedIds, sharedRetainedIds,
                     sharedTornDownIds, callerConversationId, groupConversationId,
                     standaloneAgents != null ? standaloneAgents.leaseManager() : null,
-                    standaloneAgents != null ? standaloneAgents.pendingDeletes() : null).withDescriptorStore(descriptorStore));
+                    standaloneAgents != null ? standaloneAgents.pendingDeletes() : null).withDescriptorStore(descriptorStore)
+                    .withLiveDiscussion(groupConversationId != null && liveDiscussionRegistry != null
+                            ? liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId).orElse(null)
+                            : null));
             LOGGER.debugf("[DYNAMIC] TeardownAgentTool enabled for agent='%s'", sanitize(parentAgentId));
             anyDynamicToolAdded = true;
         }
@@ -597,6 +612,16 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             currentStep.storeData(new Data<>(KEY_DYNAMIC_RETAINED_AGENT_IDS, sharedRetainedIds));
             currentStep.storeData(new Data<>(KEY_DYNAMIC_TORN_DOWN_AGENT_IDS, sharedTornDownIds));
         }
+    }
+
+    /**
+     * Whether any step of this conversation recorded a sub-agent it created or tore
+     * down. Unlike {@link #seedCreatedAgentIds}, a torn-down agent still counts:
+     * the question is whether the conversation creates sub-agents at all.
+     */
+    static boolean hasSubAgentHistory(IConversationMemory memory) {
+        return !collectFromAllSteps(memory, KEY_DYNAMIC_CREATED_AGENT_IDS).isEmpty()
+                || !collectFromAllSteps(memory, KEY_DYNAMIC_TORN_DOWN_AGENT_IDS).isEmpty();
     }
 
     /**

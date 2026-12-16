@@ -2393,6 +2393,17 @@ public class GroupConversationService implements IGroupConversationService, User
         return lifecycleOps().closeGroupConversation(groupConversationId);
     }
 
+    /**
+     * Closes a nested child once its GROUP member's turn has read its answer,
+     * carrying its shared artifacts to {@code liveParent} instead of deleting them.
+     * Internal: not on {@link IGroupConversationService}, so no REST or MCP close
+     * reaches it. See {@link GroupLifecycleOps#closeNestedGroupConversation}.
+     */
+    public GroupConversation closeNestedGroupConversation(String childGroupConversationId, GroupConversation liveParent, String sourceLabel)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return lifecycleOps().closeNestedGroupConversation(childGroupConversationId, liveParent, sourceLabel);
+    }
+
     @Override
     public List<PendingApprovalSummary> listGroupPendingApprovals(String groupId, int limit)
             throws IResourceStore.ResourceStoreException {
