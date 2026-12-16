@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
+import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -317,5 +318,41 @@ public class DocumentSettings {
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_TOOLS_MAX_READS_PER_TURN;
         }
+    }
+
+    // --- WP-4.3a: background document jobs ---
+
+    /**
+     * The limits on background document jobs ({@code eddi.documents.processing.*}).
+     * A CDI instance reads the deployment's configuration on every call, so a
+     * changed limit applies at the next sweep; explicit settings ({@link #of},
+     * {@link #none}) return the built-in defaults. A value below a limit's minimum
+     * reads as the minimum; a value that is not a number makes every limit fall
+     * back to its default (they are capacities, so failing a sweep or a request
+     * over a typo would only stall the queue).
+     */
+    public DocumentJobLimits jobLimits() {
+        if (bounds != null) {
+            return DocumentJobLimits.defaults();
+        }
+        try {
+            return configuredJobLimits(ConfigProvider.getConfig());
+        } catch (IllegalArgumentException notANumber) {
+            return DocumentJobLimits.defaults();
+        }
+    }
+
+    private static DocumentJobLimits configuredJobLimits(Config config) {
+        return new DocumentJobLimits(
+                config.getOptionalValue(DocumentJobLimits.MAX_CONCURRENT, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_CONCURRENT),
+                config.getOptionalValue(DocumentJobLimits.MAX_CONCURRENT_PER_USER, Integer.class)
+                        .orElse(DocumentJobLimits.DEFAULT_MAX_CONCURRENT_PER_USER),
+                config.getOptionalValue(DocumentJobLimits.MAX_CONCURRENT_PER_TEAM, Integer.class)
+                        .orElse(DocumentJobLimits.DEFAULT_MAX_CONCURRENT_PER_TEAM),
+                config.getOptionalValue(DocumentJobLimits.MAX_QUEUED_PER_USER, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_QUEUED_PER_USER),
+                config.getOptionalValue(DocumentJobLimits.MAX_QUEUED, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_QUEUED),
+                config.getOptionalValue(DocumentJobLimits.MAX_ATTEMPTS, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_ATTEMPTS),
+                Duration.ofSeconds(config.getOptionalValue(DocumentJobLimits.HEARTBEAT_STALE_SECONDS, Long.class)
+                        .orElse(DocumentJobLimits.DEFAULT_HEARTBEAT_STALE_SECONDS)));
     }
 }

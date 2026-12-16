@@ -1,0 +1,469 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.datastore.mongo;
+
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobStoreException;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import com.mongodb.ErrorCategory;
+import com.mongodb.MongoException;
+import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
+import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Indexes;
+import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.Updates;
+import io.quarkus.arc.DefaultBean;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.bson.Document;
+import org.bson.conversions.Bson;
+import org.bson.types.ObjectId;
+import org.jboss.logging.Logger;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Date;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+import static com.mongodb.client.model.Filters.and;
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gte;
+import static com.mongodb.client.model.Filters.in;
+import static com.mongodb.client.model.Filters.lt;
+import static com.mongodb.client.model.Filters.ne;
+import static com.mongodb.client.model.Filters.or;
+
+/**
+ * MongoDB {@link IDocumentJobStore}: one document per job in
+ * {@code document_jobs}.
+ * <p>
+ * The idempotency key is a unique compound index over
+ * {@code (ownerKey, rootRef, stages, configHash)}: a second insert with the
+ * same key fails with a duplicate-key error on whichever node runs it and is
+ * answered with the stored job. Because that index is what makes
+ * {@link #create} idempotent, {@code create} refuses to insert while the
+ * indexes could not be created; every other method works without them. The
+ * index pass is bounded by {@link #INDEX_TIMEOUT_SECONDS} and retried after
+ * {@link #INDEX_RETRY_MILLIS}.
+ * <p>
+ * Every state change is one {@code findOneAndUpdate}/{@code updateOne}/
+ * {@code updateMany} whose filter carries the state it moves from (and, for a
+ * runner's writes, {@code claimedBy} and {@code attempts}), so two nodes never
+ * both win.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+@DefaultBean
+public class MongoDocumentJobStore implements IDocumentJobStore {
+
+    private static final Logger LOGGER = Logger.getLogger(MongoDocumentJobStore.class);
+
+    static final String COLLECTION = "document_jobs";
+    static final long INDEX_TIMEOUT_SECONDS = 10;
+    static final long INDEX_RETRY_MILLIS = 60 * 1000L;
+
+    static final String F_ID = "_id";
+    static final String F_OWNER_SCOPE = "ownerScope";
+    static final String F_OWNER_KEY = "ownerKey";
+    static final String F_ROOT = "rootRef";
+    static final String F_STAGES = "stages";
+    static final String F_CONFIG_HASH = "configHash";
+    static final String F_STATE = "state";
+    static final String F_USER = "actingUserId";
+    static final String F_TEAMS = "actingTeams";
+    static final String F_TENANT = "actingTenantId";
+    static final String F_REQUESTED_BY = "requestedBy";
+    static final String F_CLAIMED_BY = "claimedBy";
+    static final String F_HEARTBEAT = "heartbeatAt";
+    static final String F_ATTEMPTS = "attempts";
+    static final String F_CLAIMS = "claims";
+    static final String F_WINDOWS_DONE = "windowsDone";
+    static final String F_FAILED_WINDOWS = "failedWindows";
+    static final String F_PAGES_DONE = "pagesDone";
+    static final String F_PAGES_TOTAL = "pagesTotal";
+    static final String F_COST = "costUsd";
+    static final String F_REASON = "reason";
+    static final String F_CREATED = "createdAt";
+    static final String F_UPDATED = "updatedAt";
+
+    private static final List<String> ACTIVE = DocumentJob.names(State.QUEUED, State.RUNNING);
+    private static final List<String> REOPENABLE = DocumentJob.names(State.FAILED, State.CANCELLED);
+
+    private final MongoCollection<Document> jobs;
+    private volatile boolean indexesReady;
+    private volatile long nextIndexAttemptAtMillis;
+
+    @Inject
+    public MongoDocumentJobStore(MongoDatabase database) {
+        this.jobs = database.getCollection(COLLECTION);
+    }
+
+    /**
+     * Creates the indexes, bounded in time; never throws.
+     *
+     * @return whether they exist
+     */
+    boolean ensureIndexes() {
+        if (indexesReady || System.currentTimeMillis() < nextIndexAttemptAtMillis) {
+            return indexesReady;
+        }
+        synchronized (this) {
+            if (indexesReady || System.currentTimeMillis() < nextIndexAttemptAtMillis) {
+                return indexesReady;
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(INDEX_TIMEOUT_SECONDS);
+            try {
+                index(deadline, Indexes.ascending(F_OWNER_KEY, F_ROOT, F_STAGES, F_CONFIG_HASH),
+                        new IndexOptions().name("idx_document_jobs_key").unique(true));
+                index(deadline, Indexes.ascending(F_STATE, F_CREATED), new IndexOptions().name("idx_document_jobs_state_created"));
+                index(deadline, Indexes.ascending(F_STATE, F_HEARTBEAT), new IndexOptions().name("idx_document_jobs_state_heartbeat"));
+                index(deadline, Indexes.ascending(F_STATE, F_CLAIMED_BY), new IndexOptions().name("idx_document_jobs_state_claimed"));
+                index(deadline, Indexes.ascending(F_ROOT), new IndexOptions().name("idx_document_jobs_root"));
+                index(deadline, Indexes.ascending(F_USER, F_STATE), new IndexOptions().name("idx_document_jobs_user"));
+                index(deadline, Indexes.ascending(F_REQUESTED_BY), new IndexOptions().name("idx_document_jobs_requester"));
+                indexesReady = true;
+            } catch (RuntimeException e) {
+                nextIndexAttemptAtMillis = System.currentTimeMillis() + INDEX_RETRY_MILLIS;
+                LOGGER.warnf("Could not create the %s indexes; new document jobs are refused until a retry succeeds: %s", COLLECTION,
+                        sanitize(e.getMessage()));
+            }
+            return indexesReady;
+        }
+    }
+
+    private void index(long deadlineNanos, Bson keys, IndexOptions options) {
+        long remaining = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+        jobs.withTimeout(remaining, TimeUnit.MILLISECONDS).createIndex(keys, options);
+    }
+
+    @Override
+    public DocumentJob create(DocumentJob job) {
+        if (!ensureIndexes()) {
+            throw new DocumentJobStoreException("The " + COLLECTION + " indexes do not exist, so a new job's key cannot be kept unique");
+        }
+        try {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                DocumentJob stored = job.withId(new ObjectId().toHexString());
+                try {
+                    jobs.insertOne(toDocument(stored));
+                    return stored;
+                } catch (MongoException e) {
+                    if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                        throw e;
+                    }
+                }
+                Optional<DocumentJob> existing = findByKey(job.ownerKey(), job.rootRef(), job.stages(), job.configHash());
+                if (existing.isPresent()) {
+                    return existing.get();
+                }
+                // The job with this key was deleted between the insert and the read: try again.
+            }
+            throw new DocumentJobStoreException("Could not store a document job: its key kept changing");
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not store a document job", e);
+        }
+    }
+
+    @Override
+    public Optional<DocumentJob> read(String jobId) {
+        return first(eq(F_ID, jobId));
+    }
+
+    @Override
+    public Optional<DocumentJob> findByKey(String ownerKey, String rootRef, Collection<Stage> stages, String configHash) {
+        return first(and(eq(F_OWNER_KEY, ownerKey), eq(F_ROOT, rootRef), eq(F_STAGES, DocumentJob.stagesKey(stages)),
+                eq(F_CONFIG_HASH, configHash)));
+    }
+
+    @Override
+    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+        ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
+        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_ATTEMPTS, 0), Updates.set(F_CLAIMED_BY, null),
+                Updates.set(F_HEARTBEAT, null), Updates.set(F_REASON, null), Updates.set(F_USER, acting.userId()),
+                Updates.set(F_TEAMS, acting.teams()), Updates.set(F_TENANT, acting.tenantId()), Updates.set(F_REQUESTED_BY, requestedBy),
+                progressUpdate(Progress.NONE), Updates.set(F_UPDATED, date(now)));
+        return findAndUpdate(and(eq(F_ID, jobId), in(F_STATE, REOPENABLE)), update);
+    }
+
+    @Override
+    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+        Bson update = Updates.combine(Updates.set(F_STATE, State.RUNNING.name()), Updates.set(F_CLAIMED_BY, instanceId),
+                Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)), Updates.inc(F_ATTEMPTS, 1), Updates.inc(F_CLAIMS, 1));
+        return findAndUpdate(and(eq(F_ID, jobId), eq(F_STATE, State.QUEUED.name())), update);
+    }
+
+    @Override
+    public boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
+        Bson update = Updates.combine(progressUpdate(progress), Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)));
+        return updateOne(claimHeld(jobId, instanceId, claim), update);
+    }
+
+    @Override
+    public boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason) {
+        requireFinishState(terminal);
+        Bson update = Updates.combine(Updates.set(F_STATE, terminal.name()), progressUpdate(progress), Updates.set(F_REASON, reason),
+                Updates.set(F_UPDATED, date(Instant.now())));
+        return updateOne(claimHeld(jobId, instanceId, claim), update);
+    }
+
+    static void requireFinishState(State terminal) {
+        if (terminal != State.READY && terminal != State.PARTIAL && terminal != State.FAILED) {
+            throw new IllegalArgumentException("A job finishes READY, PARTIAL or FAILED, not " + terminal);
+        }
+    }
+
+    @Override
+    public boolean cancel(String jobId, String reason) {
+        return updateOne(and(eq(F_ID, jobId), in(F_STATE, ACTIVE)), cancelled(reason));
+    }
+
+    @Override
+    public int requeueStale(Instant staleBefore, int maxAttempts) {
+        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
+                Updates.set(F_UPDATED, date(Instant.now())));
+        return updateMany(and(eq(F_STATE, State.RUNNING.name()), lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)), update);
+    }
+
+    @Override
+    public int failStale(Instant staleBefore, int maxAttempts) {
+        Bson update = Updates.combine(Updates.set(F_STATE, State.FAILED.name()), Updates.set(F_REASON, DocumentJob.REASON_ATTEMPTS_EXHAUSTED),
+                Updates.set(F_UPDATED, date(Instant.now())));
+        return updateMany(and(eq(F_STATE, State.RUNNING.name()), lt(F_HEARTBEAT, date(staleBefore)), gte(F_ATTEMPTS, maxAttempts)), update);
+    }
+
+    @Override
+    public List<DocumentJob> queuedRoundRobin(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        List<DocumentJob> oldestFirst = find(eq(F_STATE, State.QUEUED.name()), Sorts.ascending(F_CREATED, F_ID), QUEUE_SCAN);
+        return IDocumentJobStore.roundRobin(oldestFirst, limit);
+    }
+
+    @Override
+    public int cancelByRoot(String rootRef) {
+        return updateMany(and(eq(F_ROOT, rootRef), in(F_STATE, ACTIVE)), cancelled(DocumentJob.REASON_ROOT_DELETED));
+    }
+
+    @Override
+    public long deleteByRoot(String rootRef) {
+        try {
+            return jobs.deleteMany(eq(F_ROOT, rootRef)).getDeletedCount();
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not delete the document jobs of a root", e);
+        }
+    }
+
+    @Override
+    public int cancelByUser(String userId) {
+        if (userId == null) {
+            return 0;
+        }
+        return updateMany(and(ofUser(userId), in(F_STATE, ACTIVE)), cancelled(DocumentJob.REASON_USER_ERASED));
+    }
+
+    @Override
+    public long deleteByUser(String userId) {
+        if (userId == null) {
+            return 0L;
+        }
+        try {
+            return jobs.deleteMany(ofUser(userId)).getDeletedCount();
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not delete a user's document jobs", e);
+        }
+    }
+
+    @Override
+    public int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope) {
+        OwnerScope scope = newScope == null ? OwnerScope.CONVERSATION : newScope;
+        int moved = 0;
+        try {
+            for (Document job : jobs.find(and(eq(F_ROOT, rootRef), ne(F_OWNER_KEY, newOwnerKey)))) {
+                Object id = job.get(F_ID);
+                try {
+                    if (jobs.updateOne(eq(F_ID, id), Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, scope.name()),
+                            Updates.set(F_UPDATED, date(Instant.now())))).getModifiedCount() > 0) {
+                        moved++;
+                    }
+                } catch (MongoException e) {
+                    if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                        throw e;
+                    }
+                    // The new owner already has this work queued or done: that job covers it.
+                    jobs.deleteOne(eq(F_ID, id));
+                }
+            }
+            return moved;
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not move the document jobs of a root to its new owner", e);
+        }
+    }
+
+    @Override
+    public List<DocumentJob> findByRoot(String rootRef, int max) {
+        return find(eq(F_ROOT, rootRef), Sorts.descending(F_CREATED, F_ID), max);
+    }
+
+    @Override
+    public List<DocumentJob> findByUser(String userId, int max) {
+        if (userId == null) {
+            return List.of();
+        }
+        return find(ofUser(userId), Sorts.descending(F_CREATED, F_ID), max);
+    }
+
+    @Override
+    public long count(State state) {
+        return count(eq(F_STATE, state.name()));
+    }
+
+    @Override
+    public long countRunningOn(String instanceId) {
+        return count(and(eq(F_STATE, State.RUNNING.name()), eq(F_CLAIMED_BY, instanceId)));
+    }
+
+    @Override
+    public long countForUser(String userId, State state) {
+        return userId == null ? 0L : count(and(eq(F_USER, userId), eq(F_STATE, state.name())));
+    }
+
+    @Override
+    public long countForTeam(String teamOwnerKey, State state) {
+        return teamOwnerKey == null
+                ? 0L
+                : count(and(eq(F_OWNER_KEY, teamOwnerKey), eq(F_OWNER_SCOPE, OwnerScope.TEAM.name()), eq(F_STATE, state.name())));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static Bson ofUser(String userId) {
+        return or(eq(F_USER, userId), eq(F_REQUESTED_BY, userId));
+    }
+
+    private static Bson claimHeld(String jobId, String instanceId, int claim) {
+        return and(eq(F_ID, jobId), eq(F_STATE, State.RUNNING.name()), eq(F_CLAIMED_BY, instanceId), eq(F_CLAIMS, claim));
+    }
+
+    private static Bson cancelled(String reason) {
+        return Updates.combine(Updates.set(F_STATE, State.CANCELLED.name()), Updates.set(F_REASON, reason),
+                Updates.set(F_UPDATED, date(Instant.now())));
+    }
+
+    private static Bson progressUpdate(Progress progress) {
+        Progress p = progress == null ? Progress.NONE : progress;
+        return Updates.combine(Updates.set(F_WINDOWS_DONE, p.windowsDone()), Updates.set(F_FAILED_WINDOWS, p.failedWindows()),
+                Updates.set(F_PAGES_DONE, p.pagesDone()), Updates.set(F_PAGES_TOTAL, p.pagesTotal()), Updates.set(F_COST, p.costUsd()));
+    }
+
+    private Optional<DocumentJob> first(Bson filter) {
+        try {
+            return Optional.ofNullable(jobs.find(filter).first()).map(MongoDocumentJobStore::fromDocument);
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not read a document job", e);
+        }
+    }
+
+    private List<DocumentJob> find(Bson filter, Bson sort, int max) {
+        if (max <= 0) {
+            return List.of();
+        }
+        try {
+            List<DocumentJob> found = new ArrayList<>();
+            for (Document document : jobs.find(filter).sort(sort).limit(max)) {
+                found.add(fromDocument(document));
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not read document jobs", e);
+        }
+    }
+
+    private Optional<DocumentJob> findAndUpdate(Bson filter, Bson update) {
+        try {
+            Document after = jobs.findOneAndUpdate(filter, update, new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+            return Optional.ofNullable(after).map(MongoDocumentJobStore::fromDocument);
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not update a document job", e);
+        }
+    }
+
+    private boolean updateOne(Bson filter, Bson update) {
+        try {
+            return jobs.updateOne(filter, update).getMatchedCount() > 0;
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not update a document job", e);
+        }
+    }
+
+    private int updateMany(Bson filter, Bson update) {
+        try {
+            return (int) jobs.updateMany(filter, update).getModifiedCount();
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not update document jobs", e);
+        }
+    }
+
+    private long count(Bson filter) {
+        try {
+            return jobs.countDocuments(filter);
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not count document jobs", e);
+        }
+    }
+
+    private static Date date(Instant instant) {
+        return instant == null ? null : Date.from(instant);
+    }
+
+    private static Instant instant(Document document, String field) {
+        Date date = document.getDate(field);
+        return date == null ? null : date.toInstant();
+    }
+
+    static Document toDocument(DocumentJob job) {
+        Progress p = job.progress();
+        return new Document(F_ID, job.id()).append(F_OWNER_SCOPE, job.ownerScope().name()).append(F_OWNER_KEY, job.ownerKey())
+                .append(F_ROOT, job.rootRef()).append(F_STAGES, job.stagesKey()).append(F_CONFIG_HASH, job.configHash())
+                .append(F_STATE, job.state().name()).append(F_USER, job.actingAs().userId()).append(F_TEAMS, job.actingAs().teams())
+                .append(F_TENANT, job.actingAs().tenantId()).append(F_REQUESTED_BY, job.requestedBy()).append(F_CLAIMED_BY, job.claimedBy())
+                .append(F_HEARTBEAT, date(job.heartbeatAt())).append(F_ATTEMPTS, job.attempts()).append(F_CLAIMS, job.claims())
+                .append(F_WINDOWS_DONE, p.windowsDone())
+                .append(F_FAILED_WINDOWS, p.failedWindows()).append(F_PAGES_DONE, p.pagesDone()).append(F_PAGES_TOTAL, p.pagesTotal())
+                .append(F_COST, p.costUsd()).append(F_REASON, job.reason()).append(F_CREATED, date(job.createdAt()))
+                .append(F_UPDATED, date(job.updatedAt()));
+    }
+
+    static DocumentJob fromDocument(Document document) {
+        Object id = document.get(F_ID);
+        Progress progress = new Progress(intValue(document, F_WINDOWS_DONE), document.getList(F_FAILED_WINDOWS, String.class),
+                intValue(document, F_PAGES_DONE), document.get(F_PAGES_TOTAL) instanceof Number n ? n.intValue() : null,
+                document.get(F_COST) instanceof Number n ? n.doubleValue() : 0.0);
+        return new DocumentJob(id == null ? null : id.toString(), OwnerScope.fromStored(document.getString(F_OWNER_SCOPE)),
+                document.getString(F_OWNER_KEY), document.getString(F_ROOT), DocumentJob.parseStages(document.getString(F_STAGES)),
+                document.getString(F_CONFIG_HASH), State.valueOf(document.getString(F_STATE)),
+                new ActingAs(document.getString(F_USER), document.getList(F_TEAMS, String.class), document.getString(F_TENANT)),
+                document.getString(F_REQUESTED_BY), document.getString(F_CLAIMED_BY), instant(document, F_HEARTBEAT), intValue(document, F_ATTEMPTS),
+                intValue(document, F_CLAIMS),
+                progress, document.getString(F_REASON), instant(document, F_CREATED), instant(document, F_UPDATED));
+    }
+
+    private static int intValue(Document document, String field) {
+        return document.get(field) instanceof Number n ? n.intValue() : 0;
+    }
+}
