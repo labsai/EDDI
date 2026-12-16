@@ -38,3 +38,17 @@
 ```decision-log
 | 2026-12-16 | OIDC token cache max-size 25000, TTL and clean-up interval unchanged | 12,000-user load test: most tokens missed the 1,000-entry cache, about 1.3 ms Keycloak CPU per turn | Lengthening the TTL (widens the revocation window); shortening the clean-up interval to shrink both memory and the window (left for a separate decision) |
 ```
+## docs(security): MongoDB driver JAVA-6267 is not reachable, no override (2026-12-16)
+
+**Repo:** EDDI (`chore/quarkus-4.0.2-token-cache`)
+
+### What was checked and why
+
+The Quarkus 4.0.2 BOM still pins the MongoDB Java driver at 5.14.0. Driver [5.16.0](https://github.com/mongodb/mongo-java-driver/releases/tag/r5.16.0) fixes JAVA-6267 / CVE-2026-141347, "Remote code execution via unvalidated discriminator-driven class loading in POJO decoding".
+
+- **What is affected** ([fix commit](https://github.com/mongodb/mongo-java-driver/commit/c0552687e9)): `org.bson.codecs.pojo.DiscriminatorLookup.lookup` ran `Class.forName(discriminator)` (initialising the class) for any `_t` value, without checking that it is a subtype of the expected type. The only caller is `PojoCodecImpl.getCodecFromDocument`, and it consults the lookup only when the class model has discriminators enabled (`@BsonDiscriminator`, `ClassModelBuilder.enableDiscriminator(true)` or a convention that enables it). An attacker needs to plant a document that the application later decodes through such a model.
+- **EDDI's client** (`PersistenceModule`): the driver's default registry in 5.14.0 holds no `PojoCodecProvider` (`javap` of `MongoClientSettings.<clinit>`: Value, BsonValue, DBRef, DBObject, Document, Collection, Iterable, Map, GeoJson, GridFSFile, Jsr310, JsonObject, Bson, Expression, `Jep395RecordCodecProvider`, Kotlin, Enum). The record codec rejects `@BsonDiscriminator` outright. EDDI adds Value/BsonValue/Document/Iterable/Map providers and the bson4jackson `JacksonProvider`; none loads classes by name. `src/main` has no `@BsonDiscriminator` and no `PojoCodecProvider`.
+- **RAG's MongoDB Atlas store** (`EmbeddingStoreFactory` builds a second client with the default registry): `langchain4j-mongodb-atlas` 1.24.0-beta34 registers a `PojoCodecProvider` for `MongoDbDocument` and `MongoDbMatchedDocument` with default conventions and no discriminator. A probe against the 5.14.0 jars decoded documents carrying `_t` naming a class with a static initialiser, at the top level, inside `metadata` and nested deeper, through that registry and through `Document`: the initialiser never ran. The positive control (an automatic POJO provider and a `@BsonDiscriminator` model) ran it.
+- **The quarkus-mongodb-client extension's own client** would use an automatic POJO provider, but enables discriminators only for `@BsonDiscriminator` classes found at build time (none), and EDDI never injects that client.
+
+Not reachable, so the driver is not overridden. Once GitHub's advisory database or Trivy lists the CVE, the image scan will flag `org.mongodb:bson` 5.14.0 regardless; then pin every `org.mongodb` artifact (including `bson-record-codec`) to the latest 5.x, or take the Quarkus release that moves the BOM. On 2026-12-16 the advisory database had no entry for it.
