@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -297,10 +298,168 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     /**
+     * Production keeps these on the same per-source row as the fingerprint, so
+     * {@link #purgeSource} takes both.
+     */
+    private final Map<String, StateGeneration> stateGenerations = new HashMap<>();
+
+    @Override
+    public synchronized boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId,
+                                                                 String claimId) {
+        IngestionRun claim = runs.get(claimId);
+        if (claim == null || !claim.sourceId().equals(claimSourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        storeFingerprints.put(sourceId, fingerprint);
+        return true;
+    }
+
+    @Override
+    public synchronized Optional<StateGeneration> stateGeneration(String sourceId) {
+        return Optional.ofNullable(stateGenerations.get(sourceId));
+    }
+
+    @Override
+    public synchronized void recordStateGeneration(String sourceId, StateGeneration generation) {
+        stateGenerations.put(sourceId, generation);
+    }
+
+    @Override
+    public synchronized boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId) {
+        IngestionRun claim = runs.get(runId);
+        if (claim == null || !claim.sourceId().equals(sourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        stateGenerations.put(sourceId, generation);
+        return true;
+    }
+
+    @Override
+    public synchronized PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
+        IngestionRun claim = runs.get(claimId);
+        if (claim == null || !claim.sourceId().equals(sourceId) || claim.status() != IngestionRun.Status.RUNNING) {
+            return PurgeOutcome.CLAIM_LOST;
+        }
+        StateGeneration current = stateGenerations.get(sourceId);
+        if (!Objects.equals(current == null ? null : current.generation(), expectedGeneration)) {
+            return PurgeOutcome.NOT_CURRENT;
+        }
+        // The rows the claim owns, as both backends fence the delete.
+        String prefix = sourceId + KEY_SEPARATOR;
+        List<String> owned = fencingRunIds.entrySet().stream()
+                .filter(fence -> fence.getKey().startsWith(prefix) && claimId.equals(fence.getValue()))
+                .map(Map.Entry::getKey)
+                .toList();
+        for (String documentKey : owned) {
+            documents.remove(documentKey);
+            fencingRunIds.remove(documentKey);
+            fencingGenerations.remove(documentKey);
+        }
+        long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
+        runs.values().removeIf(run -> run.sourceId().equals(sourceId)
+                && runGenerations.getOrDefault(run.runId(), 0L) < claimGeneration);
+        storeFingerprints.remove(sourceId);
+        stateGenerations.remove(sourceId);
+        resolvedScopes.remove(sourceId);
+        scopeSignatures.remove(sourceId);
+        return PurgeOutcome.PURGED;
+    }
+
+    /** For a test: state as it was before generations were recorded. */
+    synchronized void forgetStateGeneration(String sourceId) {
+        stateGenerations.remove(sourceId);
+    }
+
+    /**
      * For a test: state as it was before a fingerprint was recorded under this key.
      */
     synchronized void forgetStoreFingerprint(String key) {
         storeFingerprints.remove(key);
+    }
+
+    /** Production keeps these in a table of their own, which purgeSource leaves. */
+    private final Map<String, PendingCleanup> pendingCleanups = new LinkedHashMap<>();
+
+    @Override
+    public synchronized void recordPendingCleanup(PendingCleanup cleanup) {
+        pendingCleanups.put(cleanup.cleanupKey(), cleanup);
+    }
+
+    @Override
+    public synchronized List<PendingCleanup> pendingCleanups(String ragConfigId) {
+        return pendingCleanups.values().stream()
+                .filter(cleanup -> cleanup.ragConfigId().equals(ragConfigId))
+                .sorted(PENDING_CLEANUP_ORDER)
+                .toList();
+    }
+
+    @Override
+    public synchronized List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        return pendingCleanups.values().stream()
+                .sorted(SWEEP_ORDER)
+                .limit(limit)
+                .toList();
+    }
+
+    /**
+     * As both backends sort: never attempted first, then least recently attempted.
+     */
+    private static final Comparator<PendingCleanup> SWEEP_ORDER = Comparator
+            .comparing(PendingCleanup::lastAttemptAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized Optional<PendingCleanup> pendingCleanup(String cleanupKey) {
+        return Optional.ofNullable(pendingCleanups.get(cleanupKey));
+    }
+
+    @Override
+    public synchronized boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at) {
+        PendingCleanup existing = pendingCleanups.get(cleanup.cleanupKey());
+        if (!cleanup.sameRecord(existing)) {
+            return false;
+        }
+        // Only the attempt, the minimal form and an unpinned destination -- never the
+        // progress, which another retry may have acknowledged meanwhile.
+        pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
+                cleanup.knowledgeBase(), cleanup.source(), existing.recordedAt(),
+                existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts() + 1, at,
+                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
+        PendingCleanup existing = pendingCleanups.get(cleanup.cleanupKey());
+        if (!cleanup.sameRecord(existing)) {
+            return false;
+        }
+        // A record pinned to another destination than the one the vectors were removed
+        // at is not acknowledged: it stays owed for the destination it names.
+        if (existing.destination() != null && !existing.destination().equals(cleanup.destination())) {
+            return false;
+        }
+        pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
+                existing.knowledgeBase(), existing.source(), existing.recordedAt(),
+                existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts(),
+                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration()));
+        return true;
+    }
+
+    private static final Comparator<PendingCleanup> PENDING_CLEANUP_ORDER = Comparator
+            .comparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized void clearPendingCleanup(String cleanupKey, String recordId) {
+        PendingCleanup existing = pendingCleanups.get(cleanupKey);
+        if (existing != null && Objects.equals(existing.recordId(), recordId)) {
+            pendingCleanups.remove(cleanupKey);
+        }
     }
 
     @Override
@@ -316,11 +475,13 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
         storeFingerprints.remove(sourceId);
+        stateGenerations.remove(sourceId);
         resolvedScopes.remove(sourceId);
         scopeSignatures.remove(sourceId);
         String prefix = sourceId + KEY_SEPARATOR;
         fencingRunIds.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
+        work.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
     }
 
     @Override
@@ -341,7 +502,21 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean renewRun(String sourceId, String runId, Instant staleAfter) {
+        IngestionRun run = runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        staleAfters.merge(runId, staleAfter, (stored, proposed) -> proposed.isAfter(stored) ? proposed : stored);
+        return true;
+    }
+
+    @Override
     public synchronized void finishRun(IngestionRun run) {
+        // A finished run holds no claims, as in both real backends.
+        if (run.sourceId() != null) {
+            releaseClaims(run.sourceId(), run.runId());
+        }
         IngestionRun existing = runs.get(run.runId());
         if (existing == null || existing.status() != IngestionRun.Status.RUNNING) {
             // Already closed — reaped while this worker was still going. Both real
@@ -355,7 +530,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error(),
                 run.documentsSkipped(),
                 run.stopReason() != null ? run.stopReason() : existing.stopReason(),
-                run.trigger() != null ? run.trigger() : existing.trigger()));
+                run.trigger() != null ? run.trigger() : existing.trigger(),
+                run.documentsThrottled(), run.resumeAfter()));
     }
 
     @Override
@@ -368,7 +544,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 existing.startedAt(), null, progress.documentsSeen(), progress.documentsIngested(),
                 progress.documentsUnchanged(), progress.documentsFailed(), progress.documentsTombstoned(),
                 progress.segmentsStored(), progress.costUsd(), existing.error(), progress.documentsSkipped(),
-                existing.stopReason(), progress.trigger() != null ? progress.trigger() : existing.trigger()));
+                existing.stopReason(), progress.trigger() != null ? progress.trigger() : existing.trigger(),
+                progress.documentsThrottled(), existing.resumeAfter()));
     }
 
     @Override
@@ -407,6 +584,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
     }
 
+    /**
+     * Lets every RUNNING run of {@code sourceId} that was claimed with a deadline
+     * pass it, without reaping it: a claim whose lease ran out and that nobody has
+     * reaped yet, the one state in which a renewal has something to write.
+     */
+    public synchronized void expireClaimDeadlines(String sourceId) {
+        for (IngestionRun run : runs.values()) {
+            if (run.sourceId().equals(sourceId) && run.status() == IngestionRun.Status.RUNNING && staleAfters.containsKey(run.runId())) {
+                staleAfters.put(run.runId(), Instant.now().minusSeconds(60));
+            }
+        }
+    }
+
     @Override
     public synchronized int reapStaleRuns(String sourceId, Instant startedBefore) {
         List<String> reaped = new ArrayList<>();
@@ -431,7 +621,307 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             String prefix = sourceId + KEY_SEPARATOR;
             fencingRunIds.entrySet().removeIf(
                     fence -> fence.getKey().startsWith(prefix) && reaped.contains(fence.getValue()));
+            // The dead runs' claims go back to pending at once, as in production.
+            for (Work row : work.values()) {
+                if (row.sourceId.equals(sourceId) && row.state == WorkState.CLAIMED
+                        && reaped.contains(row.claimedBy)) {
+                    row.state = WorkState.PENDING;
+                    row.claimedBy = null;
+                    row.claimUntil = null;
+                }
+            }
         }
         return reaped.size();
+    }
+
+    // === the work table ===
+
+    /**
+     * A row's work columns, kept beside its DocumentState as production keeps them
+     * on the row.
+     */
+    private static final class Work {
+        final String sourceId;
+        final String documentId;
+        WorkState state;
+        long version;
+        String token;
+        String payload;
+        Instant notBefore;
+        int attempts;
+        String lastError;
+        String claimedBy;
+        Instant claimUntil;
+
+        Work(String sourceId, String documentId) {
+            this.sourceId = sourceId;
+            this.documentId = documentId;
+        }
+    }
+
+    private final Map<String, Work> work = new LinkedHashMap<>();
+
+    /** Sets a claimed row's claimer directly — see the work-queue contract. */
+    public synchronized void forceClaimedBy(String sourceId, String documentId, String claimer) {
+        Work row = work.get(key(sourceId, documentId));
+        if (row != null) {
+            row.claimedBy = claimer;
+        }
+    }
+
+    /** Lets a test see a row's error without a getter in the interface. */
+    public synchronized String lastWorkError(String sourceId, String documentId) {
+        Work row = work.get(key(sourceId, documentId));
+        return row == null ? null : row.lastError;
+    }
+
+    /** Every request ever written to the work table, for tests. */
+    public final List<WorkRequest> enqueued = new ArrayList<>();
+
+    /** When set, the next page written to the work table fails with it. */
+    public volatile RuntimeException enqueueFailure;
+
+    @Override
+    public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
+                                                         Instant now) {
+        if (enqueueFailure != null) {
+            throw enqueueFailure;
+        }
+        if (requests.size() > MAX_ENQUEUE_BATCH) {
+            throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
+        }
+        enqueued.addAll(requests);
+        List<EnqueueOutcome> outcomes = new ArrayList<>();
+        for (WorkRequest request : requests) {
+            outcomes.add(enqueueOne(sourceId, runId, request, now));
+        }
+        return outcomes;
+    }
+
+    private EnqueueOutcome enqueueOne(String sourceId, String runId, WorkRequest request, Instant now) {
+        if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
+            throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
+        }
+        String documentKey = key(sourceId, request.documentId());
+        DocumentState existing = documents.get(documentKey);
+        if (existing == null) {
+            documents.put(documentKey, new DocumentState(sourceId, request.documentId(), null, null, null, null,
+                    null, runId, 0, true, null));
+            fencingRunIds.put(documentKey, runId);
+            Work row = new Work(sourceId, request.documentId());
+            arm(row, request, now, 1);
+            work.put(documentKey, row);
+            return EnqueueOutcome.QUEUED;
+        }
+        if (!owns(documentKey, runId)) {
+            return EnqueueOutcome.FENCED;
+        }
+        documents.put(documentKey, withRunId(existing, runId));
+        Work row = work.computeIfAbsent(documentKey, ignored -> new Work(sourceId, request.documentId()));
+        boolean doneNeverIngested = row.state == WorkState.DONE && existing.lastIngestedAt() == null;
+        boolean equal = (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
+                || row.state == WorkState.POISON || doneNeverIngested)
+                && Objects.equals(row.token, request.versionToken());
+        if (equal) {
+            return EnqueueOutcome.ALREADY_QUEUED;
+        }
+        arm(row, request, now, row.version + 1);
+        return EnqueueOutcome.QUEUED;
+    }
+
+    private static void arm(Work row, WorkRequest request, Instant now, long version) {
+        row.state = WorkState.PENDING;
+        row.version = version;
+        row.token = request.versionToken();
+        row.payload = request.payload();
+        row.notBefore = now;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+    }
+
+    private static DocumentState withRunId(DocumentState state, String runId) {
+        return new DocumentState(state.sourceId(), state.documentId(), state.contentHash(), state.etag(),
+                state.lastModified(), state.firstIngestedAt(), state.lastIngestedAt(), runId, state.missedRuns(),
+                state.tombstoned(), state.citationHash());
+    }
+
+    @Override
+    public synchronized List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now,
+                                                  Instant claimUntil) {
+        List<Work> due = new ArrayList<>();
+        for (Map.Entry<String, Work> entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (!row.sourceId.equals(sourceId) || !owns(entry.getKey(), claimer)) {
+                continue;
+            }
+            boolean pending = row.state == WorkState.PENDING && !row.notBefore.isAfter(now);
+            boolean lapsed = row.state == WorkState.CLAIMED
+                    && (!row.claimUntil.isAfter(now) || !claimer.equals(row.claimedBy));
+            if (pending || lapsed) {
+                due.add(row);
+            }
+        }
+        due.sort(Comparator.comparing((Work row) -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(row -> row.documentId));
+        List<WorkClaim> claims = new ArrayList<>();
+        for (Work row : due) {
+            if (claims.size() >= limit) {
+                break;
+            }
+            row.state = WorkState.CLAIMED;
+            row.claimedBy = claimer;
+            row.claimUntil = claimUntil;
+            claims.add(new WorkClaim(row.documentId, row.version, row.token, row.payload, row.attempts));
+        }
+        return claims;
+    }
+
+    private Work held(String sourceId, String documentId, String claimer, long workVersion) {
+        Work row = work.get(key(sourceId, documentId));
+        if (row == null || row.state != WorkState.CLAIMED || !claimer.equals(row.claimedBy)
+                || row.version != workVersion) {
+            return null;
+        }
+        return row;
+    }
+
+    @Override
+    public synchronized boolean completeWork(String sourceId, String documentId, String claimer, long workVersion) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (row == null) {
+            return false;
+        }
+        row.state = WorkState.DONE;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.payload = null;
+        return true;
+    }
+
+    @Override
+    public synchronized boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
+                                          Instant notBefore) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (row == null) {
+            return false;
+        }
+        row.state = WorkState.PENDING;
+        row.notBefore = notBefore;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
+    }
+
+    @Override
+    public synchronized FailOutcome failWork(String sourceId, String documentId, String claimer, long workVersion,
+                                             String error, Instant notBefore, int maxAttempts) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (row == null) {
+            return FailOutcome.NOT_CLAIMED;
+        }
+        row.attempts++;
+        row.lastError = error;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        if (row.attempts >= Math.max(1, maxAttempts)) {
+            row.state = WorkState.POISON;
+            row.notBefore = null;
+            return FailOutcome.POISONED;
+        }
+        row.state = WorkState.PENDING;
+        row.notBefore = notBefore;
+        return FailOutcome.RETRY;
+    }
+
+    @Override
+    public synchronized int releaseClaims(String sourceId, String claimer) {
+        int released = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.CLAIMED && claimer.equals(row.claimedBy)) {
+                row.state = WorkState.PENDING;
+                row.claimedBy = null;
+                row.claimUntil = null;
+                released++;
+            }
+        }
+        return released;
+    }
+
+    @Override
+    public synchronized int cancelUnlistedWork(String sourceId, String runId) {
+        int cancelled = 0;
+        for (Map.Entry<String, Work> entry : work.entrySet()) {
+            Work row = entry.getValue();
+            DocumentState state = documents.get(entry.getKey());
+            if (!row.sourceId.equals(sourceId) || !owns(entry.getKey(), runId)
+                    || (row.state != WorkState.PENDING && row.state != WorkState.POISON)
+                    || (state != null && runId.equals(state.lastRunId()))) {
+                continue;
+            }
+            row.state = null;
+            row.payload = null;
+            row.notBefore = null;
+            row.attempts = 0;
+            row.lastError = null;
+            row.claimedBy = null;
+            row.claimUntil = null;
+            cancelled++;
+        }
+        return cancelled;
+    }
+
+    @Override
+    public synchronized WorkCounts workCounts(String sourceId, Instant now) {
+        long queued = 0;
+        long waiting = 0;
+        long inFlight = 0;
+        long done = 0;
+        long failed = 0;
+        Instant next = null;
+        for (Work row : work.values()) {
+            if (!row.sourceId.equals(sourceId) || row.state == null) {
+                continue;
+            }
+            switch (row.state) {
+                case PENDING -> {
+                    if (row.notBefore.isAfter(now)) {
+                        waiting++;
+                        next = next == null || row.notBefore.isBefore(next) ? row.notBefore : next;
+                    } else {
+                        queued++;
+                    }
+                }
+                case CLAIMED -> {
+                    if (row.claimUntil.isAfter(now)) {
+                        inFlight++;
+                    } else {
+                        queued++;
+                    }
+                }
+                case DONE -> done++;
+                case POISON -> failed++;
+            }
+        }
+        return new WorkCounts(queued, waiting, inFlight, done, failed, next);
+    }
+
+    @Override
+    public synchronized int retryFailedWork(String sourceId, Instant now) {
+        int rearmed = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.POISON) {
+                row.state = WorkState.PENDING;
+                row.attempts = 0;
+                row.lastError = null;
+                row.notBefore = now;
+                rearmed++;
+            }
+        }
+        return rearmed;
     }
 }

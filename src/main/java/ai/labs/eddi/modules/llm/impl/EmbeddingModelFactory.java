@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -28,9 +29,11 @@ import dev.langchain4j.model.mistralai.MistralAiEmbeddingModel;
 import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.model.vertexai.VertexAiEmbeddingModel;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import software.amazon.awssdk.regions.Region;
 
@@ -39,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -81,6 +85,16 @@ public class EmbeddingModelFactory {
      * the model.
      */
     private final Cache<EmbeddingModel, VectorSpace> spaces = Caffeine.newBuilder().weakKeys().build();
+    /**
+     * The binding — expanded parameters, what the model was cached under — each
+     * model this factory built holds its credential by. Kept beside the model, not
+     * read back from {@link #cache}: an entry invalidated (a rotation, a variable
+     * edit) while a caller still holds its model would otherwise leave that model
+     * with no binding to re-check, and the current expansion may name another
+     * secret than the one the model carries (#1179). Weak keys, so compared by
+     * identity and gone with the model.
+     */
+    private final Cache<EmbeddingModel, Map<String, String>> bindings = Caffeine.newBuilder().weakKeys().build();
     private final GlobalVariableResolver globalVariableResolver;
     private final SecretResolver secretResolver;
     /**
@@ -152,6 +166,46 @@ public class EmbeddingModelFactory {
         this.resolvedCredentials = resolvedCredentials;
     }
 
+    /**
+     * Times the waits {@link ThrottledEmbeddingModel} sits out. Field-injected for
+     * the same reason as {@link #vaultHostAllowlist}; null in tests that construct
+     * the factory directly, which then records nothing.
+     */
+    @Inject
+    MeterRegistry meterRegistry;
+
+    /**
+     * The longest an ingestion call with no deadline of its own waits on a
+     * provider's rate limit, in total. Short by default: such a caller may be a
+     * request thread. A background caller binds its own deadline instead
+     * ({@link ThrottledEmbeddingModel#boundTo}). Field-injected with its default
+     * for tests that construct the factory directly.
+     */
+    @ConfigProperty(name = "eddi.ingestion.throttle.unbound-max-wait", defaultValue = "10s")
+    Duration unboundMaxWait = ThrottledEmbeddingModel.DEFAULT_UNBOUND_MAX_WAIT;
+
+    /**
+     * The most segments one ingestion call sends to the provider. Each batch is
+     * throttled on its own, so a retry repeats only the batch the provider refused.
+     */
+    @ConfigProperty(name = "eddi.ingestion.embed-batch-size", defaultValue = "100")
+    int embedBatchSize = ThrottledEmbeddingModel.DEFAULT_BATCH_SIZE;
+
+    /**
+     * The providers whose client is langchain4j's own HTTP client, so a 429 reaches
+     * {@link ThrottledEmbeddingModel} as a {@code RateLimitException} carrying the
+     * response body. For these the provider's retries are switched off on the
+     * ingestion side and the decorator does the retrying, because langchain4j's
+     * retry ignores the provider's {@code retryDelay}: the defect behind 49 of 68
+     * documents failing on a free-tier quota.
+     * <p>
+     * Not Azure, Vertex, Bedrock or Cohere: their SDKs retry in their own way (the
+     * Azure SDK honours {@code Retry-After}, which langchain4j's client cannot see)
+     * and do not all surface a throttle the decorator can read. They keep their
+     * retries; the decorator still waits out a throttle it recognises after them.
+     */
+    private static final Set<String> RETRIES_OWNED_BY_DECORATOR = Set.of("openai", "ollama", "mistral", "gemini");
+
     @Inject
     public EmbeddingModelFactory(GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
             OutboundTargetPolicy targetPolicy) {
@@ -205,19 +259,36 @@ public class EmbeddingModelFactory {
      *            {@link EmbeddingInputType#DOCUMENT} when ingesting,
      *            {@link EmbeddingInputType#QUERY} when retrieving
      *
+     * @param access
+     *            the agent (or other caller) the model is for. Checked against
+     *            every vault secret the embedding parameters name BEFORE the cache,
+     *            which is keyed on the configuration and so shared by every agent
+     *            using it (#1179)
      * @return a model for that role; for the providers that do not accept an input
      *         type this is the provider's model unchanged
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
      *
      * @see InputTypedEmbeddingModel
      */
-    public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType) {
+    public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType, SecretAccess access) {
+        Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
+        // One expansion for the grant check, the cache key and the build: a variable
+        // repointed to another secret is another key, so a model built with the old
+        // secret is never handed to an agent checked against the new one (#1179).
+        Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        secretResolver.requireGranted(params, access, "embedding model '" + config.getEmbeddingProvider() + "'");
         // The role is part of the key: to an asymmetric provider the two roles are
         // two different models, and sharing one entry is precisely the defect.
         // A structural key, not a concatenated TreeMap.toString(): that rendering has
         // no unambiguous entry boundaries ({a='x, b=y'} looks like {a='x', b='y'}), so
         // two configurations could share one client — and its endpoint.
-        var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), config.getEmbeddingParameters(), inputType);
-        return cache.get(cacheKey, k -> build(config, inputType));
+        var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), params, inputType);
+        return cache.get(cacheKey, k -> {
+            EmbeddingModel built = build(config, params, inputType, access);
+            bindings.put(built, k.parameters() != null ? k.parameters() : Map.of());
+            return built;
+        });
     }
 
     /**
@@ -244,9 +315,62 @@ public class EmbeddingModelFactory {
         }
     }
 
-    private EmbeddingModel build(RagConfiguration config, EmbeddingInputType inputType) {
+    /**
+     * The grant check of {@link #getOrCreate}, without building or looking up a
+     * model: for a caller that holds a model across many calls (an ingestion run)
+     * and must notice a grant narrowed meanwhile.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
+     */
+    public void requireGranted(RagConfiguration config, SecretAccess access) {
+        requireGranted(config, credentialBinding(config), access);
+    }
+
+    /**
+     * The embedding parameters with their global variables expanded: what a model
+     * is built from and cached under. See
+     * {@link EmbeddingStoreFactory#credentialBinding}.
+     */
+    public Map<String, String> credentialBinding(RagConfiguration config) {
         Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
-        Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        Map<String, String> expanded = globalVariableResolver.resolveAll(rawParams);
+        return expanded != null ? expanded : rawParams;
+    }
+
+    /**
+     * The binding {@code model} was built with — the expanded parameters it was
+     * cached under — for as long as the model is alive, whether or not its cache
+     * entry still is; {@code null} for a model this factory did not build. See
+     * {@link EmbeddingStoreFactory#bindingOf}.
+     */
+    public Map<String, String> bindingOf(EmbeddingModel model) {
+        return model == null ? null : bindings.getIfPresent(model);
+    }
+
+    /**
+     * The grant check against a binding recorded earlier; see
+     * {@link #credentialBinding}.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}, or
+     *             when {@code binding} is {@code null}
+     */
+    public void requireGranted(RagConfiguration config, Map<String, String> binding, SecretAccess access) {
+        if (binding == null) {
+            // Never the current expansion instead: a ${vars:...} repointed since the
+            // model was built names another secret than the one it carries, and its
+            // grant says nothing about the credential the caller is about to use
+            // (#1179). Every model this factory builds keeps its binding, so this is a
+            // model it did not build.
+            throw new SecretResolver.SecretNotGrantedException("The credential the embedding model '" + config.getEmbeddingProvider()
+                    + "' was built with could not be verified (no binding is recorded for it). Retry the ingestion.");
+        }
+        secretResolver.requireGranted(binding, access, "embedding model '" + config.getEmbeddingProvider() + "'");
+    }
+
+    private EmbeddingModel build(RagConfiguration config, Map<String, String> expandedParams, EmbeddingInputType inputType, SecretAccess access) {
+        Map<String, String> params = expandedParams;
         // Before vault references are resolved, as VectorSpaceGuard resolves them.
         VectorSpace space = spaceOrNull(config, params);
         ConnectionParameterGuard.rejectConnectionReferences(params);
@@ -286,7 +410,7 @@ public class EmbeddingModelFactory {
         // after a rotation is still scrubbed of exactly what this client holds.
         List<String> captured = new ArrayList<>();
         List<String> heldOnly = new ArrayList<>();
-        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of()),
+        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of(), access),
                 "embedding model '" + provider + "'");
         Set<String> unrecognised = EmbeddingParameters.unrecognised(provider, params);
         if (!unrecognised.isEmpty()) {
@@ -294,6 +418,13 @@ public class EmbeddingModelFactory {
                     sanitize(unrecognised.toString()), new TreeSet<>(EmbeddingParameters.honoured(provider)));
         }
         LOGGER.infof("Building embedding model for provider: %s", provider);
+
+        boolean ingestion = inputType == EmbeddingInputType.DOCUMENT;
+        int ingestionRetries = ingestion ? ingestionMaxRetries(params) : 0;
+        // From the resolved parameters, so two references to one key share a quota;
+        // the key itself is only ever hashed into it.
+        String throttleKey = ingestion ? ProviderThrottleKey.of(provider, params) : null;
+        params = providerParameters(provider, params, inputType);
 
         EmbeddingModel model = switch (provider) {
             case "openai" -> buildOpenAi(params);
@@ -328,10 +459,59 @@ public class EmbeddingModelFactory {
                 resolvedCredentials.recordHeld(returned, heldOnly);
             }
         }
-        if (space != null) {
-            spaces.put(returned, space);
+        // Outside the role decorator, and for ingestion only: a query answers a user
+        // who is waiting, so retrieval never sleeps on a throttle.
+        // The cooldown is shared across runs and nodes: the first throttle any of
+        // them meets stops the others asking (IProviderCooldownStore).
+        EmbeddingModel result = returned;
+        if (ingestion) {
+            result = ThrottledEmbeddingModel.wrap(returned, provider, ingestionRetries,
+                    RETRIES_OWNED_BY_DECORATOR.contains(provider), meterRegistry, unboundMaxWait, embedBatchSize)
+                    .sharingCooldown(providerCooldowns, throttleKey);
+            if (resolvedCredentials != null) {
+                resolvedCredentials.record(result, captured);
+                resolvedCredentials.recordHeld(result, heldOnly);
+            }
         }
-        return returned;
+        if (space != null) {
+            spaces.put(result, space);
+        }
+        return result;
+    }
+
+    /**
+     * The shared provider cooldowns. Field-injected like {@link #meterRegistry};
+     * null in tests that construct the factory directly, which then share nothing.
+     */
+    @Inject
+    ProviderCooldowns providerCooldowns;
+
+    /**
+     * The retries {@link ThrottledEmbeddingModel} allows one ingestion call: the
+     * configured {@code maxRetries}, or
+     * {@link ThrottledEmbeddingModel#DEFAULT_MAX_RETRIES}.
+     */
+    private int ingestionMaxRetries(Map<String, String> params) {
+        return Math.max(0, parseIntParam(params, "maxRetries", ThrottledEmbeddingModel.DEFAULT_MAX_RETRIES));
+    }
+
+    /**
+     * The parameters the provider's builder is given for a role. For ingestion on a
+     * provider whose retries the decorator takes over, {@code maxRetries} is
+     * {@code 0}: langchain4j would otherwise spend the quota on retries half a
+     * second apart before the decorator could wait for the delay the provider asked
+     * for. The query role gets the configuration unchanged.
+     * <p>
+     * Package-private and static so it is graded without building a client.
+     */
+    static Map<String, String> providerParameters(String provider, Map<String, String> params,
+                                                  EmbeddingInputType inputType) {
+        if (inputType != EmbeddingInputType.DOCUMENT || !RETRIES_OWNED_BY_DECORATOR.contains(provider)) {
+            return params;
+        }
+        Map<String, String> withoutRetries = new HashMap<>(params);
+        withoutRetries.put("maxRetries", "0");
+        return withoutRetries;
     }
 
     /**

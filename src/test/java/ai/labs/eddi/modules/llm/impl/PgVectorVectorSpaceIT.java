@@ -16,6 +16,7 @@ import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
@@ -83,7 +84,7 @@ class PgVectorVectorSpaceIT {
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         SecretResolver secrets = mock(SecretResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(secrets.resolveSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secrets.resolveSecrets(any(), any())).thenAnswer(inv -> inv.getArgument(0));
         factory = new EmbeddingStoreFactory(variables, secrets);
     }
 
@@ -145,16 +146,16 @@ class PgVectorVectorSpaceIT {
         String table = "eddi_kbid_" + id;
         RagConfiguration config = kb("reads", "m", 3, null);
 
-        EmbeddingStore<TextSegment> read = factory.getOrCreate(id, config);
+        EmbeddingStore<TextSegment> read = factory.getOrCreate(id, config, SecretAccess.outsideAgentGrants("test"));
 
         assertEquals(0, count(read, 3));
         assertFalse(tableExists(table), "a search must not run CREATE TABLE");
         assertFalse(factory.inspectPgVectorTable(id, config, id).exists());
 
-        EmbeddingStore<TextSegment> write = factory.getOrCreateForIngestion(id, config);
+        EmbeddingStore<TextSegment> write = factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test"));
         addRow(write, id, 1f, 2f, 3f);
         assertTrue(tableExists(table));
-        assertEquals(1, count(factory.getOrCreate(id, config), 3));
+        assertEquals(1, count(factory.getOrCreate(id, config, SecretAccess.outsideAgentGrants("test")), 3));
     }
 
     @Test
@@ -163,7 +164,7 @@ class PgVectorVectorSpaceIT {
         String id = "65f0aa11bb22cc33dd44ee02";
         String table = "eddi_kbid_" + id;
         RagConfiguration three = kb("drop", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, three), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, three, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
         assertEquals(3, factory.inspectPgVectorTable(id, three, id).columnDimension());
 
         var outcome = factory.removeKnowledgeBaseVectors(id, three);
@@ -171,10 +172,10 @@ class PgVectorVectorSpaceIT {
         assertEquals(EmbeddingStoreFactory.RemovalOutcome.TABLE_DROPPED, outcome);
         assertFalse(tableExists(table));
         // Nothing is cached any more, and a read of the absent table is empty.
-        assertEquals(0, count(factory.getOrCreate(id, three), 3));
+        assertEquals(0, count(factory.getOrCreate(id, three, SecretAccess.outsideAgentGrants("test")), 3));
 
         RagConfiguration five = kb("drop", "m", 5, null);
-        addRow(factory.getOrCreateForIngestion(id, five), id, 1f, 2f, 3f, 4f, 5f);
+        addRow(factory.getOrCreateForIngestion(id, five, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f, 4f, 5f);
         assertEquals(5, factory.inspectPgVectorTable(id, five, id).columnDimension());
     }
 
@@ -185,14 +186,14 @@ class PgVectorVectorSpaceIT {
         String b = "65f0aa11bb22cc33dd44ee04";
         RagConfiguration configA = kb("a", "m", 3, "shared_two_kbs");
         RagConfiguration configB = kb("b", "m", 3, "shared_two_kbs");
-        addRow(factory.getOrCreateForIngestion(a, configA), a, 1f, 2f, 3f);
-        addRow(factory.getOrCreateForIngestion(b, configB), b, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(a, configA, SecretAccess.outsideAgentGrants("test")), a, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(b, configB, SecretAccess.outsideAgentGrants("test")), b, 1f, 2f, 3f);
 
         var outcome = factory.removeKnowledgeBaseVectors(a, configA);
 
         assertEquals(EmbeddingStoreFactory.RemovalOutcome.TABLE_KEPT_SHARED, outcome);
         assertTrue(tableExists("shared_two_kbs"));
-        assertEquals(1, count(factory.getOrCreate(b, configB), 3), "only A's chunks went");
+        assertEquals(1, count(factory.getOrCreate(b, configB, SecretAccess.outsideAgentGrants("test")), 3), "only A's chunks went");
         assertTrue(factory.inspectPgVectorTable(a, configA, a).otherRows());
     }
 
@@ -201,8 +202,8 @@ class PgVectorVectorSpaceIT {
     void sizeChangeOnASharedTableIsRefused() throws Exception {
         String a = "65f0aa11bb22cc33dd44ee05";
         String b = "65f0aa11bb22cc33dd44ee06";
-        addRow(factory.getOrCreateForIngestion(a, kb("a", "m", 3, "shared_resize")), a, 1f, 2f, 3f);
-        addRow(factory.getOrCreateForIngestion(b, kb("b", "m", 3, "shared_resize")), b, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(a, kb("a", "m", 3, "shared_resize"), SecretAccess.outsideAgentGrants("test")), a, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(b, kb("b", "m", 3, "shared_resize"), SecretAccess.outsideAgentGrants("test")), b, 1f, 2f, 3f);
         IngestionPipeline pipeline = mock(IngestionPipeline.class);
         IIngestionStateStore stateStore = mock(IIngestionStateStore.class);
         KnowledgeBaseStorageGuard storageGuard = mock(KnowledgeBaseStorageGuard.class);
@@ -212,7 +213,7 @@ class PgVectorVectorSpaceIT {
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(ones(5))));
         EmbeddingModelFactory models = mock(EmbeddingModelFactory.class);
-        when(models.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(models.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         // No other re-embed holds A: the claim is granted, so what is tested is the
         // size
         // check under it, not the exclusion in front of it.
@@ -241,7 +242,7 @@ class PgVectorVectorSpaceIT {
         VectorSpaceGuard guard = guard();
         RagConfiguration configA = kb("a", "model-x", 3, "shared_models");
         RagConfiguration configB = kb("b", "model-y", 3, "shared_models");
-        addRow(factory.getOrCreateForIngestion(a, configA), a, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(a, configA, SecretAccess.outsideAgentGrants("test")), a, 1f, 2f, 3f);
 
         guard.requireCompatibleForWrite(a, configA);
         guard.verifyDimension(a, configA, 3, true);
@@ -260,7 +261,7 @@ class PgVectorVectorSpaceIT {
     void realColumnSizeIsDetected() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee09";
         // The table was made for 3 by an earlier configuration…
-        addRow(factory.getOrCreateForIngestion(id, kb("real", "m", 3, "legacy_three")), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, kb("real", "m", 3, "legacy_three"), SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
         VectorSpaceGuard guard = guard();
         // …and the knowledge base is now configured for 5 with a model that returns 5.
         RagConfiguration now = kb("real", "m", 5, "legacy_three");
@@ -282,7 +283,7 @@ class PgVectorVectorSpaceIT {
         RagConfiguration config = kb("foreign", "m", 3, "foreign_things");
 
         assertThrows(IllegalArgumentException.class, () -> factory.removeKnowledgeBaseVectors(id, config));
-        assertThrows(IllegalArgumentException.class, () -> factory.getOrCreateForIngestion(id, config));
+        assertThrows(IllegalArgumentException.class, () -> factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")));
 
         assertTrue(tableExists("foreign_things"));
         assertEquals(1, rowCount("foreign_things"));
@@ -296,7 +297,7 @@ class PgVectorVectorSpaceIT {
     void tableWithAnExtraColumnIsLeftAlone() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee20";
         RagConfiguration config = kb("extra", "m", 3, "extra_column_table");
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
         try (Connection c = admin(); Statement s = c.createStatement()) {
             s.execute("ALTER TABLE extra_column_table ADD COLUMN business_data text DEFAULT 'precious'");
         }
@@ -315,11 +316,11 @@ class PgVectorVectorSpaceIT {
     void staleCachedStoreReadsAsEmpty() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee11";
         RagConfiguration config = kb("stale", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
         // The other node: its own factory, so its own cache — it has the store, and the
         // first node drops the table.
         EmbeddingStoreFactory otherNode = newFactory();
-        EmbeddingStore<TextSegment> cachedThere = otherNode.getOrCreateForIngestion(id, config);
+        EmbeddingStore<TextSegment> cachedThere = otherNode.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test"));
         assertEquals(1, count(cachedThere, 3));
         assertEquals(EmbeddingStoreFactory.RemovalOutcome.TABLE_DROPPED, factory.removeKnowledgeBaseVectors(id, config));
         assertFalse(tableExists("eddi_kbid_" + id));
@@ -333,7 +334,7 @@ class PgVectorVectorSpaceIT {
     void busyTableIsNotDropped() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee12";
         RagConfiguration config = kb("busy", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
 
         try (Connection reader = admin(); Statement s = reader.createStatement()) {
             reader.setAutoCommit(false);
@@ -355,8 +356,8 @@ class PgVectorVectorSpaceIT {
     void ownTableIsDroppedWhole() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee14";
         RagConfiguration config = kb("whole", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 3f, 2f, 1f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 3f, 2f, 1f);
         // Cached before the drop, so the null below proves the drop forgot it.
         assertEquals(3, factory.pgVectorColumnDimension(id, config));
 
@@ -371,7 +372,7 @@ class PgVectorVectorSpaceIT {
     void aCallerNoLongerEntitledDropsNothing() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee1a";
         RagConfiguration config = kb("entitled", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
 
         assertEquals(EmbeddingStoreFactory.RemovalOutcome.NOT_ENTITLED, factory.dropKnowledgeBaseTable(id, config, () -> false));
         assertTrue(tableExists("eddi_kbid_" + id), "the table and its rows are still there");
@@ -386,8 +387,8 @@ class PgVectorVectorSpaceIT {
         String a = "65f0aa11bb22cc33dd44ee15";
         String b = "65f0aa11bb22cc33dd44ee16";
         RagConfiguration configA = kb("a", "m", 3, "shared_whole");
-        addRow(factory.getOrCreateForIngestion(a, configA), a, 1f, 2f, 3f);
-        addRow(factory.getOrCreateForIngestion(b, kb("b", "m", 3, "shared_whole")), b, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(a, configA, SecretAccess.outsideAgentGrants("test")), a, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(b, kb("b", "m", 3, "shared_whole"), SecretAccess.outsideAgentGrants("test")), b, 1f, 2f, 3f);
 
         assertEquals(EmbeddingStoreFactory.RemovalOutcome.TABLE_KEPT_SHARED, factory.dropKnowledgeBaseTable(a, configA));
 
@@ -399,7 +400,7 @@ class PgVectorVectorSpaceIT {
     void busyTableIsNotDroppedWhole() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee17";
         RagConfiguration config = kb("busy-whole", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
 
         try (Connection reader = admin(); Statement s = reader.createStatement()) {
             reader.setAutoCommit(false);
@@ -418,7 +419,7 @@ class PgVectorVectorSpaceIT {
     void columnSizeIsRememberedPerStore() throws Exception {
         String id = "65f0aa11bb22cc33dd44ee13";
         RagConfiguration config = kb("remembered", "m", 3, null);
-        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+        addRow(factory.getOrCreateForIngestion(id, config, SecretAccess.outsideAgentGrants("test")), id, 1f, 2f, 3f);
 
         assertEquals(3, factory.pgVectorColumnDimension(id, config));
         // A table of another size is not seen until the store is rebuilt — the cache is
@@ -436,7 +437,7 @@ class PgVectorVectorSpaceIT {
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         SecretResolver secrets = mock(SecretResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(secrets.resolveSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secrets.resolveSecrets(any(), any())).thenAnswer(inv -> inv.getArgument(0));
         return new EmbeddingStoreFactory(variables, secrets);
     }
 

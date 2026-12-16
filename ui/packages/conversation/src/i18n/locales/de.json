@@ -130,5 +130,6 @@
   "conversation.send.notStoredTooLarge": "⚠️ Der Agent hat diesen Durchgang ausgeführt, die Antwort konnte aber nicht gespeichert werden: Die Unterhaltung ist voll. Ihre Nachricht bleibt oben stehen. Beginnen Sie eine neue Unterhaltung, um fortzufahren.",
   "conversation.send.notStoredRejected": "⚠️ Der Agent hat diesen Durchgang ausgeführt, die Antwort konnte aber nicht gespeichert werden, weil die Unterhaltung ihre Daten nicht akzeptiert hat. Erneutes Senden hilft nicht.",
   "conversation.send.notStoredConflict": "⚠️ Der Agent hat diesen Durchgang ausgeführt, die Antwort konnte aber nicht gespeichert werden, weil sich die Unterhaltung inzwischen geändert hat. Laden Sie die Unterhaltung neu und senden Sie Ihre Nachricht dann erneut.",
-  "conversation.send.conversationFull": "⚠️ Ihre Nachricht wurde nicht gesendet – diese Unterhaltung ist voll. Beginnen Sie eine neue Unterhaltung, um fortzufahren."
+  "conversation.send.conversationFull": "⚠️ Ihre Nachricht wurde nicht gesendet – diese Unterhaltung ist voll. Beginnen Sie eine neue Unterhaltung, um fortzufahren.",
+  "conversation.stop.discarded": "Diese Nachricht und der bereits eingetroffene Teil der Antwort wurden nicht gespeichert: Der Durchlauf wurde gestoppt, bevor er fertig war. Senden Sie sie erneut oder bearbeiten Sie sie, um fortzufahren."
 }

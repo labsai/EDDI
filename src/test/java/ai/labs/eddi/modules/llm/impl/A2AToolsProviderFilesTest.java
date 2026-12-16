@@ -109,7 +109,7 @@ class A2AToolsProviderFilesTest {
         var spec = ToolSpecification.builder().name(TOOL).description("Reviews documents")
                 .parameters(JsonObjectSchema.builder().addStringProperty("message", "The message to send to the agent").build()).build();
         var peer = new PeerBinding(new RemoteEndpoint(URL, dialect), peerConfig);
-        when(manager.discoverTools(any())).thenReturn(
+        when(manager.discoverTools(any(), any())).thenReturn(
                 new A2AToolProviderManager.A2AToolsResult(List.of(spec), Map.of(TOOL, plainExecutor), Map.of(), Map.of(TOOL, peer)));
     }
 
@@ -358,6 +358,27 @@ class A2AToolsProviderFilesTest {
             verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
             verify(plainExecutor, never()).execute(any(), any());
         }
+    }
+
+    @Test
+    @DisplayName("a file-capable wrapper is never cacheable, even when its grant-checked delegate is")
+    void fileCapableWrapperIsNotCacheable() {
+        GrantCheckedToolExecutor gated = mock(GrantCheckedToolExecutor.class);
+        when(gated.cacheable(any())).thenReturn(true);
+        discoveredWith(gated);
+
+        ToolExecutor wrapped = new A2AToolsProvider(manager, gate).contribute(ctx(null)).executors().get(TOOL);
+
+        assertTrue(wrapped instanceof GrantCheckedToolExecutor);
+        assertFalse(((GrantCheckedToolExecutor) wrapped).cacheable("binding"));
+    }
+
+    private void discoveredWith(ToolExecutor executor) {
+        var spec = ToolSpecification.builder().name(TOOL).description("Reviews documents")
+                .parameters(JsonObjectSchema.builder().addStringProperty("message", "The message to send to the agent").build()).build();
+        var peer = new PeerBinding(new RemoteEndpoint(URL, RemoteDialect.V1_0), peerConfig);
+        when(manager.discoverTools(any(), any()))
+                .thenReturn(new A2AToolProviderManager.A2AToolsResult(List.of(spec), Map.of(TOOL, executor), Map.of(), Map.of(TOOL, peer)));
     }
 
     @Test

@@ -1,10 +1,10 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { server } from "@eddi/app-kit/test/mocks/server";
-import { EXECUTING_TURN_POLL_MS, useChatStore, useLoadConversation } from "@eddi/app-kit/hooks/use-chat";
+import { chatConversation, EXECUTING_TURN_POLL_MS, useChatStore, useLoadConversation } from "@eddi/app-kit/hooks/use-chat";
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({
@@ -123,6 +123,62 @@ describe("reopening a conversation whose turn is still executing", () => {
       await result.current.mutateAsync({ agentId: "a1", conversationId: "conv-x" });
     });
 
+    expect(useChatStore.getState().isProcessing).toBe(false);
+    await new Promise((r) => setTimeout(r, EXECUTING_TURN_POLL_MS + 200));
+    expect(reads).toBe(1);
+  });
+});
+
+/**
+ * A say turn never persists IN_PROGRESS: while it runs, a read answers READY
+ * with the step before it. Following only an IN_PROGRESS read therefore missed
+ * the case the follower was written for (the user left while the reply
+ * streamed and came back before it finished): the transcript came back without
+ * the question and with the input free, inviting the same question again.
+ */
+describe("reopening a conversation whose detached turn is still draining", () => {
+  const BEFORE = { ...EXECUTING, conversationState: "READY", conversationSteps: [{ timestamp: "t1", conversationStep: [{ key: "input:initial", value: "first question", timestamp: "t1" }] }] };
+  const AFTER = {
+    ...SETTLED,
+    conversationSteps: [
+      ...BEFORE.conversationSteps,
+      { timestamp: "t2", conversationStep: [{ key: "input:initial", value: "second question", timestamp: "t2" }] },
+    ],
+  };
+
+  it("holds the input and follows until a read holds the turn's own step", async () => {
+    const draining = vi.spyOn(chatConversation, "isDraining").mockReturnValue(true);
+    let reads = 0;
+    server.use(
+      http.get("*/agents/:conversationId", () => {
+        reads++;
+        // Still the step before the turn, READY, for the first reads.
+        return HttpResponse.json(reads < 3 ? BEFORE : AFTER);
+      }),
+    );
+    const { result } = renderHook(() => useLoadConversation(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ agentId: "a1", conversationId: "conv-x" });
+    });
+
+    expect(useChatStore.getState().isProcessing).toBe(true);
+    await waitFor(() => expect(agentTexts()).toContain("The late answer."), { timeout: EXECUTING_TURN_POLL_MS * 4 });
+    expect(useChatStore.getState().isProcessing).toBe(false);
+    draining.mockRestore();
+  });
+
+  it("does not hold a conversation nothing is draining for", async () => {
+    let reads = 0;
+    server.use(
+      http.get("*/agents/:conversationId", () => {
+        reads++;
+        return HttpResponse.json(BEFORE);
+      }),
+    );
+    const { result } = renderHook(() => useLoadConversation(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ agentId: "a1", conversationId: "conv-x" });
+    });
     expect(useChatStore.getState().isProcessing).toBe(false);
     await new Promise((r) => setTimeout(r, EXECUTING_TURN_POLL_MS + 200));
     expect(reads).toBe(1);

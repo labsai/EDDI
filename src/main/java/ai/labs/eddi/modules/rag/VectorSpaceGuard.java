@@ -123,6 +123,14 @@ public class VectorSpaceGuard {
      * clear the flag the other still relies on.
      */
     private final Map<String, Integer> underMaintenance = new ConcurrentHashMap<>();
+    /**
+     * Where each knowledge base's rebuild mark was written, by knowledge base id:
+     * the location a {@code ${vars:…}} store parameter resolved to when the mark
+     * was set. {@link #unmarkRebuilding} puts the previous record back there, not
+     * at whatever the variable names by the time a refused re-embed takes the mark
+     * back.
+     */
+    private final Map<String, Identity> markedAt = new ConcurrentHashMap<>();
 
     /**
      * The key of a knowledge base's re-embed claim in the state store's run table.
@@ -576,6 +584,14 @@ public class VectorSpaceGuard {
         if (identity == null) {
             return;
         }
+        // The location the mark was written at, not the one the configuration names
+        // now: a store variable changed since would otherwise clear the mark at a store
+        // that was not rebuilt, and leave the rebuilt one marked with nothing tracking
+        // it.
+        Identity marked = markedAt.remove(ragConfigId);
+        if (marked != null) {
+            identity = marked;
+        }
         VectorSpace configured = configured(config);
         // The size first, the model last: the model write is what removes the rebuild
         // mark, so a failure before it leaves the knowledge base refused until the
@@ -601,6 +617,25 @@ public class VectorSpaceGuard {
      *         configuration
      */
     public String markRebuilding(String ragConfigId, RagConfiguration config) {
+        return mark(ragConfigId, config, null);
+    }
+
+    /**
+     * {@link #markRebuilding} for a re-embed that holds the knowledge base's claim:
+     * the mark is committed only while {@code claim} is still the re-embed claim,
+     * in the state store's own write. A re-embed whose claim was reaped and taken
+     * over while it waited — on a grant lookup, a slow store — cannot leave a
+     * completed knowledge base marked as being rebuilt after its successor cleared
+     * the mark.
+     *
+     * @throws IllegalStateException
+     *             when the claim is no longer held; nothing was written
+     */
+    public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+        return mark(ragConfigId, config, claim);
+    }
+
+    private String mark(String ragConfigId, RagConfiguration config, String claim) {
         Identity identity = identityOf(variables, ragConfigId, config);
         if (identity == null) {
             return null;
@@ -612,7 +647,16 @@ public class VectorSpaceGuard {
         String held = previous == null ? "" : previous;
         // A re-embed that did not finish: what it saw before is still the truth.
         String before = isRebuilding(held) ? held.substring(REBUILDING_PREFIX.length()) : held;
-        write(identity.modelKey(), REBUILDING_PREFIX + before);
+        String marked = REBUILDING_PREFIX + before;
+        if (claim == null) {
+            write(identity.modelKey(), marked);
+        } else {
+            if (!stateStore.recordStoreFingerprintUnderClaim(identity.modelKey(), marked, reembedClaimKey(ragConfigId), claim)) {
+                throw new IllegalStateException("the re-embed claim expired and another re-embed took the knowledge base over");
+            }
+            recorded.put(identity.modelKey(), marked);
+        }
+        markedAt.put(ragConfigId, identity);
         return held;
     }
 
@@ -621,11 +665,55 @@ public class VectorSpaceGuard {
      * for a re-embed that was refused before a single vector was removed.
      */
     public void unmarkRebuilding(String ragConfigId, RagConfiguration config, String previous) {
-        Identity identity = identityOf(variables, ragConfigId, config);
-        if (identity == null || previous == null) {
+        // The record that was marked, not the one the configuration names now: a store
+        // variable changed meanwhile would otherwise leave the marked record rebuilding
+        // and write the previous value over another knowledge base location's record.
+        Identity marked = markedAt.remove(ragConfigId);
+        if (previous == null) {
             return;
         }
-        write(identity.modelKey(), previous);
+        String location;
+        if (marked != null) {
+            location = marked.modelKey();
+        } else {
+            Identity identity = identityOf(variables, ragConfigId, config);
+            if (identity == null) {
+                return;
+            }
+            location = identity.modelKey();
+        }
+        write(location, previous);
+    }
+
+    /**
+     * {@link #unmarkRebuilding} for a re-embed that holds the knowledge base's
+     * claim: the previous record is written back only while {@code claim} is still
+     * the re-embed claim, in the state store's own write (see
+     * {@link #markRebuildingUnderClaim}), at the location this re-embed marked. The
+     * tracked entry is dropped only after that write succeeded, and only while it
+     * still names that location, so a re-embed that took the claim over and marked
+     * its own location keeps its mark.
+     *
+     * @return whether the record was put back; {@code false} when the claim is no
+     *         longer held (nothing was written and the tracked entry is kept) or
+     *         nothing is tracked
+     */
+    public boolean unmarkRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String previous, String claim) {
+        if (previous == null) {
+            markedAt.remove(ragConfigId);
+            return false;
+        }
+        Identity marked = markedAt.get(ragConfigId);
+        if (marked == null) {
+            return false;
+        }
+        String location = marked.modelKey();
+        if (!stateStore.recordStoreFingerprintUnderClaim(location, previous, reembedClaimKey(ragConfigId), claim)) {
+            return false;
+        }
+        recorded.put(location, previous);
+        markedAt.remove(ragConfigId, marked);
+        return true;
     }
 
     private static String rebuildingMessage(String ragConfigId) {
