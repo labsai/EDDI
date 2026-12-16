@@ -639,12 +639,13 @@ Reading **large PDFs** from disk, a window of pages at a time — the machinery 
 | `eddi.attachments.large.work-dir-max-bytes` | `4294967296` (4 GiB) | The most the instance's work directory may hold at once — what reads reserve there: the copied file, plus the scratch a caller reserves for the PDF reader. A read waits for space; one that could never fit is refused with this limit named. Size the volume (and in Kubernetes the pod's ephemeral storage) for at least this much. Must be positive: unlike the caps around it, 0 does not mean "off", and the application does not start with 0 or a negative value |
 | `eddi.documents.structure.window-pages` | `50` | Pages per window: a large PDF is opened afresh for every window, so neither its object graph nor its fonts accumulate on the heap. Every window walks the page tree, so a document may have at most 10,000 pages, and it may declare at most 500,000 cross-reference entries (counted as PDFBox stores them) |
 | `eddi.documents.structure.window-deadline-seconds` | `90` | How long one window may take; the decode budget (128 MB) also applies per window. A window that runs past either is refused with a message |
+| `eddi.documents.structure.read-deadline-seconds` | `600` | How long one whole read of a large PDF may take: the raw-byte scan, every window and the outline pass together. Each window runs to the earlier of its own deadline and this one, so a file of a hundred windows cannot take a hundred window deadlines. Past it the read is refused with a message asking for fewer pages. A turn's read; a background job sets its own, longer deadline. Not a positive number means the default |
 
 > The upload cap and the forward cap are different numbers on purpose: a 20 MB
 > PDF may be stored and read on demand via the `readAttachment` tool without
 > being inlined into every prompt.
 
-Limits of the **personal document library**, enforced by the attachment store. A file put into a user's library leaves the conversation's and the user's upload quotas above and counts against these instead, with its image, table, audio and embedded-file views; text views never count. Nothing puts a file into a library yet — the tools and the REST surface come with later releases — so these properties have no effect until then. `0` or a negative value disables a limit.
+Limits of the **personal document library**, enforced by the attachment store. A file put into a user's library leaves the conversation's and the user's upload quotas above and counts against these instead, with its image, table, audio and embedded-file views; text views never count. The library tools put files into a library ([Document Handover → The personal library](document-handover.md#the-personal-library)); the REST surface comes with a later release. `0` or a negative value disables a limit.
 
 | Property | Default | Description |
 |---|---|---|
@@ -652,6 +653,10 @@ Limits of the **personal document library**, enforced by the attachment store. A
 | `eddi.documents.library.max-total-bytes-per-user` | `2147483648` (2 GiB) | Bytes in one user's library: the documents and their media views |
 | `eddi.documents.library.retention-days` | `365` | Days after its last opening that a library document saved without a retention of its own expires. `0` keeps such documents until they are removed |
 | `eddi.documents.library.max-grants-per-document` | `1000` | Conversations that may hold a library document open at once. Past it the conversation that was given access first loses it (opening again does not move a conversation's place) and simply opens the document again when it needs it; the conversation opening it now is never the one evicted. `0` disables the cap |
+| `eddi.documents.library.allow-self-asserted` | `false` | Whether a **self-asserted** user id may have a library. Off, only a conversation whose user id an authenticated identity produced gets the library tools; a user id taken from a client header (the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key), an anonymous session or a conversation older than provenance gets none. Turn on only for a trusted single-tenant gateway |
+| `eddi.documents.library.allowed-scopes` | `self,global,team` | The library scopes this deployment offers. An agent's `documents.library.scopes` are narrowed to them; an agent left with none gets no `saveToLibrary`. `team` is reserved for the team library, not available yet |
+| `eddi.documents.library.tools.max-changes-per-turn` | `3` | Most `saveToLibrary` and `removeFromLibrary` calls, together, in one turn of a conversation, across its LLM tasks. Not a positive number: the default |
+| `eddi.documents.library.tools.max-opens-per-turn` | `5` | Most `openLibraryDocument` calls in one turn of a conversation. Not a positive number: the default |
 
 ### Documents
 

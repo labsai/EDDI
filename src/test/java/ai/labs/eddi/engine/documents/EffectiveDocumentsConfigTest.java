@@ -167,7 +167,7 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"structure":"AUTO_EXPAND","unitForm":"BLOCKS","tables":{"maxInlineRows":1},"library":{"enabled":true,"scopes":["team"]},
+                    {"structure":"AUTO_EXPAND","unitForm":"BLOCKS","tables":{"maxInlineRows":1},"library":{"memoryCard":false,"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
@@ -182,6 +182,26 @@ class EffectiveDocumentsConfigTest {
             assertFalse(e.sharing().handoff());
             assertEquals(List.of("eddi.documents.defaults.sharing.handoff configures a key that is not available in this version"
                     + " and is ignored"), e.clampWarnings());
+        }
+
+        @Test
+        @DisplayName("WP-5a.2: library.enabled, promote and the scopes self and global resolve; team and the card keys do not")
+        void libraryKeys() throws Exception {
+            var e = EffectiveDocumentsConfig.resolve(parse("""
+                    {"library":{"enabled":true,"promote":"NEVER","scopes":["self","global"]}}
+                    """), DocumentSettings.none());
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.NEVER, List.of("self", "global"), List.of(), true, 5, null),
+                    e.library());
+            assertEquals(List.of(), e.clampWarnings());
+
+            var withTeam = EffectiveDocumentsConfig.resolve(parse("""
+                    {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
+                    """), DocumentSettings.none());
+            // A list with one element that is not live is ignored whole: the built-in
+            // ["self"].
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), true, 5, null),
+                    withTeam.library());
+            assertEquals(4, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
         }
 
         @Test

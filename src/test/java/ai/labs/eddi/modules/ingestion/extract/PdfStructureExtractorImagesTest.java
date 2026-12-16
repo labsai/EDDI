@@ -135,7 +135,7 @@ class PdfStructureExtractorImagesTest {
         }
 
         @Test
-        @DisplayName("a stream drawn twice in a unit is decoded once and gives two blocks")
+        @DisplayName("a stream drawn twice in a unit is decoded and handed to the sink once, and gives two blocks naming it")
         void decodedOnce() {
             byte[] pdf = PdfFixtures.figures(2);
             var decodes = new AtomicInteger();
@@ -149,8 +149,9 @@ class PdfStructureExtractorImagesTest {
                     images(sink, 20, 48, repeated(pdf)));
 
             assertEquals(1, decodes.get());
+            // The second draw names the image the sink was given: it is stored once.
             assertEquals(List.of("2:T:Intro text on page 2", "2:I:i-2-2:Figure 2: Revenue by region",
-                    "2:T:Figure 2: Revenue by region", "2:T:After the figure on page 2", "2:I:i-2-5:null"),
+                    "2:T:Figure 2: Revenue by region", "2:T:After the figure on page 2", "2:I:i-2-2:null"),
                     outline(blocks));
         }
 

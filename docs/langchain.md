@@ -1580,7 +1580,7 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), and `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), and the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), four image keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1622,10 +1622,15 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
+| `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
 With `structure: ON_DEMAND`, and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+
+### The personal library (`library.enabled`)
+
+With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
 
 ### Handing files to a delegated agent
 
@@ -1685,7 +1690,7 @@ What is left out, without decoding anything to decide it:
 
 A **caption** is the nearest line within half an inch below or above the image, overlapping it horizontally, that starts with `Figure`, `Fig.`, `Abb.`, `Abbildung`, `Table`, `Tabelle` or `Chart` — "Fig. 3", "Abb.2" and "Table 1:" count, "Figures show…" does not. It is text from the document: cleaned of control characters, cut to 300 characters, used as the image's alt text and never as instructions.
 
-**Where the images go.** Each image is stored once as a derived file of the PDF (kind `IMAGE`, see [Derived files](attachments-guide.md#derived-files)): it belongs to the PDF's owner, counts against the owner's storage quota and the PDF's limit on derived files, can be read by whoever can read the PDF, and is deleted with it. A later read of the same part finds the stored image instead of storing it again; two identical images share one file. JPEGs whose colours any viewer shows correctly are kept byte for byte; everything else is decoded within the [PDF image bounds](security.md#pdf-image-bounds) and re-encoded as PNG or JPEG.
+**Where the images go.** Each image is stored once as a derived file of the PDF (kind `IMAGE`, see [Derived files](attachments-guide.md#derived-files)): it belongs to the PDF's owner, counts against the owner's storage quota and the PDF's limit on derived files, can be read by whoever can read the PDF, and is deleted with it. A later read of the same part finds the stored image instead of storing it again; two identical images share one file. An image a part draws more than once is decoded and stored once, and every place it is drawn shows that one image. A part's images share one decode budget (128 MB) however the file is read; past it, the rest become placeholders. JPEGs whose colours any viewer shows correctly are kept byte for byte; everything else is decoded within the [PDF image bounds](security.md#pdf-image-bounds) and re-encoded as PNG or JPEG.
 
 **When an image cannot be taken**, a placeholder stands where it would have been — `[Image on page 14 (Figure 3: Revenue) not included: …]` — saying why: a format that is not read (JPEG 2000, or JBIG2 other than generic-region coding), an image over the pixel or decode limits, the part's `maxPerUnit`, the document's image limit, the PDF's limit on derived files, or the owner's quota. The last three — an image decoded but not stored — are also returned for the turn's `attachments:errors`. Every reason except `maxPerUnit` is counted in `eddi_document_refused_total{reason}` ([metrics](metrics.md#attachment-metrics)); a part over its own limit is a choice of the agent, not a refusal.
 
