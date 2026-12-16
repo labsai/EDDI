@@ -7,9 +7,11 @@ package ai.labs.eddi.datastore.bootstrap;
 import ai.labs.eddi.datastore.mongo.MongoDriverInfoFactory;
 import ai.labs.eddi.datastore.mongo.PoolWaitListener;
 import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
+import ai.labs.eddi.datastore.mongo.codec.StoredDateDeserializer;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
@@ -36,6 +38,7 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Date;
 import java.util.concurrent.TimeUnit;
 import io.quarkus.arc.DefaultBean;
 
@@ -118,7 +121,17 @@ public class PersistenceModule {
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         new SerializationCustomizer(false).customize(objectMapper);
+        objectMapper.registerModule(storedDateModule());
         return objectMapper;
+    }
+
+    /**
+     * Reads the dates this mapper writes with a fixed-format fast path
+     * ({@link StoredDateDeserializer}); every other date form falls back to
+     * Jackson's own deserializer. Writing is unchanged.
+     */
+    public static SimpleModule storedDateModule() {
+        return new SimpleModule("eddi-stored-dates").addDeserializer(Date.class, new StoredDateDeserializer());
     }
 
     /** The client's codec registry around {@code bsonObjectMapper}. */

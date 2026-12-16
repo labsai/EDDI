@@ -25,3 +25,21 @@ A pure-append turn (`ConversationMemoryStore.appendConversationSteps`) encoded t
 ### Open
 
 The Testcontainers test above, and the existing append/retry ITs (`MongoConversationMemoryStoreTest`, `MongoConversationTurnConcurrencyTest`), still have to run against a real MongoDB; CI runs them.
+
+## ⚡ perf(memory): a fast path for the stored dates the BSON mapper reads (2026-12-16)
+
+**Repo:** EDDI (`refactor/perf-conversation-store`)
+
+### What changed and why
+
+Every stored step result carries a `Date timestamp`, which the MongoDB codec's mapper writes as an ISO-8601 string (`WRITE_DATES_AS_TIMESTAMPS` off) and read back through `StdDateFormat`'s regex and calendar — about 2 % of server CPU while loading conversations in a profile. `StoredDateDeserializer` (registered on the BSON mapper by `PersistenceModule.storedDateModule()`) reads exactly the written shape, `yyyy-MM-ddTHH:mm:ss.SSS+00:00`, with fixed-position arithmetic, and only when it denotes a valid Gregorian instant from year 1600 on. Every other form — other ISO shapes and offsets, numbers, BSON datetimes, padded, empty or lenient-only values, garbage — goes to Jackson's `DateDeserializer` unchanged, and a `@JsonFormat` pattern still contextualises to it. Nothing written changes.
+
+The PostgreSQL store's mapper writes `Date` as epoch milliseconds (`{"d":1795002439620}`), so there is no string to parse there and it is left alone.
+
+**Measured** (`ai.labs.eddi.perf.DecodeBenchmark`, decode of the whole document, 7 alternated rounds): 56 KB 204.7–241.3 µs → 128.3–179.3 µs (22–47 % less); 398 KB 1163.8–1573.9 µs → 925.8–1162.2 µs (16–38 % less). The machine was shared and noisy; the ranges are per round.
+
+### Tests
+
+`StoredDateDeserializerTest` (2050 cases): the mapper writes the fast shape (with and without millis, before 1970) and writing is byte-identical with and without the module; strings decode to the same instant or the same exception type as the standard deserializer — the written shape, 2000 random written dates from 1653 to 9900, other ISO forms, `Z`, `+0000`, other offsets, two- and four-digit fractions, Feb 29 in leap and common years, Feb 30, month 0/13, day 0, hour 24, minute and second 60, 1582 and 1500 and year 1, empty, blank, padded, non-digit and full-width digits; numbers, BSON datetimes, null and documents; a `@JsonFormat` property; and that the production mapper resolves `Date` to the new deserializer. Mutation-checked: dropping the module registration fails 1 case, accepting any offset fails 3.
+
+**Files:** [`StoredDateDeserializer.java`](../../src/main/java/ai/labs/eddi/datastore/mongo/codec/StoredDateDeserializer.java), [`PersistenceModule.java`](../../src/main/java/ai/labs/eddi/datastore/bootstrap/PersistenceModule.java), [`StoredDateDeserializerTest.java`](../../src/test/java/ai/labs/eddi/datastore/mongo/codec/StoredDateDeserializerTest.java), [`DecodeBenchmark.java`](../../src/test/java/ai/labs/eddi/perf/DecodeBenchmark.java)
