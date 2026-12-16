@@ -90,11 +90,9 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
      * current, so that PUT's version check still passed and its successor erased
      * the marker. Here the version moves on, and that PUT is refused as modified.
      * <p>
-     * Not through {@link #update} either: that reads through the default view,
-     * which on a secondary could miss the agent right after the create, and its
-     * generation rule would make this an incompatible change. The stored
-     * configuration is written back unchanged except for the marker, so its
-     * generation is kept.
+     * Not through {@link #update} either: its generation rule would make this an
+     * incompatible change. The stored configuration is written back unchanged
+     * except for the marker, so its generation is kept.
      * <p>
      * The {@link HistorizedResourceStore} over the primary view is built per call,
      * so its per-id locks do not serialise the stamp against a same-node permanent

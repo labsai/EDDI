@@ -55,6 +55,28 @@ class MongoReadPreferenceGuardTest {
     private static final Pattern NON_PRIMARY = Pattern.compile("\\bReadPreference\\s*\\.\\s*(?!primary\\s*\\()([A-Za-z]+)\\s*\\(");
 
     /**
+     * The same factories through a static import: {@code import static
+     * com.mongodb.ReadPreference.nearest;} (or {@code .*}), then a bare
+     * {@code nearest()}.
+     */
+    private static final Pattern NON_PRIMARY_STATIC_IMPORT = Pattern
+            .compile("\\bimport\\s+static\\s+com\\.mongodb\\.ReadPreference\\s*\\.\\s*(\\*|(?!primary\\b)[A-Za-z]+)\\s*;");
+
+    /**
+     * A MongoDB client built anywhere but {@link PersistenceModule} does not get
+     * its primary default.
+     */
+    private static final Pattern CLIENT_FACTORY = Pattern.compile("\\bMongoClients\\s*\\.\\s*create\\s*\\(");
+
+    /**
+     * Source files allowed to build their own MongoDB client, with the reason.
+     */
+    private static final Map<String, String> ALLOWED_CLIENT_FACTORIES = Map.of(
+            "ai/labs/eddi/datastore/bootstrap/PersistenceModule.java", "the datastore client this guard is about",
+            "ai/labs/eddi/modules/llm/impl/EmbeddingStoreFactory.java",
+            "an agent designer's own MongoDB Atlas vector store; its connection string decides, and the driver default is primary");
+
+    /**
      * Source files (relative to {@code src/main/java}, forward slashes) allowed to
      * read from secondaries, each with the reason a stale answer is harmless there.
      * Empty: every read goes to the primary.
@@ -95,19 +117,20 @@ class MongoReadPreferenceGuardTest {
         try (Stream<Path> files = Files.walk(MAIN_SOURCES)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
                 String relative = MAIN_SOURCES.relativize(file).toString().replace('\\', '/');
-                if (ALLOWED_NON_PRIMARY.containsKey(relative)) {
-                    continue;
-                }
                 String code = stripCommentsAndStrings(Files.readString(file, StandardCharsets.UTF_8));
-                Matcher matcher = NON_PRIMARY.matcher(code);
-                while (matcher.find()) {
-                    offenders.add(relative + ": ReadPreference." + matcher.group(1) + "()");
+                if (!ALLOWED_NON_PRIMARY.containsKey(relative)) {
+                    collect(NON_PRIMARY.matcher(code), relative + ": ReadPreference.%s()", offenders);
+                    collect(NON_PRIMARY_STATIC_IMPORT.matcher(code), relative + ": import static com.mongodb.ReadPreference.%s", offenders);
+                }
+                if (!ALLOWED_CLIENT_FACTORIES.containsKey(relative)) {
+                    collect(CLIENT_FACTORY.matcher(code), relative + ": builds its own MongoClient%s", offenders);
                 }
             }
         }
         if (!offenders.isEmpty()) {
             fail("MongoDB reads must go to the primary: a secondary may not have applied a write made a moment earlier. "
-                    + "If a stale answer is provably harmless for this read, add the file to ALLOWED_NON_PRIMARY with the reason.\n  "
+                    + "If a stale answer is provably harmless for this read, add the file to ALLOWED_NON_PRIMARY with the reason; "
+                    + "a new MongoClient belongs in PersistenceModule, or in ALLOWED_CLIENT_FACTORIES with the reason.\n  "
                     + String.join("\n  ", offenders));
         }
     }
@@ -119,7 +142,20 @@ class MongoReadPreferenceGuardTest {
         assertTrue(NON_PRIMARY.matcher("ReadPreference.secondaryPreferred()").find());
         assertTrue(NON_PRIMARY.matcher("ReadPreference . primaryPreferred ()").find());
         assertTrue(!NON_PRIMARY.matcher("db.withReadPreference(ReadPreference.primary())").find());
+        assertTrue(NON_PRIMARY_STATIC_IMPORT.matcher("import static com.mongodb.ReadPreference.nearest;").find());
+        assertTrue(NON_PRIMARY_STATIC_IMPORT.matcher("import static com.mongodb.ReadPreference.*;").find());
+        assertTrue(!NON_PRIMARY_STATIC_IMPORT.matcher("import static com.mongodb.ReadPreference.primary;").find());
+        assertTrue(CLIENT_FACTORY.matcher("MongoClients.create(settings)").find());
+        // A char literal holding a quote must not swallow the code after it.
+        assertTrue(NON_PRIMARY.matcher(stripCommentsAndStrings("char q = '\"'; db.withReadPreference(ReadPreference.nearest());")).find());
+        assertTrue(!NON_PRIMARY.matcher(stripCommentsAndStrings("String t = \"\"\"\n  ReadPreference.nearest()\n  \"\"\";")).find());
         assertTrue(Files.isDirectory(MAIN_SOURCES), "run from the repository root");
+    }
+
+    private static void collect(Matcher matcher, String format, List<String> offenders) {
+        while (matcher.find()) {
+            offenders.add(String.format(format, matcher.groupCount() > 0 ? matcher.group(1) : ""));
+        }
     }
 
     /**
@@ -127,7 +163,9 @@ class MongoReadPreferenceGuardTest {
      * finding.
      */
     static String stripCommentsAndStrings(String source) {
-        // String literals first: "mongodb://host" would otherwise read as a comment.
-        return source.replaceAll("\"(?:\\\\.|[^\"\\\\\\n])*\"", "\"\"").replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " ");
+        // Text blocks, then char literals ('"' would otherwise open a string), then
+        // string literals ("mongodb://host" would otherwise read as a comment).
+        return source.replaceAll("(?s)\"\"\".*?\"\"\"", "\"\"").replaceAll("'(?:\\\\.|[^'\\\\\\n])'", "' '")
+                .replaceAll("\"(?:\\\\.|[^\"\\\\\\n])*\"", "\"\"").replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " ");
     }
 }

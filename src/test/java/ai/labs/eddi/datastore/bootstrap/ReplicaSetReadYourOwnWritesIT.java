@@ -57,6 +57,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * equal to their container ports, so the member names the replica set announces
  * ({@code localhost:<port>}) resolve from this JVM as well as between the
  * members.
+ * <p>
+ * That needs the Docker daemon on the machine running the tests (a local Docker
+ * or a CI runner); a remote {@code DOCKER_HOST} would not work. The free ports
+ * are chosen just before the container binds them, so another process could
+ * take one in between; the window is short.
  */
 @DisplayName("Read-your-own-write on a three-member replica set with readable secondaries")
 class ReplicaSetReadYourOwnWritesIT {

@@ -70,12 +70,12 @@ public interface IResourceStorage<T> {
 
     /**
      * A view of this storage whose reads are served by the authoritative copy of
-     * the data (the replica-set primary on MongoDB) rather than by whichever member
-     * is nearest. The MongoDB client reads from the primary by default
-     * ({@code PersistenceModule}); this view makes that explicit for a caller that
-     * acts on the <em>latest</em> write (a credential's allow-list just narrowed,
-     * say) asks for this view for the reads that decide it. Writes through the view
-     * behave exactly as through this storage.
+     * the data (the replica-set primary on MongoDB). The MongoDB client reads from
+     * the primary by default too ({@code PersistenceModule}); a caller that acts on
+     * the <em>latest</em> write (a credential's allow-list just narrowed, say) asks
+     * for this view explicitly for the reads that decide it, so it stays correct if
+     * that default ever moves. Writes through the view behave exactly as through
+     * this storage.
      * <p>
      * The default returns {@code this}: a backend with no replicas has nothing
      * fresher to offer.
