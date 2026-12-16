@@ -110,7 +110,12 @@ on a live 4.0.1 scrape against 3.40:
 - **`netty_allocator_pooled_*` and `netty_allocator_memory_pinned`** are gone (Netty 4.2's
   adaptive allocator).
 - **`worker_pool_rejected_total`** is no longer published.
-- **`tcp_*` connection series** are new.
+- **HTTP connection meters:** on 4.0.1 the `http_server_connections_*`, `http_server_active_connections`
+  and `http_server_bytes_*` series stayed at 0 and `tcp_*` series carried the values instead
+  ([quarkus#58810](https://github.com/quarkusio/quarkus/issues/58810)). From 4.0.2 the `http_server_*`
+  series carry the values again and no `tcp_*` series is published (checked on a 4.0.2.1 scrape).
+- **HTTP/2 requests** are tagged with the path template (`uri="/agentstore/agents/{id}"`) from 4.0.2 on;
+  4.0.1 tagged them with the raw path ([quarkus#58978](https://github.com/quarkusio/quarkus/issues/58978)).
 - **Histogram plus percentiles:** a meter that asks for both now publishes only the
   histogram.
 
