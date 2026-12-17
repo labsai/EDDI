@@ -662,6 +662,26 @@ public class GroupConversation {
     private List<AttachmentSelector> attachmentSelectors;
 
     /**
+     * The files members shared with this discussion through {@code shareWithGroup}
+     * (WP 3.4), in the order they were shared, each with the member conversations
+     * it has been delivered to. One list serves the per-discussion cap (its size),
+     * the duplicate check and delivery: a member started before a file was shared
+     * is given it on its next turn, and only once. Each file is also appended to
+     * {@link #attachments} and {@link #attachmentSelectors}, so a member that
+     * starts later, or a resumed leg, gets it like any other discussion file.
+     * <p>
+     * Written only on the live instance, under its monitor, and persisted by the
+     * loop's own running-discussion write, like the task list. It takes no schema
+     * version, on the task-attachment reasoning: it fails soft. A pod that does not
+     * know it re-saves the document without it; the files themselves stay in
+     * {@link #attachmentSelectors}, so the loss is that a member already started is
+     * not re-sent a file it can still list and read, and that the cap counts from
+     * zero again — never a file reaching someone it was not shared with.
+     * {@code null} or empty: nothing was shared.
+     */
+    private List<MemberShare> memberShares;
+
+    /**
      * Set by a phase executor (I1) when a turn/wave observes
      * {@code getTotalCost() > protocol.maxCostPerDiscussion()}, naming the policy
      * that fired. Read back by {@code executeDiscussion}'s own phase loop right
@@ -2116,6 +2136,51 @@ public class GroupConversation {
 
     public void setAttachmentSelectors(List<AttachmentSelector> attachmentSelectors) {
         this.attachmentSelectors = attachmentSelectors;
+    }
+
+    public List<MemberShare> getMemberShares() {
+        return memberShares;
+    }
+
+    public void setMemberShares(List<MemberShare> memberShares) {
+        this.memberShares = memberShares;
+    }
+
+    /**
+     * One file a member shared with the discussion (WP 3.4).
+     *
+     * @param selector
+     *            the file, or the part of it, that was shared — its {@code pages}
+     *            are what members are sent
+     * @param fileName
+     *            the display name
+     * @param mimeType
+     *            the MIME type
+     * @param sizeBytes
+     *            the size of the stored blob
+     * @param sharedByConversationId
+     *            the member conversation that shared it
+     * @param deliveredTo
+     *            the member conversations it has been injected into (the sharer's
+     *            own is there from the start)
+     * @since 6.7.0
+     */
+    public record MemberShare(AttachmentSelector selector, String fileName, String mimeType, long sizeBytes, String sharedByConversationId,
+            List<String> deliveredTo) {
+
+        public MemberShare {
+            deliveredTo = deliveredTo == null ? List.of() : List.copyOf(deliveredTo);
+        }
+
+        /** This share, also delivered to {@code memberConversationId}. */
+        public MemberShare deliveredTo(String memberConversationId) {
+            if (memberConversationId == null || deliveredTo.contains(memberConversationId)) {
+                return this;
+            }
+            List<String> more = new ArrayList<>(deliveredTo);
+            more.add(memberConversationId);
+            return new MemberShare(selector, fileName, mimeType, sizeBytes, sharedByConversationId, more);
+        }
     }
 
     @JsonIgnore

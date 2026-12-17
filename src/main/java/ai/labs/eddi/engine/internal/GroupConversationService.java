@@ -1108,6 +1108,19 @@ public class GroupConversationService implements IGroupConversationService, User
         return attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
     }
 
+    /**
+     * Gives a member the files other members shared with the discussion since its
+     * last turn (WP 3.4), at most {@code eddi.attachments.max-per-turn} at a time.
+     * Delegates to {@link GroupAttachmentBinder#deliverMemberShares}; public for
+     * the same reason as
+     * {@link #grantAndInjectAttachments(GroupConversation, String, Map)}.
+     *
+     * @return how many files were injected
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context) {
+        return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn);
+    }
+
     private GroupAttachmentBinder attachmentBinder() {
         return attachmentShareService != null
                 ? new GroupAttachmentBinder(attachmentStore, defaultTenantId, attachmentShareService)

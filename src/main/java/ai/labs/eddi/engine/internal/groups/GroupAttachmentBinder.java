@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.GroupConversation.MemberShare;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -442,6 +443,134 @@ public class GroupAttachmentBinder {
         }
         return missing;
     }
+
+    // --- WP-3.4: files members share with the discussion ---
+
+    /**
+     * How many files members have shared with {@code gc} — what
+     * {@code attachmentConfig.maxSharedPerDiscussion} counts. Read under the
+     * discussion's monitor.
+     */
+    public static int memberShareCount(GroupConversation gc) {
+        synchronized (gc) {
+            return gc.getMemberShares() == null ? 0 : gc.getMemberShares().size();
+        }
+    }
+
+    /**
+     * Whether {@code selector} is already one of the discussion's files — shared by
+     * a member, or one it was started with. Read under the discussion's monitor.
+     */
+    public static boolean isDiscussionFile(GroupConversation gc, AttachmentSelector selector) {
+        if (selector == null) {
+            return false;
+        }
+        synchronized (gc) {
+            return gc.getAttachmentSelectors() != null && gc.getAttachmentSelectors().contains(selector)
+                    || gc.getMemberShares() != null && gc.getMemberShares().stream().anyMatch(s -> selector.equals(s.selector()))
+                    // A document written before the stored selectors lists its files only here.
+                    || gc.getAttachments() != null && gc.getAttachments().stream()
+                            .anyMatch(a -> a != null && a.getStorageRef() != null && selector.equals(AttachmentSelector.fromAttachment(a)));
+        }
+    }
+
+    /**
+     * Records a file a member has just shared with the live discussion: appended to
+     * its member shares (delivered to the sharer already), to its attachments and
+     * to its stored selectors, so a member starting later and a resumed leg get it
+     * like any other discussion file. Every list is replaced, never mutated, so a
+     * member turn iterating the old one in parallel is unaffected; the loop's next
+     * running-discussion write persists the change.
+     * <p>
+     * A discussion whose stored selectors are still {@code null} (a document
+     * written before them, rebuilt from the files it owns) gets them seeded from
+     * its current files first: otherwise a resume would rebuild only the shared
+     * file and lose its own.
+     * <p>
+     * The caller holds the discussion's monitor across its cap check and this call.
+     */
+    public static void addMemberShare(GroupConversation gc, AttachmentSelector selector, String fileName, String mimeType, long sizeBytes,
+                                      String sharedByConversationId) {
+        synchronized (gc) {
+            List<MemberShare> shares = gc.getMemberShares() == null ? new ArrayList<>() : new ArrayList<>(gc.getMemberShares());
+            shares.add(new MemberShare(selector, fileName, mimeType, sizeBytes, sharedByConversationId,
+                    sharedByConversationId != null ? List.of(sharedByConversationId) : List.of()));
+            gc.setMemberShares(shares);
+
+            List<AttachmentSelector> selectors = gc.getAttachmentSelectors() != null
+                    ? new ArrayList<>(gc.getAttachmentSelectors())
+                    : new ArrayList<>(selectorsOf(gc.getAttachments() != null ? gc.getAttachments() : List.of()));
+            selectors.add(selector);
+            gc.setAttachmentSelectors(selectors);
+
+            Attachment attachment = new Attachment(mimeType, fileName, sizeBytes, selector.storageRef());
+            attachment.getMetadata().putAll(selector.toMetadata());
+            List<Attachment> attachments = gc.getAttachments() != null ? new ArrayList<>(gc.getAttachments()) : new ArrayList<>();
+            attachments.add(attachment);
+            gc.setAttachments(attachments);
+        }
+    }
+
+    /**
+     * Marks every member share as delivered to {@code memberConvId}: called on a
+     * member's first turn, which is given all of the discussion's files
+     * ({@link #grantAndInjectAttachments(GroupConversation, String, Map)}), shared
+     * ones included.
+     */
+    public static void markMemberSharesDelivered(GroupConversation gc, String memberConvId) {
+        synchronized (gc) {
+            if (gc.getMemberShares() == null || gc.getMemberShares().isEmpty() || memberConvId == null) {
+                return;
+            }
+            gc.setMemberShares(gc.getMemberShares().stream().map(s -> s.deliveredTo(memberConvId)).toList());
+        }
+    }
+
+    /**
+     * Gives a member whose first turn is over the files other members shared since,
+     * each once: granted and injected as {@code attachment_*} context through
+     * {@link #grantAndInjectAttachments(GroupConversation, String, Map, List)}, so
+     * the discussion must still be able to read each one. At most {@code maxFiles}
+     * go into one turn (non-positive: no cap); the rest wait for the next turn. A
+     * file that could not be given is not marked and is tried again next turn — it
+     * never fails the turn.
+     *
+     * @return how many files were injected
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context, int maxFiles) {
+        List<MemberShare> pending;
+        synchronized (gc) {
+            if (gc.getMemberShares() == null || memberConvId == null) {
+                return 0;
+            }
+            pending = gc.getMemberShares().stream().filter(s -> s.selector() != null && !s.deliveredTo().contains(memberConvId)).toList();
+        }
+        if (pending.isEmpty()) {
+            return 0;
+        }
+        if (maxFiles > 0 && pending.size() > maxFiles) {
+            pending = pending.subList(0, maxFiles);
+        }
+        List<AttachmentSelector> delivered = new ArrayList<>();
+        Map<String, Context> injected = new LinkedHashMap<>();
+        for (MemberShare share : pending) {
+            Map<String, Context> one = new LinkedHashMap<>();
+            if (grantAndInjectAttachments(gc, memberConvId, one, List.of(share.selector())) == 0 && !one.isEmpty()) {
+                injected.put("attachment_" + injected.size(), one.values().iterator().next());
+                delivered.add(share.selector());
+            }
+        }
+        context.putAll(injected);
+        if (!delivered.isEmpty()) {
+            synchronized (gc) {
+                gc.setMemberShares(gc.getMemberShares().stream()
+                        .map(s -> delivered.contains(s.selector()) ? s.deliveredTo(memberConvId) : s).toList());
+            }
+        }
+        return delivered.size();
+    }
+
+    // --- end WP-3.4 ---
 
     private static String fileNameOf(GroupConversation gc, String storageRef) {
         if (gc.getAttachments() == null) {

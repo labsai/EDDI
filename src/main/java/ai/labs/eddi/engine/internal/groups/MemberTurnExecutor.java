@@ -776,7 +776,10 @@ public class MemberTurnExecutor {
 
     /**
      * Grants and injects what this turn is given: a task's file parts when it has
-     * any, else the discussion's attachments on the member's first turn.
+     * any, else the discussion's attachments on the member's first turn, else the
+     * files other members shared with the discussion since this member's last turn
+     * (WP 3.4). A task turn with parts is given only those; shared files wait for
+     * the member's next other turn. Shared files never fail a turn.
      *
      * @return how many of a task's selected parts were not delivered
      */
@@ -786,6 +789,10 @@ public class MemberTurnExecutor {
             return groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
         } else if (firstMemberTurn) {
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
+            // The first turn is given every discussion file, the shared ones included.
+            GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId);
+        } else {
+            groupConversationService.deliverMemberShares(gc, memberConvId, context);
         }
         return 0;
     }

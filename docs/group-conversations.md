@@ -898,6 +898,30 @@ Inline `data` is stored in the blob store owned by the group conversation, so it
 - `url`-only attachments are not blob-backed and are not re-hydrated after a HITL resume; blob-backed ones are — the discussion's own uploads and the files passed to it by reference, each with its part (`pages`, `unit`, `split`), from the list the group conversation document keeps (`attachmentSelectors`). A discussion stored before that list existed rebuilds only its own uploads.
 - Inline files are held to the 1:1 limits — `eddi.attachments.max-size-bytes` per file, `max-per-conversation` and `max-total-bytes-per-conversation` per discussion, and the owner's per-user quotas — and a refusal answers `400` before the discussion runs. Deleting the discussion deletes its blobs.
 
+### Members sharing files (`attachmentConfig`)
+
+A member can hand a file of its **own** conversation to the discussion with the `shareWithGroup` tool — a PDF a member fetched or was given mid-run, say. The tool takes file names only, as `listAttachments` shows them (a part such as `report.pdf#u3` or `report.pdf#p4-9` too); the discussion it shares with is the one this member turn belongs to, decided by the engine, never an argument. Every other member receives the file on its next turn (a member that starts later gets it with the discussion's other files on its first turn); the sharer is not sent its own file back.
+
+```json
+"attachmentConfig": { "allowMemberSharing": true, "maxSharedPerDiscussion": 20 }
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `allowMemberSharing` | off | `true` offers members the tool. |
+| `maxSharedPerDiscussion` | `20` | How many files members may share with one discussion in total, at least 1. A value above `eddi.documents.sharing.max-shared-per-discussion` (default 20) is refused at save; a stored one above a bound lowered later is clamped with a WARN. |
+
+**What `null` means.** `attachmentConfig` is a **switch, not a defaults block**: absent, the tool is never assembled; present with `allowMemberSharing` anything but `true`, it is not assembled either. Both sides must agree: the member agent's own LLM task needs [`documents.sharing.delegation: true`](langchain.md#handing-files-to-a-delegated-agent), and its `documents.sharing` limits (files per call, files per turn — counted together with `converseWithAgent`'s — and hops) apply to every share. `enableBuiltInTools` and `builtInToolsWhitelist` do not gate the tool; the documents block is the agent's opt-in.
+
+**Refusals**, each answered per file in the tool's reply:
+
+- **People outside the file's owner.** When the group has a `HUMAN` member, a file is shared only if every `HUMAN` member is its owner: for a conversation or personal-library file, the member's principal id must equal the user who uploaded or saved it. A team-library file is refused whenever the group has a `HUMAN` member, until team membership can be verified, and so is a file whose owner is not known. Nothing is granted for a refused file.
+- **Not found** — a name that is not a file of the member's own conversation; the same text whether the file exists elsewhere or nowhere.
+- **The cap** — once members have shared `maxSharedPerDiscussion` files with the discussion, every further one.
+- **Already shared** — a file (or the same pages of one) the discussion already has.
+
+The shared files are recorded on the group conversation document (`memberShares`, with the member conversations each has reached, and in `attachmentSelectors`), so a resumed discussion keeps them. The tool works only while the discussion runs on this node, like the task and artifact tools.
+
 ## Nested Groups (Group-of-Groups)
 
 Members can be other groups. The sub-group runs its own discussion and its synthesized answer becomes the member's response.

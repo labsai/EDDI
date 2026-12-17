@@ -593,6 +593,38 @@ class MemberTurnExecutorTest {
         verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
     }
 
+    /**
+     * WP 3.4: the first turn is given the discussion's files; every later turn is
+     * given the files other members shared since, and never the first-turn set
+     * again.
+     */
+    @Test
+    void executeAgentTurn_laterTurnsAreGivenTheFilesMembersSharedSince() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+        verify(facade, never()).deliverMemberShares(any(), any(), any());
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+        verify(facade).deliverMemberShares(eq(gc), eq("conv-1"), any());
+    }
+
     // =================================================================
     // member_tool_call (WS8a)
     // =================================================================

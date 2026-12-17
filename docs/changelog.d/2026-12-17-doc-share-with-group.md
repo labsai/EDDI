@@ -1,0 +1,29 @@
+## feat(documents): shareWithGroup — members share files with their discussion (2026-12-17)
+
+**Repo:** EDDI (`feat/doc-share-with-group`, into `main`). Work package WP-3.4 of the PDF documents plan; it builds on WP-1.2 (`AttachmentShareService`, `documents.sharing`), WP-3.1 (task file parts) and WP-3.2 (`documentSplit`, the HUMAN-member rule).
+
+### What changed and why
+
+A group member can now hand a file of its own conversation to the whole discussion — a document it fetched or was given mid-run — without the model ever naming a storage reference or a conversation.
+
+- **`AgentGroupConfiguration.AttachmentConfig(allowMemberSharing, maxSharedPerDiscussion)`** ([group-conversations.md](../group-conversations.md#members-sharing-files-attachmentconfig)), a new group field, boxed and `NON_NULL` like `documentSplit`, so a group without it saves byte-identical. **A switch, not a defaults block:** null means the tool is never assembled; non-null with `allowMemberSharing != true` means it is still not assembled.
+- **`AttachmentConfigValidator`**, called from `AgentGroupStore.create` and `update`: `maxSharedPerDiscussion` must be at least 1 and at most the new operator bound **`eddi.documents.sharing.max-shared-per-discussion`** (default 20, in `DocumentBounds`, documented in the [configuration reference](../configuration-reference.md#documents)). At run time a stored value above a lowered bound is clamped with one WARN (I6).
+- **`GroupShareToolsProvider`** (registered in `AgentOrchestrator.buildToolSetup` after the artifact tools) assembles **`GroupShareTool`** (`shareWithGroup(attachments)`) only when: the conversation is a member of the running discussion (`LiveDiscussionRegistry.registrationForMember`), the group's `allowMemberSharing` is `true`, the member agent's own effective `documents.sharing.delegation` is on, and the effective cap is above zero. The gates read configuration and memory only (I8).
+- **`GroupShareTool`**: the source is the tool's bound conversation, the target the group conversation of this member turn from the registry — never an argument (I1). Names resolve against the member's `ConversationListing`; the share runs through `AttachmentShareService.share(…, GROUP_SHARE, …)` under the member's `documents.sharing` limits and the same per-turn counter as `converseWithAgent`. Refused per file: a `HUMAN` member who is not the file's owner (conversation or personal-library file: principal id ≠ `OwnerRef.ownerUserId`; team-library file: always, until WP-5b.2 supplies the membership check; owner unknown: always), a name not in the listing (`not found`), the per-discussion cap, and a file the discussion already has. The HUMAN check runs before anything is granted.
+- **Delivery.** The live `GroupConversation` gains a persisted list **`memberShares`** (`MemberShare(selector, fileName, mimeType, sizeBytes, sharedByConversationId, deliveredTo)`), and each shared file is also appended to its `attachments` and `attachmentSelectors`. `MemberTurnExecutor.injectAttachments` gets a third branch: on a member's later turns `GroupAttachmentBinder.deliverMemberShares` injects the files shared since (at most `eddi.attachments.max-per-turn`, the rest next turn), and a first turn marks everything delivered. The sharer is never sent its own file back; a task turn with file parts still gets only its parts.
+
+### Design decisions
+
+- **Live instance, not a store write.** Like the task tools, the tool mutates the instance the discussion loop holds, under its monitor (the cap check, the share and the append are one critical section, so PARALLEL members cannot overshoot the cap); the loop's next running-discussion write (`RunningDiscussionWrites`) persists it. The lists are replaced, never mutated in place, so a member turn iterating them is unaffected.
+- **No schema-version bump for `memberShares`.** It fails soft, on the task-attachment reasoning: a pod that does not know the field drops it on a re-save, but the files stay in `attachmentSelectors` (v7), so the loss is a re-send to members already started and a cap that counts from zero again — never a file reaching someone it was not shared with.
+- **A legacy discussion without `attachmentSelectors` gets them seeded from its current files** before the shared one is appended; otherwise a resume would rebuild only the shared file.
+- **`enableBuiltInTools` and the whitelist do not gate the tool**, like the document and library tools: `documents.sharing.delegation` is the agent's explicit opt-in.
+
+### Not in this package
+
+- **Manager and Platform Operator:** the "Members may share files" switch and the operator prompt text belong to WP-3.5; nothing in `ui/` changed here.
+- A nested `GROUP` member passes the discussion's files down as before; the HUMAN rule is checked against this group's own members only.
+
+```decision-log
+| 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), with no schema-version bump | The field fails soft: files stay in attachmentSelectors, so an older pod's re-save loses only re-delivery and the cap count, never widens access | A store write from the tool (clobbered by the loop's next whole-document write); a v8 bump (an older pod would refuse every discussion document written after the upgrade, for a field whose loss widens nothing) |
+```
