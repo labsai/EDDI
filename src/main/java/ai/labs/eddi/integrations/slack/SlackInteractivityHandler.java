@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
+import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -30,7 +31,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -270,9 +273,14 @@ public class SlackInteractivityHandler {
         // between is refused there (handled as "already resolved").
         String subject = parsed.value().subject();
         String[] recordsFailure = new String[1];
+        List<SlackApprovalRecord> recorded = new ArrayList<>();
         ChatHitlNotices.CardCheck check = ChatHitlNotices.checkCard(parsed.value().cardId(), () -> {
             try {
-                return approvalRecords.findBySubject(integration.getName(), subject);
+                List<SlackApprovalRecord> found = approvalRecords.findBySubject(integration.getName(), subject);
+                if (found != null) {
+                    recorded.addAll(found);
+                }
+                return found;
             } catch (RuntimeException e) {
                 recordsFailure[0] = e.getMessage();
                 throw e;
@@ -310,6 +318,8 @@ public class SlackInteractivityHandler {
             }
             return null;
         }
+        // checkCard accepted, so one recorded card matches the presented id.
+        SlackApprovalRecord card = recorded.stream().filter(r -> r.matchesCard(parsed.value().cardId())).findFirst().orElse(null);
         return new Authorized(integration, auth, pauseId, card);
     }
 
