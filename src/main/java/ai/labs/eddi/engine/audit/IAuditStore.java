@@ -273,6 +273,44 @@ public interface IAuditStore {
     }
 
     /**
+     * What {@link #maxSequenceOrNoEntries} returns when the store holds no entry at
+     * all for the conversation.
+     */
+    long NO_ENTRIES = -2L;
+
+    /**
+     * {@link #maxSequence}, plus one more answer from the same read:
+     * {@link #NO_ENTRIES} when the store holds no row for the conversation at all.
+     * <p>
+     * The ledger seeds a counter from {@code max + 1} and falls back to
+     * {@link #countByConversation} when the maximum is
+     * {@link AuditEntry#UNSEQUENCED} — legacy rows that predate the sequence, or a
+     * store that cannot answer. For a brand-new conversation that fallback is a
+     * second read that can only return 0; this lets a store say "nothing here" so
+     * the count is skipped.
+     * <p>
+     * The default delegates to {@link #maxSequence} and so never answers
+     * {@link #NO_ENTRIES}: a store that does not override this keeps the count
+     * fallback exactly as before. An override must return {@link #NO_ENTRIES} only
+     * when it KNOWS there are no rows — an UNSEQUENCED answer for rows that exist
+     * must stay UNSEQUENCED, or a legacy chain would be re-seeded at 0 and re-issue
+     * positions its rows already hold. So {@link #NO_ENTRIES} is decided by whether
+     * a row was found, never by the value read: a stored sequence of -2 — a corrupt
+     * or hand-edited row — must not read as "no rows". Every negative maximum
+     * answers {@link AuditEntry#UNSEQUENCED}.
+     *
+     * @param conversationId
+     *            the conversation to ask about
+     * @return the highest stored sequence; {@link AuditEntry#UNSEQUENCED} when rows
+     *         exist but none carries one (or the store cannot tell);
+     *         {@link #NO_ENTRIES} when there is no row
+     */
+    default long maxSequenceOrNoEntries(String conversationId) {
+        long max = maxSequence(conversationId);
+        return max < 0 ? AuditEntry.UNSEQUENCED : max;
+    }
+
+    /**
      * {@link #maxSequence} for several conversations in one round trip.
      * <p>
      * {@code AuditLedgerService.detectForeignSequenceAllocation} asks after every
