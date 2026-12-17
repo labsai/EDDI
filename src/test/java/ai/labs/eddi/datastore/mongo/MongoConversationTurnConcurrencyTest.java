@@ -661,6 +661,24 @@ class MongoConversationTurnConcurrencyTest extends MongoTestBase {
     }
 
     /**
+     * The end's state write returns the state it replaced in the same operation, so
+     * the end decides its HITL clean-up on the state it actually overwrote.
+     */
+    @Test
+    @DisplayName("swapConversationState sets the state and returns the one it replaced, in one write")
+    void swapReturnsThePreviousState() throws Exception {
+        String conversationId = seedConversation();
+        long revision = store.getRevision(conversationId);
+
+        assertEquals(ConversationState.READY, store.swapConversationState(conversationId, ConversationState.AWAITING_HUMAN));
+        assertEquals(ConversationState.AWAITING_HUMAN, store.swapConversationState(conversationId, ConversationState.ENDED));
+        assertEquals(ConversationState.ENDED, store.getConversationState(conversationId));
+        assertEquals(revision, store.getRevision(conversationId), "narrow like setConversationState: no revision bump");
+        assertNull(store.swapConversationState("aaaaaaaaaaaaaaaaaaaaaaaa", ConversationState.ENDED), "no such conversation");
+        assertNull(store.swapConversationState("not-an-object-id", ConversationState.ENDED));
+    }
+
+    /**
      * After a merged append the document also holds the winner's step, which the
      * live memory does not. The snapshot must stop claiming to mirror the document,
      * so a second write from the same memory is refused rather than erasing that

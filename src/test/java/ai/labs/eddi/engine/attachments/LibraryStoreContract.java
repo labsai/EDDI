@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -401,6 +403,40 @@ public interface LibraryStoreContract {
         assertTrue(store().getLibraryEntry(LIB_OTHER_KEY, root).isEmpty());
         assertTrue(store().getLibraryEntry(ORIGIN, ordinary).isEmpty(), "a conversation's file is no library entry");
         assertTrue(store().getLibraryEntry(LIB_KEY, ordinary).isEmpty());
+    }
+
+    private static byte[] read(InputStream in) throws IOException {
+        try (in) {
+            return in.readAllBytes();
+        }
+    }
+
+    @Test
+    default void openLibraryRangeReadsOnlyALibraryRootOfItsOwnersKey() throws Exception {
+        String root = upload(ORIGIN, "the annual report").storageRef();
+        String view = textView(root, "u1", "chapter one", ORIGIN).storageRef();
+        String ordinary = upload(ORIGIN, "ordinary").storageRef();
+        promote(root, "doc");
+
+        assertArrayEquals(text("the annual report"), read(store().openLibraryRange(LIB_KEY, root, 0, 1_000)));
+        assertArrayEquals(text("annual"), read(store().openLibraryRange(LIB_KEY, root, 4, 6)));
+        assertArrayEquals(text("report"), read(store().openLibraryRange(LIB_KEY, root, 11, 1_000)), "clipped at the end");
+        assertArrayEquals(new byte[0], read(store().openLibraryRange(LIB_KEY, root, 17, 5)), "empty from the end on");
+        assertArrayEquals(new byte[0], read(store().openLibraryRange(LIB_KEY, root, 1_000, 5)), "empty far past the end");
+
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_OTHER_KEY, root, 0, 10), "another owner");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_KEY, view, 0, 10), "never a view");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(ORIGIN, ordinary, 0, 10),
+                "a conversation id as owner key reads nothing, not even its own file");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(ORIGIN, root, 0, 10),
+                "nor the file it promoted");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_KEY, ordinary, 0, 10));
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_KEY, "6aba70011a25f8be7920eeee", 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> store().openLibraryRange(LIB_KEY, root, -1, 10));
+
+        assertTrue(store().softRemove(LIB_KEY, root, Instant.parse("2026-11-01T10:00:00Z")));
+        assertArrayEquals(text("the annual report"), read(store().openLibraryRange(LIB_KEY, root, 0, 1_000)),
+                "a removed document is still its owner's to read; the caller decides");
     }
 
     @Test

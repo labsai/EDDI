@@ -1473,8 +1473,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         // Ending a PAUSED conversation terminally resolves its pending approval:
         // disarm the timeout schedule (a stale fire would log spurious errors and
         // leave a dead schedule row forever) and clear the persisted bookmark.
-        ConversationState previousState = conversationMemoryStore.getConversationState(conversationId);
-        setConversationState(conversationId, ConversationState.ENDED);
+        //
+        // The state ENDED replaced, read in the same write: a separate read before the
+        // write cost a round trip and left a window in which a pause could commit
+        // unseen, skipping the clean-up below.
+        ConversationState previousState = conversationMemoryStore.swapConversationState(conversationId, ConversationState.ENDED);
+        cacheConversationState(conversationId, ConversationState.ENDED);
         end.markEndedStored();
         if (endReason != null) {
             try {
@@ -4294,10 +4298,6 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     private IConversationMemory loadConversationMemory(String conversationId) throws ResourceStoreException, ResourceNotFoundException {
         return conversationStepRunner.loadConversationMemory(conversationId);
-    }
-
-    private void setConversationState(String conversationId, ConversationState conversationState) {
-        conversationStepRunner.setConversationState(conversationId, conversationState);
     }
 
     @Override

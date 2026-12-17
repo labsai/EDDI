@@ -801,13 +801,13 @@ class AgentStoreTest {
     }
 
     /**
-     * The delete guard acts on this lookup, so it reads from the primary: on the
-     * client default (nearest) a lagging secondary could miss the agent version
-     * that lists the workflow being deleted.
+     * The delete guard acts on this lookup, so it reads from the primary
+     * explicitly: a lagging secondary could miss the agent version that lists the
+     * workflow being deleted.
      */
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("findAgentVersionsListing reads from the primary, not the nearest member")
+    @DisplayName("findAgentVersionsListing reads through the primary view, explicitly")
     void findAgentVersionsListing_readsFromThePrimary() {
         IResourceStorage<AgentConfiguration> primary = mock(IResourceStorage.class);
         doReturn(primary).when(resourceStorage).primaryReads();

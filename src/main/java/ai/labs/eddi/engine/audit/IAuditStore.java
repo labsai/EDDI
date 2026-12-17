@@ -5,7 +5,9 @@
 package ai.labs.eddi.engine.audit;
 
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.audit.model.AuditEntryRef;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -273,6 +275,44 @@ public interface IAuditStore {
     }
 
     /**
+     * What {@link #maxSequenceOrNoEntries} returns when the store holds no entry at
+     * all for the conversation.
+     */
+    long NO_ENTRIES = -2L;
+
+    /**
+     * {@link #maxSequence}, plus one more answer from the same read:
+     * {@link #NO_ENTRIES} when the store holds no row for the conversation at all.
+     * <p>
+     * The ledger seeds a counter from {@code max + 1} and falls back to
+     * {@link #countByConversation} when the maximum is
+     * {@link AuditEntry#UNSEQUENCED} — legacy rows that predate the sequence, or a
+     * store that cannot answer. For a brand-new conversation that fallback is a
+     * second read that can only return 0; this lets a store say "nothing here" so
+     * the count is skipped.
+     * <p>
+     * The default delegates to {@link #maxSequence} and so never answers
+     * {@link #NO_ENTRIES}: a store that does not override this keeps the count
+     * fallback exactly as before. An override must return {@link #NO_ENTRIES} only
+     * when it KNOWS there are no rows — an UNSEQUENCED answer for rows that exist
+     * must stay UNSEQUENCED, or a legacy chain would be re-seeded at 0 and re-issue
+     * positions its rows already hold. So {@link #NO_ENTRIES} is decided by whether
+     * a row was found, never by the value read: a stored sequence of -2 — a corrupt
+     * or hand-edited row — must not read as "no rows". Every negative maximum
+     * answers {@link AuditEntry#UNSEQUENCED}.
+     *
+     * @param conversationId
+     *            the conversation to ask about
+     * @return the highest stored sequence; {@link AuditEntry#UNSEQUENCED} when rows
+     *         exist but none carries one (or the store cannot tell);
+     *         {@link #NO_ENTRIES} when there is no row
+     */
+    default long maxSequenceOrNoEntries(String conversationId) {
+        long max = maxSequence(conversationId);
+        return max < 0 ? AuditEntry.UNSEQUENCED : max;
+    }
+
+    /**
      * {@link #maxSequence} for several conversations in one round trip.
      * <p>
      * {@code AuditLedgerService.detectForeignSequenceAllocation} asks after every
@@ -291,5 +331,43 @@ public interface IAuditStore {
             result.put(conversationId, maxSequence(conversationId));
         }
         return result;
+    }
+
+    // === Checkpoints ===
+
+    /**
+     * The integrity fields of the entries whose timestamp lies in
+     * {@code [fromInclusive, toExclusive)}, oldest first, without their content.
+     * Backs the audit checkpoints, which walk the ledger by time.
+     * <p>
+     * The order among entries of one timestamp is unspecified, and {@code limit}
+     * may cut such a group in two: a caller that needs whole groups drops the last
+     * timestamp of a full page and reads on from it.
+     *
+     * @param fromInclusive
+     *            start of the range
+     * @param toExclusive
+     *            end of the range
+     * @param limit
+     *            maximum entries to return, at least 1
+     * @return the first {@code limit} entries of the range by timestamp
+     * @throws UnsupportedOperationException
+     *             from a store that cannot read by time; checkpoints then report a
+     *             failed run instead of an empty ledger
+     */
+    default List<AuditEntryRef> getEntryRefsByTimeRange(Instant fromInclusive, Instant toExclusive, int limit) {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot read audit entries by time");
+    }
+
+    /**
+     * The stored entries with these ids, in no particular order; an id the ledger
+     * does not hold is simply absent from the result. Backs checkpoint
+     * verification, which names each entry it expects.
+     *
+     * @throws UnsupportedOperationException
+     *             from a store that cannot read by id
+     */
+    default List<AuditEntry> getEntriesByIds(Collection<String> ids) {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot read audit entries by id");
     }
 }

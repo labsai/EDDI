@@ -265,7 +265,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     /**
      * The same bucket, read from the PRIMARY, for the two reads that must see every
      * upload already committed: the quota usage and the erasure sweep. The client
-     * reads {@code nearest} ({@code PersistenceModule}); a lagging secondary
+     * default is primary too ({@code PersistenceModule}); this stays explicit
+     * because the plain bucket once read {@code nearest}, where a lagging secondary
      * undercounted the uploads a quota had admitted, and left committed blobs out
      * of a conversation's erasure while its discovery records were deleted.
      */
@@ -2858,6 +2859,36 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.lt("metadata." + META_REMOVED_AT, Date.from(cutoff))),
                 Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+    }
+
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException {
+        BlobStreams.requireValidRange(offset, length);
+        if (ownerKey == null || storageRef == null) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        // The owner predicate is the authorization: a library root of this owner key,
+        // nothing else.
+        GridFSFile file = primaryReadBucket.find(Filters.and(refFilter(storageRef), libraryRoots(ownerKey))).first();
+        if (file == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        BlobLocator locator = locatorOf(file);
+        try {
+            if (locator == null) {
+                InputStream in = gridFSBucket.openDownloadStream(file.getObjectId());
+                try {
+                    in.skipNBytes(Math.min(offset, file.getLength()));
+                } catch (IOException | RuntimeException e) {
+                    in.close();
+                    throw e;
+                }
+                return BlobStreams.limit(in, length);
+            }
+            return openLocated(locator, offset, length);
+        } catch (IOException e) {
+            throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
+        }
     }
 
     // ------------------------------------------------------- quota reservations

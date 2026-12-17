@@ -165,7 +165,7 @@ class ResourceInUseGuardTest {
     void deploymentPinsAreReadFromThePrimary() throws Exception {
         when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "wf1?version=1")))
                 .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
-        // The nearest member has not seen the record yet; the primary has.
+        // The default view has not seen the record yet; the primary view has.
         when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
 

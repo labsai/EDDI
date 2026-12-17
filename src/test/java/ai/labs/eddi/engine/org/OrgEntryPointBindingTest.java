@@ -68,7 +68,8 @@ class OrgEntryPointBindingTest {
      * The platform-plane entry points. Adding one here is a decision: the class
      * then runs without an org binding.
      */
-    private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestBuildInfo",
+    private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestAuditCheckpoints",
+            "RestBuildInfo",
             "RestClusterAdmin", "RestCoordinatorAdmin", "RestDocs", "RestTenantQuota", "RestUpdateCheck");
 
     private record Source(String name, String text) {

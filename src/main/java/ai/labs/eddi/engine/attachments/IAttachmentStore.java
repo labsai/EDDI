@@ -773,6 +773,32 @@ public interface IAttachmentStore {
     List<LibraryEntry> removedBefore(Instant cutoff, int limit);
 
     /**
+     * Opens {@code length} bytes from {@code offset} of a library document <b>for
+     * its owner</b>, with no conversation involved — what the library's REST
+     * download serves (WP-5a.5). Range semantics as {@link #openRange}: clipped at
+     * the end, empty from the end on. The caller closes the stream.
+     * <p>
+     * Authorized in the lookup itself: only a <b>root</b> whose owner key is
+     * {@code ownerKey} and whose owner is a library (not a conversation) is read,
+     * soft-removed or not (the caller decides whether to serve a removed one). A
+     * conversation id given as owner key reads nothing, not even that
+     * conversation's own files; a derived view is never read this way. Nothing is
+     * touched: a download is not an opening.
+     * <p>
+     * <b>Trusted callers only</b>: {@code ownerKey} must be computed from the
+     * authenticated principal ({@code LibraryIdentity.ownerKeyOf}), never taken
+     * from a client.
+     *
+     * @throws AttachmentNotFoundException
+     *             for anything else — a missing document, another owner's, a
+     *             conversation's file, a derived view; never "access denied", so
+     *             the answer is no oracle
+     * @throws IllegalArgumentException
+     *             if {@code offset} or {@code length} is negative
+     */
+    InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException;
+
+    /**
      * The owner of a lineage.
      *
      * @param scope
