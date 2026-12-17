@@ -74,15 +74,21 @@ public final class EmbeddedFileFixtures {
         return bytes;
     }
 
-    /** A Windows executable's first bytes, then filler. */
+    /**
+     * A Windows executable's first bytes, then a second of {@link #mp3(double)}
+     * frames: an MP3 parser handed these bytes would find a duration, so only the
+     * type check by signature keeps it out.
+     */
     public static byte[] exe() {
-        byte[] bytes = new byte[4096];
+        byte[] frames = mp3(1);
+        byte[] bytes = new byte[64 + frames.length];
         bytes[0] = 'M';
         bytes[1] = 'Z';
         bytes[2] = (byte) 0x90;
-        for (int i = 3; i < bytes.length; i++) {
+        for (int i = 3; i < 64; i++) {
             bytes[i] = (byte) (i * 31);
         }
+        System.arraycopy(frames, 0, bytes, 64, frames.length);
         return bytes;
     }
 

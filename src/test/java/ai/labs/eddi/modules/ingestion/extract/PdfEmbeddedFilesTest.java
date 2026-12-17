@@ -20,7 +20,10 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -40,6 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PdfEmbeddedFilesTest {
 
     private final PdfStructureExtractor extractor = new PdfStructureExtractor();
+
+    @TempDir
+    Path dir;
 
     /** Keeps everything it is given, and records what it was told. */
     static final class RecordingSink implements AudioSink {
@@ -142,6 +148,24 @@ class PdfEmbeddedFilesTest {
             assertTrue(((TextBlock) blocks.get(at + 1)).text().contains("page 2 after"), blocks.toString());
             assertEquals("intro.mp3", audio.get(1).label());
             assertEquals(audio.get(1), blocks.getLast(), "the name tree's audio trails the unit");
+        }
+
+        @Test
+        @DisplayName("read from a file a page at a time, the same blocks and the same files handed over as from an array")
+        void windowsAgree() throws Exception {
+            byte[] pdf = mixed();
+            Path file = Files.write(dir.resolve("mixed.pdf"), pdf);
+            var reading = PdfWindowReader.Options.of(Files.createDirectories(dir.resolve("scratch")), null, null);
+            var whole = new RecordingSink();
+            var windowed = new RecordingSink();
+
+            List<Block> fromArray = extractor.blocks(pdf, unit(1, 3), audio(whole, 600), ExtractionLimits.defaults());
+            List<Block> fromFile = extractor.blocks(file, unit(1, 3), audio(windowed, 600), ExtractionLimits.defaults(), reading, 1);
+
+            assertEquals(fromArray, fromFile);
+            assertEquals(whole.accepted.stream().map(ExtractedAudio::audioId).toList(),
+                    windowed.accepted.stream().map(ExtractedAudio::audioId).toList());
+            assertEquals(2, windowed.accepted.size());
         }
 
         @Test

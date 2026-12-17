@@ -163,8 +163,11 @@ import java.util.Set;
  * ({@link ExtractionLimits#maxDecodedBytes()}) whether it is read whole or in
  * windows. {@link #imageCensus} finds the repeated images and counts figures
  * per page, without decoding, from an array or, window by window, from a file;
- * the manifest holds no image counts until a caller adds them from it. Tables
- * and audio are not counted yet. Warnings never quote the document: outline
+ * the manifest holds no image counts until a caller adds them from it. With
+ * {@link BlockOptions#audio()} set, the unit's embedded audio files join its
+ * blocks too ({@link PdfEmbeddedFileCollector}), read after its text;
+ * {@link #embeddedFiles} lists a document's embedded files for its manifest.
+ * Tables are not counted yet. Warnings never quote the document: outline
  * titles, headings and captions are data and go only into the units' titles and
  * the blocks, cleaned of control characters and cut to length.
  */
@@ -1389,14 +1392,16 @@ public class PdfStructureExtractor {
         }
 
         /**
-         * Takes the audio files of pages {@code from..to} — and, in the window that
-         * opens a unit starting on page 1, the name tree's — after the pages' text:
-         * each page's are merged into its blocks in reading order, the name tree's go
-         * at the end of the unit.
+         * Takes the audio files of pages {@code from..to} — and, in the last window of
+         * a unit starting on page 1, the name tree's — after the pages' text: each
+         * page's are merged into its blocks in reading order, the name tree's go at the
+         * end of the unit.
          */
         private void takeAudio(PDDocument document, int from, int to, Instant deadline) throws IOException {
             BlockOptions.Audio audio = options.audio();
-            boolean nameTree = unit.firstPage() == 1 && from == 1;
+            // The name tree's files trail the unit, so they are taken in its last window:
+            // the same order as one read of the whole unit, whatever the windows.
+            boolean nameTree = unit.firstPage() == 1 && (stopped || read >= last);
             int left = audio.maxEnumerated() - filesEnumerated;
             if (left <= 0) {
                 return;

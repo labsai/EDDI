@@ -47,8 +47,10 @@ package ai.labs.eddi.modules.ingestion.extract.document;
  * @param tableCount
  *            tables found in the unit; always 0 until tables are detected
  * @param audioCount
- *            audio files anchored in the unit; always 0 until audio is
- *            extracted
+ *            audio files anchored in the unit — a page's attachments on its
+ *            pages, the name tree's on page 1 — counted when the document's
+ *            embedded files are first listed
+ *            ({@link DocumentManifest#embeddedFilesListed()}); 0 until then
  */
 public record DocumentUnit(String id, String title, int level, String parentId, int firstPage, int lastPage,
         int estimatedTokens, int imageCount, int tableCount, int audioCount) {
