@@ -12,6 +12,7 @@
 - **Accepted trade-off:** on the export path a letters-only credential cut into relative-path segments under 14 characters each is indistinguishable from a camelCase route and is exported as written; a path with any 4+ character letter-and-digit segment is judged whole, and `containsCredential` (migration, change notes) always judges the whole path. The JSON member-name exemption applies only at a member position (start of the text, after `{` or `,`).
 - **Narrowed again:** the word-like `id` exemption no longer applies in a query-parameter, header or cookie map or inside a string-embedded document, so a letters-only credential in `queryParams.id` is judged. A JSON member name scoring over 4.0 bits/char (a random key, not a camelCase name) is no longer removed before the body-template check.
 - **Quoted Qute arguments are literals:** the template-path exemption applies only to an unquoted variable access inside `{…}`. A dotted literal in a quoted argument (`{properties.t.or('properties.<key>')}`) is judged like any token.
+- **Literal request fields are not pointers:** a whole value in a header, query-parameter or cookie map, a request path/body field or a string-embedded document is never exempted as a template path (it is sent as written, not rendered). The quote check now runs only for template-path-shaped tokens, so the token scan stays linear.
 - Tests: `SecretScrubberTemplatePathTest` covers each reported config in its real nesting, plus the cases that must stay redacted. `docs/secrets-vault.md` documents the exemption.
 
 **Design decisions:**

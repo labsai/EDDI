@@ -967,7 +967,7 @@ public class SecretScrubber {
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
         if (!isStructuralFieldName(fieldName, parentFieldName, embedded) && !isWordIdentifierId(fieldName, parentFieldName, textValue, embedded)
-                && isSecretLikeToken(textValue)) {
+                && isSecretLikeToken(textValue, !strict && (embedded || isRequestMaterial(fieldName, parentFieldName)))) {
             return REDACTED;
         }
 
@@ -1249,7 +1249,7 @@ public class SecretScrubber {
         while (start <= text.length()) {
             int end = separator.find() ? separator.start() : text.length();
             String token = text.substring(start, end);
-            if (!token.isEmpty() && isSecretLikeToken(token, !strict && isQuoted(text, start))) {
+            if (!token.isEmpty() && isSecretLikeToken(token, !strict && TEMPLATE_DATA_PATH.matcher(token).matches() && isQuoted(text, start))) {
                 return true;
             }
             if (end >= text.length()) {

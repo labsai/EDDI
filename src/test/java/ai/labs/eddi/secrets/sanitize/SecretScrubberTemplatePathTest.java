@@ -293,6 +293,15 @@ class SecretScrubberTemplatePathTest {
         }
 
         @Test
+        @DisplayName("a path-shaped literal in a header or query parameter is judged, in a behavior field it is not")
+        void pathShapedLiteralInRequestMaterial() throws Exception {
+            String key = "properties.kQzWmXpLvBrTnHjDsYcF";
+            assertFalse(scrubber.scrubJson("{\"request\": {\"headers\": {\"X-Custom\": \"" + key + "\"}}}").contains(key));
+            assertFalse(scrubber.scrubJson("{\"request\": {\"queryParams\": {\"q\": \"" + key + "\"}}}").contains(key));
+            assertUnchanged(behaviorWithValuePath("properties.trackingObj"));
+        }
+
+        @Test
         @DisplayName("containsCredential takes none of the export formatting exemptions")
         void containsCredentialTakesNoExemptions() {
             assertTrue(scrubber.containsCredential("{\"valuePath\": \"properties.trackingObj\"}"));
