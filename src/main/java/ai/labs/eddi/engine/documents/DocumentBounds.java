@@ -41,6 +41,11 @@ public final class DocumentBounds {
     public static final String MAX_DEPTH_PROPERTY = "eddi.documents.sharing.max-depth";
     // --- end WP-1.2 ---
 
+    // --- WP-2b.4: page and region rendering ---
+    /** Bound on {@code images.renderDpi}; built-in 200. */
+    public static final String MAX_RENDER_DPI_PROPERTY = "eddi.documents.render.max-dpi";
+    // --- end WP-2b.4 ---
+
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
      * each package that ships a bounded key adds its line in a delimited block.
@@ -49,8 +54,11 @@ public final class DocumentBounds {
             // --- WP-0.1: the mechanism only; no key is live, so none is bounded yet ---
             // --- WP-1.2: converseWithAgent(…, attachments) ---
             Map.entry("sharing.maxFilesPerShare", MAX_FILES_PER_SHARE_PROPERTY),
-            Map.entry("sharing.maxSharesPerTurn", MAX_SHARES_PER_TURN_PROPERTY), Map.entry("sharing.maxDepth", MAX_DEPTH_PROPERTY)
-    // --- end WP-1.2 ---
+            Map.entry("sharing.maxSharesPerTurn", MAX_SHARES_PER_TURN_PROPERTY), Map.entry("sharing.maxDepth", MAX_DEPTH_PROPERTY),
+            // --- end WP-1.2 ---
+            // --- WP-2b.4: page and region rendering ---
+            Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY)
+    // --- end WP-2b.4 ---
     );
 
     /**
@@ -60,8 +68,11 @@ public final class DocumentBounds {
      */
     static final Map<String, String> BOUND_DEFAULTS = Map.ofEntries(
             // --- WP-1.2: converseWithAgent(…, attachments) ---
-            Map.entry("sharing.maxFilesPerShare", "5"), Map.entry("sharing.maxSharesPerTurn", "10"), Map.entry("sharing.maxDepth", "3")
-    // --- end WP-1.2 ---
+            Map.entry("sharing.maxFilesPerShare", "5"), Map.entry("sharing.maxSharesPerTurn", "10"), Map.entry("sharing.maxDepth", "3"),
+            // --- end WP-1.2 ---
+            // --- WP-2b.4: page and region rendering ---
+            Map.entry("images.renderDpi", "200")
+    // --- end WP-2b.4 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -144,6 +155,9 @@ public final class DocumentBounds {
             case MAX_SHARES_PER_TURN_PROPERTY -> config.getOptionalValue(MAX_SHARES_PER_TURN_PROPERTY, String.class);
             case MAX_DEPTH_PROPERTY -> config.getOptionalValue(MAX_DEPTH_PROPERTY, String.class);
             // --- end WP-1.2 ---
+            // --- WP-2b.4 ---
+            case MAX_RENDER_DPI_PROPERTY -> config.getOptionalValue(MAX_RENDER_DPI_PROPERTY, String.class);
+            // --- end WP-2b.4 ---
             default -> Optional.empty();
         };
     }

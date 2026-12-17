@@ -1348,6 +1348,30 @@ Images are collected without decoding them. A collection keeps one small record 
 **Residual:**
 - A page or form made of millions of operands and no operator is held by PDFBox's parser as one list. Its size is bounded only by the decode budget charged for that content, as on the text path.
 - A progressive JPEG is decoded by the JDK's native decoder, which allocates its coefficient buffer at the full frame size, outside the Java heap and the budget. The pixel cap bounds that size to 40 MP.
+
+---
+
+## PDF Page Rendering
+
+With `documents.images.pageRender` or `documents.tables.image` set, EDDI renders pages, vector figures and ruled tables of a PDF as images ([document-handover.md](document-handover.md#rendered-pages-figures-and-tables)). Rendering is the one place EDDI **executes a page's drawing program**: every path, glyph, shading, form and annotation appearance the author wrote. A page of a few hundred compressed bytes can loop a form a billion times. So rendering (`PdfPageRenderer`, `DeadlinePageDrawer`, `RenderExecutor` and `RuledRegionFinder` in `modules/ingestion/extract`) is treated as untrusted work:
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| A page that never finishes | Renders run on two dedicated daemon threads behind a queue of four, never on a conversation's thread. A read's renders get `eddi.documents.render.deadline-seconds` (30) from the moment a render thread takes them; one that waits a whole deadline for a thread is withdrawn as busy, never counted as a timeout. The drawer checks the deadline, an abandon flag and the thread's interrupt every 256 operators and glyphs and at every form | The caller returns at the deadline and **abandons** the work: it sets the flag and interrupts the thread, and the drawer stops at its next check. Rendering is then disabled for that document (a manifest warning, per split configuration) and the read gets placeholders |
+| A render stuck inside one operator | The abandoned thread is held until the operator ends. With both threads held, the queue fills | A further read is refused at once with placeholders ("busy"); it never waits behind a stuck render |
+| Operators | 20,000,000 operators and glyphs per read, forms included however often they are drawn | That rendering is a placeholder |
+| Form nesting, `q` nesting | Forms 8 deep, never inside themselves; transparency groups and soft masks 4 deep; `q` 64 deep | Deeper forms, groups and masks are skipped; deeper `q`/`Q` pairs are ignored |
+| Images the page draws | Each image passes the same checks as an extracted image ([PDF Image Bounds](#pdf-image-bounds)) before PDFBox decodes it, at full size because the renderer does not subsample: declared pixels, masks, colour spaces, JPEG frame and JBIG2 segment headers, the decode budget. JPEG 2000 is not drawn | The image is left out of the rendering; the rest of the page is drawn |
+| The rendering's own raster | Its size is fixed before anything is allocated: `images.renderDpi`, at most `eddi.documents.render.max-dpi` (200), lowered until the longest edge is at most `images.maxEdgePx` and never above 2,048, and the pixels at most `eddi.documents.images.max-pixels`. One page raster is held at a time, plus at most four transparency-group or soft-mask rasters nested inside it (each at most the page raster's size: about 84 MB in all at 2,048 px), and a read's encoded renderings together at most 32 MB | Past 32 MB, the rest of the read's renderings are placeholders |
+| Decoded streams | The render opens its own copy of the document on the render thread, through the bounded loader, with a decode budget armed **on that thread** (the budget is per thread; the reader's would not see it). The reader's document is never touched by two threads | The rendering fails and becomes a placeholder |
+| Volume | At most `eddi.documents.render.max-pages-per-window` (30) renderings per read and `eddi.documents.render.max-pages-per-document` (300) stored per document; a rendering stored once is found again, not rendered again. A model without vision gets none | Placeholders |
+| Finding the regions | `RuledRegionFinder` walks the page's drawing operators without drawing: 5,000,000 operators per read, the read's deadline every 1,024, forms 8 deep, 4,000 path pieces per page, 4 regions of each kind per page. Type 3 glyphs are not followed | Past the piece cap a page gets no regions; past the operator cap later pages are not looked at |
+
+**Fonts.** The container image adds `fontconfig` and `liberation-mono-fonts` (with their dependencies `freetype`, `harfbuzz`, `graphite2`, `libpng`, `libbrotli`, `xml-common`), from the UBI 10 repositories. Without a working font system, a startup probe renders a test page, logs one WARN and rendering counts as `NEVER`.
+
+**Residual:**
+- A render stuck in native code (the JDK's image or colour libraries) holds its thread until it returns; the deadline frees the caller, not the thread. At most two threads can be held, after which rendering refuses work rather than queueing it.
+- The disable flag is kept in the manifest of one split configuration: an agent with another `split` block can cost one more timeout before its manifest records it too.
 - The JBIG2 plugin is an Image I/O plugin: the service loader registers its reader for the whole JVM. Within EDDI only PDFBox's `JBIG2Decode` filter asks for that format; any other library in the process that reads images through Image I/O would now find a JBIG2 reader too. The plugin keeps decoded page bitmaps in a process-wide cache of soft references, which the garbage collector empties under memory pressure.
 
 ---

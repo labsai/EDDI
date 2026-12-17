@@ -147,13 +147,28 @@ class DocumentsConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live; page rendering stays unavailable")
+    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live")
     void embeddedImageKeysAreLive() {
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.pageRender"), DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.4 makes images.pageRender, images.renderDpi and tables.image live; renderDpi is bounded by render.max-dpi")
+    void renderKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("images.pageRender", "images.renderDpi", "tables.image")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SCANNED\",\"renderDpi\":200},\"tables\":{\"image\":\"ALWAYS\"}}"),
+                PATH);
+        var tooSharp = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"renderDpi\":201}}"), PATH));
+        assertTrue(tooSharp.getMessage().contains("eddi.documents.render.max-dpi"), tooSharp.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SOMETIMES\"}}"), PATH));
+        // the table format is still not available
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\"}}"), PATH));
     }
 
     @Test

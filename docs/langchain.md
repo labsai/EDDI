@@ -1701,6 +1701,8 @@ A **caption** is the nearest line within half an inch below or above the image, 
 
 The operator sets defaults for these keys like any other (`eddi.documents.defaults.images.mode=EMBEDDED` turns images on for every agent that leaves the key unset) and caps images per document with `eddi.documents.images.max-per-document` ([configuration reference](configuration-reference.md#documents)).
 
+**Rendered pages, figures and tables.** `images.pageRender` (`NEVER` | `SCANNED` | `VECTOR` | `ALWAYS`), `images.renderDpi` (110, at most `eddi.documents.render.max-dpi`) and `tables.image` (`NEVER` | `LOW_CONFIDENCE` | `ALWAYS`) draw scanned pages, vector charts and ruled tables as images, at their reading position, for a model with vision. They work with or without `images.mode`. See [document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables).
+
 ## Conversation Window Management
 
 EDDI provides two modes for controlling how much conversation history is sent to the LLM:

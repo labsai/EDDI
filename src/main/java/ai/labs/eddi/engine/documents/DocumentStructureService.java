@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.documents.SelectorException.Reason;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
@@ -52,6 +53,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The structure of a stored PDF, and <em>the only place a unit label becomes
@@ -329,6 +331,38 @@ public class DocumentStructureService {
      */
     public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
                              EffectiveDocumentsConfig.Images images, ExtractionLimits limits) {
+        return blocks(selector, conversationId, split, images, null, limits);
+    }
+
+    /**
+     * {@link #blocks(AttachmentSelector, String, SplitConfig, EffectiveDocumentsConfig.Images, ExtractionLimits)},
+     * also rendering what {@code images.pageRender} and {@code tables.image} ask
+     * for ({@link PdfStructureExtractor}): scanned pages, vector figures, every
+     * page, ruled table regions. Each rendering is stored once as a derived
+     * {@code IMAGE} blob, keyed {@code image:<imageId>@<dpi>:<maxEdgePx>}, and
+     * found again rather than rendered again.
+     *
+     * <ul>
+     * <li>Nothing is rendered when this server cannot render
+     * ({@link PdfPageRenderer#availability()}): the settings count as
+     * {@code NEVER}.</li>
+     * <li>At most {@code eddi.documents.render.max-pages-per-window} renderings per
+     * call and {@code eddi.documents.render.max-pages-per-document} stored per
+     * document; past either, placeholders.</li>
+     * <li>The resolution is the agent's {@code renderDpi}, at most
+     * {@code eddi.documents.render.max-dpi}.</li>
+     * <li>A call whose renders take longer than
+     * {@code eddi.documents.render.deadline-seconds} is abandoned, and rendering is
+     * disabled for the document under this split: a warning in its manifest says
+     * so, and later calls get placeholders.</li>
+     * </ul>
+     *
+     * @param tables
+     *            the agent's effective {@code tables} block; {@code null} renders
+     *            no table region
+     */
+    public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
+                             EffectiveDocumentsConfig.Images images, EffectiveDocumentsConfig.Tables tables, ExtractionLimits limits) {
         if (selector == null) {
             throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
         }
@@ -351,12 +385,18 @@ public class DocumentStructureService {
         if (withImages && !manifest.imagesCounted()) {
             manifest = countImages(store, root, conversationId, config, manifest, bytes);
         }
-        StoringSink sink = withImages ? new StoringSink(store, root, conversationId, fileName(store, root, conversationId), images) : null;
-        BlockOptions options = sink == null
-                ? BlockOptions.textOnly()
-                : BlockOptions.withImages(new BlockOptions.Images(sink.maxPerUnit, sink.maxEdgePx, Math.max(0, images.minEdgePx()),
-                        settings.imagesMaxPixels(), Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()),
-                        sink));
+        BlockOptions.Pages pages = renderPages(images);
+        boolean tableRegions = tables != null && tables.image() != null && tables.image() != EffectiveDocumentsConfig.TableImage.NEVER;
+        boolean withRenders = (pages != BlockOptions.Pages.NONE || tableRegions) && renderAvailability.get().available();
+        StoringSink sink = withImages || withRenders
+                ? new StoringSink(store, root, conversationId, fileName(store, root, conversationId), images)
+                : null;
+        BlockOptions.Images embedded = withImages
+                ? new BlockOptions.Images(sink.maxPerUnit, sink.maxEdgePx, Math.max(0, images.minEdgePx()), settings.imagesMaxPixels(),
+                        Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()), sink)
+                : null;
+        BlockOptions.Renders renders = withRenders ? renders(pages, tableRegions, images, manifest, sink) : null;
+        BlockOptions options = BlockOptions.of(embedded, renders);
         List<Block> blocks;
         try {
             blocks = extractor.blocks(bytes, unit, options, limits != null ? limits : ExtractionLimits.defaults());
@@ -364,7 +404,96 @@ public class DocumentStructureService {
             // The extractor's messages describe the file, never quote it.
             throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
         }
+        if (sink != null && sink.timedOut) {
+            disableRendering(store, root, conversationId, config, manifest);
+        }
         return sink == null ? new UnitBlocks(blocks, Map.of(), List.of()) : new UnitBlocks(blocks, sink.refs, sink.errors);
+    }
+
+    // --- WP-2b.4: page and region rendering ---
+
+    /** Whether this server can render pages; replaceable in tests. */
+    private Supplier<PdfPageRenderer.Availability> renderAvailability = PdfPageRenderer::availability;
+
+    void renderAvailability(Supplier<PdfPageRenderer.Availability> availability) {
+        this.renderAvailability = availability;
+    }
+
+    /** The manifest warning that disables rendering for a document (and split). */
+    static final String WARNING_RENDER_DISABLED = "Rendering a page of this PDF took too long, so its pages are no longer rendered "
+            + "as images.";
+
+    /** Why a page is not rendered once rendering is disabled for the document. */
+    static final String RENDER_DISABLED = "rendering this document took too long before, so its pages are not rendered";
+
+    /**
+     * Why a page is not rendered once the document's renderings reach their cap.
+     */
+    static final String RENDER_DOCUMENT_CAP = "this document's limit of %d rendered pages and regions was reached";
+
+    /** The file-name prefix of a stored rendering. */
+    static final String RENDER_FILE_PREFIX = "render-";
+
+    /**
+     * The extractor's render setting for an effective {@code images.pageRender}.
+     */
+    static BlockOptions.Pages renderPages(EffectiveDocumentsConfig.Images images) {
+        if (images == null || images.pageRender() == null) {
+            return BlockOptions.Pages.NONE;
+        }
+        return switch (images.pageRender()) {
+            case NEVER -> BlockOptions.Pages.NONE;
+            case SCANNED -> BlockOptions.Pages.SCANNED;
+            case VECTOR -> BlockOptions.Pages.VECTOR;
+            case ALWAYS -> BlockOptions.Pages.ALWAYS;
+        };
+    }
+
+    private BlockOptions.Renders renders(BlockOptions.Pages pages, boolean tableRegions, EffectiveDocumentsConfig.Images images,
+                                         DocumentManifest manifest, StoringSink sink) {
+        int maxDpi = settings.renderMaxDpi();
+        int asked = images != null && images.renderDpi() > 0 ? images.renderDpi() : DEFAULT_RENDER_DPI;
+        int dpi = Math.min(asked, maxDpi);
+        String unavailable = null;
+        int maxRenders = settings.renderMaxPagesPerWindow();
+        if (manifest.warnings() != null && manifest.warnings().contains(WARNING_RENDER_DISABLED)) {
+            unavailable = RENDER_DISABLED;
+        } else {
+            int perDocument = settings.renderMaxPagesPerDocument();
+            int left = perDocument - sink.storedRenders();
+            // Renderings are images: the document's image cap and the part's maxPerUnit
+            // hold for them too, decided before anything is rendered, not after.
+            int imagesLeft = sink.maxPerDocument - sink.storedImages();
+            if (left <= 0) {
+                unavailable = RENDER_DOCUMENT_CAP.formatted(perDocument);
+            } else if (imagesLeft <= 0) {
+                unavailable = "this document's limit of " + sink.maxPerDocument + " images was reached";
+            }
+            maxRenders = Math.max(0, Math.min(Math.min(maxRenders, sink.maxPerUnit), Math.min(left, imagesLeft)));
+        }
+        return new BlockOptions.Renders(pages, tableRegions, dpi, sink.maxEdgePx, settings.imagesMaxPixels(), maxRenders,
+                settings.renderDeadline(), unavailable, sink);
+    }
+
+    /** The built-in {@code images.renderDpi}. */
+    static final int DEFAULT_RENDER_DPI = 110;
+
+    /**
+     * Disables rendering for the document under this split: a warning in its
+     * manifest, persisted and cached, which every later call reads.
+     */
+    private void disableRendering(IAttachmentStore store, String root, String conversationId, SplitConfig config,
+                                  DocumentManifest manifest) {
+        if (manifest.warnings() != null && manifest.warnings().contains(WARNING_RENDER_DISABLED)) {
+            return;
+        }
+        List<String> warnings = new ArrayList<>(manifest.warnings() != null ? manifest.warnings() : List.of());
+        warnings.add(WARNING_RENDER_DISABLED);
+        DocumentManifest disabled = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), manifest.units(),
+                manifest.embeddedFiles(), warnings, manifest.repeatedImages());
+        keep(store, root, conversationId, config, disabled);
+        LOGGER.infof("Rendering timed out for a stored PDF in conversation '%s'; its pages are no longer rendered",
+                LogSanitizer.sanitize(conversationId));
     }
 
     /**
@@ -425,8 +554,14 @@ public class DocumentStructureService {
         }
         DocumentManifest counted = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), units,
                 manifest.embeddedFiles(), warnings, census.repeatedImages());
+        keep(store, root, conversationId, config, counted);
+        return counted;
+    }
+
+    /** Persists a changed manifest and puts it in the cache. */
+    private void keep(IAttachmentStore store, String root, String conversationId, SplitConfig config, DocumentManifest manifest) {
         String hash = config.hash();
-        persist(store, root, conversationId, MANIFEST_UNIT_PREFIX + hash, hash, counted);
+        persist(store, root, conversationId, MANIFEST_UNIT_PREFIX + hash, hash, manifest);
         OwnerRef owner;
         try {
             owner = store.ownerOf(root, conversationId);
@@ -434,9 +569,8 @@ public class DocumentStructureService {
             throw notFound(e);
         }
         if (owner != null) {
-            cache.put(new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash), withRoot(counted, null));
+            cache.put(new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash), withRoot(manifest, null));
         }
-        return counted;
     }
 
     static final String WARNING_IMAGES_PARTLY_COUNTED = "Only part of this PDF's images were looked at when its images were "
@@ -465,27 +599,66 @@ public class DocumentStructureService {
         private final String root;
         private final String conversationId;
         private final String fileName;
-        private final int maxPerDocument;
+        final int maxPerDocument;
         final int maxPerUnit;
         final int maxEdgePx;
         private int stored = -1;
         final Map<String, String> refs = new LinkedHashMap<>();
         final List<String> errors = new ArrayList<>();
+        /** Whether a render of this call timed out. */
+        boolean timedOut;
 
+        /**
+         * @param images
+         *            the agent's images block; null takes the built-in sizes (a call
+         *            that only renders table regions)
+         */
         StoringSink(IAttachmentStore store, String root, String conversationId, String fileName, EffectiveDocumentsConfig.Images images) {
             this.store = store;
             this.root = root;
             this.conversationId = conversationId;
             this.fileName = fileName;
             this.maxPerDocument = settings.imagesMaxPerDocument();
-            this.maxPerUnit = Math.min(Math.max(0, images.maxPerUnit()), maxPerDocument);
-            int edge = images.maxEdgePx() > 0 ? images.maxEdgePx() : ImageLimits.DEFAULT_MAX_EDGE_PX;
+            int perUnit = images != null ? images.maxPerUnit() : 20;
+            this.maxPerUnit = Math.min(Math.max(0, perUnit), maxPerDocument);
+            int edge = images != null && images.maxEdgePx() > 0 ? images.maxEdgePx() : ImageLimits.DEFAULT_MAX_EDGE_PX;
             this.maxEdgePx = Math.min(edge, MAX_EDGE_PX_CEILING);
+        }
+
+        /**
+         * The derived key: {@code image:<imageId>:<maxEdgePx>} for an embedded image,
+         * {@code image:<imageId>@<dpi>:<maxEdgePx>} for a rendering.
+         */
+        private String key(String imageId, ImageBlock.Origin origin, int renderDpi) {
+            return origin == ImageBlock.Origin.EMBEDDED
+                    ? IMAGE_UNIT_PREFIX + imageId + ":" + maxEdgePx
+                    : IMAGE_UNIT_PREFIX + imageId + "@" + renderDpi + ":" + maxEdgePx;
+        }
+
+        @Override
+        public boolean has(String imageId, int renderDpi) {
+            String key = key(imageId, ImageBlock.Origin.PAGE_RENDER, renderDpi);
+            try {
+                Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.IMAGE, key, conversationId);
+                if (existing.isPresent()) {
+                    refs.put(imageId, existing.get().storageRef());
+                    return true;
+                }
+            } catch (AttachmentStoreException | RuntimeException e) {
+                // not found: rendered again
+            }
+            return false;
+        }
+
+        @Override
+        public void renderTimedOut() {
+            timedOut = true;
+            meterRegistry.counter(METER_REFUSED, "reason", "RENDER_TIMEOUT").increment();
         }
 
         @Override
         public Kept accept(ExtractedImage image) {
-            String key = IMAGE_UNIT_PREFIX + image.imageId() + ":" + maxEdgePx;
+            String key = key(image.imageId(), image.origin(), image.renderDpi());
             try {
                 Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.IMAGE, key, conversationId);
                 if (existing.isPresent()) {
@@ -502,12 +675,13 @@ public class DocumentStructureService {
                 return refused(image, "IMAGE_PER_DOCUMENT_CAP", "this document's limit of " + maxPerDocument + " images was reached");
             }
             String extension = "image/png".equals(image.mimeType()) ? ".png" : ".jpg";
+            String prefix = image.origin() == ImageBlock.Origin.EMBEDDED ? "image-" : RENDER_FILE_PREFIX;
             try {
-                IAttachmentStore.Attachment kept = store.storeDerived(image.bytes(), image.mimeType(), "image-" + image.imageId() + extension,
+                IAttachmentStore.Attachment kept = store.storeDerived(image.bytes(), image.mimeType(), prefix + image.imageId() + extension,
                         Derivation.of(root, Derivation.Kind.IMAGE, key).withPage(image.page()), conversationId);
                 stored++;
                 refs.put(image.imageId(), kept.storageRef());
-                meterRegistry.counter(METER_IMAGES_EXTRACTED, "origin", ImageBlock.Origin.EMBEDDED.name()).increment();
+                meterRegistry.counter(METER_IMAGES_EXTRACTED, "origin", image.origin().name()).increment();
                 return Kept.KEPT;
             } catch (AttachmentDerivedCapException e) {
                 return refused(image, "IMAGE_DERIVED_CAP", "the file has reached its limit of stored views (" + e.getCap() + ")");
@@ -530,8 +704,20 @@ public class DocumentStructureService {
             return Kept.refused(why);
         }
 
+        /**
+         * Renderings of the file stored so far, by any agent; unknown counts as none.
+         */
+        int storedRenders() {
+            try {
+                return (int) store.listDerived(root, Derivation.Kind.IMAGE, conversationId).stream()
+                        .filter(a -> a.filename() != null && a.filename().startsWith(RENDER_FILE_PREFIX)).count();
+            } catch (AttachmentStoreException | RuntimeException e) {
+                return 0;
+            }
+        }
+
         /** Images of the file stored so far, by any agent; unknown counts as none. */
-        private int storedImages() {
+        int storedImages() {
             try {
                 return store.listDerived(root, Derivation.Kind.IMAGE, conversationId).size();
             } catch (AttachmentStoreException | RuntimeException e) {

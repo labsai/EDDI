@@ -9,6 +9,9 @@ import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
@@ -25,6 +28,7 @@ import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 
 import java.io.IOException;
@@ -164,20 +168,38 @@ import java.util.Set;
  * and audio are not counted yet. Warnings never quote the document: outline
  * titles, headings and captions are data and go only into the units' titles and
  * the blocks, cleaned of control characters and cut to length.
+ *
+ * <p>
+ * With {@link BlockOptions#renders()} set, the byte-array read also renders
+ * pages and regions as images ({@link PdfPageRenderer}), each at its reading
+ * position: a page without a text layer (a scan) when {@code SCANNED} is asked
+ * for, the vector figures {@link RuledRegionFinder} finds when {@code VECTOR}
+ * is, every page when {@code ALWAYS} is, and ruled table regions when table
+ * regions are. A page rendered whole takes none of its embedded images: they
+ * are in the rendering. What to render is decided during the text read; the
+ * renders run after it, once the document is closed, on the render executor and
+ * its own copy of the document. The file-path read does not render.
  */
 @ApplicationScoped
 public class PdfStructureExtractor {
 
     private final ImageNormalizer normalizer;
+    private final PdfPageRenderer renderer;
 
-    /** Decodes images with PDFBox. */
+    /** Decodes images with PDFBox; renders on the shared render executor. */
     public PdfStructureExtractor() {
         this(new ImageNormalizer());
     }
 
     /** With the normalizer a test supplies. */
     PdfStructureExtractor(ImageNormalizer normalizer) {
+        this(normalizer, new PdfPageRenderer(RenderExecutor.shared(), normalizer));
+    }
+
+    /** With the normalizer and the renderer a test supplies. */
+    PdfStructureExtractor(ImageNormalizer normalizer, PdfPageRenderer renderer) {
         this.normalizer = normalizer;
+        this.renderer = renderer;
     }
 
     /** Outline entries read at most; the rest are ignored, with a warning. */
@@ -517,8 +539,12 @@ public class PdfStructureExtractor {
         }
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
         BlockOptions blockOptions = options == null ? BlockOptions.textOnly() : options;
-        return guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> readBlocks(document,
-                pageNumbers.size(), unit, blockOptions, bounds, deadline));
+        BlockRead read = guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> {
+            var blockRead = new BlockRead(unit, pageNumbers.size(), blockOptions, bounds, true);
+            blockRead.pages(document, unit.firstPage(), blockRead.last(), deadline);
+            return blockRead;
+        });
+        return read.finish(pdf, renderer);
     }
 
     /**
@@ -554,7 +580,7 @@ public class PdfStructureExtractor {
         BlockOptions blockOptions = options == null ? BlockOptions.textOnly() : options;
         var reader = new PdfWindowReader(reading);
         int pageCount = prepare(pdf, bounds, reader, windowPages, preScan);
-        var read = new BlockRead(unit, pageCount, blockOptions, bounds);
+        var read = new BlockRead(unit, pageCount, blockOptions, bounds, false);
         for (long first = unit.firstPage(); first <= read.last() && !read.stopped(); first += windowPages) {
             int last = (int) Math.min(read.last(), first + windowPages - 1);
             reader.withWindow(pdf, (int) first, last, (document, window) -> {
@@ -562,7 +588,7 @@ public class PdfStructureExtractor {
                 return null;
             });
         }
-        return read.finish();
+        return read.finish(null, null);
     }
 
     /**
@@ -1248,12 +1274,21 @@ public class PdfStructureExtractor {
         private boolean imagesTruncated;
         /** The unit's image caps, spent across all of its windows. */
         private final UnitImages.Allowance imageAllowance;
+        /** What to render, or null: never set for a read that cannot render. */
+        private final BlockOptions.Renders renders;
+        /** The renders this read asked for, in reading order. */
+        private final List<PdfPageRenderer.Request> pending = new ArrayList<>();
+        /** Render requests made or found already kept, toward {@code maxRenders}. */
+        private int renderCount;
+        /** The open document and the window's regions, while a window is read. */
+        private PDDocument document;
+        private Map<Integer, RuledRegionFinder.PageRegions> regions = Map.of();
 
         /**
          * @throws UnreadableDocumentException
          *             when the unit runs past the document's last page
          */
-        BlockRead(DocumentUnit unit, int pageCount, BlockOptions options, ExtractionLimits limits) {
+        BlockRead(DocumentUnit unit, int pageCount, BlockOptions options, ExtractionLimits limits, boolean canRender) {
             if (unit.lastPage() > pageCount) {
                 throw new UnreadableDocumentException("This part runs to page " + unit.lastPage() + ", but the PDF "
                         + "has " + pageCount + (pageCount == 1 ? " page" : " pages") + ": it belongs to another file.");
@@ -1266,6 +1301,7 @@ public class PdfStructureExtractor {
             // One decode allowance for the unit's images, the whole read's, however
             // many windows it is read in.
             this.imageAllowance = new UnitImages.Allowance(limits.maxDecodedBytes());
+            this.renders = canRender && options.renders() != null && options.renders().any() ? options.renders() : null;
         }
 
         /** The last page that may be read: the unit's, or the page cap's. */
@@ -1293,6 +1329,11 @@ public class PdfStructureExtractor {
             UnitImages images = options.images() == null
                     ? null
                     : new UnitImages(document, from, to, options.images(), deadline, normalizer, imageAllowance);
+            this.document = document;
+            this.regions = renders != null
+                    && (renders.tableRegions() || renders.pages().includes(BlockOptions.Pages.VECTOR))
+                            ? RuledRegionFinder.find(document, from, to, deadline)
+                            : Map.of();
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
             stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
@@ -1321,6 +1362,8 @@ public class PdfStructureExtractor {
             if (images != null && images.truncated()) {
                 imagesTruncated = true;
             }
+            this.document = null;
+            this.regions = Map.of();
         }
 
         /** Takes one page's blocks; false once the character allowance is spent. */
@@ -1334,8 +1377,16 @@ public class PdfStructureExtractor {
                 characters += textLength(block);
             }
             // The page's images need its lines for their captions, so the lines are
-            // cleared only after them.
-            blocks.addAll(images == null ? pageBlocks : UnitImages.merge(pageBlocks, images.page(page, lines)));
+            // cleared only after them. A page rendered whole takes none of its embedded
+            // images: they are in the rendering.
+            List<Block> rendered = renders == null ? List.of() : renderBlocks(page, lines);
+            boolean wholePage = !rendered.isEmpty() && rendered.getFirst() instanceof ImageBlock first
+                    && first.origin() == ImageBlock.Origin.PAGE_RENDER;
+            List<Block> extra = new ArrayList<>(rendered);
+            if (images != null && !wholePage) {
+                extra.addAll(images.page(page, lines));
+            }
+            blocks.addAll(extra.isEmpty() ? pageBlocks : UnitImages.merge(pageBlocks, extra));
             read = page;
             if (pageCut || characters >= limits.maxCharacters()) {
                 cut = pageCut || page < unit.lastPage();
@@ -1345,9 +1396,149 @@ public class PdfStructureExtractor {
             return true;
         }
 
+        /**
+         * The renderings one page gets, as blocks at their positions: an
+         * {@link ImageBlock} for each one kept already or asked for (its size the one
+         * it will be rendered at), a placeholder for each one past the cap or while
+         * rendering is unavailable. A page rendered whole comes first.
+         */
+        private List<Block> renderBlocks(int page, List<Line> lines) {
+            PDPage pdPage = document.getPage(page - 1);
+            // A scan: no text layer, and something drawn from an XObject (the scanned
+            // image, or a form holding it). A blank page is no scan.
+            boolean scanned = lines.isEmpty() && pdPage.getResources() != null
+                    && pdPage.getResources().getXObjectNames().iterator().hasNext();
+            boolean whole = renders.pages() == BlockOptions.Pages.ALWAYS
+                    || (scanned && renders.pages().includes(BlockOptions.Pages.SCANNED));
+            PDRectangle crop = pdPage.getCropBox();
+            boolean rotated = pdPage.getRotation() % 180 != 0;
+            boolean turned = pdPage.getRotation() % 360 != 0;
+            List<Block> out = new ArrayList<>();
+            if (whole) {
+                float w = rotated ? crop.getHeight() : crop.getWidth();
+                float h = rotated ? crop.getWidth() : crop.getHeight();
+                out.add(render(page, null, "p-" + page, ImageBlock.Origin.PAGE_RENDER, w, h, 0f, null));
+                return out;
+            }
+            var pageRegions = regions.getOrDefault(page, RuledRegionFinder.PageRegions.NONE);
+            List<PdfPageRenderer.Region> wanted = new ArrayList<>();
+            List<String> ids = new ArrayList<>();
+            if (renders.pages().includes(BlockOptions.Pages.VECTOR)) {
+                for (int n = 0; n < pageRegions.figures().size(); n++) {
+                    wanted.add(pageRegions.figures().get(n));
+                    ids.add("f-" + page + "-" + (n + 1));
+                }
+            }
+            if (renders.tableRegions()) {
+                for (int n = 0; n < pageRegions.tables().size(); n++) {
+                    wanted.add(pageRegions.tables().get(n));
+                    ids.add("t-" + page + "-" + (n + 1));
+                }
+            }
+            if (wanted.isEmpty()) {
+                return out;
+            }
+            if (turned) {
+                // A region is measured on the unrotated page; a turned page is rendered whole.
+                float w = rotated ? crop.getHeight() : crop.getWidth();
+                float h = rotated ? crop.getWidth() : crop.getHeight();
+                out.add(render(page, null, "p-" + page, ImageBlock.Origin.PAGE_RENDER, w, h, 0f, null));
+                return out;
+            }
+            for (int i = 0; i < wanted.size(); i++) {
+                PdfPageRenderer.Region region = wanted.get(i);
+                String caption = CaptionFinder.find(lines, region.x(), region.y(), region.width(), region.height());
+                out.add(render(page, region, ids.get(i), ImageBlock.Origin.REGION_RENDER, region.width(), region.height(), region.y(),
+                        caption));
+            }
+            return out;
+        }
+
+        /** One rendering's block: kept already, asked for, or a placeholder. */
+        private Block render(int page, PdfPageRenderer.Region region, String imageId, ImageBlock.Origin origin, float widthPt,
+                             float heightPt, float y, String caption) {
+            if (renders.unavailable() != null) {
+                return renderPlaceholder(page, y, caption, origin, renders.unavailable());
+            }
+            PdfPageRenderer.Size size = PdfPageRenderer.size(widthPt, heightPt, renders.dpi(), renders.maxEdgePx(), renders.maxPixels());
+            if (renders.sink().has(imageId, renders.dpi())) {
+                return new ImageBlock(page, y, 0, imageId, size.width(), size.height(), caption, origin);
+            }
+            if (renderCount >= renders.maxRenders()) {
+                return renderPlaceholder(page, y, caption, origin, "this read's limit of " + renders.maxRenders()
+                        + (renders.maxRenders() == 1 ? " rendering" : " renderings") + " was reached");
+            }
+            renderCount++;
+            pending.add(new PdfPageRenderer.Request(page, region, imageId, origin, size));
+            return new ImageBlock(page, y, 0, imageId, size.width(), size.height(), caption, origin);
+        }
+
+        /**
+         * Renders what the read asked for, on the render executor, and puts each
+         * outcome where its block stands: the image kept by the sink, or a placeholder
+         * saying why not. A timeout is told to the sink, which disables rendering for
+         * the document.
+         */
+        private void renderPending(byte[] pdf, PdfPageRenderer pageRenderer, List<Block> result) {
+            ImageSink sink = renders.sink();
+            Map<String, String> failures = new HashMap<>();
+            Map<String, int[]> sizes = new HashMap<>();
+            String all = null;
+            var outcome = pageRenderer.render(pdf, pending, renders.timeout(), limits, renders.maxPixels());
+            if (outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null) {
+                for (PdfPageRenderer.Rendered one : done.value().images()) {
+                    PdfPageRenderer.Request request = one.request();
+                    if (one.failure() != null) {
+                        failures.put(request.imageId(), one.failure());
+                        continue;
+                    }
+                    ImageSink.Kept kept = sink.accept(new ExtractedImage(request.imageId(), request.page(), one.bytes(), one.mimeType(),
+                            one.width(), one.height(), false, request.origin(), renders.dpi()));
+                    if (kept == null || !kept.kept()) {
+                        failures.put(request.imageId(),
+                                kept == null || kept.reason() == null ? "it could not be stored" : kept.reason());
+                    } else {
+                        sizes.put(request.imageId(), new int[]{one.width(), one.height()});
+                    }
+                }
+            } else if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result>) {
+                sink.renderTimedOut();
+                all = RENDER_TIMED_OUT;
+            } else if (outcome instanceof RenderExecutor.Failed<PdfPageRenderer.Result>) {
+                all = PdfPageRenderer.COULD_NOT_RENDER;
+            } else {
+                // Busy, or started only once the caller had gone
+                all = RENDER_BUSY;
+            }
+            for (PdfPageRenderer.Request request : pending) {
+                if (all != null) {
+                    failures.put(request.imageId(), all);
+                } else if (!sizes.containsKey(request.imageId()) && !failures.containsKey(request.imageId())) {
+                    failures.put(request.imageId(), PdfPageRenderer.COULD_NOT_RENDER);
+                }
+            }
+            for (int i = 0; i < result.size(); i++) {
+                if (!(result.get(i) instanceof ImageBlock image) || image.origin() == ImageBlock.Origin.EMBEDDED) {
+                    continue;
+                }
+                String why = failures.get(image.imageId());
+                int[] size = sizes.get(image.imageId());
+                if (why != null) {
+                    TextBlock placeholder = (TextBlock) renderPlaceholder(image.page(), image.y(), image.caption(), image.origin(), why);
+                    result.set(i, new TextBlock(image.page(), image.y(), image.order(), placeholder.text(), false));
+                } else if (size != null) {
+                    result.set(i, new ImageBlock(image.page(), image.y(), image.order(), image.imageId(), size[0], size[1], image.caption(),
+                            image.origin()));
+                }
+            }
+        }
+
         /** The blocks read, with a note at the end when the read stopped early. */
-        List<Block> finish() {
+        List<Block> finish(byte[] pdf, PdfPageRenderer pageRenderer) {
             List<Block> result = new ArrayList<>(blocks);
+            if (!pending.isEmpty() && pdf != null && pageRenderer != null) {
+                renderPending(pdf, pageRenderer, result);
+            }
             if (cut) {
                 result.add(endNote(result, read, "[The text of this part stops here: it is longer than the "
                         + limits.maxCharacters() + " characters one read may take. Ask for fewer pages to read the "
@@ -1370,9 +1561,26 @@ public class PdfStructureExtractor {
     List<Block> readBlocks(PDDocument document, int pageCount, DocumentUnit unit, BlockOptions options,
                            ExtractionLimits limits, Instant deadline)
             throws IOException {
-        var read = new BlockRead(unit, pageCount, options, limits);
+        var read = new BlockRead(unit, pageCount, options, limits, false);
         read.pages(document, unit.firstPage(), read.last(), deadline);
-        return read.finish();
+        return read.finish(null, null);
+    }
+
+    /** Why no page of this read was rendered: it timed out. */
+    static final String RENDER_TIMED_OUT = "rendering this document took too long, so its pages are not rendered again";
+
+    /** Why no page of this read was rendered: every render thread is taken. */
+    static final String RENDER_BUSY = "the server is busy rendering other documents; ask again later";
+
+    /**
+     * A note where a rendering would stand, saying why it does not; it starts as an
+     * embedded image's placeholder does, so a reader counts both alike.
+     */
+    static Block renderPlaceholder(int page, float y, String caption, ImageBlock.Origin origin, String why) {
+        String what = origin == ImageBlock.Origin.PAGE_RENDER ? "the page, rendered" : "a rendered region";
+        String text = "[Image on page " + page + " (" + what + (caption == null ? "" : ": " + caption) + ") not included: " + why
+                + ".]";
+        return new TextBlock(page, y, 0, text, false);
     }
 
     /** A note after every block read, on the last page read. */
