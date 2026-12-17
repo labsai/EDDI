@@ -1,12 +1,9 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
-import {
-  classifyInstructions,
-  lineHash,
-  normalizeLine,
-  PROMPT_LINEAGE_THROUGH_REVISION,
-} from "../prompt-lineage";
+import { classifyInstructions, lineHash, normalizeLine, parseLineage } from "../prompt-lineage";
 import { defaultOperatorPromptBody } from "../system-prompt";
-import { OPERATOR_REVISION } from "../operator-revision";
 
 /**
  * The line-by-line test the upgrade dialog uses to decide whether stored
@@ -80,11 +77,38 @@ describe("the generated shipped-default line list", () => {
     expect(classifyInstructions(body, defaultOperatorPromptBody("read_write")).lineage).toBe("edited");
   });
 
-  it("is regenerated in the PR that bumps the revision after the one it last covered", () => {
-    // A bump leaves the previous revision's default behind as an "older default".
-    // The list must cover it, or operators provisioned at that revision would
-    // have their untouched-but-trimmed text read as edits again. Regenerate with
-    // `node scripts/gen-operator-prompt-lineage.mjs` (from ui/manager).
-    expect(PROMPT_LINEAGE_THROUGH_REVISION).toBeGreaterThanOrEqual(OPERATOR_REVISION - 1);
+  it("holds every line of today's default, so the next change leaves it behind as an older default", () => {
+    // The list must contain a default BEFORE that default is replaced: once a later
+    // change removes a line, an operator provisioned now would have its untouched
+    // text read as the admin's edits. Requiring today's lines in the same PR that
+    // writes them keeps the list complete without regenerating it from history, and
+    // without a counter every open operator PR would edit (the old throughRevision).
+    const dir = resolve(__dirname, "../prompt-lineage");
+    const files = readdirSync(dir).filter((name) => name.endsWith(".txt"));
+    const known = new Set(files.flatMap((name) => parseLineage(readFileSync(resolve(dir, name), "utf8"))));
+    const missing = new Set<string>();
+    for (const scope of ["read_only", "read_write"] as const) {
+      for (const line of defaultOperatorPromptBody(scope).replace(/\r\n/g, "\n").split("\n")) {
+        const normalized = normalizeLine(line);
+        if (normalized && !known.has(lineHash(normalized))) missing.add(lineHash(normalized));
+      }
+    }
+    if (missing.size > 0 && process.env.UPDATE_OPERATOR_LINEAGE) {
+      // A new file named by its content, never an edit to an existing one: two PRs
+      // that change the default each add their own file and cannot conflict.
+      const hashes = [...missing].sort();
+      const id = createHash("sha256").update(hashes.join("\n")).digest("hex").slice(0, 10);
+      const date = new Date().toISOString().slice(0, 10);
+      writeFileSync(
+        resolve(dir, `${date}-${id}.txt`),
+        `# Lines of the default operator instructions added on ${date}. Generated; see history.txt.\n${hashes.join("\n")}\n`,
+      );
+      return;
+    }
+    expect(
+      [...missing].sort(),
+      "Lines of the default operator instructions are missing from src/lib/operator/prompt-lineage/. From ui/manager " +
+        "run UPDATE_OPERATOR_LINEAGE=1 npx vitest run src/lib/operator/__tests__/prompt-lineage.test.ts and commit the new file.",
+    ).toEqual([]);
   });
 });

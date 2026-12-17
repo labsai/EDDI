@@ -431,18 +431,24 @@ what it finds. Off by default. Worth knowing before touching it:
   sent an engineer to repair the abandoned one.
 - **What activation provisions is a snapshot — upgrades are how it moves.**
   The prompt, allow-list and gate are baked into the agent at activation and
-  never change by themselves. `src/lib/operator/operator-revision.json` holds the
-  provisioning revision; activation stamps it (plus the granted endpoints,
+  never change by themselves. The provisioning revision is `baseRevision` in
+  `src/lib/operator/operator-revision.json` plus the number of notes in
+  `src/lib/operator/revisions/`; activation stamps it (plus the granted endpoints,
   whether the instructions were the untouched default, and the model-server
   address) into the config, and `assessOperatorUpgrade` compares. An older
   operator gets an Upgrade banner on the operator page, a hint in the drawer and
   on the dashboard, a browser-console warning, and a backend startup WARN
-  (`OperatorRevisionCheck`, which reads the same JSON from the classpath). The
+  (`OperatorRevisionCheck`, which Maven feeds the same JSON and the note list). The
   upgrade is a Reconfigure with every setting carried over — a replacement, not
   an in-place edit — and keeps edited instructions unless the admin picks the
-  new default. **Changing the prompt, the allow-list or the gate means bumping
-  the revision**: `operator-revision.test.ts` pins a fingerprint of all three
-  and fails until you do, printing the new fingerprint.
+  new default. **Changing the prompt, the allow-list or the gate means adding a
+  revision note** — one new file in `src/lib/operator/revisions/` (its README has
+  the format); never edit `operator-revision.json`. CI's `Operator revision note`
+  step (`scripts/check-operator-revision.mjs`) renders the provisioning source at the
+  PR's base and head and fails when it changed without a note, so concurrent
+  operator PRs no longer conflict on a shared number. A changed default prompt also
+  adds its own lines, as a new file in `src/lib/operator/prompt-lineage/`:
+  `prompt-lineage.test.ts` fails until it does and prints the command that writes it.
   **The prompt is a Qute template on the server**, and most of it is documentation
   that looks like expressions (`metric_total{reason}`, `/agents/{agentId}`,
   `{input}`). `buildOperatorSystemPrompt` escapes every brace (`qute-literal.ts`),

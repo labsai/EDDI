@@ -1963,6 +1963,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          # Two commits: the pull_request merge ref and its first parent (the PR's
+          # base), for the operator revision check below.
+          fetch-depth: 2
 
       - name: Set up Node ${{ env.NODE_VERSION }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -1999,6 +2003,16 @@ jobs:
 
       - name: Type check
         run: npm run typecheck
+
+      # A change to what operator provisioning builds (prompt, allow-list, approval
+      # gate) must add a note under src/lib/operator/revisions/, or no deployed
+      # operator is told to upgrade. Renders the provisioning source at HEAD^1 and
+      # HEAD out of git; see scripts/check-operator-revision.mjs and the README there.
+      # Pull requests only: there HEAD is GitHub's merge commit and HEAD^1 the PR's
+      # base. After a rebase merge into main, HEAD^1 is not the PR's base.
+      - name: Operator revision note
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-operator-revision.mjs HEAD^1 HEAD
 
       # The Vitest suite runs in ui-manager-unit (three shards) and
       # ui-manager-unit-merge (coverage thresholds), beside this job.
