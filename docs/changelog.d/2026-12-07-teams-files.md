@@ -1,0 +1,57 @@
+## ✨ feat(teams): files sent to the bot in a personal chat (T4) (2026-12-07)
+
+**Repo:** EDDI (`feat/teams-files`, on `main` after the Teams integration (#1588) merged)
+
+### What changed and why
+
+A Teams integration with `platformConfig.files` set to `true` now reads the files a user sends the bot in a personal
+chat. They are stored in the conversation's attachments and reach the turn the way the email channel passes them:
+an `attachment_<n>` context entry (`storageRef`, `fileName`) per stored file, plus `teamsFiles` with every file and
+its `attachmentId` or skip reason. A message that is only a file becomes the input `Attached: <names>`, and the user
+is told which files were left out. Off by default; with it off nothing is downloaded and the app manifest is unchanged.
+
+- **`TeamsFileDownloader`** (new) fetches only the attachment's `downloadUrl`, exactly as received: `https`, a
+  single-label host directly under `sharepoint.com`, no user info, the default port, `SsrfPolicy.STRICT`, no
+  redirects (a 3xx is a failure), the body capped by `eddi.teams.max-file-bytes` (10 MiB) and refused whole rather
+  than truncated. Executables are refused by name and by content (`AttachmentClassifier.isExecutable`, now public).
+  The URL is never logged or stored, because its `tempauth` parameter is a credential; logs name the host only.
+- **Token.** A bearer is sent only when the integration's `fileConnection` names a certificate
+  (`private_key_jwt`) client-credentials connection that is still the bot's own (client id, the tenant's pinned token
+  endpoint, scope `https://<fileHost>/.default`), its `baseUrlAllowlist` admits the URL, the URL's host is
+  `fileHost`, and the file belongs to the integration's tenant. Otherwise a link that still carries `tempauth` is
+  fetched without a token; anything else is skipped as `no_token`.
+- **Save checks.** `ChannelTypeDescriptor` gained `additionalConnectionKeys()` and `validateAdditionalConnection()`;
+  `ChannelConnectionCredentials.validateForSave` applies the use check and the type's checks to each extra connection.
+  Teams requires the certificate, the allowlist entry for `https://<fileHost>`, and a token obtained at save time
+  (`proveServiceIdentity`). `ConnectionResolver.oauthClientAuthMethodOf` reads the method without resolving anything.
+- **Manifest.** `supportsFiles` follows `files`. `File.ReadSelected.User` (RSC, `Application`) is declared only with
+  files on and only from 2027-01-15, through an injectable clock, because Teams refuses to install an app that
+  declares it earlier. A package built before that date has to be built again, with a higher `packageVersion`.
+- Docs: `teams-integration.md` → Files, the two new keys, the setting; `configuration-reference.md`.
+
+### Design decisions
+
+- **Option B, with a change the approval did not foresee.** Microsoft's file-bot page (updated 2026-12-04,
+  <https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4>) confirms both dates: the
+  `tempauth` fallback ends 2027-03-01 and the RSC permission is accepted from 2027-01-15. It also requires the token
+  to be an app-only token for the file's SharePoint host obtained with a certificate, a federated credential or a
+  managed identity; a client-secret token gets 401 from 2027-03-01. So `fileConnection` must use `private_key_jwt`,
+  and the design pins one host per integration (`fileHost`): OneDrive in the other geographies of a multi-geo tenant
+  and sovereign clouds (where Teams offers no bot files) are not supported.
+- `GraphClient`'s host check is unchanged; the downloader is separate and narrower.
+- Only personal chats: in channels and group chats Teams sends links, not file attachments.
+- One file is downloaded and stored at a time, so an activity holds at most one file in memory; at most five files per
+  message. If the conversation turns out to have ended, the stored files are copied to the fresh one.
+- **Platform Operator unchanged.** Its Teams line already sends admins to `teams-integration` for fields and setup,
+  where the Files section is; a prompt edit would only add a revision bump that collides with other operator PRs.
+
+### Verification
+
+Unit tests: `TeamsFileDownloaderTest` (targets, tempauth, encoding kept, token only for its host, tenant and
+certificate, fallback, redirect, oversize, executables), `TeamsChannelTypeTest` (keys, save checks),
+`RestTeamsAppPackageTest` (date gate), `TeamsActivityHandlerTest` (context, skipped notice, personal-only). No live
+tenant test: downloading needs a Teams tenant and a bot with a certificate.
+
+### Next
+
+On or after 2027-01-15, regenerate and update installed app packages. Live-test against a tenant before 2027-03-01.

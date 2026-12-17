@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.teams;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
@@ -23,12 +24,16 @@ import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.Tea
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -106,13 +111,26 @@ public class TeamsActivityHandler {
      * The wall clock every turn deadline is measured on. Package-private for tests.
      */
     LongSupplier clock = System::currentTimeMillis;
+    private final TeamsFileDownloader files;
+    private final Instance<IAttachmentStore> attachmentStore;
+
+    /** Without file support: files are ignored. For tests. */
+    public TeamsActivityHandler(ChannelTargetRouter router, TeamsChannelType channelType, ChannelConnectionCredentials credentials,
+            ChatThreadConversations threads, IConversationService conversationService, TeamsConnectorClient connector,
+            ITeamsConversationReferenceStore references, TeamsMetrics metrics, int requestTimeoutSeconds, int maxInFlight) {
+        this(router, channelType, credentials, threads, conversationService, connector, references, metrics, null, null,
+                requestTimeoutSeconds, maxInFlight);
+    }
 
     @Inject
     public TeamsActivityHandler(ChannelTargetRouter router, TeamsChannelType channelType, ChannelConnectionCredentials credentials,
             ChatThreadConversations threads, IConversationService conversationService, TeamsConnectorClient connector,
-            ITeamsConversationReferenceStore references, TeamsMetrics metrics,
+            ITeamsConversationReferenceStore references, TeamsMetrics metrics, TeamsFileDownloader files,
+            Instance<IAttachmentStore> attachmentStore,
             @ConfigProperty(name = "eddi.teams.request-timeout-seconds", defaultValue = "60") int requestTimeoutSeconds,
             @ConfigProperty(name = "eddi.teams.max-in-flight", defaultValue = "200") int maxInFlight) {
+        this.files = files;
+        this.attachmentStore = attachmentStore;
         this.metrics = metrics != null ? metrics : TeamsMetrics.none();
         this.router = router;
         this.channelType = channelType;
@@ -333,9 +351,14 @@ public class TeamsActivityHandler {
         }
         String userId = TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId());
         String text = stripBotMentions(activity.text(), activity.raw(), activity.recipientId());
-        if (text.isBlank()) {
+        List<TeamsFileDownloader.FileRef> sentFiles = sentFiles(integration, activity);
+        if (text.isBlank() && sentFiles.isEmpty()) {
             reply(integration, activity, HELP_TEXT);
             return;
+        }
+        if (text.isBlank()) {
+            // A file without a message: the turn still needs an input.
+            text = "Attached: " + String.join(", ", sentFiles.stream().map(f -> f.name() == null ? "file" : f.name()).toList());
         }
         InboundOrigin origin = InboundOrigin.application(TeamsChannelType.ID, appId);
         boolean channelBound = activity.baseConversationId().equals(integration.getPlatformConfig().get(TeamsChannelType.KEY_CONVERSATION_ID));
@@ -383,7 +406,7 @@ public class TeamsActivityHandler {
         ChannelTarget target = resolved.target();
         switch (target.getType()) {
             case AGENT -> converse(running, activity, appId, userId, target.getTargetId(),
-                    resolved.strippedMessage() != null ? resolved.strippedMessage() : text);
+                    resolved.strippedMessage() != null ? resolved.strippedMessage() : text, sentFiles);
             case GROUP -> reply(running, activity, GROUP_NOT_SUPPORTED);
             default -> LOGGER.warnf("[TEAMS] Unsupported target type %s", target.getType());
         }
@@ -416,7 +439,7 @@ public class TeamsActivityHandler {
     }
 
     private void converse(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, String agentId,
-                          String message)
+                          String message, List<TeamsFileDownloader.FileRef> sentFiles)
             throws Exception {
         String intent = "channel:teams:" + appId + ":" + activity.conversationId() + ":" + agentId;
         // One budget for the whole activity: a conversation that turns out to have
@@ -425,15 +448,17 @@ public class TeamsActivityHandler {
         long givesUpAt = clock.getAsLong() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
+            StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId);
             try {
-                deliver(integration, activity, sendAndWait(thread.conversationId(), message, givesUpAt));
+                deliver(integration, activity, sendAndWait(thread.conversationId(), message, givesUpAt, stored.context()));
             } catch (IConversationService.ConversationEndedException e) {
                 if (clock.getAsLong() >= givesUpAt) {
                     throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
                 }
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
-                deliver(integration, activity, sendAndWait(fresh.conversationId(), message, givesUpAt));
+                StoredFiles moved = stored.copyTo(attachmentStore(), thread.conversationId(), fresh.conversationId(), userId);
+                deliver(integration, activity, sendAndWait(fresh.conversationId(), message, givesUpAt, moved.context()));
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             reply(integration, activity, AWAITING_NOTICE);
@@ -484,10 +509,138 @@ public class TeamsActivityHandler {
         }
     }
 
-    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt) throws Exception {
+    /**
+     * The files of a personal-chat message, when the integration accepts files and
+     * this node can download and store them. Empty otherwise: in channels and group
+     * chats Teams sends links, not file attachments.
+     */
+    List<TeamsFileDownloader.FileRef> sentFiles(ChannelIntegrationConfiguration integration, Activity activity) {
+        if (files == null || !"personal".equals(activity.conversationType()) || !TeamsChannelType.filesEnabled(integration.getPlatformConfig())) {
+            return List.of();
+        }
+        return TeamsFileDownloader.fileAttachments(activity.raw());
+    }
+
+    /**
+     * The stored files of one message, as the turn's context sees them: an
+     * {@code attachment_<n>} entry ({@code storageRef}, {@code fileName}) per
+     * stored file, the way the email channel passes attachments, and
+     * {@code teamsFiles}, every file with its {@code attachmentId} or why it was
+     * {@code skipped}.
+     */
+    record StoredFiles(List<Map<String, Object>> described) {
+
+        static final StoredFiles NONE = new StoredFiles(List.of());
+
+        Map<String, Context> context() {
+            Map<String, Context> context = new LinkedHashMap<>();
+            int n = 0;
+            for (Map<String, Object> file : described) {
+                Object ref = file.get("attachmentId");
+                if (ref != null) {
+                    Map<String, Object> reference = new LinkedHashMap<>();
+                    reference.put("storageRef", ref);
+                    reference.put("fileName", file.get("fileName"));
+                    context.put("attachment_" + n++, new Context(Context.ContextType.object, reference));
+                }
+            }
+            if (!described.isEmpty()) {
+                context.put("teamsFiles", new Context(Context.ContextType.object, described));
+            }
+            return context;
+        }
+
+        /**
+         * The same files in another conversation, after the first one turned out to
+         * have ended. A file that cannot be copied is reported as skipped.
+         */
+        StoredFiles copyTo(IAttachmentStore store, String fromConversationId, String toConversationId, String userId) {
+            if (described.isEmpty()) {
+                return this;
+            }
+            List<Map<String, Object>> copied = new ArrayList<>();
+            for (Map<String, Object> file : described) {
+                Map<String, Object> entry = new LinkedHashMap<>(file);
+                Object ref = file.get("attachmentId");
+                if (ref != null) {
+                    entry.remove("attachmentId");
+                    try {
+                        byte[] bytes = store.load(ref.toString(), fromConversationId);
+                        entry.put("attachmentId",
+                                store.store(bytes, null, (String) file.get("fileName"), toConversationId, null, userId).storageRef());
+                    } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                        entry.put("skipped", "store_refused");
+                    }
+                }
+                copied.add(entry);
+            }
+            return new StoredFiles(copied);
+        }
+    }
+
+    private IAttachmentStore attachmentStore() {
+        return attachmentStore != null && attachmentStore.isResolvable() ? attachmentStore.get() : null;
+    }
+
+    /**
+     * Downloads the files one at a time and stores each in the conversation, so at
+     * most one file is held in memory per activity. Tells the user once about the
+     * files that were left out.
+     */
+    StoredFiles storeFiles(ChannelIntegrationConfiguration integration, Activity activity, List<TeamsFileDownloader.FileRef> sentFiles,
+                           String conversationId, String userId) {
+        if (sentFiles.isEmpty()) {
+            return StoredFiles.NONE;
+        }
+        IAttachmentStore store = attachmentStore();
+        List<Map<String, Object>> described = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        for (int i = 0; i < sentFiles.size(); i++) {
+            TeamsFileDownloader.FileRef file = sentFiles.get(i);
+            String name = file.name() == null || file.name().isBlank() ? "file" : file.name();
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("fileName", name);
+            String reason;
+            if (i >= TeamsFileDownloader.MAX_FILES) {
+                reason = "too_many";
+            } else if (store == null) {
+                reason = "store_unavailable";
+            } else {
+                TeamsFileDownloader.Outcome outcome = files.download(integration, file);
+                reason = outcome.refused();
+                if (outcome.ok()) {
+                    try {
+                        entry.put("attachmentId", store.store(outcome.bytes(), null, name, conversationId, null, userId).storageRef());
+                    } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                        LOGGER.infof("[TEAMS] Integration '%s': a file was not stored: %s", sanitize(integration.getName()), e.getMessage());
+                        reason = "store_refused";
+                    }
+                }
+            }
+            if (reason != null) {
+                entry.put("skipped", reason);
+                skipped.add(name + " (" + reason.replace('_', ' ') + ")");
+            }
+            described.add(entry);
+        }
+        if (!skipped.isEmpty()) {
+            try {
+                reply(integration, activity, "⚠️ I could not read: " + String.join(", ", skipped) + ".");
+            } catch (TeamsDeliveryException e) {
+                // The turn goes on; the agent sees the skipped files in teamsFiles.
+                LOGGER.debugf("[TEAMS] The skipped-files notice could not be posted: %s", e.getMessage());
+            }
+        }
+        return new StoredFiles(described);
+    }
+
+    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt, Map<String, Context> extraContext)
+            throws Exception {
         var inputData = new InputData();
         inputData.setInput(message);
-        inputData.setContext(Map.of("teams", new Context(Context.ContextType.string, "true")));
+        Map<String, Context> context = new LinkedHashMap<>(extraContext);
+        context.put("teams", new Context(Context.ContextType.string, "true"));
+        inputData.setContext(context);
         // The wait below gives up at the activity's deadline; a turn still queued then
         // is
         // dropped by the engine instead of running unseen later.

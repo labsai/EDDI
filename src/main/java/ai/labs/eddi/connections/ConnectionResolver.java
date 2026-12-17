@@ -724,6 +724,29 @@ public class ConnectionResolver {
         }
     }
 
+    /**
+     * How the connection a reference names authenticates its OAuth client
+     * ({@code oauth.clientAuthMethod}, such as
+     * {@link OAuthConfig#CLIENT_AUTH_PRIVATE_KEY_JWT}), without resolving anything.
+     * For a channel type whose target refuses tokens a client secret obtained
+     * (Teams file downloads from 2027-03-01).
+     *
+     * @return the method, or empty when the connection does not exist or has no
+     *         OAuth settings
+     */
+    public Optional<String> oauthClientAuthMethodOf(String reference) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        try {
+            return connectionRegistry.find(parsed)
+                    .map(ConnectionConfiguration::getOauth)
+                    .map(OAuthConfig::getClientAuthMethod)
+                    .filter(method -> !method.isBlank());
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+    }
+
     private static void requireServiceBinding(ConnectionConfiguration connection, Set<AuthType> acceptedAuthTypes) {
         if (connection.getBinding() != Binding.SERVICE) {
             throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,

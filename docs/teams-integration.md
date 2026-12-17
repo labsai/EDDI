@@ -71,6 +71,8 @@ app token for it. The certificate path is client credentials with `private_key_j
 | `allowedTenantIds` | no | Further tenants whose users may talk to the bot, comma-separated GUIDs. Empty means `tenantId` only — never "every tenant". |
 | `conversationId` | no | A channel or group chat (`19:…@thread…`, without `;messageid=`) this integration answers in. Without it, the integration serves the bot's personal chats and every conversation no other integration claims. |
 | `hitlApprovalConversationId`, `hitlApproverAadObjectIds` | no | Reserved for approval cards; validated, not used yet. |
+| `files` | no | `true` to accept files users send the bot in a personal chat ([Files](#files)). Default `false`. |
+| `fileHost`, `fileConnection` | no | The tenant's OneDrive host (`contoso-my.sharepoint.com`) and the certificate connection that obtains download tokens for it ([Files](#files)). Set both or neither, and only with `files` on. |
 
 Any other key is refused, a pasted secret as much as a `${vault:…}` reference.
 
@@ -167,12 +169,49 @@ conversation posts a short welcome.
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
 sent later. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
 
+## Files
+
+With `files` set to `true`, a file a user sends the bot **in a personal chat** is downloaded, stored in the
+conversation's attachments, and passed to the turn the way the email channel passes attachments: one
+`attachment_<n>` context entry (`storageRef`, `fileName`) per stored file, and `teamsFiles`, every file with its
+`attachmentId` or why it was `skipped`. A message that is only a file becomes the input `Attached: <names>`. The user
+is told which files could not be read. In channels and group chats Teams sends links instead, which are not fetched.
+
+What is fetched, and how:
+
+- Only the attachment's `downloadUrl`, exactly as Teams sent it, from an `https` host directly under
+  `sharepoint.com`. No redirects; a body over `eddi.teams.max-file-bytes` is refused, not cut. At most five files per
+  message, one at a time.
+- Executables (by name and by content) are refused; the attachment store then applies its own type and quota checks.
+- The URL carries a temporary credential (`tempauth`), so it is never logged or stored; only its host is.
+
+**Microsoft is changing how bots download these files.** Until **2027-03-01** the link works on its own. From then on
+every download needs an app-only token for the file's SharePoint host, obtained with a **certificate** (a token a
+client secret obtained is refused), and from **2027-01-15** the app must declare the permission
+`File.ReadSelected.User` ([Microsoft: Send and receive files using a bot](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4)).
+To be ready:
+
+1. Give the bot's app registration a certificate credential, and create a second connection for it:
+   `OAUTH2_CLIENT_CREDENTIALS`, `SERVICE`-bound, `oauth.clientId` the bot's app id, `oauth.clientAuthMethod`
+   `private_key_jwt` with the certificate's private key and thumbprint, `oauth.tokenUrl`
+   `https://login.microsoftonline.com/<tenantId>/oauth2/v2.0/token`, scope `https://<fileHost>/.default`, and
+   `baseUrlAllowlist` `https://<fileHost>`.
+2. Set `fileHost` to the tenant's OneDrive host and `fileConnection` to that connection. Saving checks all of the above
+   and obtains one token.
+3. On or after 2027-01-15, download the app package again with a higher `packageVersion` and update the app in Teams.
+   Packages built earlier leave the permission out, because Teams refuses to install an app that declares it sooner.
+
+A token is sent only to `fileHost`, and only for files of the integration's own tenant. While no token can be obtained,
+a link that still carries `tempauth` is fetched without one. One host per integration: OneDrive in other geographies of
+a multi-geo tenant, and sovereign clouds (GCC High, DoD, 21Vianet, where Teams offers no bot files), are not supported.
+
 ## Settings
 
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `eddi.teams.max-body-bytes` | `262144` | Largest activity accepted (413 above). |
 | `eddi.teams.request-timeout-seconds` | `60` | How long a message waits for the agent before a "still working" notice. One budget per message: when its conversation turns out to have ended, the replacement conversation answers within what is left of it. An answer that finishes later is not posted, and a turn still queued at that moment does not run. |
+| `eddi.teams.max-file-bytes` | `10485760` | Largest file, in bytes, downloaded from a personal chat ([Files](#files)); a larger one is skipped. |
 | `eddi.teams.max-in-flight` | `200` | Most activities a node processes at once: a slot is held from acceptance until the handler is done, i.e. the answer or the timeout notice is posted. An agent turn that runs on after the timeout no longer holds one, so this does not cap the agent turns a node runs; `eddi.conversation.max-in-flight-turns` is that ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed (unless, in cluster mode, the shared cache could not be reached to release the key; see [How a message is handled](#how-a-message-is-handled)). |
 
 The endpoint is public at the HTTP layer (`quarkus.http.auth.permission.teams`, POST only). Its bearer token is not an

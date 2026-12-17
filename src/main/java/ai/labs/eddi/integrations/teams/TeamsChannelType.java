@@ -5,10 +5,14 @@
 package ai.labs.eddi.integrations.teams;
 
 import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
+import ai.labs.eddi.connections.ConnectionException;
+import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ConnectionIdentityRequirement;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +43,12 @@ import java.util.regex.Pattern;
  * integration claims, and is routed by its application key.</li>
  * <li>{@code hitlApprovalConversationId}, {@code hitlApproverAadObjectIds}:
  * reserved for approval cards, validated but not used yet.</li>
+ * <li>{@code files}: {@code true} to accept files sent in personal chats
+ * ({@link TeamsFileDownloader}). Off by default.</li>
+ * <li>{@code fileHost}, {@code fileConnection}: the tenant's OneDrive host and
+ * the certificate connection that obtains download tokens for it. Optional
+ * until SharePoint stops accepting {@code tempauth} download links
+ * (2027-03-01), required after.</li>
  * </ul>
  * <p>
  * Who may declare an {@code appId}: the connection's {@code oauth.clientId}
@@ -59,12 +69,32 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
     public static final String KEY_CONVERSATION_ID = "conversationId";
     public static final String KEY_HITL_CONVERSATION_ID = "hitlApprovalConversationId";
     public static final String KEY_HITL_APPROVERS = "hitlApproverAadObjectIds";
+    /**
+     * {@code "true"} to accept files users send in personal chats. Off by default.
+     */
+    public static final String KEY_FILES = "files";
+    /**
+     * The tenant's OneDrive host ({@code contoso-my.sharepoint.com}) that
+     * {@link #KEY_FILE_CONNECTION} obtains download tokens for.
+     */
+    public static final String KEY_FILE_HOST = "fileHost";
+    /**
+     * The connection that obtains app-only tokens for {@link #KEY_FILE_HOST}: the
+     * bot's own app registration with a certificate credential.
+     */
+    public static final String KEY_FILE_CONNECTION = "fileConnection";
 
     /** The scope of a Bot Connector token. */
     public static final String BOT_CONNECTOR_SCOPE = "https://api.botframework.com/.default";
 
     private static final Set<String> ALLOWED_KEYS = Set.of(KEY_APP_ID, KEY_TENANT_ID, KEY_CONNECTION, KEY_ALLOWED_TENANT_IDS,
-            KEY_CONVERSATION_ID, KEY_HITL_CONVERSATION_ID, KEY_HITL_APPROVERS);
+            KEY_CONVERSATION_ID, KEY_HITL_CONVERSATION_ID, KEY_HITL_APPROVERS, KEY_FILES, KEY_FILE_HOST, KEY_FILE_CONNECTION);
+
+    /**
+     * One SharePoint Online host: a single label under {@code sharepoint.com}
+     * ({@code contoso.sharepoint.com}, {@code contoso-my.sharepoint.com}).
+     */
+    private static final Pattern SHAREPOINT_HOST = Pattern.compile("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.sharepoint\\.com$");
 
     private static final Pattern GUID = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
@@ -164,7 +194,91 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
                 errors.add("platformConfig." + key + " must be a Teams channel or group chat id (19:…), without ';messageid='.");
             }
         }
+        String files = pc.get(KEY_FILES);
+        if (files != null && !files.isBlank() && !"true".equalsIgnoreCase(files.trim()) && !"false".equalsIgnoreCase(files.trim())) {
+            errors.add("platformConfig.files must be true or false.");
+        }
+        String fileHost = pc.get(KEY_FILE_HOST);
+        boolean hasHost = fileHost != null && !fileHost.isBlank();
+        boolean hasConnection = pc.get(KEY_FILE_CONNECTION) != null && !pc.get(KEY_FILE_CONNECTION).isBlank();
+        if (hasHost && !isSharePointHost(fileHost.trim())) {
+            errors.add("platformConfig.fileHost must be the tenant's OneDrive host, such as contoso-my.sharepoint.com (no scheme, "
+                    + "path or port).");
+        }
+        if (hasHost != hasConnection) {
+            errors.add("platformConfig.fileHost and platformConfig.fileConnection go together: the connection obtains download tokens "
+                    + "for that host.");
+        }
+        if (hasConnection && !filesEnabled(pc)) {
+            errors.add("platformConfig.fileConnection is only used when platformConfig.files is true.");
+        }
         return errors;
+    }
+
+    @Override
+    public Set<String> additionalConnectionKeys() {
+        return Set.of(KEY_FILE_CONNECTION);
+    }
+
+    /**
+     * The file connection must be the bot's own app registration (its client id,
+     * the tenant's pinned token endpoint), sign in with a certificate (a token a
+     * client secret obtained is refused by SharePoint from 2027-03-01), be allowed
+     * to send to {@link #KEY_FILE_HOST}, carry that host's {@code .default} scope,
+     * and obtain a token right now.
+     */
+    @Override
+    public List<String> validateAdditionalConnection(String key, Map<String, String> platformConfig, String reference,
+                                                     ConnectionResolver resolver) {
+        Optional<String> appId = applicationId(platformConfig);
+        String tenantId = platformConfig.get(KEY_TENANT_ID);
+        Optional<String> fileHost = fileHost(platformConfig);
+        if (!KEY_FILE_CONNECTION.equals(key) || appId.isEmpty() || !isGuid(tenantId) || fileHost.isEmpty()) {
+            // validate() reports the missing or malformed keys.
+            return List.of();
+        }
+        try {
+            if (!resolver.oauthClientAuthMethodOf(reference).filter(OAuthConfig.CLIENT_AUTH_PRIVATE_KEY_JWT::equals).isPresent()) {
+                return List.of("platformConfig.fileConnection must sign in with a certificate (oauth.clientAuthMethod "
+                        + OAuthConfig.CLIENT_AUTH_PRIVATE_KEY_JWT + "): SharePoint refuses file tokens a client secret obtained.");
+            }
+            resolver.requireServiceTarget(reference, URI.create("https://" + fileHost.get()), Set.of(AuthType.OAUTH2_CLIENT_CREDENTIALS));
+            resolver.proveServiceIdentity(reference, appId.get(), tokenUrl(tenantId), fileScope(fileHost.get()));
+        } catch (ConnectionException e) {
+            return List.of("platformConfig.fileConnection: " + e.getMessage());
+        }
+        return List.of();
+    }
+
+    /** Whether the integration accepts files ({@code files=true}). */
+    public static boolean filesEnabled(Map<String, String> platformConfig) {
+        String files = platformConfig == null ? null : platformConfig.get(KEY_FILES);
+        return files != null && "true".equalsIgnoreCase(files.trim());
+    }
+
+    /** The configured {@link #KEY_FILE_HOST}, lower-case, when valid. */
+    public static Optional<String> fileHost(Map<String, String> platformConfig) {
+        String host = platformConfig == null ? null : platformConfig.get(KEY_FILE_HOST);
+        if (host == null) {
+            return Optional.empty();
+        }
+        String lower = host.trim().toLowerCase(Locale.ROOT);
+        return isSharePointHost(lower) ? Optional.of(lower) : Optional.empty();
+    }
+
+    /** The app-only scope of a token for one SharePoint host. */
+    public static String fileScope(String host) {
+        return "https://" + host.toLowerCase(Locale.ROOT) + "/.default";
+    }
+
+    /**
+     * Whether {@code host} is one SharePoint Online host: a single label directly
+     * under {@code sharepoint.com}, compared ignoring case. {@code sharepoint.com}
+     * itself, deeper names and look-alikes such as {@code evilsharepoint.com} are
+     * not.
+     */
+    public static boolean isSharePointHost(String host) {
+        return host != null && SHAREPOINT_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches();
     }
 
     /**

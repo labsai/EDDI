@@ -22,6 +22,9 @@ import java.io.ByteArrayInputStream;
 import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -170,6 +173,36 @@ class RestTeamsAppPackageTest {
         assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "1.2.3-beta"));
         assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "01.0.0"));
         assertEquals("10.0.100", manifestOf(endpoint.appPackage("abc", 1, null, null, null, null, null, "10.0.100")).get("version").asText());
+    }
+
+    @Test
+    @DisplayName("files on: supportsFiles, and the file RSC permission only from 2027-01-15")
+    void filePermissionIsDateGated() throws Exception {
+        IRestChannelIntegrationStore store = mock(IRestChannelIntegrationStore.class);
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setName("helpdesk");
+        integration.setChannelType("teams");
+        Map<String, String> pc = new HashMap<>();
+        pc.put("appId", APP);
+        pc.put("files", "true");
+        integration.setPlatformConfig(pc);
+        when(store.readChannel("abc", 1)).thenReturn(integration);
+
+        Clock before = Clock.fixed(Instant.parse("2027-01-14T23:59:59Z"), ZoneOffset.UTC);
+        JsonNode early = manifestOf(new RestTeamsAppPackage(store, mapper, before).appPackage("abc", 1, null, null, null, null, null, null));
+        assertTrue(early.get("bots").get(0).get("supportsFiles").asBoolean());
+        assertTrue(early.path("authorization").isMissingNode());
+
+        Clock from = Clock.fixed(Instant.parse("2027-01-15T00:00:00Z"), ZoneOffset.UTC);
+        JsonNode later = manifestOf(new RestTeamsAppPackage(store, mapper, from).appPackage("abc", 1, null, null, null, null, null, null));
+        JsonNode rsc = later.path("authorization").path("permissions").path("resourceSpecific").get(0);
+        assertEquals("File.ReadSelected.User", rsc.get("name").asText());
+        assertEquals("Application", rsc.get("type").asText());
+
+        integration.setPlatformConfig(Map.of("appId", APP, "files", "false"));
+        JsonNode off = manifestOf(new RestTeamsAppPackage(store, mapper, from).appPackage("abc", 1, null, null, null, null, null, null));
+        assertFalse(off.get("bots").get(0).get("supportsFiles").asBoolean());
+        assertTrue(off.path("authorization").isMissingNode());
     }
 
     private JsonNode manifestOf(Response response) throws Exception {
