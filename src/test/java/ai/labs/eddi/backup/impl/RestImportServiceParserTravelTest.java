@@ -29,6 +29,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -42,10 +43,12 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -70,6 +73,7 @@ import static org.mockito.Mockito.when;
  * document, and those have to import exactly as they always did.
  */
 @DisplayName("RestImportService — parser documents travel with the agent")
+@SharedWorkingDirTmp
 class RestImportServiceParserTravelTest {
 
     private static final String AGENT_ORIGIN_ID = "aabb11112222333344445555";
@@ -159,11 +163,40 @@ class RestImportServiceParserTravelTest {
     }
 
     @Test
-    @DisplayName("an archive whose parser names a dictionary it does not carry still imports")
-    void parserDictionaryLeftOutOfTheArchive() throws Exception {
-        // A selective export that deselected the dictionary. The parser keeps naming
-        // it as the archive wrote it — the pipeline never loads the document — rather
-        // than the whole import failing over a file the product chose to leave out.
+    @DisplayName("a strict create refuses an archive whose parser names a dictionary it does not carry")
+    void parserDictionaryLeftOutOfTheArchiveIsRefused() throws Exception {
+        // A selective export that deselected the dictionary. The parser task merges
+        // the document's extensions at deploy time, so a parser written naming the
+        // source's dictionary id would name nothing here: the strict create refuses
+        // it like any other missing reference, before the first write.
+        stubArchive(false, true);
+
+        var workflowStore = mock(IWorkflowStore.class);
+        var parserStore = mock(IParserStore.class);
+        var dictionaryStore = mock(IDictionaryStore.class);
+
+        try (var cdi = stubCdi(IAgentStore.class, stubAgentCreation(),
+                IWorkflowStore.class, workflowStore,
+                IParserStore.class, parserStore,
+                IDictionaryStore.class, dictionaryStore)) {
+            var refused = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+            assertEquals(422, refused.getResponse().getStatus());
+            @SuppressWarnings("unchecked")
+            var body = (Map<String, Object>) refused.getResponse().getEntity();
+            var missing = (List<?>) body.get("missing");
+            assertEquals(1, missing.size(), "missing: " + missing);
+            assertTrue(missing.getFirst().toString().contains(DICT_ID), missing.getFirst().toString());
+        }
+
+        verify(parserStore, never()).create(any());
+        verify(workflowStore, never()).create(any());
+        verify(dictionaryStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("with allowIncomplete the parser is created without the dictionary the archive lacks")
+    void parserDictionaryLeftOutIsDroppedWithAllowIncomplete() throws Exception {
         stubArchive(false, true);
 
         var workflowStore = mock(IWorkflowStore.class);
@@ -177,14 +210,20 @@ class RestImportServiceParserTravelTest {
                 IParserStore.class, parserStore,
                 IDictionaryStore.class, dictionaryStore)) {
             Response response = importService.importAgent(
-                    new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+                    new ByteArrayInputStream(new byte[0]), "create", null, null, null, false, true);
             assertEquals(201, response.getStatus());
+            @SuppressWarnings("unchecked")
+            var body = (Map<String, Object>) response.getEntity();
+            var dropped = (List<?>) body.get("dropped");
+            assertEquals(1, dropped.size(), "dropped: " + dropped);
+            assertTrue(dropped.getFirst().toString().contains(DICT_ID), dropped.getFirst().toString());
         }
 
         verify(dictionaryStore, never()).create(any());
         var parser = ArgumentCaptor.forClass(ParserConfiguration.class);
         verify(parserStore).create(parser.capture());
-        assertTrue(mapper.writeValueAsString(parser.getValue()).contains(DICT_URI));
+        assertFalse(mapper.writeValueAsString(parser.getValue()).contains(DICT_ID),
+                "the source's dictionary id names nothing on this instance");
     }
 
     @Test

@@ -184,21 +184,22 @@ This skips the Docker build and smoke test jobs, but **tests still run** — unl
 The entire pipeline lives in a single file: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 ```text
-┌──────────────────┐
-│  build-and-test  │  ← push, PR, tag (path filters below)
-│  mvnw clean test │     Unit tests only
-└────────┬─────────┘
-         │
-         ├──────────────┬─────────────┬────────────┐
-         ▼              ▼             ▼            ▼
-┌──────────────────┐ ┌────────────┐ ┌────────┐ ┌──────────┐
-│ integration-test │ │ trivy-scan │ │ codeql │ │ gitleaks │
-│ mvnw verify      │ └─────┬──────┘ └───┬────┘ └────┬─────┘
-│ -DskipITs=false  │       │            │           │
-│ ITs + the JaCoCo │       │            │           │
-│ 90/80 gate       │       │            │           │
-└────────┬─────────┘       │            │           │
-         └─────────────────┴────────────┴───────────┘
+┌──────────────────┐  ┌──────────────────┐  ← push, PR, merge queue, tag
+│  build-and-test  │  │ integration-test │     (path filters below);
+│  mvnw clean test │  │ mvnw verify      │     the two run side by side
+│  unit tests,     │  │ -DskipITs=false  │
+│  3 forks         │  │ Testcontainers   │
+└────────┬─────────┘  └────────┬─────────┘
+         └──────────┬──────────┘
+                    ▼
+         ┌──────────────────┐
+         │  coverage-gate   │  merges UT + IT JaCoCo data,
+         │  90/80 gate      │  enforces the threshold
+         └────────┬─────────┘
+                  │       ┌────────────┐ ┌────────┐ ┌──────────┐
+                  │       │ trivy-scan │ │ codeql │ │ gitleaks │
+                  │       └─────┬──────┘ └───┬────┘ └────┬─────┘
+                  └─────────────┴────────────┴───────────┘
                            │
               ┌────────────┴────────────┐
               ▼                         ▼
@@ -214,22 +215,33 @@ The entire pipeline lives in a single file: [`.github/workflows/ci.yml`](../.git
 ```
 
 Nothing is published until every gate above `docker` has passed. Its `needs` list is
-`[detect-changes, build-and-test, integration-test, trivy-scan, codeql, codeql-ui, gitleaks, build-image, openapi-snapshot, e2e-fullstack, e2e-auth, e2e-operator, e2e-gate, ui-gate]`, so a failing
+`[detect-changes, build-and-test, integration-test, coverage-gate, trivy-scan, trivy-image, codeql, codeql-ui, gitleaks, build-image, openapi-snapshot, e2e-fullstack, e2e-auth, e2e-operator, e2e-gate, ui-gate]`, so a failing
 CVE scan, a secret leak, a CodeQL finding, a coverage shortfall or a failing end-to-end tier each block the push on their
-own. The diagram above shows the core gates only; `build-image`, the E2E jobs and `ui-gate` sit between them and `docker`. **`build-and-test` runs `mvnw clean test`, not `verify`** — `integration-test` is the only
-job that runs the JaCoCo 90/80 coverage gate.
+own. The diagram above shows the core gates only; `build-image`, `trivy-image`, the E2E jobs and `ui-gate` sit between them and `docker`. **`build-and-test` runs `mvnw clean test`, not `verify`** — `coverage-gate` is the only
+job that enforces the JaCoCo 90/80 coverage gate, on the execution data both test jobs hand it.
+
+**`ci-gate` (CI Gate) is the check that says a commit may land** — meant to be the required
+status check and what the merge queue waits for, once the repository settings make it so
+(until then `Build & Test` and `CodeQL Analysis` are the required checks). It needs everything `docker`
+needs plus shell-lint, manifest-lint, release-pointers and (on a pull request) preflight-check, runs on every event (`if: always()`),
+and fails when any of them failed or was cancelled, or when a job the change required did not
+succeed (on a merge-queue run, every job is required, except `preflight-check`: the Red Hat dry run is pull-request-only, so on a queue run it shows as skipped and CI Gate accepts that skip — an expected skip, not a queue failure). A `merge_group` run — the merge queue
+testing `main` plus the queued PR(s) — takes the full pipeline and publishes nothing.
 
 ### Job Details
 
 | Job | Runs on | Condition | Duration |
 |---|---|---|---|
-| **build-and-test** | Every push/PR/tag | On a push, when changed paths match the `code` filter (`detect-changes` in `ci.yml`: `src/**`, `pom.xml`, `.github/workflows/**`, Dockerfiles, compose files, `ui/**`, `k8s/**`, `helm/**`, `keycloak/**`, the Maven wrapper, the style configs and more); on a PR, when they match the `backend` filter (the same minus `ui/**`) or the operator docs the tests read (`README.md`, `docs/kubernetes.md`, `docs/security.md`, `docs/monitoring/**`, `docs/metrics.md`); always on tags | ~3-5 min |
-| **integration-test** | `code` filter (and `backend` on a PR) | Runs `mvnw verify -DskipITs=false -DskipUTs=true`; the only job that enforces the JaCoCo 90/80 gate | ~10-15 min |
+| **build-and-test** | Every push/PR/tag | On a push, when changed paths match the `code` filter (`detect-changes` in `ci.yml`: `src/**`, `pom.xml`, `.github/workflows/**`, Dockerfiles, compose files, `ui/**`, `k8s/**`, `helm/**`, `keycloak/**`, the Maven wrapper, the style configs and more); on a PR, when they match the `backend` filter (the same minus `ui/**`) or the operator docs the tests read (`README.md`, `docs/kubernetes.md`, `docs/security.md`, `docs/monitoring/**`, `docs/metrics.md`); always on tags | ~10-14 min |
+| **integration-test** | `code` filter (and `backend` on a PR) | Runs `mvnw verify -DskipITs=false -DskipUTs=true` beside build-and-test and hands its JaCoCo data to coverage-gate | ~13-15 min |
+| **coverage-gate** | Where integration-test runs | Merges the unit and integration JaCoCo data and enforces the 90/80 gate; blocks `docker` | ~2-3 min |
+| **ci-gate** | Every run (`always()`) | The aggregate verdict (above); intended as the required status check and the merge queue's | seconds |
 | **codeql** | Every push/PR/tag | SAST build + analysis of the Java backend (`codeql-ui` covers the UIs, when `ui/**` changed); blocks `docker` | ~8-12 min |
 | **trivy-scan** | `code` filter | Filesystem CVE scan, `exit-code 1`; blocks `docker` | ~2-3 min |
+| **trivy-image** | `code` filter, after build-image | CVE scan of the built image (`scan-type: image`, `exit-code 1`), on pull requests and in the merge queue too; blocks CI Gate and `docker`, which scans the same image again before publishing | ~2-3 min |
 | **gitleaks** | Every push/PR/tag | Secret scanning; blocks `docker` | ~1 min |
 | **sbom** | Pushes on the `code` filter | CycloneDX SBOM; does not block `docker` | ~2 min |
-| **docker** | Push to `main` or a tag matching `[0-9]*` | `[skip docker]` to skip (ignored on tags). Needs detect-changes, build-and-test, integration-test, trivy-scan, codeql, codeql-ui, gitleaks, build-image, openapi-snapshot, e2e-fullstack, e2e-auth, e2e-operator, e2e-gate and ui-gate | ~3-4 min |
+| **docker** | Push to `main` or a tag matching `[0-9]*` | `[skip docker]` to skip (ignored on tags). Needs detect-changes, build-and-test, integration-test, coverage-gate, trivy-scan, trivy-image, codeql, codeql-ui, gitleaks, build-image, openapi-snapshot, e2e-fullstack, e2e-auth, e2e-operator, e2e-gate and ui-gate | ~3-4 min |
 | **smoke-test** | After `docker` succeeds | Same as docker | ~1-2 min |
 | **release** | Tag pushes only, after `docker` | GitHub release with the signed `SHA256SUMS`; a pre-release for an RC tag | — |
 | **post-release** | Stable tags only, after `docker`, `smoke-test` and `release` | Calls `post-release.yml` ([After a GA Release](#after-a-ga-release)) | — |
@@ -238,17 +250,85 @@ job that runs the JaCoCo 90/80 coverage gate.
 
 ### Secrets Required
 
-Configure these in GitHub → Settings → Secrets → Actions:
+Configure these in GitHub → Settings. The **Where** column says whether a secret is an
+environment secret (Settings → Environments → the environment → *Environment secrets*) or a
+repository secret (Settings → Secrets and variables → Actions):
 
-| Secret | Purpose |
-|---|---|
-| `DOCKER_USERNAME` | Docker Hub login |
-| `DOCKER_PASSWORD` | Docker Hub access token |
-| `REDHAT_API_TOKEN` | Red Hat certification (only for `redhat-certify.yml`) |
-| `REDHAT_CERT_PROJECT_ID` | Red Hat project ID (only for `redhat-certify.yml`) |
-| `REDHAT_REGISTRY_USERNAME`, `REDHAT_REGISTRY_KEY` | The Red Hat project's registry robot account (only for `redhat-certify.yml`) |
-| `RELEASE_BOT_TOKEN` / `CHANGELOG_BOT_TOKEN` | Optional bot PAT for the post-release PR (see **Tokens** below) |
-| `SLACK_WEBHOOK_URL` | Optional; `notify-slack` skips when it is unset |
+| Secret | Where | Purpose |
+|---|---|---|
+| `DOCKER_USERNAME` | environment `release` | Docker Hub login |
+| `DOCKER_PASSWORD` | environment `release` | Docker Hub access token |
+| `REDHAT_API_TOKEN` | environment `release` | Red Hat certification (only for `redhat-certify.yml`) |
+| `REDHAT_CERT_PROJECT_ID` | environment `release` | Red Hat project ID (only for `redhat-certify.yml`) |
+| `REDHAT_REGISTRY_USERNAME`, `REDHAT_REGISTRY_KEY` | environment `release` | The Red Hat project's registry robot account (only for `redhat-certify.yml`) |
+| `RELEASE_BOT_TOKEN` / `CHANGELOG_BOT_TOKEN` / `BASE_IMAGE_BOT_TOKEN` | environment `repo-automation` | Optional bot PATs for the PRs the scheduled and post-release workflows open (see **Tokens** below) |
+| `AUTO_APPROVE_BOT_TOKEN` | environment `auto-approve` | Optional; the bot PAT of `auto-approve-copilot.yml` |
+| `SLACK_WEBHOOK_URL` | repository | Optional; `notify-slack` skips when it is unset |
+
+### Environments
+
+A repository secret is handed to every workflow run on every branch of the repository, and a
+run executes the workflow file of the branch it runs on. The conditions `ci.yml` puts in front
+of publishing (the tag is on `main`, every gate passed, the event is a push) are lines in that
+file, so they describe the reviewed path and cannot protect a credential from a run that
+carries another copy of the file. An environment can: GitHub hands an environment's secrets
+only to a job that names the environment, and only on a ref its *Deployment branches and
+tags* policy allows.
+
+Every job that reads a publishing credential or a bot PAT therefore names one of three
+environments (`WorkflowSecretEnvironmentTest` fails the build when one does not). The
+workflow files alone change nothing. A job that names an environment which does not exist
+yet creates it, with no rules and no secrets, and keeps reading the repository secrets as
+before. Two behaviours this setup relies on are not spelled out in GitHub's documentation,
+so the steps below check them instead of assuming them: that a job naming an environment
+still receives repository secrets (step 3, before the repository copies are deleted), and
+that a job on a ref the environment does not allow gets none of its secrets (step 6). The
+settings, in this order:
+
+1. Create the environments under Settings → Environments, each with *Deployment branches and
+   tags* set to *Selected branches and tags*:
+
+   | Environment | Allowed refs | Jobs |
+   |---|---|---|
+   | `release` | branch `main`, tag `[0-9]*` | `docker` and `preflight-push` in `ci.yml`, `certify` in `redhat-certify.yml` |
+   | `repo-automation` | branch `main`, tag `[0-9]*` | `collate` in `changelog-collate.yml`, `check-base-image` in `base-image-check.yml`, `bump` in `post-release.yml` |
+   | `auto-approve` | branch `main` | `auto-approve` in `auto-approve-copilot.yml` |
+
+   The tag pattern is needed on the first two because a release tag run publishes the image
+   and calls `redhat-certify.yml` and `post-release.yml` from the tag's ref. Patterns follow
+   Ruby's `File.fnmatch`, so `[0-9]*` is a character class followed by anything.
+2. Add each secret to its environment (the table above), with the same value it has today.
+3. Check that a run still works: the next push to `main` publishes its `-b<N>` image, and a
+   manual run of *Collate Changelog* on `main` opens its PR as the bot. Before step 5, also
+   cut a pre-release tag (an RC) and check it publishes: that run reads the secrets from
+   the tag's ref, through the tag pattern.
+4. Restrict who may create release tags: Settings → Rules → Rulesets → new tag ruleset,
+   target `[0-9]*`, *Restrict creations* (and updates and deletions), with the release
+   managers on the bypass list, and check that it is **active** (not *Evaluate*) before
+   step 5. This step is required: `release` and `repo-automation` admit release tags by
+   pattern, and the ruleset is what limits who may create one. Until it is active, anyone
+   who may already create a matching tag keeps reaching these environments' secrets, so
+   the old repository-level copies must not be deleted before it is.
+5. Delete the repository-level copies. This is the step that makes the environments' branch
+   policies apply to these secrets.
+6. Check the refusal: dispatch *Collate Changelog* from a branch other than `main`. The job
+   must not get `CHANGELOG_BOT_TOKEN` (it fails before its steps, or opens nothing as the
+   bot).
+
+Steps 1, 2 and 4 are safe at any time, also before the workflow change is on `main`: an
+environment nothing names yet changes nothing, and the repository copies keep every run
+working. Step 5 must wait until the change is on `main`, because a secret that exists only
+in an environment is invisible to a job that does not name it: deleted earlier, the next
+release stops at the Docker Hub login. For the same reason, after step 5 a release tag on a
+commit that predates this change (a patch release cut from an older line) cannot publish
+until the change is backported to that line.
+
+An environment can also require a reviewer before a job starts. That is not part of this
+setup, because on `release` it would hold every push to `main` until someone approved its
+snapshot image; set it only if that is wanted.
+
+A job that names an environment is recorded as a deployment to it, so the repository's
+*Deployments* list will show one entry per publishing run and per scheduled run.
 
 ---
 
@@ -326,6 +406,16 @@ including a docs-only one that skips Build & Test. A new doc that writes `labsai
 covered without anyone listing it, and a stale one fails the build instead of shipping. History is
 excluded (the changelog, `docs/archive/`, `docs/release-notes-*`), and so is this page, whose
 version numbers are worked examples.
+
+**One pin to move by hand.** The operator real-upgrade E2E (`Operator Activation E2E`, step
+*Upgrade a real older operator*) activates the Platform Operator on the **previous release's** image
+and upgrades it with the image under test. That release is named in
+[`ui/manager/e2e/operator/previous-release.json`](../ui/manager/e2e/operator/previous-release.json)
+(`"image": "labsai/eddi:6.7.1@sha256:..."`, pinned by digest like the rest of the pipeline), which is not
+a release pointer and which the script above does not touch. After a GA release, once its image is on
+Docker Hub, point it at the new release in the same PR as the post-release bump: the tag and the digest
+together (the `Digest:` line of `docker buildx imagetools inspect labsai/eddi:<version>`). A release whose operator revision equals main's still works: the spec then
+lowers the stored revision by one and says so in an annotation.
 
 **Tokens.** The PR is opened with `RELEASE_BOT_TOKEN`, or `CHANGELOG_BOT_TOKEN`, a bot account's
 fine-grained PAT. With neither set, it falls back to the default `GITHUB_TOKEN`, and GitHub then

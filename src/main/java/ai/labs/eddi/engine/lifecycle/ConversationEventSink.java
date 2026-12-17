@@ -115,6 +115,41 @@ public interface ConversationEventSink {
     }
 
     /**
+     * Whether this sink's client can take back text already streamed to it (the
+     * {@code stream_retracted} event): the EDDI SSE endpoints can, the OpenAI
+     * {@code /v1} adapter and A2A cannot — their clients treat every token as
+     * final. An LLM task streams an answer that may still be replaced (a re-ask, a
+     * {@code retract} output guardrail) only to a sink that can retract it; any
+     * other sink gets that answer buffered, as before. Default {@code false}.
+     */
+    default boolean canRetractStreamedText() {
+        return false;
+    }
+
+    /**
+     * The text an LLM task streamed for its current answer is no longer the answer:
+     * the client should clear what it showed of that reply. What replaces it (a
+     * re-ask's answer, a guardrail's rewrite or block message) follows as tokens,
+     * and the turn's final snapshot stays authoritative. Only sent to a sink whose
+     * {@link #canRetractStreamedText()} is {@code true}.
+     *
+     * @param reason
+     *            {@code retry} (the model is asked again), {@code guardrail} (an
+     *            output guardrail changed or blocked the answer) or
+     *            {@code fallback} (the fallback answer replaces it)
+     * @param taskId
+     *            the id of the LLM task whose text is retracted
+     * @param chars
+     *            how much of the reply's streamed text to remove from its end: what
+     *            this task streamed for the retracted answer, separators included,
+     *            in UTF-16 code units (Java {@code String.length()}, JavaScript
+     *            {@code string.length}) — text an earlier task of the turn streamed
+     *            into the same reply stays
+     */
+    default void onStreamRetracted(String reason, String taskId, int chars) {
+    }
+
+    /**
      * Called when an input or output guardrail of an LLM task fired (WS4). Sent
      * before the turn's answer is delivered; with a {@code block} the answer that
      * follows is the guardrail's block message.
@@ -194,6 +229,47 @@ public interface ConversationEventSink {
      */
     default void onToolResult(String toolName, String callId, String status, long durationMs, String summary) {
         onToolResult(toolName, callId, status, durationMs);
+    }
+
+    /**
+     * The turn's agent is resolved: its {@code streamingClientDisconnect} policy
+     * ({@code cancel}, {@code finish} or {@code null} for the deployment default),
+     * so a streaming endpoint knows at once what a vanished client does — without a
+     * store read when the client actually leaves.
+     *
+     * @since 6.7.0
+     */
+    default void onTurnStarted(String streamingClientDisconnect) {
+    }
+
+    /**
+     * The turn is about to run; {@code turn} is an opaque handle of it, so a
+     * disconnect cancel decided for this turn can never reach a later one of the
+     * same conversation. The latest call counts.
+     *
+     * @since 6.7.0
+     */
+    default void onTurnBound(Object turn) {
+    }
+
+    /**
+     * The turn was asked to cancel ({@code /cancel}, a cancelling disconnect, an
+     * end). Lets a stream tell a real cancel from a turn that was abandoned for
+     * other reasons.
+     *
+     * @since 6.7.0
+     */
+    default void onCancelRequested() {
+    }
+
+    /**
+     * Every workflow of the turn has run; what follows is the turn's own
+     * bookkeeping and its write. A stream uses it to stop treating a vanished
+     * client as a reason to cancel: the answer exists and is being stored.
+     *
+     * @since 6.7.0
+     */
+    default void onGenerationFinished() {
     }
 
     /**

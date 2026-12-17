@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.templating.impl;
 
+import ai.labs.eddi.modules.templating.NotationSafeData;
 import io.quarkus.qute.Engine;
 import io.quarkus.qute.EngineBuilder;
 import io.quarkus.qute.EvalContext;
@@ -19,11 +20,15 @@ import io.quarkus.qute.TemplateNode.Origin;
 import io.quarkus.qute.ValueResolver;
 import io.quarkus.qute.WhenSectionHelper;
 import io.quarkus.qute.WithSectionHelper;
+import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * Builds the Qute {@link Engine} EDDI renders its <em>runtime</em> templates
@@ -162,6 +167,21 @@ public final class RuntimeTemplateEngineFactory {
      *            rendering settings and limits
      */
     public static Engine build(Engine source, Settings settings) {
+        return build(source, settings, false);
+    }
+
+    /**
+     * The same engine with one more result mapper: every value a data expression
+     * substitutes into the output loses the characters of the expression notation
+     * (see {@link NotationStrippingMapper}). Conditions, loops and filters are
+     * evaluated on the original values and the template's literal text is not
+     * touched, because only the value an expression emits is mapped.
+     */
+    public static Engine buildNotationSafe(Engine source, Settings settings) {
+        return build(source, settings, true);
+    }
+
+    private static Engine build(Engine source, Settings settings, boolean notationSafe) {
         EngineBuilder builder = Engine.builder()
                 .strictRendering(settings.strictRendering())
                 .removeStandaloneLines(settings.removeStandaloneLines())
@@ -207,6 +227,9 @@ public final class RuntimeTemplateEngineFactory {
         }
         builder.addResultMapper(new NotFoundRendersNothing());
         builder.addResultMapper(new PlainDecimalRendering());
+        if (notationSafe) {
+            builder.addResultMapper(new NotationStrippingMapper());
+        }
 
         return builder.build();
     }
@@ -284,6 +307,62 @@ public final class RuntimeTemplateEngineFactory {
             // its own shortest representation instead of a widened double's digits.
             return new BigDecimal(result.toString()).stripTrailingZeros().toPlainString();
         }
+    }
+
+    /**
+     * Strips expression notation from every value an expression emits, for the
+     * engine that renders a quick reply's {@code expressions} field. Runs above the
+     * other mappers except the not-found one (a missing value is not a value: it
+     * renders as nothing). A literal inside an expression ({@code {'a,b'}}) is
+     * author text and is kept.
+     */
+    static final class NotationStrippingMapper implements ResultMapper {
+        static final int PRIORITY = 2000;
+        private final PlainDecimalRendering decimals = new PlainDecimalRendering();
+
+        @Override
+        public int getPriority() {
+            return PRIORITY;
+        }
+
+        @Override
+        public boolean appliesTo(Origin origin, Object result) {
+            return result != null && !Results.isNotFound(result);
+        }
+
+        @Override
+        public String map(Object result, Expression expression) {
+            if (expression != null && expression.isLiteral()) {
+                return result.toString();
+            }
+            String text = decimals.appliesTo(null, result) ? decimals.map(result, expression) : result.toString();
+            String stripped = NotationSafeData.stripNotation(text);
+            if (!stripped.equals(text)) {
+                reportStripped(expression);
+            }
+            return stripped;
+        }
+
+        /**
+         * Says once per expression and node, at WARN, that a value it emitted lost its
+         * notation — an agent that took a whole expression from an API or the model
+         * otherwise just stops matching its rules. Later changes of the same expression
+         * go to DEBUG. Names the expression, never the value (data).
+         */
+        private static void reportStripped(Expression expression) {
+            String source = expression == null ? "?" : sanitize(expression.toOriginalString());
+            if (REPORTED_EXPRESSIONS.size() < MAX_REPORTED_EXPRESSIONS && REPORTED_EXPRESSIONS.add(source)) {
+                LOGGER.warnf("A quick reply's expressions template ({%s}) emitted a value holding expression notation; '(', ')' and ',' "
+                        + "were removed, and a value of '*' was dropped. Values from data can no longer form expressions: write the "
+                        + "expression in the template and substitute only names.", source);
+            } else {
+                LOGGER.debugf("Expression notation removed from a value of {%s} in a quick reply's expressions", source);
+            }
+        }
+
+        private static final Logger LOGGER = Logger.getLogger(NotationStrippingMapper.class);
+        private static final int MAX_REPORTED_EXPRESSIONS = 1000;
+        private static final Set<String> REPORTED_EXPRESSIONS = ConcurrentHashMap.newKeySet();
     }
 
     /**

@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react';
+import { clientId } from "@eddi/app-kit/lib/client-id";
 import type { DiscussionStyle } from '@eddi/app-kit/lib/api/groups';
 
 export interface DiscussionTemplate {
@@ -35,7 +36,7 @@ export function useTemplates() {
   const saveTemplate = useCallback((template: Omit<DiscussionTemplate, 'id' | 'createdAt'>) => {
     const newTemplate: DiscussionTemplate = {
       ...template,
-      id: crypto.randomUUID(),
+      id: clientId("template"),
       createdAt: new Date().toISOString(),
     };
     setTemplates(prev => {

@@ -184,6 +184,35 @@ class GroupConversationStoreTest {
     }
 
     @Test
+    @DisplayName("listByGroupId — index is a page number: page 3 of size 20 skips 60 rows, not 3")
+    void listByGroupIdPagesByPageNumber() throws Exception {
+        when(storage.findResources(any(IResourceFilter.QueryFilters[].class), anyString(), anyInt(), anyInt()))
+                .thenReturn(List.of());
+
+        store.listByGroupId("group-1", 3, 20);
+        store.listByGroupId("group-1", 0, 20);
+
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(60), eq(20));
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(0), eq(20));
+    }
+
+    @Test
+    @DisplayName("listByGroupId — the offset follows the page size storage applies, so out-of-range limits skip and repeat nothing")
+    void listByGroupIdOffsetUsesTheResolvedPageSize() throws Exception {
+        when(storage.findResources(any(IResourceFilter.QueryFilters[].class), anyString(), anyInt(), anyInt()))
+                .thenReturn(List.of());
+
+        // Storage clamps 10001 and 0 to its cap: page 1 starts after that page's rows.
+        store.listByGroupId("group-1", 1, IResourceStorage.MAX_RESULT_LIMIT + 1);
+        store.listByGroupId("group-1", 1, 0);
+
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(IResourceStorage.MAX_RESULT_LIMIT),
+                eq(IResourceStorage.MAX_RESULT_LIMIT + 1));
+        verify(storage).findResources(any(IResourceFilter.QueryFilters[].class), eq("lastModified"), eq(IResourceStorage.MAX_RESULT_LIMIT),
+                eq(0));
+    }
+
+    @Test
     @DisplayName("listByGroupId(owner) — the owner is part of the QUERY, escaped and re-checked exactly")
     void listByGroupId_ownerRestrictedInTheQuery() throws Exception {
         IResourceStore.IResourceId ownId = mock(IResourceStore.IResourceId.class);
@@ -203,7 +232,8 @@ class GroupConversationStoreTest {
         when(storage.read("gc-own", 1)).thenReturn(ownResource);
         when(storage.read("gc-foreign", 1)).thenReturn(foreignResource);
 
-        List<GroupConversation> result = store.listByGroupId("group-1", "bob.smith", 20, 10);
+        // Page 2 of size 10 starts at row 20, which is what the stub above answers.
+        List<GroupConversation> result = store.listByGroupId("group-1", "bob.smith", 2, 10);
 
         assertEquals(List.of(own), result, "a regex over-match never reaches the caller");
         var queryFilters = filters.getValue()[0].getQueryFilters();
@@ -239,6 +269,45 @@ class GroupConversationStoreTest {
         // read-check and both write.
         verify(storage).storeIfFieldEquals(writeResource, "state", "COMPLETED");
         verify(storage, never()).store(any());
+    }
+
+    @Test
+    @DisplayName("compareAndSetState — a close records the state it closed from, in the same conditional write")
+    void compareAndSetState_closeRecordsFromState() throws Exception {
+        GroupConversation gc = new GroupConversation();
+        gc.setState(GroupConversation.GroupConversationState.REJECTED);
+        IResourceStorage.IResource<GroupConversation> readResource = mock(IResourceStorage.IResource.class);
+        when(readResource.getData()).thenReturn(gc);
+        when(storage.read("gc-1", 1)).thenReturn(readResource);
+        IResourceStorage.IResource<GroupConversation> writeResource = mock(IResourceStorage.IResource.class);
+        ArgumentCaptor<GroupConversation> written = ArgumentCaptor.forClass(GroupConversation.class);
+        when(storage.newResource(eq("gc-1"), eq(1), written.capture())).thenReturn(writeResource);
+
+        assertTrue(store.compareAndSetState("gc-1",
+                GroupConversation.GroupConversationState.REJECTED,
+                GroupConversation.GroupConversationState.CLOSED));
+
+        assertEquals(GroupConversation.GroupConversationState.CLOSED, written.getValue().getState());
+        assertEquals(GroupConversation.GroupConversationState.REJECTED, written.getValue().getClosedFromState());
+        verify(storage).storeIfFieldEquals(writeResource, "state", "REJECTED");
+    }
+
+    @Test
+    @DisplayName("compareAndSetState — a transition other than close records no closed-from state")
+    void compareAndSetState_otherTransitionRecordsNothing() throws Exception {
+        GroupConversation gc = new GroupConversation();
+        gc.setState(GroupConversation.GroupConversationState.COMPLETED);
+        IResourceStorage.IResource<GroupConversation> readResource = mock(IResourceStorage.IResource.class);
+        when(readResource.getData()).thenReturn(gc);
+        when(storage.read("gc-1", 1)).thenReturn(readResource);
+        when(storage.newResource(eq("gc-1"), eq(1), any(GroupConversation.class)))
+                .thenReturn(mock(IResourceStorage.IResource.class));
+
+        assertTrue(store.compareAndSetState("gc-1",
+                GroupConversation.GroupConversationState.COMPLETED,
+                GroupConversation.GroupConversationState.IN_PROGRESS));
+
+        assertNull(gc.getClosedFromState());
     }
 
     @Test

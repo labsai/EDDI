@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -76,6 +77,9 @@ class RagContextProviderChunkStrategyTest {
         restAgentStore = mock(IAgentStore.class);
         restWorkflowStore = mock(IWorkflowStore.class);
         resourceClientLibrary = mock(IResourceClientLibrary.class);
+        // The version a step pins is its configuration's current one.
+        lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         embeddingModelFactory = mock(EmbeddingModelFactory.class);
         embeddingStoreFactory = mock(EmbeddingStoreFactory.class);
         dataFactory = mock(IDataFactory.class);
@@ -208,13 +212,13 @@ class RagContextProviderChunkStrategyTest {
         }
 
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
 
         var embedding = Embedding.from(new float[]{0.1f, 0.2f, 0.3f});
         when(embeddingModel.embed(anyString())).thenReturn(Response.from(embedding));
 
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
 
         var match = new EmbeddingMatch<>(0.9, "id-1", embedding, TextSegment.from(contentText));
         when(store.search(any(EmbeddingSearchRequest.class))).thenReturn(new EmbeddingSearchResult<>(List.of(match)));

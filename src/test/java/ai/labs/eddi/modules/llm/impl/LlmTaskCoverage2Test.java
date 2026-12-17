@@ -179,7 +179,7 @@ class LlmTaskCoverage2Test {
         var conversationOutput = new ConversationOutput();
         conversationOutput.put("input", "user input");
         lenient().when(memory.getConversationOutputs()).thenReturn(List.of(conversationOutput));
-        lenient().when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(chatModel);
+        lenient().when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(chatModel);
         lenient().when(templatingEngine.processTemplate(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
         // "input" data drives extractUserInput() → RAG query.
         var inputData = mock(IData.class);
@@ -572,7 +572,11 @@ class LlmTaskCoverage2Test {
         var messagesCaptor = ArgumentCaptor.forClass(List.class);
         verify(agentOrchestrator).executeIfToolsEnabled(any(), any(), messagesCaptor.capture(), any(), any(), any(), anyInt(), anyInt(), any());
         List<ChatMessage> messages = messagesCaptor.getValue();
-        assertTrue(messages.isEmpty(), "summary_through_step=3 must skip the single stored turn out of the history window");
+        // Nothing of the stored turn is left; the history holds only the request-only
+        // empty-input turn that keeps a content-less request from reaching the
+        // provider.
+        assertEquals(1, messages.size(), "summary_through_step=3 must skip the single stored turn out of the history window");
+        assertEquals(ConversationHistoryBuilder.DEFAULT_CONTINUE_PROMPT, ((UserMessage) messages.getFirst()).singleText());
 
         // …and the summary-enabled path still ran end-to-end, with inheritance applied.
         var effective = capturedSummaryConfig();
@@ -871,7 +875,7 @@ class LlmTaskCoverage2Test {
         var d = new HitlDecision();
         d.setVerdict(HitlVerdict.APPROVED);
         when(memory.getHitlResumeDecision()).thenReturn(d);
-        lenient().when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(chatModel);
+        lenient().when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(chatModel);
         lenient().when(templatingEngine.processTemplate(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
         when(agentOrchestrator.resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any()))
                 .thenReturn(new AgentOrchestrator.ExecutionResult("resumed answer", new ArrayList<>()));
@@ -891,7 +895,7 @@ class LlmTaskCoverage2Test {
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
         try {
             lenient().doAnswer(inv -> byType.get((String) inv.getArgument(0)))
-                    .when(registry).getOrCreate(anyString(), anyMap());
+                    .when(registry).getOrCreate(anyString(), anyMap(), any());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

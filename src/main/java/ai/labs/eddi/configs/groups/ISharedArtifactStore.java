@@ -46,7 +46,10 @@ public interface ISharedArtifactStore {
 
     /**
      * All artifacts of one discussion, oldest first. Bounded by the group config's
-     * {@code maxArtifactsPerDiscussion}, so no pagination surface.
+     * {@code maxArtifactsPerDiscussion} for what its members create, plus what
+     * closed nested children carried up, which is added only while the discussion
+     * holds fewer than {@code ArtifactConfig.MAX_ARTIFACTS_LIMIT} — at most twice
+     * that limit in all, far below one page, so no pagination surface.
      */
     List<SharedArtifact> listByGroupConversationId(String groupConversationId) throws IResourceStore.ResourceStoreException;
 

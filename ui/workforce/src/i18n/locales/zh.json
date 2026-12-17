@@ -17,7 +17,8 @@
       "unparsedJudgment": "未能解析的裁决",
       "minorityReport": "少数意见",
       "finalAnswer": "最终答案",
-      "phase": "阶段"
+      "phase": "阶段",
+      "roundResult": "本轮结果"
     }
   },
   "Workforce": {
@@ -187,7 +188,8 @@
       "toolsAllBuiltIn": "所有内置工具",
       "toolsMemory": "记忆",
       "toolsShowMore": "再显示 {{hidden}} 个",
-      "toolsShowFewer": "收起"
+      "toolsShowFewer": "收起",
+      "noPromptStep": "此代理的第一个工作流中没有 LLM 步骤，因此这里没有可编辑的系统提示词。"
     },
     "settings": {
       "hitlApprovalPointsNote": "这些设置控制审批的行为方式。讨论中哪些环节需要审批，是在 Manager 中按阶段配置的。",

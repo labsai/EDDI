@@ -8,6 +8,7 @@ import {
   Eye,
   FolderUp,
   Globe,
+  HardDrive,
   ListTree,
   Loader2,
   Play,
@@ -27,15 +28,19 @@ import {
   usePreviewIngestionSource,
   usePurgeIngestionSource,
   useRefreshAfterRun,
+  useRetryFailedDocuments,
   useRunIngestionSource,
   useResetSourceCursor,
   useSourceFiles,
+  useSourceWork,
 } from "@/hooks/use-ingestion-sources";
 import { IngestionFilesPanel } from "@/components/editors/ingestion-files-panel";
-import { RunHistory, RunProgress } from "@/components/editors/ingestion-run-history";
+import { RunHistory, RunProgress, WorkQueueStatus } from "@/components/editors/ingestion-run-history";
 import { CronField, ScheduleStatus } from "@/components/editors/ingestion-schedule";
 import { SourceContents } from "@/components/editors/ingestion-source-contents";
+import { DriveFolderScope } from "@/components/editors/drive-folder-scope";
 import { describeCron } from "@/lib/ingestion-schedule";
+import { GOOGLE_DRIVE_FORMATS } from "@/lib/api/ingestion-sources";
 import type { IngestionReport, IngestionSource, WebSource } from "@/lib/api/ingestion-sources";
 
 export interface IngestionSourcesPanelProps {
@@ -52,9 +57,6 @@ export interface IngestionSourcesPanelProps {
    */
   hasUnsavedChanges?: boolean;
 }
-
-/** The source types, in the order the type choice shows them and the arrow keys move. */
-const SOURCE_TYPES = ["web", "upload", "sitemap", "microsoft365Files"];
 
 /** What a web and a sitemap source share. */
 type CrawlPatch = Partial<
@@ -89,7 +91,7 @@ const DEFAULT_SOURCE: IngestionSource = {
  * the backend directly, and only once the knowledge base has an id.
  */
 /** Website and sitemap sources are one kind: both crawl, keyed by URL (`IngestionSource.sameTypeAs`). */
-function typeFamily(type: string): string {
+function typeFamily(type: string | undefined): string | undefined {
   return type === "sitemap" ? "web" : type;
 }
 
@@ -112,6 +114,17 @@ export function IngestionSourcesPanel({
     onChange(
       sources.map((source, i) =>
         i === index ? { ...source, web: { ...source.web, ...patch } } : source,
+      ),
+    );
+  };
+
+  const updateGoogleDrive = (
+    index: number,
+    patch: Partial<NonNullable<IngestionSource["googleDrive"]>>,
+  ) => {
+    onChange(
+      sources.map((source, i) =>
+        i === index ? { ...source, googleDrive: { ...source.googleDrive, ...patch } } : source,
       ),
     );
   };
@@ -184,6 +197,7 @@ export function IngestionSourcesPanel({
             onChangeWeb={(patch) => updateWeb(index, patch)}
             onChangeUpload={(patch) => updateUpload(index, patch)}
             onChangeSitemap={(patch) => updateSitemap(index, patch)}
+            onChangeGoogleDrive={(patch) => updateGoogleDrive(index, patch)}
             onChangeMicrosoft365Files={(patch) => updateMicrosoft365Files(index, patch)}
             onRemove={() => removeSource(index)}
             kbId={kbId}
@@ -213,6 +227,7 @@ function SourceCard({
   onChangeWeb,
   onChangeUpload,
   onChangeSitemap,
+  onChangeGoogleDrive,
   onChangeMicrosoft365Files,
   onRemove,
   kbId,
@@ -228,6 +243,7 @@ function SourceCard({
   onChangeWeb: (patch: Partial<NonNullable<IngestionSource["web"]>>) => void;
   onChangeUpload: (patch: Partial<NonNullable<IngestionSource["upload"]>>) => void;
   onChangeSitemap: (patch: Partial<NonNullable<IngestionSource["sitemap"]>>) => void;
+  onChangeGoogleDrive: (patch: Partial<NonNullable<IngestionSource["googleDrive"]>>) => void;
   onChangeMicrosoft365Files: (patch: Partial<NonNullable<IngestionSource["microsoft365Files"]>>) => void;
   onRemove: () => void;
   kbId?: string;
@@ -240,8 +256,8 @@ function SourceCard({
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmResetCursor, setConfirmResetCursor] = useState(false);
-  /** The type a saved source is about to become, while the operator confirms. */
-  const [pendingType, setPendingType] = useState<string | null>(null);
+  /** The type a saved upload source is about to become, while the operator confirms. */
+  const [pendingType, setPendingType] = useState<IngestionSource["type"] | null>(null);
   const [preview, setPreview] = useState<IngestionReport | null>(null);
   // A preview describes the configuration it ran against. Once that changes, it is
   // a claim about something that no longer exists.
@@ -253,9 +269,10 @@ function SourceCard({
 
   const isUpload = source.type === "upload";
   const isSitemap = source.type === "sitemap";
+  const isDrive = source.type === "googleDrive";
+  // An absent type is a website: the server's default.
   const isSharePoint = source.type === "microsoft365Files";
-  const isWeb = !isUpload && !isSitemap && !isSharePoint;
-  const currentType = isUpload ? "upload" : isSitemap ? "sitemap" : isSharePoint ? "microsoft365Files" : "web";
+  const isWeb = !isUpload && !isSitemap && !isDrive && !isSharePoint;
   // The scope and politeness fields a web and a sitemap source share, read from and
   // written to whichever block the type uses.
   const crawl = isSitemap ? source.sitemap : source.web;
@@ -263,28 +280,6 @@ function SourceCard({
 
   // Runtime actions need a saved source: the id is what the endpoints address.
   const isSaved = Boolean(kbId && source.id);
-
-  /** What a type starts with when a source is switched to it. */
-  const switchTo = (next: string) => {
-    if (next === "microsoft365Files" && !source.microsoft365Files) {
-      onChange({ type: next, microsoft365Files: { driveName: "Documents" } });
-      return;
-    }
-    onChange(
-      next === "sitemap" && !source.sitemap
-        ? {
-            type: next,
-            // A website source's sitemaps carry over: they are exactly what this type reads.
-            sitemap: {
-              sitemapUrls: source.web?.sitemapUrls ?? [],
-              pathPrefix: source.web?.pathPrefix ?? "/",
-              maxUrls: 2000,
-              respectRobots: source.web?.respectRobots ?? true,
-            },
-          }
-        : { type: next },
-    );
-  };
 
   /**
    * A saved source whose type changes to another kind loses what it learned: on
@@ -294,14 +289,60 @@ function SourceCard({
    * switching its type did the same damage silently. Website and sitemap are one
    * kind, so that switch keeps the pages and asks nothing.
    */
-  const requestType = (next: string) => {
+  const requestType = (next: IngestionSource["type"]) => {
     if (next === currentType) return;
     if (source.id && typeFamily(next) !== typeFamily(currentType)) {
       setPendingType(next);
       return;
     }
-    switchTo(next);
+    applyType(next);
   };
+
+  /** What a type starts with when a source is switched to it. */
+  const applyType = (next: IngestionSource["type"]) => {
+    if (next === "sitemap" && !source.sitemap) {
+      onChange({
+        type: next,
+        // A website source's sitemaps carry over: they are exactly what this type reads.
+        sitemap: {
+          sitemapUrls: source.web?.sitemapUrls ?? [],
+          pathPrefix: source.web?.pathPrefix ?? "/",
+          maxUrls: 2000,
+          respectRobots: source.web?.respectRobots ?? true,
+        },
+      });
+      return;
+    }
+    if (next === "microsoft365Files" && !source.microsoft365Files) {
+      onChange({ type: next, microsoft365Files: { driveName: "Documents" } });
+      return;
+    }
+    // A Drive source cannot be saved without its block, so it starts with one —
+    // empty fields the server names when they are left that way.
+    onChange(
+      next === "googleDrive" && !source.googleDrive
+        ? { type: next, googleDrive: { connection: "", sharedDriveId: "", includeSubfolders: true } }
+        : { type: next },
+    );
+  };
+
+  /** The source types, in the order the type choice shows them and the arrow keys move. */
+  const typeOrder: NonNullable<IngestionSource["type"]>[] = [
+    "web",
+    "upload",
+    "sitemap",
+    "googleDrive",
+    "microsoft365Files",
+  ];
+  const currentType = isUpload
+    ? "upload"
+    : isSitemap
+      ? "sitemap"
+      : isDrive
+        ? "googleDrive"
+        : isSharePoint
+          ? "microsoft365Files"
+          : "web";
 
   // Not `isSaved && isOpen`: a disabled query keeps its cached data, so collapsing
     // a card froze its "Running" badge for ever and a scheduled run never showed one.
@@ -313,6 +354,9 @@ function SourceCard({
   const resetCursorMutation = useResetSourceCursor(kbId, version);
 
   const activeRun = runs.data?.find((run) => run.status === "RUNNING");
+  // The work table: what the listing queued and the drain has not finished.
+  const work = useSourceWork(kbId, isSaved ? source.id : undefined, version, Boolean(activeRun));
+  const retryFailedMutation = useRetryFailedDocuments(kbId, version);
   // "The next run lists the whole library" stops being news once that run starts.
   const clearResetNotice = resetCursorMutation.reset;
   useEffect(() => {
@@ -327,8 +371,10 @@ function SourceCard({
   useRefreshAfterRun(kbId, source.id, version, lastRun ? `${lastRun.runId}:${lastRun.status}` : undefined);
   // The newest finished run that covered the whole source: what it saw is the
   // best estimate of what this one will.
+  // A run the provider's rate limit stopped saw only part of it, like a cancelled one.
   const previousRun = runs.data?.find(
-    (run) => run.status === "COMPLETED" && run.stopReason !== "CANCELLED",
+    (run) =>
+      run.status === "COMPLETED" && run.stopReason !== "CANCELLED" && run.stopReason !== "THROTTLED",
   );
 
   return (
@@ -345,6 +391,8 @@ function SourceCard({
             <FolderUp className="h-4 w-4 shrink-0 text-sky-500" />
           ) : isSitemap ? (
             <ListTree className="h-4 w-4 shrink-0 text-sky-500" />
+          ) : isDrive ? (
+            <HardDrive className="h-4 w-4 shrink-0 text-sky-500" />
           ) : isSharePoint ? (
             <Building2 className="h-4 w-4 shrink-0 text-sky-500" />
           ) : (
@@ -397,6 +445,8 @@ function SourceCard({
                 ? t("ragEditor.sources.typeUploadHint", "Read files you upload here")
                 : isSitemap
                   ? t("ragEditor.sources.typeSitemapHint", "Read exactly the pages a site's sitemaps list, following no link")
+                  : isDrive
+                    ? t("ragEditor.sources.typeGoogleDriveHint", "Read a Google Shared Drive with a service account")
                   : isSharePoint
                     ? t(
                         "ragEditor.sources.typeSharePointHint",
@@ -416,10 +466,9 @@ function SourceCard({
                 const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
                 if (forward || event.key === "ArrowLeft" || event.key === "ArrowUp") {
                   event.preventDefault();
-                  const at = SOURCE_TYPES.indexOf(currentType);
-                  requestType(
-                    SOURCE_TYPES[(at + (forward ? 1 : SOURCE_TYPES.length - 1)) % SOURCE_TYPES.length] ?? "web",
-                  );
+                  const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+                  const at = typeOrder.indexOf(currentType);
+                  requestType(typeOrder[(at + step + typeOrder.length) % typeOrder.length]);
                 }
               }}
             >
@@ -446,6 +495,14 @@ function SourceCard({
                 disabled={readOnly}
                 onSelect={() => requestType("sitemap")}
                 testId={`${testId}-type-sitemap`}
+              />
+              <TypeChoice
+                label={t("ragEditor.sources.typeGoogleDrive", "Google Drive")}
+                icon={HardDrive}
+                selected={isDrive}
+                disabled={readOnly}
+                onSelect={() => requestType("googleDrive")}
+                testId={`${testId}-type-google-drive`}
               />
               <TypeChoice
                 label={t("ragEditor.sources.typeSharePoint", "SharePoint")}
@@ -728,6 +785,70 @@ function SourceCard({
                 </Field>
               </>
             )}
+            {isDrive && (
+              <>
+                <Field
+                  label={t("ragEditor.sources.driveConnection", "Connection")}
+                  hint={t(
+                    "ragEditor.sources.driveConnectionHint",
+                    "A SERVICE-bound connection holding the service account's key (OAUTH2_JWT_BEARER)",
+                  )}
+                >
+                  <Input
+                    value={source.googleDrive?.connection ?? ""}
+                    onChange={(e) => onChangeGoogleDrive({ connection: e.target.value })}
+                    disabled={readOnly}
+                    placeholder="google-drive-sa"
+                    data-testid={`${testId}-drive-connection`}
+                  />
+                </Field>
+                <Field
+                  label={t("ragEditor.sources.driveId", "Shared Drive ID")}
+                  hint={t(
+                    "ragEditor.sources.driveIdHint",
+                    "From the drive's URL: drive.google.com/drive/folders/<id>",
+                  )}
+                >
+                  <Input
+                    value={source.googleDrive?.sharedDriveId ?? ""}
+                    onChange={(e) => onChangeGoogleDrive({ sharedDriveId: e.target.value.trim() })}
+                    disabled={readOnly}
+                    placeholder="0AB…"
+                    data-testid={`${testId}-drive-id`}
+                  />
+                </Field>
+                <Field
+                  label={t("ragEditor.sources.maxFiles", "Max files")}
+                  hint={t("ragEditor.sources.driveMaxFilesHint", "Files one run reads at most")}
+                >
+                  <Input
+                    type="number"
+                    min={1}
+                    max={50000}
+                    value={source.googleDrive?.maxFiles ?? 2000}
+                    onChange={(e) => onChangeGoogleDrive({ maxFiles: numberOrUndefined(e.target.value) })}
+                    disabled={readOnly}
+                    data-testid={`${testId}-drive-max-files`}
+                  />
+                </Field>
+                <Field
+                  label={t("ragEditor.sources.maxFileMb", "Max file size (MB)")}
+                  hint={t("ragEditor.sources.maxFileMbHint", "Per file")}
+                >
+                  <Input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={megabytesOf(source.googleDrive?.maxFileBytes) ?? 25}
+                    onChange={(e) =>
+                      onChangeGoogleDrive({ maxFileBytes: bytesFromMegabytes(e.target.value) })
+                    }
+                    disabled={readOnly}
+                    data-testid={`${testId}-drive-max-file-mb`}
+                  />
+                </Field>
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-4">
@@ -738,6 +859,15 @@ function SourceCard({
               disabled={readOnly}
               testId={`${testId}-enabled`}
             />
+            {isDrive && (
+              <Toggle
+                label={t("ragEditor.sources.driveIncludeSubfolders", "Include subfolders")}
+                checked={source.googleDrive?.includeSubfolders !== false}
+                onChange={(checked) => onChangeGoogleDrive({ includeSubfolders: checked })}
+                disabled={readOnly}
+                testId={`${testId}-drive-include-subfolders`}
+              />
+            )}
             {isSharePoint && (
               <Toggle
                 label={t("ragEditor.sources.startFromLatest", "Start from now")}
@@ -774,6 +904,56 @@ function SourceCard({
               </>
             )}
           </div>
+
+          {isDrive && (
+            <>
+              <DriveFolderScope
+                drive={source.googleDrive}
+                onChange={onChangeGoogleDrive}
+                kbId={kbId}
+                sourceId={source.id}
+                version={version}
+                readOnly={readOnly}
+                hasUnsavedChanges={hasUnsavedChanges}
+                testId={testId}
+              />
+              <Field
+                label={t("ragEditor.sources.driveFormats", "Formats")}
+                hint={t("ragEditor.sources.driveFormatsHint", "Comma separated. Empty reads all of: {{formats}}", {
+                  formats: GOOGLE_DRIVE_FORMATS.join(", "),
+                })}
+              >
+                <PatternListInput
+                  patterns={source.googleDrive?.mimeTypes ?? []}
+                  onCommit={(mimeTypes) => onChangeGoogleDrive({ mimeTypes })}
+                  disabled={readOnly}
+                  testId={`${testId}-drive-formats`}
+                />
+              </Field>
+              <Field
+                label={t("ragEditor.sources.excludePatterns", "Exclude patterns")}
+                hint={t(
+                  "ragEditor.sources.driveExcludeHint",
+                  "File-name globs to skip, comma separated and case-insensitive — for example *DRAFT*",
+                )}
+              >
+                <PatternListInput
+                  patterns={source.googleDrive?.excludeNamePatterns ?? []}
+                  onCommit={(excludeNamePatterns) => onChangeGoogleDrive({ excludeNamePatterns })}
+                  disabled={readOnly}
+                  testId={`${testId}-drive-exclude`}
+                />
+              </Field>
+              <StatusLine
+                tone="warning"
+                text={t(
+                  "ragEditor.sources.driveAudienceWarning",
+                  "Every conversation of an agent that uses this knowledge base can retrieve what this source indexes, whatever each file's sharing says. Scope it to folders meant for that audience.",
+                )}
+                testId={`${testId}-drive-audience`}
+              />
+            </>
+          )}
 
           {(isWeb || isSitemap) && (
             <Field
@@ -1025,6 +1205,15 @@ function SourceCard({
                 testId={testId}
               />
 
+              <WorkQueueStatus
+                work={work.data}
+                canRetry={!readOnly}
+                onRetryFailed={() => retryFailedMutation.mutate(source.id as string)}
+                retrying={retryFailedMutation.isPending}
+                retryError={retryFailedMutation.isError}
+                testId={testId}
+              />
+
               <RunHistory runs={runs.data ?? []} isLoading={runs.isLoading} testId={testId} />
 
               <SourceContents
@@ -1056,14 +1245,14 @@ function SourceCard({
       />
 
       <AlertDialog
-        open={pendingType !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingType(null);
-        }}
+        open={pendingType != null}
+        onOpenChange={(open) => !open && setPendingType(null)}
         title={
           pendingType === "web"
             ? t("ragEditor.sources.switchTypeTitle", "Turn this into a website source?")
-            : t("ragEditor.sources.switchTypeTitleOther", "Change this source's type?")
+            : pendingType === "googleDrive"
+              ? t("ragEditor.sources.switchTypeDriveTitle", "Turn this into a Google Drive source?")
+              : t("ragEditor.sources.switchTypeTitleOther", "Change this source's type?")
         }
         description={
           isUpload
@@ -1079,14 +1268,16 @@ function SourceCard({
         confirmLabel={
           pendingType === "web"
             ? t("ragEditor.sources.switchTypeConfirm", "Switch to website")
-            : t("ragEditor.sources.switchTypeConfirmOther", "Change type")
+            : pendingType === "googleDrive"
+              ? t("ragEditor.sources.switchTypeDriveConfirm", "Switch to Google Drive")
+              : t("ragEditor.sources.switchTypeConfirmOther", "Change type")
         }
         cancelLabel={t("common.cancel", "Cancel")}
         variant="destructive"
         onConfirm={() => {
           const next = pendingType;
           setPendingType(null);
-          if (next) switchTo(next);
+          if (next) applyType(next);
         }}
       />
 
@@ -1175,6 +1366,13 @@ function PreviewResult({
         />
         <Stat label={t("ragEditor.sources.statFailed", "Failed")} value={report.documentsFailed} />
       </dl>
+      {report.message && (
+        // The source's own description of what it listed — counts, sizes, types,
+        // what it skipped. Written by the server, so not translated.
+        <p className="mt-2 break-words text-muted-foreground" data-testid={`${testId}-preview-summary`}>
+          {report.message}
+        </p>
+      )}
       {report.tombstoningSkipped && (
         <StatusLine
           tone="warning"

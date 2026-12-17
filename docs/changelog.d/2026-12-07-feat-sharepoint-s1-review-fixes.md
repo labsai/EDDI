@@ -65,5 +65,6 @@ answered finding by finding. Each behavioural fix has a test that fails with the
 - *Add `$select` to delta*: not added; Microsoft's pages disagree on which fields delta returns, and
   `$select` would hide the fallbacks.
 
-**Hotspots for merging:** operator revisions 83 and 84 land serially; `IngestionSource.sameTypeAs`
-now differs from the copy in #1495.
+**Hotspots for merging:** resolved in the 2026-12-17 merge with Phase F and main (#1495 is on main):
+the operator revision became 129, and `sameTypeAs` keeps this branch's `family()` next to main's
+`sameScopeAs`.

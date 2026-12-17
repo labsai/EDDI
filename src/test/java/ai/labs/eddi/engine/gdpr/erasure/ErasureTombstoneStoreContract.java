@@ -10,8 +10,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,6 +55,27 @@ public interface ErasureTombstoneStoreContract {
         assertEquals(2, store.deleteExpiredTombstones(expires));
         assertTrue(store.erasedAt(Kind.USER, "k1", T0).isPresent(), "k1 expires an hour later");
         store.putTombstones(Kind.USER, List.of(), T0, expires);
+    }
+
+    @Test
+    default void erasedKeysReadsABatchOfTombstonesHonouringKindAndExpiry() {
+        IErasureTombstoneStore store = tombstoneStore();
+        Instant expires = T0.plus(Duration.ofDays(400));
+        store.putTombstones(Kind.CONVERSATION, List.of("batch-1", "batch-2"), T0, expires);
+        store.putTombstones(Kind.CONVERSATION, List.of("batch-3"), T0, T0.plus(Duration.ofHours(1)));
+        store.putTombstones(Kind.USER, List.of("batch-4"), T0, expires);
+        List<String> keys = new ArrayList<>();
+        // More keys than one chunk of a store's query.
+        for (int i = 0; i < 2_500; i++) {
+            keys.add("batch-none-" + i);
+        }
+        keys.addAll(List.of("batch-1", "batch-2", "batch-3", "batch-4", "batch-1"));
+
+        assertEquals(Set.of("batch-1", "batch-2", "batch-3"), store.erasedKeys(Kind.CONVERSATION, keys, T0));
+        assertEquals(Set.of("batch-1", "batch-2"), store.erasedKeys(Kind.CONVERSATION, keys, T0.plus(Duration.ofHours(1))),
+                "expired at its expiry: ignored, as erasedAt does");
+        assertEquals(Set.of("batch-4"), store.erasedKeys(Kind.USER, keys, T0), "the kind is part of the key");
+        assertTrue(store.erasedKeys(Kind.CONVERSATION, List.of(), T0).isEmpty());
     }
 
     @Test

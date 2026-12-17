@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -15,6 +16,7 @@ import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -64,6 +66,22 @@ class ReadAttachmentToolTest {
     }
 
     @Test
+    void list_isNumbered_andANumberReadsThatFile() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r2", "notes.txt", "text/plain", 12),
+                att("r1", "a.txt", "text/plain", 5)));
+        when(store.load("r2", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+
+        String out = tool.listAttachments();
+
+        // Sorted by name, numbered as the name-taking tools count them.
+        assertTrue(out.contains("1. a.txt [text/plain, 5 bytes] ref=r1"), out);
+        assertTrue(out.contains("2. notes.txt [text/plain, 12 bytes] ref=r2"), out);
+        assertTrue(tool.readAttachment("2", 0).contains("the notes"));
+        assertTrue(tool.readAttachment("3", 0).startsWith("No attachment named"));
+    }
+
+    @Test
     void withheldFiles_areNeitherListedNorRead() throws Exception {
         var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, Set.of("r-blocked"));
         when(store.listAccessible(CONV)).thenReturn(List.of(
@@ -89,6 +107,24 @@ class ReadAttachmentToolTest {
 
         String out = tool.readAttachment("notes.txt", 0);
         assertTrue(out.contains("hello world"));
+    }
+
+    @Test
+    void read_aboveALoweredMemoryGuard_readsTheStream() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "notes.txt", "text/plain", 11)));
+        when(store.load("r1", CONV)).thenThrow(new AttachmentTooLargeForMemoryException(11, 5));
+        when(store.open("r1", CONV)).thenReturn(new ByteArrayInputStream("hello world".getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("hello world"));
+    }
+
+    @Test
+    void read_aboveTheToolsOwnLimit_isRefusedWithoutOpeningIt() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "huge.txt", "text/plain", 99_000_000)));
+        when(store.load("r1", CONV)).thenThrow(new AttachmentTooLargeForMemoryException(99_000_000, 5));
+
+        assertTrue(tool.readAttachment("huge.txt", 0).startsWith("Could not read attachment"));
+        verify(store, never()).open(any(), any());
     }
 
     @Test

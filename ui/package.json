@@ -11,10 +11,13 @@
   "scripts": {
     "lockfile:check": "node scripts/check-lockfile-platforms.mjs"
   },
+  "devDependencies": {
+    "vitest": "^5.1.1"
+  },
   "overrides": {
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.10",
     "monaco-editor": {
-      "dompurify": "^3.4.17"
+      "dompurify": "^3.5.1"
     },
     "typed-rest-client": {
       "qs": "^6.16.0"

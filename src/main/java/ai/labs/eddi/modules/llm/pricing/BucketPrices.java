@@ -56,6 +56,37 @@ public record BucketPrices(Double input, Double output, Double cacheRead, Double
     }
 
     /**
+     * Each price this sets, raised to {@code floor}'s where {@code floor} has a
+     * higher one — the catalog as a lower bound on what a configuration may charge.
+     * A price this does not set stays unset ({@link #orElse} fills it).
+     */
+    public BucketPrices atLeast(BucketPrices floor) {
+        if (floor == null) {
+            return this;
+        }
+        return new BucketPrices(higher(input, floor.input), higher(output, floor.output), higher(cacheRead, floor.cacheRead),
+                higher(cacheWrite, floor.cacheWrite));
+    }
+
+    /**
+     * These prices with each unset cache price replaced by the input price: what
+     * {@link #cost} actually charges for the cache buckets. A floor must be taken
+     * from these — the raw prices leave an unset catalog cache price null, and a
+     * configured cache price of 0 then stays 0 under a catalog that bills cached
+     * input at the full input price.
+     */
+    public BucketPrices withEffectiveCachePrices() {
+        return new BucketPrices(input, output, cacheRead != null ? cacheRead : input, cacheWrite != null ? cacheWrite : input);
+    }
+
+    private static Double higher(Double own, Double floor) {
+        if (own == null || floor == null) {
+            return own;
+        }
+        return Double.valueOf(Math.max(own, floor));
+    }
+
+    /**
      * The long-context tier's prices over these base prices: a tier price that is
      * not set falls back to the base price of the same kind.
      */

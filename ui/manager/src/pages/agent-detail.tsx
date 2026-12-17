@@ -1,3 +1,5 @@
+import { conflictDetails, type ConflictDetails } from "@eddi/app-kit/lib/conflict-details";
+import { DeleteAgentDialog } from "@/components/agents/delete-agent-dialog";
 import { CatalogListingToggle } from "@eddi/app-kit/components/shared/catalog-listing-toggle";
 import { AgentPresentationSection } from "@/components/editors/agent-presentation-section";
 import { ConversationReviewSection } from "@/components/editors/conversation-review-section";
@@ -8,7 +10,7 @@ import { RequestAccessPanel } from "@/components/workspaces/request-access-panel
 import { isForbidden } from "@/lib/access";
 import { AgentTestsSection } from "@/components/agent-tests/agent-tests-section";
 import { AgentHealthPanel } from "@/components/health/agent-health-panel";
-import { useState, useEffect, useCallback, useMemo, useId, useRef } from "react";
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useBrand } from "@eddi/app-kit/hooks/use-brand";
 import { deployedEnvironments, isLiveAtRequestedVersion, preferredChatEnvironment } from "@eddi/app-kit/lib/deployment-environments";
@@ -86,7 +88,7 @@ import { ExportAgentDialog } from "@/components/agents/export-agent-dialog";
 import { CompatibilityGenerationBadge } from "@/components/agents/compatibility-generation-badge";
 import { DeploymentImpactPanel } from "@/components/agents/deployment-impact-panel";
 import { useWorkflowDescriptors } from "@/hooks/use-workflows";
-import { parseResourceUri, type EnvironmentStatus, type Agent } from "@eddi/app-kit/lib/api/agents";
+import { openConversationsRefusal, parseResourceUri, type EnvironmentStatus, type Agent } from "@eddi/app-kit/lib/api/agents";
 import { useDeployWithGrants, isGrantFailure } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { deployFailureMessage, fixGrantAndRedeploy, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
 import { useLatestVersions } from "@/hooks/use-latest-versions";
@@ -103,6 +105,7 @@ import {
   HitlConfigSection,
   ChannelsSection,
 } from "@/components/editors/agent-config-sections";
+import { afterCommit, commitFocusedField } from "@/lib/commit-focused-field";
 
 /* ─── Status icons (labels resolved via i18n in component) ─── */
 const statusIcons = {
@@ -116,6 +119,9 @@ const envLabels: Record<string, string> = {
   production: "agentDetail.envProduction",
   test: "agentDetail.envTest",
 };
+
+/** A keyboard save typed in a dialog belongs to the dialog, not to the agent behind it. */
+const PAGE_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 
 /* ─── Main page ─── */
 export function AgentDetailPage() {
@@ -141,6 +147,10 @@ export function AgentDetailPage() {
    */
   const [rebaseFrom, setRebaseFrom] = useState<Agent | null>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  /** What the server said still depends on the agent, when it refused the delete (409). */
+  const [deleteConflict, setDeleteConflict] = useState<ConflictDetails | null>(null);
+  /** The delete was refused because the agent has active conversations; the dialog asks before ending them. */
+  const [deleteOpenConversations, setDeleteOpenConversations] = useState<{ count: number | null } | null>(null);
   const [showExportDialog, setShowExportDialog] = useState(false);
   // Undeploy confirmation — tracks which environment is being undeployed plus
   // the two destructive query options (default OFF).
@@ -159,6 +169,12 @@ export function AgentDetailPage() {
     setRebaseFrom(null);
     setShowReviewDialog(false);
     setShowDiscardDialog(false);
+    // A refusal belongs to the agent it was given for: carried over, the dialog's
+    // "End conversations and delete" would send endAllActiveConversations for an
+    // agent the server never refused.
+    setShowDeleteDialog(false);
+    setDeleteConflict(null);
+    setDeleteOpenConversations(null);
   }, [id]);
 
   const { data: versions, error: versionsQueryError, refetch: refetchVersions } = useAgentVersions(id!);
@@ -300,8 +316,17 @@ export function AgentDetailPage() {
   const renameMutation = useUpdateAgentDescriptor();
 
   // ── Draft ──
+  /** Whether the HITL section holds a value (email recipients, Slack name, approval context) that cannot be saved (see `HitlConfigSection`). */
+  const [hitlNotifyInvalid, setHitlNotifyInvalid] = useState(false);
+  /** Whether the approval-timeout box holds text that cannot be saved (see `HitlConfigSection`). */
+  const [hitlTimeoutInvalid, setHitlTimeoutInvalid] = useState(false);
+  /** Whether a tool approval rule holds a value that cannot be saved (see `ToolApprovalsEditor`). */
+  const [hitlToolApprovalsInvalid, setHitlToolApprovalsInvalid] = useState(false);
   const editable = draft ?? agent;
-  const isDirty = isAgentDraftDirty(draft, agent);
+  // An unsavable value typed into the HITL section (a Slack name with '|', bad email
+  // recipients) is not in `draft`, but it is an unsaved edit all the same: it must
+  // show as one, enable Discard and trip the leave-page guard.
+  const isDirty = isAgentDraftDirty(draft, agent) || hitlNotifyInvalid;
   const changedFields = useMemo(() => changedAgentFields(draft, agent), [draft, agent]);
   const isSaving = updateAgentMutation.isPending;
   /**
@@ -335,16 +360,22 @@ export function AgentDetailPage() {
   const [ceilingInvalid, setCeilingInvalid] = useState(false);
   /** Whether the max-continuations box holds a count that cannot be saved (see `ContinuationSection`). */
   const [continuationInvalid, setContinuationInvalid] = useState(false);
-  /** Whether the approval-email recipients box holds a list that cannot be saved (see `HitlConfigSection`). */
-  const [hitlNotifyInvalid, setHitlNotifyInvalid] = useState(false);
+  /** Bumped by a discard so sections holding state outside the draft start over. */
+  const [discardCount, setDiscardCount] = useState(0);
   /** Whether the Ratings section holds a value the backend would refuse (see `RatingConfigSection`). */
   const [ratingInvalid, setRatingInvalid] = useState(false);
 
   /** Writes the draft as one new version. Resolves whether it landed. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
-    if (!draft || !isDirty) return true;
+    if (!isDirty) return true;
     // Every save path comes through here — the buttons, the shortcut and the
     // leave-page guard — so this is the one place that can refuse them all.
+    if (configPending) {
+      // The version being loaded is the one the save would address, while the
+      // draft still sits on the previous one: wait until its edits are carried over.
+      toast.error(t("agentDetail.saveWaitForVersion", "The latest version is still loading — save again in a moment."));
+      return false;
+    }
     if (ceilingInvalid) {
       toast.error(t("agentDetail.maxCostInvalid", "Enter an amount of 0 or more, or leave empty for unlimited."));
       return false;
@@ -361,7 +392,25 @@ export function AgentDetailPage() {
       toast.error(
         t(
           "agentDetail.hitlNotifyFixBeforeSave",
-          "Fix the approval email recipients, or switch email notifications off, before saving.",
+          "Fix the highlighted Human-in-the-Loop settings (approval email recipients, Slack integration name, approval context), or switch them off, before saving.",
+        ),
+      );
+      return false;
+    }
+    if (hitlTimeoutInvalid) {
+      toast.error(
+        t(
+          "agentDetail.hitlTimeoutFixBeforeSave",
+          "Enter the approval timeout as an ISO-8601 duration (for example PT15M), or choose a policy without a timeout, before saving.",
+        ),
+      );
+      return false;
+    }
+    if (hitlToolApprovalsInvalid) {
+      toast.error(
+        t(
+          "agentDetail.toolApprovalsFixBeforeSave",
+          "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving.",
         ),
       );
       return false;
@@ -370,6 +419,8 @@ export function AgentDetailPage() {
       toast.error(t("agentDetail.rating.invalid", "Fix the highlighted fields in Ratings before saving."));
       return false;
     }
+    // Only an unsavable HITL value was pending, and it was refused above.
+    if (!draft) return true;
     const sent = draft;
     try {
       const result = await updateAgentMutation.mutateAsync({ id: id!, version: resolvedVersion, agent: sent });
@@ -405,6 +456,7 @@ export function AgentDetailPage() {
   }, [
     draft,
     isDirty,
+    configPending,
     agent,
     updateAgentMutation,
     id,
@@ -414,6 +466,8 @@ export function AgentDetailPage() {
     ceilingInvalid,
     continuationInvalid,
     hitlNotifyInvalid,
+    hitlTimeoutInvalid,
+    hitlToolApprovalsInvalid,
     ratingInvalid,
   ]);
 
@@ -427,6 +481,8 @@ export function AgentDetailPage() {
 
   function confirmDiscard() {
     setDraft(null);
+    // Section-local state (a retained unsavable draft) is not in `draft`: remount.
+    setDiscardCount((n) => n + 1);
     setShowDiscardDialog(false);
     setShowReviewDialog(false);
   }
@@ -435,18 +491,45 @@ export function AgentDetailPage() {
   // blocker asks, and offers Save & leave because this page can save on demand.
   useUnsavedChangesGuard(isDirty, { onSave: saveDraft });
 
-  // Ctrl/Cmd+S saves while there is something to save.
+  // Ctrl/Cmd+S saves while there is something to save — after the focused
+  // field has committed what is typed in it (commitFocusedField): a draft held
+  // until blur, a tool-approval pattern for one, was otherwise left out of the
+  // save. The draft may only become dirty with that commit, so the shortcut is
+  // always listened for and decides from the render that follows.
+  //
+  // Only for this page's own fields: focus in an open dialog (inline in the
+  // page or portalled out of it) or in the chat drawer's composer (outside it) is
+  // not the agent editor, and a Ctrl+S there must neither move that field's
+  // focus nor save the agent behind it. With nothing focused (the body), the
+  // page saves unless a dialog is open.
+  const pageRootRef = useRef<HTMLDivElement>(null);
+  const latestSave = useRef({ isDirty, isSaving, saveDraft });
+  useLayoutEffect(() => {
+    latestSave.current = { isDirty, isSaving, saveDraft };
+  });
   useEffect(() => {
-    if (!isDirty) return;
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+        const root = pageRootRef.current;
+        if (!root) return;
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        const onBody = !target || target === document.body || target === document.documentElement;
+        if (onBody) {
+          if (document.querySelector(PAGE_DIALOG_SELECTOR)) return;
+        } else if (!root.contains(target) || target.closest(PAGE_DIALOG_SELECTOR)) {
+          return;
+        }
         e.preventDefault();
-        if (!isSaving) void saveDraft();
+        commitFocusedField(root);
+        afterCommit(() => {
+          const latest = latestSave.current;
+          if (latest.isDirty && !latest.isSaving) void latest.saveDraft();
+        });
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDirty, isSaving, saveDraft]);
+  }, []);
 
   /**
    * Grant-aware, waited deploy: a restricted vault key this agent is not
@@ -503,18 +586,51 @@ export function AgentDetailPage() {
     );
   }
 
-  function handleDelete() {
+  function closeDeleteDialog(open: boolean) {
+    setShowDeleteDialog(open);
+    if (!open) {
+      setDeleteConflict(null);
+      setDeleteOpenConversations(null);
+    }
+  }
+
+  /**
+   * `endAllActiveConversations` is only ever true from the dialog's "End
+   * conversations and delete", shown after the server refused for exactly that.
+   */
+  function handleDelete(endAllActiveConversations = false) {
+    const agentId = id!;
     deleteMutation.mutate(
-      { id: id!, version: resolvedVersion },
+      endAllActiveConversations
+        ? { id: agentId, version: resolvedVersion, endAllActiveConversations: true }
+        : { id: agentId, version: resolvedVersion },
       {
         onSuccess: () => {
-          toast.success(t("common.delete") + " ✓");
-          setShowDeleteDialog(false);
+          toast.success(t("agents.deleted", "{{name}} deleted", { name: agentDisplayName }));
+          // Finished after the page moved to another agent: that one's dialog and
+          // route are not this delete's to close.
+          if (currentIdRef.current !== agentId) return;
+          closeDeleteDialog(false);
           // Gone: unsaved edits are moot, and `isDirty` has not re-rendered yet.
           allowNextNavigation();
           navigate("/manage/agents");
         },
-        onError: (err) => toast.error(getErrorMessage(err)),
+        onError: (err) => {
+          // A refusal for the agent the page has since left must not land on the
+          // agent now on screen (its "End conversations and delete" would act on it).
+          if (currentIdRef.current !== agentId) return;
+          // A 409 is the server saying something still uses the agent: keep the
+          // dialog open and show what, instead of a bare toast.
+          const open = openConversationsRefusal(err);
+          if (open) {
+            setDeleteOpenConversations(open);
+            return;
+          }
+          setDeleteOpenConversations(null);
+          const conflict = conflictDetails(err);
+          if (conflict) setDeleteConflict(conflict);
+          else toast.error(getErrorMessage(err));
+        },
       }
     );
   }
@@ -672,7 +788,7 @@ export function AgentDetailPage() {
     : undefined;
 
   return (
-    <div className="space-y-6">
+    <div ref={pageRootRef} className="space-y-6">
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-2">
@@ -951,11 +1067,15 @@ export function AgentDetailPage() {
           <p className="flex-1 text-sm text-foreground">
             {t("agentDetail.viewingOldVersion", "You are viewing version {{current}}. Latest is version {{latest}}.", { current: resolvedVersion, latest: latestVersion })}
           </p>
+          {/* Disabled like the version picker: switching remounts the sections and
+              would drop pending edits, an unsavable HITL value outside the draft included. */}
           <Button
             variant="warning"
             size="sm"
             onClick={() => handleVersionChange(latestVersion)}
+            disabled={isDirty || isSaving}
             className="shrink-0"
+            data-testid="switch-to-latest"
           >
             {t("agentDetail.switchToLatest", "Switch to latest")}
           </Button>
@@ -1239,12 +1359,14 @@ export function AgentDetailPage() {
 
       {/* Human-in-the-Loop */}
       <HitlConfigSection
-        key={`hitl-${id}-${resolvedVersion}`}
+        key={`hitl-${id}-${resolvedVersion}-${discardCount}`}
         agent={doc}
         onChange={editAgent}
         disabled={sectionsDisabled}
         modified={touched("hitlConfig")}
         onValidityChange={setHitlNotifyInvalid}
+        onTimeoutValidityChange={setHitlTimeoutInvalid}
+        onToolApprovalsValidityChange={setHitlToolApprovalsInvalid}
       />
 
       {/* Channel Connectors */}
@@ -1318,9 +1440,17 @@ export function AgentDetailPage() {
         testId="review-changes-dialog"
       >
         <div className="space-y-4 p-5">
+          {hitlNotifyInvalid && (
+            <p className="rounded-md border border-warn-300 bg-warn-50 px-3 py-2 text-xs text-warn-800" data-testid="review-pending-hitl-note">
+              {t(
+                "agentDetail.reviewPendingHitl",
+                "A Human-in-the-Loop value that cannot be saved is pending (see the highlighted field). It is not part of the document below.",
+              )}
+            </p>
+          )}
           <ResourceDiffViewer
             targetContent={agentJson(agent)}
-            sourceContent={agentJson(draft)}
+            sourceContent={agentJson(draft ?? agent)}
             labels={{
               target: t("agentDetail.savedVersion", "Saved v{{version}}", { version: resolvedVersion }),
               source: t("agentDetail.yourChanges", "Your changes"),
@@ -1445,15 +1575,27 @@ export function AgentDetailPage() {
       </AlertDialog>
 
       {/* Delete confirmation dialog */}
-      <AlertDialog
+      <DeleteAgentDialog
         open={showDeleteDialog}
-        onOpenChange={setShowDeleteDialog}
-        title={t("agents.confirmDelete")}
-        description={t("agents.confirmDeleteDescription", "This action cannot be undone. The agent and all its data will be permanently removed.")}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        onConfirm={handleDelete}
+        onOpenChange={closeDeleteDialog}
+        agentName={agentDisplayName}
+        conflict={deleteConflict}
+        openConversations={deleteOpenConversations}
         isPending={deleteMutation.isPending}
+        onConfirm={() => handleDelete()}
+        onConfirmEndingConversations={() => handleDelete(true)}
+        onReload={() => {
+          // A refused delete is usually a stale version: read the current one
+          // instead of sending the same request again.
+          closeDeleteDialog(false);
+          // An open draft was built on the version on screen. Carry its edits
+          // onto the newer one (as after a save conflict) — kept as it is, the
+          // next Save would write the old version's other blocks over the newer
+          // version's changes.
+          if (agent && isDirty) setRebaseFrom(agent);
+          setVersion(undefined);
+          void refetchVersions();
+        }}
       />
 
       {/* Export dialog */}

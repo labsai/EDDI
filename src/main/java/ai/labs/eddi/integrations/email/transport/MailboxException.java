@@ -16,6 +16,12 @@ public class MailboxException extends Exception {
         POLICY,
         /** The connection's credential could not be resolved. */
         CREDENTIAL,
+        /**
+         * The mailbox has no usable grant on its {@code MAILBOX}-bound connection —
+         * never linked, unlinked, or rejected by the provider. An administrator must
+         * link it (again); nothing a retry does fixes it.
+         */
+        NOT_CONNECTED,
         /** The server refused the login. */
         AUTHENTICATION,
         /** Connecting, TLS or the protocol exchange failed. */
@@ -25,7 +31,12 @@ public class MailboxException extends Exception {
         /** A single message could not be fetched. */
         FETCH,
         /** A message turned out larger than the limit while it was fetched. */
-        TOO_LARGE
+        TOO_LARGE,
+        /**
+         * A Message-ID search stopped at its fetch budget before it saw the copy asked
+         * for: neither found nor absent, so a caller retries rather than refuses.
+         */
+        INCOMPLETE
     }
 
     private final Category category;

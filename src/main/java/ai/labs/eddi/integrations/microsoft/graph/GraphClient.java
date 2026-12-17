@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.engine.httpclient.outbound.Profile;
 import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
+import ai.labs.eddi.secrets.SecretAccess;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
@@ -264,9 +265,10 @@ public class GraphClient {
         }
         if (status == 404 || status == 410) {
             // Graph itself just said the file exists, so a download URL that is not found
-            // or gone has expired or hiccupped: worth another try next run, with the cursor
-            // held, never "the file is gone", which would let the cursor pass a changed
-            // file.
+            // or gone has expired or hiccupped: worth another try (the queued row is
+            // retried;
+            // a file fetched while listing holds the cursor), never "the file is gone",
+            // which would settle a changed file as deleted.
             count(call, "server");
             throw new GraphException(GraphException.Kind.SERVER, status, null, null,
                     "The download URL of " + call.operation() + " answered " + status + "; the next run asks Graph again.", null);
@@ -487,14 +489,18 @@ public class GraphClient {
         }
     }
 
+    private static final SecretAccess PER_USER_SECRET_ACCESS = SecretAccess.withoutAgent("Microsoft Graph per-user call");
+
     private ResolvedCredential credential(GraphCall call, URI target) throws GraphException {
         if (connectionResolver == null || !connectionResolver.isResolvable()) {
             throw new GraphException(GraphException.Kind.CREDENTIAL, "Connections are not available in this deployment.", null);
         }
         try {
             ConnectionResolver resolver = connectionResolver.get();
+            // No per-user caller exists yet, and none knows its agent: until one does, its
+            // vault references resolve only where the grant is open to every agent.
             return call.perUser()
-                    ? resolver.resolve(call.reference(), target, call.principal())
+                    ? resolver.resolve(call.reference(), target, call.principal(), PER_USER_SECRET_ACCESS)
                     : resolver.resolveService(call.reference(), target, SERVICE_AUTH_TYPES);
         } catch (ConnectionException e) {
             count(call, "credential");

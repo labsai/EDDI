@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.configs.rules.rest;
 
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
@@ -26,6 +28,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
  * @author ginccc
  */
 @ApplicationScoped
+@OrgBound
 public class RestRuleSetStore implements IRestRuleSetStore {
     private final IRuleSetStore behaviorStore;
     private final IJsonSchemaCreator jsonSchemaCreator;
@@ -69,8 +72,8 @@ public class RestRuleSetStore implements IRestRuleSetStore {
     }
 
     @Override
-    public Response deleteRuleSet(String id, Integer version, Boolean permanent) {
-        return restVersionInfo.delete(id, version, permanent);
+    public Response deleteRuleSet(String id, Integer version, Boolean permanent, Boolean force) {
+        return restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
     }
 
     @Override
@@ -78,8 +81,9 @@ public class RestRuleSetStore implements IRestRuleSetStore {
         restVersionInfo.validateParameters(id, version);
         var behaviorConfiguration = restVersionInfo.read(id, version);
         // A copy of a stored ruleset (an agent duplicate, too): a retired condition
-        // config it carries is accepted with a WARN, as on deploy, not refused.
-        return ExistingRuleSetWrite.call(() -> restVersionInfo.create(behaviorConfiguration));
+        // config it carries is accepted with a WARN, as on deploy, and the graph
+        // checks of a save only warn.
+        return ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> restVersionInfo.create(behaviorConfiguration)));
     }
 
     @Override

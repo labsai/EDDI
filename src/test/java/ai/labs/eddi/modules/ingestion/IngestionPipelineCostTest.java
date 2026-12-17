@@ -86,9 +86,9 @@ class IngestionPipelineCostTest {
         modelFactory = mock(EmbeddingModelFactory.class);
         model = mock(EmbeddingModel.class);
         meters = new SimpleMeterRegistry();
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
             var embeddings = segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList();
@@ -306,7 +306,7 @@ class IngestionPipelineCostTest {
         double perDocument = costOfOneDocument();
         EmbeddingStore<TextSegment> failing = mock(EmbeddingStore.class);
         when(failing.addAll(any(), any())).thenThrow(new IllegalStateException("store unavailable"));
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(failing);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(failing);
 
         IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
 

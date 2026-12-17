@@ -38,7 +38,7 @@ class RestClusterAdminTest {
     private RestClusterAdmin rest;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         service = mock(ClusterAdminService.class);
         SecurityIdentity identity = mock(SecurityIdentity.class);
         Principal principal = () -> "ops-alice";
@@ -48,7 +48,7 @@ class RestClusterAdminTest {
 
     @Test
     @DisplayName("every action carries the caller's name for the audit entry")
-    void actorIsTheCaller() {
+    void actorIsTheCaller() throws Exception {
         when(service.forceRelease("conv1", 7L, "ops-alice")).thenReturn(new ActionResult("lease.release", "RELEASED", "", Map.of()));
         assertEquals("RELEASED", rest.releaseLease("conv1", new ReleaseRequest(7L)).outcome());
         rest.discardDeadLetters(new BulkRequest(List.of("1")));
@@ -61,7 +61,7 @@ class RestClusterAdminTest {
 
     @Test
     @DisplayName("a refusal answers its status with a code; NATS unreachable is 409, never a 5xx a load balancer would take for a dead node")
-    void refusals() {
+    void refusals() throws Exception {
         when(service.drain(anyString(), anyBoolean(), anyString()))
                 .thenThrow(new ClusterAdminService.ActionRefusedException(409, "LAST_NODE", "last node"));
         WebApplicationException refused = assertThrows(WebApplicationException.class, () -> rest.drainNode("n1"));
@@ -74,7 +74,7 @@ class RestClusterAdminTest {
 
     @Test
     @DisplayName("blank or oversized ids are rejected before the service is called")
-    void ids() {
+    void ids() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> rest.diagnose(" "));
         assertThrows(IllegalArgumentException.class, () -> rest.releaseLease("x".repeat(201), null));
         verifyNoInteractions(service);
@@ -82,14 +82,14 @@ class RestClusterAdminTest {
 
     @Test
     @DisplayName("the dead-letter listing asks for the captured input; it is the admin-only endpoint")
-    void listingIncludesInput() {
+    void listingIncludesInput() throws Exception {
         rest.getDeadLetters(50, null, "fenced", null, null, null, null, null);
         verify(service).deadLetters(eq(50), isNull(), any(), eq(true));
     }
 
     @Test
     @DisplayName("the read-only viewer sees that an administrator acted, not who; an administrator sees the name")
-    void actorIsHiddenFromTheViewer() {
+    void actorIsHiddenFromTheViewer() throws Exception {
         ClusterAdminModels.ActivityEvent drained = new ClusterAdminModels.ActivityEvent("1", "admin.node.drain", "warning", "n1", 5L,
                 Map.of("actor", "ops-alice@example.com", "nodeId", "n2"));
         ClusterAdminModels.ActivityEvent viewerSees = RestClusterAdmin.forCaller(drained, false);
@@ -103,7 +103,7 @@ class RestClusterAdminTest {
     @Test
     @DisplayName("the activity stream does not outlive the access token it was opened with")
     @SuppressWarnings("unchecked")
-    void streamClosesWhenTheTokenExpires() {
+    void streamClosesWhenTheTokenExpires() throws Exception {
         SecurityIdentity identity = mock(SecurityIdentity.class);
         JsonWebToken jwt = mock(JsonWebToken.class);
         long exp = System.currentTimeMillis() / 1000 + 60;

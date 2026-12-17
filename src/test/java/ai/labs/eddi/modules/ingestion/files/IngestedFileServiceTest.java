@@ -25,9 +25,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +39,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -115,6 +124,123 @@ class IngestedFileServiceTest {
 
     private static IngestedFileService.IncomingFile file(String name, int bytes) {
         return IngestedFileService.IncomingFile.of(name, "x".repeat(bytes).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("a failure releasing the admission after the file was stored leaves it accepted, in exactly one list")
+    void aFailedAdmissionReleaseDoesNotRejectAStoredFile() {
+        var failingRelease = new InMemoryIngestedFileStore() {
+            @Override
+            public <T> T withUploadAdmission(String sourceKey, Supplier<T> action) {
+                super.withUploadAdmission(sourceKey, action);
+                throw new IngestedFileStoreException("Could not take the upload admission of source " + sourceKey);
+            }
+        };
+        var releasing = new IngestedFileService(failingRelease, extractors(), pipeline, stateStore, meterRegistry);
+
+        var outcome = releasing.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("a.txt", 10)));
+
+        assertEquals(1, outcome.accepted().size());
+        assertTrue(outcome.rejected().isEmpty(), "stored, so not also rejected");
+    }
+
+    @Test
+    @DisplayName("two service instances over one store cannot both fill the last slot: the store's admission serialises the check and the store")
+    void twoInstancesCannotBothTakeTheLastSlot() throws Exception {
+        // Two services share one store and have no lock in common: only the store's
+        // admission stands between their listings and their writes.
+        var other = new IngestedFileService(fileStore, extractors(), pipeline, stateStore, meterRegistry);
+        var source = source(1, 1024L, 1_000_000L);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var go = new CountDownLatch(1);
+            Future<IngestedFileService.UploadOutcome> a = pool.submit(() -> {
+                go.await();
+                return service.upload(KB_ID, source, List.of(file("a.txt", 10)));
+            });
+            Future<IngestedFileService.UploadOutcome> b = pool.submit(() -> {
+                go.await();
+                return other.upload(KB_ID, source, List.of(file("b.txt", 10)));
+            });
+            go.countDown();
+            var outcomes = List.of(a.get(30, TimeUnit.SECONDS), b.get(30, TimeUnit.SECONDS));
+
+            assertEquals(1, outcomes.stream().mapToInt(o -> o.accepted().size()).sum(), "exactly one file is admitted");
+            assertEquals(1, fileStore.list(IngestionPipeline.stateKey(KB_ID, source)).size());
+            var refusal = outcomes.stream().flatMap(o -> o.rejected().stream()).findFirst().orElseThrow().reason();
+            assertTrue(refusal.contains("maximum of 1 files"), "refused at the check, not taken back afterwards: " + refusal);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * Branch review B-d7: each file's probe has 10 seconds, but a request could
+     * carry hundreds of slow files. Once the request's shared budget is spent, the
+     * rest are refused unread.
+     */
+    @Test
+    @DisplayName("once the request's probe budget is spent, the remaining files are refused unread")
+    void requestProbeBudget() {
+        Instant start = Instant.parse("2026-12-02T10:00:00Z");
+        var calls = new AtomicInteger();
+        // The deadline is taken at the first read; every later read is past it after
+        // the first file.
+        service.clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return calls.getAndIncrement() < 3 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+            }
+        };
+
+        var outcome = service.upload(KB_ID, source(500, 1024L, 1_000_000L), List.of(file("first.txt", 10), file("second.txt", 10)));
+
+        assertEquals(List.of("first.txt"), outcome.accepted().stream().map(IIngestedFileStore.StoredFile::fileName).toList());
+        assertEquals(1, outcome.rejected().size());
+        assertTrue(outcome.rejected().getFirst().reason().contains("took too long to check"), outcome.rejected().getFirst().reason());
+    }
+
+    @Test
+    @DisplayName("a file after the spent budget is not even read")
+    void spentBudgetFilesAreNotRead() {
+        Instant start = Instant.parse("2026-12-02T10:00:00Z");
+        var calls = new AtomicInteger();
+        service.clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return calls.getAndIncrement() < 1 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+            }
+        };
+        var reads = new AtomicInteger();
+        var unread = new IngestedFileService.IncomingFile("late.txt", 5, () -> {
+            reads.incrementAndGet();
+            return new byte[5];
+        });
+
+        var outcome = service.upload(KB_ID, source(500, 1024L, 1_000_000L), List.of(unread));
+
+        assertEquals(0, reads.get(), "refused before the read");
+        assertEquals(1, outcome.rejected().size());
     }
 
     @Nested
@@ -224,6 +350,37 @@ class IngestedFileServiceTest {
         }
 
         @Test
+        @DisplayName("a file of nothing but hidden text is refused by default, and accepted by a source that keeps hidden text")
+        void theUploadProbeFollowsTheSourcesVisibilitySetting() throws Exception {
+            byte[] hiddenOnly = hiddenOnlyDocx();
+
+            var byDefault = service.upload(KB_ID, source(500, 1_000_000L, 100_000_000L),
+                    List.of(IngestedFileService.IncomingFile.of("hidden.docx", hiddenOnly)));
+            assertTrue(byDefault.accepted().isEmpty(), "filtering is on for an upload unless the source says otherwise");
+
+            var keepsHidden = source(500, 1_000_000L, 100_000_000L);
+            var settings = new IngestionSource.IngestionSettings();
+            settings.setVisibleTextOnly(false);
+            keepsHidden.setSettings(settings);
+            var outcome = service.upload(KB_ID, keepsHidden, List.of(IngestedFileService.IncomingFile.of("hidden.docx", hiddenOnly)));
+
+            assertEquals(1, outcome.accepted().size(), outcome.rejected().toString());
+        }
+
+        private static byte[] hiddenOnlyDocx() throws IOException {
+            var bytes = new ByteArrayOutputStream();
+            try (var zip = new ZipOutputStream(bytes)) {
+                zip.putNextEntry(new ZipEntry("word/document.xml"));
+                zip.write(("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                        + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+                        + "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Only hidden words here</w:t></w:r></w:p>"
+                        + "</w:body></w:document>").getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+            return bytes.toByteArray();
+        }
+
+        @Test
         @DisplayName("uploads arriving together cannot take a source past its file limit")
         void concurrentUploadsRespectTheFileLimit() throws Exception {
             // The limits were read once, when each request arrived: two uploads
@@ -305,6 +462,33 @@ class IngestedFileServiceTest {
 
             var kept = racingStore.find(sourceKey, IngestedFileIds.forFileName("mine.txt"));
             assertTrue(kept.isPresent(), "the other instance's file must survive");
+        }
+
+        @Test
+        @DisplayName("the overshoot check keeps another instance's same-name upload even when its bytes are identical (#1179)")
+        void theOvershootCheckKeepsAnIdenticalReplacement() {
+            // Identical bytes have the identical hash, so a check by content hash could
+            // not tell the two uploads apart. The conditional delete matches the version
+            // this upload stored, which the other instance's upload replaced.
+            var source = source(1, 1000L, 1_000_000L);
+            String sourceKey = IngestionPipeline.stateKey(KB_ID, source);
+            var theirs = new AtomicReference<IIngestedFileStore.StoredFile>();
+            var racingStore = new InMemoryIngestedFileStore() {
+                @Override
+                public synchronized IIngestedFileStore.StoredFile store(String key, String fileName, String mimeType,
+                                                                        byte[] content) {
+                    IIngestedFileStore.StoredFile mine = super.store(key, fileName, mimeType, content);
+                    theirs.set(super.store(key, fileName, mimeType, content));
+                    super.store(key, "other-node.txt", "text/plain", "x".getBytes(StandardCharsets.UTF_8));
+                    return mine;
+                }
+            };
+            var racing = new IngestedFileService(racingStore, extractors(), pipeline, stateStore, meterRegistry);
+
+            racing.upload(KB_ID, source, List.of(file("mine.txt", 10)));
+
+            var kept = racingStore.find(sourceKey, IngestedFileIds.forFileName("mine.txt"));
+            assertEquals(theirs.get().version(), kept.orElseThrow().version(), "the other instance's file must survive");
         }
 
         @Test

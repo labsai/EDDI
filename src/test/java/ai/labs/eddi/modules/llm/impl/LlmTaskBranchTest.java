@@ -27,6 +27,8 @@ import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.ChatResponseMetadata;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import jakarta.inject.Provider;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -87,7 +89,7 @@ class LlmTaskBranchTest {
         });
 
         var secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> inv.getArgument(0));
         globalVariableResolver = mock(GlobalVariableResolver.class);
         when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
         when(globalVariableResolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
@@ -579,13 +581,14 @@ class LlmTaskBranchTest {
                         @Override
                         public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
                             handler.onPartialResponse("private-intermediate");
-                            handler.onCompleteResponse(ChatResponse.builder().aiMessage(aiMessage("private-intermediate")).build());
+                            handler.onCompleteResponse(ChatResponse.builder().aiMessage(aiMessage("private-intermediate"))
+                                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
                         }
                     };
                 }
             });
             var secretResolver = mock(SecretResolver.class);
-            when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+            when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> inv.getArgument(0));
             var registry = new ChatModelRegistry(builders, globalVariableResolver, secretResolver, null, mock(VaultHostAllowlist.class));
             var counterweightService = new CounterweightService(mockSnippetService, new SimpleMeterRegistry());
             counterweightService.initMetrics();

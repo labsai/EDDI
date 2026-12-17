@@ -28,10 +28,12 @@ public enum StopReason {
     /** The framework asked discovery to stop, or the source could not be read. */
     CANCELLED,
     /**
-     * The provider kept answering 429 or 503 past the retry budget. A clean stop,
-     * not a failure: nothing is concluded deleted, the cursor stays at its last
-     * checkpoint, and the next run resumes. A connector reports it by throwing
-     * {@link SourceError.Throttled} from discovery.
+     * A provider kept answering 429 or 503 past its retry budget, or the embedding
+     * provider refused calls for its quota and the wait did not fit in the run. A
+     * clean stop, not a failure: the cursor stays at its last checkpoint, and the
+     * next run resumes. A connector whose listing was throttled reports it by
+     * throwing {@link SourceError.Throttled} from discovery; the pipeline reports
+     * it when the embedding provider stopped the run.
      */
     THROTTLED,
     /**

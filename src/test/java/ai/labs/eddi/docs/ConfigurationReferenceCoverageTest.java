@@ -17,6 +17,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collection;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -65,9 +66,11 @@ class ConfigurationReferenceCoverageTest {
 
     /**
      * Programmatic lookup, e.g.
-     * {@code config.getOptionalValue("eddi.deployment.env", …)}.
+     * {@code config.getOptionalValue("eddi.deployment.env", …)}, or a raw read
+     * {@code config.getConfigValue("eddi.…")}, the one lookup that tells an
+     * explicitly empty value from an unset one.
      */
-    private static final Pattern LOOKED_UP = Pattern.compile("getOptionalValue\\(\\s*\"(eddi\\.[\\w.\\-]+)\"");
+    private static final Pattern LOOKED_UP = Pattern.compile("(?:getOptionalValue|getConfigValue)\\(\\s*\"(eddi\\.[\\w.\\-]+)\"");
 
     /**
      * Expression form, e.g. {@code @Scheduled(every =
@@ -104,7 +107,7 @@ class ConfigurationReferenceCoverageTest {
      * ({@code SourceUrlValidator.REQUIRE_HTTPS_PROPERTY}) anywhere else, so a
      * same-named constant in an unrelated class cannot vouch for this one.
      */
-    private static final String CONFIG_USE = "(?:@ConfigProperty\\(\\s*name\\s*=\\s*|getOptionalValue\\(\\s*|getValue\\(\\s*)(?:\\w+\\.)*%s\\b";
+    private static final String CONFIG_USE = "(?:@ConfigProperty\\(\\s*name\\s*=\\s*|getOptionalValue\\(\\s*|getValue\\(\\s*|getConfigValue\\(\\s*)(?:\\w+\\.)*%s\\b";
 
     /**
      * Any {@code `eddi.…`} code span in the reference — how every property is
@@ -266,7 +269,10 @@ class ConfigurationReferenceCoverageTest {
             "EDDI_BIND", "EDDI_I_UNDERSTAND_PUBLIC",
             // The backend the Manager's Vite dev server proxies to
             // (ui/manager/vite.config.ts).
-            "EDDI_BACKEND_URL");
+            "EDDI_BACKEND_URL",
+            // The opt-in gcp/provision-vm.sh reads at provision time to let a VM run
+            // an install.sh that the release checksums do not list (docs/security.md).
+            "EDDI_ALLOW_UNVERIFIED_INSTALLER");
 
     /**
      * Names a document quotes deliberately because they do <em>not</em> work.
@@ -318,6 +324,18 @@ class ConfigurationReferenceCoverageTest {
      * setting one is a silent no-op". Two real defects sat in that gap.
      */
     private static TreeMap<String, String> propertiesReadByJava(Path root) {
+        // Every test in this class asks for the same scan of ~1,900 source files, so
+        // it is done once per class. A copy is handed out: callers add to theirs.
+        synchronized (READ_BY_JAVA) {
+            return new TreeMap<>(READ_BY_JAVA.computeIfAbsent(root.toAbsolutePath().normalize(),
+                    ConfigurationReferenceCoverageTest::scanJavaSources));
+        }
+    }
+
+    /** {@link #propertiesReadByJava}, per repository root, computed once. */
+    private static final Map<Path, TreeMap<String, String>> READ_BY_JAVA = new HashMap<>();
+
+    private static TreeMap<String, String> scanJavaSources(Path root) {
         var found = new TreeMap<String, String>();
         var bodies = new LinkedHashMap<String, String>();
         for (Path file : javaSources(root.resolve(Path.of("src", "main", "java")))) {
@@ -362,10 +380,15 @@ class ConfigurationReferenceCoverageTest {
             Pattern hereUse = Pattern.compile(String.format(CONFIG_USE, Pattern.quote(identifier)));
             // Qualified elsewhere: TIMEOUT_PROPERTY declared by two classes must not
             // let a use of A.TIMEOUT_PROPERTY vouch for B's.
-            Pattern elsewhereUse = Pattern.compile(
-                    String.format(CONFIG_USE, Pattern.quote(declaringClass + "." + identifier)));
+            String qualified = declaringClass + "." + identifier;
+            Pattern elsewhereUse = Pattern.compile(String.format(CONFIG_USE, Pattern.quote(qualified)));
+            // The pattern can only match where the literal `Class.IDENT` occurs, so a
+            // contains() check first is a necessary condition, not a shortcut: it
+            // changes no result, it only spares running the regex over the ~1,900
+            // sources that cannot match (most of this class's run time before).
             boolean used = hereUse.matcher(body).find()
-                    || allSources.stream().anyMatch(candidate -> elsewhereUse.matcher(candidate).find());
+                    || allSources.stream().anyMatch(candidate -> candidate.contains(qualified)
+                            && elsewhereUse.matcher(candidate).find());
             if (used) {
                 into.putIfAbsent(property, source);
             }

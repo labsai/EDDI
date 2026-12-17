@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.spi.ProviderFailure;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
+import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -136,6 +140,72 @@ class McpToolsProviderDiscoveryTest {
         return specs.stream().map(ToolSpecification::name).toList();
     }
 
+    // ==================== per-server tool cap (after the whitelist)
+    // ====================
+
+    private static McpToolProviderManager.McpToolsResult manyTools(int count) {
+        List<ToolSpecification> specs = new ArrayList<>();
+        Map<String, ToolExecutor> executors = new HashMap<>();
+        for (int i = 1; i <= count; i++) {
+            specs.add(spec("tool_" + i));
+            executors.put("tool_" + i, executor());
+        }
+        return new McpToolProviderManager.McpToolsResult(specs, executors);
+    }
+
+    @Test
+    @DisplayName("300 tools, whitelist naming tool #250: that tool is offered — the cap counts after the whitelist")
+    void whitelistedToolPastTheCapIsOffered() throws Exception {
+        var config = mcpConfig("big", "http://mcp.example/mcp");
+        config.setToolsWhitelist(List.of("tool_250"));
+        wireWorkflowWith(config);
+        when(manager.toolsPerServerCap()).thenReturn(McpToolProviderManager.DEFAULT_MAX_TOOLS_PER_SERVER);
+        when(manager.discoverTools(anyList(), any())).thenReturn(manyTools(300));
+
+        var result = provider().discover(memory);
+
+        assertEquals(List.of("tool_250"), names(result.toolSpecs()));
+        assertTrue(result.executors().containsKey("tool_250"));
+    }
+
+    @Test
+    @DisplayName("without a whitelist the cap keeps the first N of what the server offers")
+    void capAppliesToWhatRemains() throws Exception {
+        wireWorkflowWith(mcpConfig("big", "http://mcp.example/mcp"));
+        when(manager.toolsPerServerCap()).thenReturn(2);
+        when(manager.discoverTools(anyList(), any())).thenReturn(manyTools(300));
+
+        assertEquals(List.of("tool_1", "tool_2"), names(provider().discover(memory).toolSpecs()));
+    }
+
+    @Test
+    @DisplayName("two mcpcalls configs for the same server share its cap instead of doubling it")
+    void capIsPerServerAcrossConfigs() throws Exception {
+        wireAgentWithSteps(List.of(mcpStep("mc-a"), mcpStep("mc-b")));
+        var first = mcpConfig("first", "http://mcp.example/mcp");
+        var second = mcpConfig("second", "http://mcp.example/mcp");
+        when(resourceClientLibrary.getResource(any(URI.class), any()))
+                .thenAnswer(inv -> inv.getArgument(0).toString().contains("mc-a") ? first : second);
+        when(manager.toolsPerServerCap()).thenReturn(2);
+        when(manager.discoverTools(anyList(), any())).thenAnswer(inv -> {
+            List<LlmConfiguration.McpServerConfig> servers = inv.getArgument(0);
+            String prefix = servers.getFirst().getName();
+            return new McpToolProviderManager.McpToolsResult(List.of(spec(prefix + "_1"), spec(prefix + "_2"), spec(prefix + "_3")),
+                    Map.of(prefix + "_1", executor(), prefix + "_2", executor(), prefix + "_3", executor()));
+        });
+
+        assertEquals(List.of("first_1", "first_2"), names(provider().discover(memory).toolSpecs()));
+    }
+
+    @Test
+    @DisplayName("an unset cap (0) falls back to the default of 128")
+    void unsetCapIsTheDefault() throws Exception {
+        wireWorkflowWith(mcpConfig("big", "http://mcp.example/mcp"));
+        when(manager.discoverTools(anyList(), any())).thenReturn(manyTools(300));
+
+        assertEquals(McpToolProviderManager.DEFAULT_MAX_TOOLS_PER_SERVER, provider().discover(memory).toolSpecs().size());
+    }
+
     // ==================== whitelist / blacklist ====================
 
     @Test
@@ -145,7 +215,7 @@ class McpToolsProviderDiscoveryTest {
         config.setToolsWhitelist(List.of("keep"));
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("keep"), spec("drop")),
                 Map.of("keep", executor(), "drop", executor())));
 
@@ -163,7 +233,7 @@ class McpToolsProviderDiscoveryTest {
         config.setToolsBlacklist(List.of("dangerous"));
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("safe"), spec("dangerous")),
                 Map.of("safe", executor(), "dangerous", executor())));
 
@@ -181,7 +251,7 @@ class McpToolsProviderDiscoveryTest {
         config.setToolsWhitelist(List.of());
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("a")), Map.of("a", executor())));
 
         assertEquals(1, provider().discover(memory).toolSpecs().size());
@@ -194,7 +264,7 @@ class McpToolsProviderDiscoveryTest {
     void specWithoutExecutorIsSkipped() throws Exception {
         wireWorkflowWith(mcpConfig("srv", "http://mcp.example/sse"));
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("orphan")), Map.of()));
 
         var result = provider().discover(memory);
@@ -215,7 +285,7 @@ class McpToolsProviderDiscoveryTest {
         ToolSpecification firstSpec = spec("shared");
         ToolExecutor firstExecutor = executor();
         ToolExecutor secondExecutor = executor();
-        when(manager.discoverTools(anyList()))
+        when(manager.discoverTools(anyList(), any()))
                 .thenReturn(new McpToolProviderManager.McpToolsResult(
                         List.of(firstSpec), Map.of("shared", firstExecutor)))
                 .thenReturn(new McpToolProviderManager.McpToolsResult(
@@ -241,15 +311,19 @@ class McpToolsProviderDiscoveryTest {
         config.setExposeResources(Boolean.TRUE);
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        // Both calls carry the conversation's agent: an access for no agent, or one
+        // outside agent grants, would skip the secret grant check behind the apiKey.
+        when(manager.discoverTools(anyList(), eq(SecretAccess.agent(agentId)))).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("normal")), Map.of("normal", executor())));
-        when(manager.resourceBridgeTools(any())).thenReturn(new McpToolProviderManager.McpResourceBridge(
+        when(manager.resourceBridgeTools(any(), eq(SecretAccess.agent(agentId)))).thenReturn(new McpToolProviderManager.McpResourceBridge(
                 List.of(spec("srv_list_resources")), Map.of("srv_list_resources", executor())));
 
         var discovered = names(provider().discover(memory).toolSpecs());
 
         assertTrue(discovered.contains("srv_list_resources"));
         assertTrue(discovered.contains("normal"));
+        verify(manager).discoverTools(anyList(), eq(SecretAccess.agent(agentId)));
+        verify(manager).resourceBridgeTools(any(), eq(SecretAccess.agent(agentId)));
     }
 
     @Test
@@ -257,7 +331,7 @@ class McpToolsProviderDiscoveryTest {
     void resourceBridgeSkippedWhenNotOptedIn() throws Exception {
         wireWorkflowWith(mcpConfig("srv", "http://mcp.example/sse"));
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("normal")), Map.of("normal", executor())));
 
         assertEquals(List.of("normal"), names(provider().discover(memory).toolSpecs()));
@@ -271,9 +345,9 @@ class McpToolsProviderDiscoveryTest {
         config.setToolsWhitelist(List.of("nothing-matches"));
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("normal")), Map.of("normal", executor())));
-        when(manager.resourceBridgeTools(any())).thenReturn(new McpToolProviderManager.McpResourceBridge(
+        when(manager.resourceBridgeTools(any(), any())).thenReturn(new McpToolProviderManager.McpResourceBridge(
                 List.of(spec("srv_read_resource")), Map.of("srv_read_resource", executor())));
 
         assertEquals(List.of("srv_read_resource"), names(provider().discover(memory).toolSpecs()));
@@ -286,9 +360,9 @@ class McpToolsProviderDiscoveryTest {
         config.setExposeResources(Boolean.TRUE);
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("normal")), Map.of("normal", executor())));
-        when(manager.resourceBridgeTools(any())).thenThrow(new IllegalArgumentException("bad bridge"));
+        when(manager.resourceBridgeTools(any(), any())).thenThrow(new IllegalArgumentException("bad bridge"));
 
         var result = provider().discover(memory);
 
@@ -306,7 +380,7 @@ class McpToolsProviderDiscoveryTest {
     void serverFailuresArePropagated() throws Exception {
         wireWorkflowWith(mcpConfig("srv", "http://mcp.example/sse"));
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(), Map.of(),
                 List.of(new McpToolProviderManager.McpServerFailure("srv", "http://mcp.example/sse",
                         McpToolProviderManager.McpFailureKind.CONNECTION_FAILURE, "refused"))));
@@ -322,7 +396,7 @@ class McpToolsProviderDiscoveryTest {
     void contributeMapsAllFailureKinds() throws Exception {
         wireWorkflowWith(mcpConfig("srv", "http://mcp.example/sse"));
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(), Map.of(),
                 List.of(
                         new McpToolProviderManager.McpServerFailure("s1", "u",
@@ -355,7 +429,7 @@ class McpToolsProviderDiscoveryTest {
         config.setToolsBlacklist(List.of("dropped"));
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("kept"), spec("dropped")),
                 Map.of("kept", executor(), "dropped", executor())));
 

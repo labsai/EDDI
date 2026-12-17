@@ -12,13 +12,16 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.nlp.expressions.ExpressionFactory;
+import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionProvider;
 import ai.labs.eddi.modules.nlp.extensions.dictionaries.RegularDictionary;
 import ai.labs.eddi.modules.nlp.extensions.dictionaries.providers.IDictionaryProvider;
 import ai.labs.eddi.modules.nlp.extensions.normalizers.providers.INormalizerProvider;
 import ai.labs.eddi.modules.nlp.extensions.normalizers.providers.PunctuationNormalizerProvider;
 import ai.labs.eddi.modules.nlp.semantic.KeywordEmbeddingModel;
+import ai.labs.eddi.secrets.SecretAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.inject.Provider;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +35,12 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -58,7 +66,7 @@ class InputParserTaskQualityTest {
         normalizers.put(PunctuationNormalizerProvider.ID, PunctuationNormalizerProvider::new);
         task = new InputParserTask(expressionProvider, normalizers, dictionaries, new HashMap<>(), MAPPER, mock(IResourceClientLibrary.class),
                 embeddingModelFactory, meterRegistry);
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
     }
 
     private IInputParser configure(Map<String, Object> config) throws Exception {
@@ -153,6 +161,8 @@ class InputParserTaskQualityTest {
         assertEquals("日本語", InputParserTask.generateExpression("日本語"));
         assertEquals("👍", InputParserTask.generateExpression("👍"));
         assertEquals("?!", InputParserTask.generateExpression("(?!)"));
+        assertEquals("", InputParserTask.generateExpression("*"), "a value of * never generates the wildcard");
+        assertEquals("", InputParserTask.generateExpression(" ( * ) "));
     }
 
     @Nested
@@ -190,6 +200,28 @@ class InputParserTaskQualityTest {
 
             task.execute(memory, configure(Map.of("maxInputTokens", "2")));
 
+            assertEquals(Boolean.TRUE, stored(memory, MemoryKeys.EXPRESSIONS_INPUT_TRUNCATED.key()));
+        }
+
+        @Test
+        @DisplayName("a result too long to store is reduced to an unknown of the tokens read, not of words past maxInputTokens")
+        void oversizedResultKeepsTheTokenLimit() throws Exception {
+            // Each expression parses on its own, the two joined pass the 40-character
+            // limit.
+            var bounded = new InputParserTask(new ExpressionProvider(new ExpressionFactory(), new ExpressionLimits(40, 32)), normalizers,
+                    dictionaries, new HashMap<>(), MAPPER, mock(IResourceClientLibrary.class), embeddingModelFactory, meterRegistry);
+            var first = dictionaryWith("first", "alpha", "greeting(aaaaaaaaaaaa)");
+            var second = dictionaryWith("second", "beta", "greeting(bbbbbbbbbbbb)");
+            var parser = (IInputParser) bounded.configure(new HashMap<>(Map.of("maxInputTokens", "2")),
+                    new HashMap<>(Map.of("dictionaries", List.of(first, second))));
+            var memory = turn("alpha beta ignored");
+
+            bounded.execute(memory, parser);
+
+            String expressions = stored(memory, MemoryKeys.EXPRESSIONS_PARSED.key());
+            assertTrue(expressions.startsWith("unknown("), expressions);
+            assertTrue(expressions.contains("alpha"), expressions);
+            assertFalse(expressions.contains("ignored"), "a word past maxInputTokens must not become matchable: " + expressions);
             assertEquals(Boolean.TRUE, stored(memory, MemoryKeys.EXPRESSIONS_INPUT_TRUNCATED.key()));
         }
 
@@ -292,6 +324,10 @@ class InputParserTaskQualityTest {
             List<String> details = stored(memory, MemoryKeys.EXPRESSIONS_MATCHES.key());
             assertTrue(details.getFirst().contains("[semantic"), details.toString());
             assertEquals(1.0, meterRegistry.counter(InputParserTask.METRIC_SEMANTIC_FALLBACK, "outcome", "match").count());
+            // The model is built for the turn's agent, whose grants govern its secrets
+            // (#1179), and in the query role; never for another identity.
+            verify(embeddingModelFactory, atLeastOnce()).getOrCreate(any(), eq(EmbeddingInputType.QUERY), eq(SecretAccess.agent("agent-1")));
+            verify(embeddingModelFactory, never()).getOrCreate(any(), any(), argThat(access -> !SecretAccess.agent("agent-1").equals(access)));
         }
 
         /**

@@ -40,6 +40,12 @@ export interface SecretStoreResponse {
   reference: string;
   tenantId: string;
   keyName: string;
+  /**
+   * Set when a create stored a secret whose grant leaves out deployed agents that
+   * already reference it (or the check could not see every deployment). The
+   * secret IS stored; under enforce those agents are refused it at resolution.
+   */
+  warning?: string;
 }
 
 /** Why an `allowedHosts` entry was refused before it was sent. */
@@ -163,9 +169,11 @@ export function grantsAllAgents(allowedAgents?: string[] | null): boolean {
 
 /**
  * A deployed agent that references a secret and would not be on its new grant
- * list. It keeps running — the grant is checked when an agent is deployed, not
- * when a secret is resolved — but its next deployment is refused while
- * `eddi.vault.grant-enforcement=enforce`.
+ * list. While `eddi.vault.grant-enforcement=enforce` it is refused the secret
+ * (the grant is checked whenever a secret is resolved): from its next
+ * resolution on, on the node that stored the change, and on every other node
+ * once that node has received the change's invalidation event, which is
+ * asynchronous. Its next deployment is refused too.
  */
 export interface AffectedAgent {
   agentId: string;
@@ -181,6 +189,30 @@ export interface SecretGrantRequest {
   description?: string;
   /** Omitted to leave the hosts alone; `[]` removes the restriction. */
   allowedHosts?: string[];
+  /**
+   * The grant the editor loaded. When present the backend applies the write
+   * only if the stored grant is still that list, and answers 409 with the
+   * current one otherwise (`GrantConflict`), instead of putting back an agent
+   * someone revoked meanwhile.
+   */
+  expectedAllowedAgents?: string[];
+}
+
+/** The body of the 409 a stale grant write is refused with. Nothing was written. */
+export interface GrantConflict {
+  error: string;
+  reference?: string;
+  /** The grant as it is stored now. */
+  allowedAgents: string[];
+  action?: string;
+}
+
+/** The current grant from a refused (409) grant write, or null for any other error. */
+export function grantConflictOf(err: unknown): GrantConflict | null {
+  if (!(err instanceof ApiClientError) || err.status !== 409) return null;
+  const body = err.body as Partial<GrantConflict> | undefined;
+  if (!body || !Array.isArray(body.allowedAgents)) return null;
+  return { error: body.error ?? "", allowedAgents: body.allowedAgents, reference: body.reference, action: body.action };
 }
 
 export interface SecretGrantResponse {
@@ -324,7 +356,7 @@ async function throwVaultError(res: Response, action: string): Promise<never> {
 export async function listSecrets(
   tenantId: string,
 ): Promise<SecretMetadata[]> {
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     `${api.getBaseUrl()}${secretPath(tenantId)}`,
     { headers: api.getAuthHeader() },
   );
@@ -352,7 +384,7 @@ export async function storeSecret(
   if (allowedAgents) body.allowedAgents = allowedAgents;
   if (allowedHosts) body.allowedHosts = allowedHosts;
 
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     `${api.getBaseUrl()}${secretPath(tenantId, keyName)}`,
     {
       method: "PUT",
@@ -389,10 +421,13 @@ export async function updateSecretGrant(args: {
   description?: string;
   /** Undefined keeps the stored list; `[]` removes the restriction. */
   allowedHosts?: string[];
+  /** The grant the editor loaded: a write is then refused (409) if it changed meanwhile. */
+  expectedAllowedAgents?: string[];
   dryRun?: boolean;
 }): Promise<SecretGrantResponse> {
   const body: SecretGrantRequest = { allowedAgents: args.allowedAgents };
   if (args.allowedHosts !== undefined) body.allowedHosts = args.allowedHosts;
+  if (args.expectedAllowedAgents !== undefined) body.expectedAllowedAgents = args.expectedAllowedAgents;
   // Undefined means "keep the existing description"; an empty string clears it,
   // so `!== undefined` rather than a truthiness check.
   if (args.description !== undefined) body.description = args.description;
@@ -440,7 +475,7 @@ export async function deleteSecret(
   tenantId: string,
   keyName: string,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     `${api.getBaseUrl()}${secretPath(tenantId, keyName)}`,
     { method: "DELETE", headers: api.getAuthHeader() },
   );
@@ -452,7 +487,7 @@ export async function deleteSecret(
 /** Get vault health status. Parses the body on both 200 and 503. */
 export async function getVaultHealth(): Promise<VaultHealth> {
   try {
-    const res = await fetch(`${api.getBaseUrl()}${BASE}/health`, {
+    const res = await api.authorizedFetch(`${api.getBaseUrl()}${BASE}/health`, {
       headers: api.getAuthHeader(),
     });
     if (res.status === 401 || res.status === 403) {
@@ -547,7 +582,7 @@ export async function findSecret(
  * freshly generated DEK. Maps to `POST /{tenantId}/rotate-dek`.
  */
 export async function rotateDek(tenantId: string): Promise<RotateDekResponse> {
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     `${api.getBaseUrl()}${secretPath(tenantId)}/rotate-dek`,
     { method: "POST", headers: api.getAuthHeader() },
   );
@@ -568,7 +603,7 @@ export async function rotateKek(args: {
   oldKey: string;
   newKey: string;
 }): Promise<RotateKekResponse> {
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     `${api.getBaseUrl()}${BASE}/admin/rotate-kek`,
     {
       method: "POST",
@@ -594,7 +629,7 @@ export async function rotateKek(args: {
 export async function resetTenant(
   tenantId: string,
 ): Promise<ResetTenantResponse> {
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     // confirm=true: the backend refuses a reset without it (the dialog that
     // calls this has already made the admin type the tenant id).
     `${api.getBaseUrl()}${secretPath(tenantId)}/reset?confirm=true`,

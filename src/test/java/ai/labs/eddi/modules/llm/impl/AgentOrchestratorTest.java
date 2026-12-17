@@ -959,6 +959,33 @@ class AgentOrchestratorTest {
     }
 
     @Test
+    @DisplayName("an absolute URL with a template keeps the path the rendered URL would have")
+    void normalizeEndpointPath_absoluteTemplatedUrl() {
+        assertEquals("/orders/{orderId}", AgentOrchestrator.normalizeEndpointPath("https://shop.example.com/orders/{orderId}"));
+        assertEquals("/orders/{orderId}", AgentOrchestrator.normalizeEndpointPath("https://{host}/orders/{orderId}?x={y}"));
+        assertEquals("/", AgentOrchestrator.normalizeEndpointPath("https://{host}"));
+        // A '/' inside the query or fragment is not a path.
+        assertEquals("/", AgentOrchestrator.normalizeEndpointPath("https://{host}?next=/orders"));
+        assertEquals("/", AgentOrchestrator.normalizeEndpointPath("https://{host}#/orders"));
+    }
+
+    @Test
+    @DisplayName("'/', '?' and '#' inside a template expression belong to the expression, not to the URL")
+    void normalizeEndpointPath_templateExpressionsAreNotUrlSyntax() {
+        // The elvis operator's '?' in the host must not end the authority (the key
+        // collapsed to "/", which no requireApproval pattern for the endpoint matches).
+        assertEquals("/v1/orders", AgentOrchestrator.normalizeEndpointPath("https://{context.tenant ?: 'default'}.api.example.com/v1/orders"));
+        assertEquals("/v1/orders", AgentOrchestrator.normalizeEndpointPath("https://{vars.hosts['a/b']}/v1/orders?x=1"));
+        // Nor does one in the path cut the path short.
+        assertEquals("/v1/{context.kind ?: 'orders'}/list",
+                AgentOrchestrator.normalizeEndpointPath("https://{host}/v1/{context.kind ?: 'orders'}/list#top"));
+        assertEquals("/", AgentOrchestrator.normalizeEndpointPath("https://{context.tenant ?: 'default'}.api.example.com"));
+        // An expression that never closes: where the authority ends is unknown, so
+        // the configured string stays the key instead of collapsing to "/".
+        assertEquals("https://{host/v1/orders", AgentOrchestrator.normalizeEndpointPath("https://{host/v1/orders"));
+    }
+
+    @Test
     @DisplayName("a value that merely begins \"http\" is not parsed as a URL")
     void normalizeEndpointPath_doesNotMistakeANonUrlForAUrl() {
         // The case that actually distinguishes the two implementations: a value
@@ -989,9 +1016,10 @@ class AgentOrchestratorTest {
     }
 
     @Test
-    void normalizeEndpointPath_leavesAnUnparseableValueAlone() {
-        // A templated host is not a URI; matching something odd beats throwing
-        // during tool discovery.
-        assertEquals("http://{host}/x", AgentOrchestrator.normalizeEndpointPath("http://{host}/x"));
+    void normalizeEndpointPath_keepsOnlyThePathOfAnUnparseableValue() {
+        // A templated host is not a URI and must not throw during tool discovery; the
+        // path after the authority is what a read-only pattern matches against, never
+        // the whole URL.
+        assertEquals("/x", AgentOrchestrator.normalizeEndpointPath("http://{host}/x"));
     }
 }

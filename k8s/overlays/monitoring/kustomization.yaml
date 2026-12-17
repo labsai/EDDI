@@ -31,7 +31,10 @@ resources:
 # The alert rules and the dashboards, generated from copies of docs/monitoring/
 # (kustomize reads no file outside this directory). Refresh the copies with
 #   python scripts/sync-monitoring-assets.py
-# DeploymentManifestsTest fails when they drift from docs/monitoring/.
+# DeploymentManifestsTest fails when they drift from docs/monitoring/. The
+# dashboard copies keep the source's line breaks (one JSON token per line, no
+# indentation), so a merge that resolves in docs/monitoring/ resolves here too;
+# if one ever conflicts, re-run the script and take its output.
 #
 # kustomize appends a content hash to each name and rewrites the references in
 # monitoring-stack.yaml, so editing a rule or a dashboard rolls the pod that
@@ -39,7 +42,7 @@ resources:
 #
 # The Full Metrics Reference outgrew the 256 KiB limit of the
 # last-applied-configuration annotation that client-side `kubectl apply` writes,
-# so it ships as two dashboards ("… (1/2)", "… (2/2)", linked to each other),
+# so it ships as three dashboards ("… (1/3)", "… (2/3)", "… (3/3)", linked to each other),
 # each in its own ConfigMap. The sync script splits it at a row boundary;
 # docs/monitoring/ keeps the single dashboard.
 configMapGenerator:
@@ -55,6 +58,9 @@ configMapGenerator:
   - name: grafana-dashboard-full-metrics-2
     files:
       - dashboards/eddi-full-metrics-dashboard-2.json
+  - name: grafana-dashboard-full-metrics-3
+    files:
+      - dashboards/eddi-full-metrics-dashboard-3.json
   - name: grafana-dashboard-observability
     files:
       - dashboards/eddi-grafana-dashboard.json

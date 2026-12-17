@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PartitionCursor;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PurgeOutcome;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -159,6 +161,25 @@ public interface IngestionCursorStoreContract {
         store().saveCursor(CURSOR_OTHER_SOURCE, PARTITION, "kept", Instant.now(), otherRun);
         store().purgeSource(CURSOR_SOURCE);
         assertTrue(store().cursors(CURSOR_SOURCE).isEmpty(), "purgeSource");
+        assertEquals(1, store().cursors(CURSOR_OTHER_SOURCE).size(), "a purge must not touch another source");
+    }
+
+    @Test
+    @DisplayName("cursors: cleared by a generation purge, with the state they vouched for")
+    default void clearedByAGenerationPurge() {
+        String run = claim(CURSOR_SOURCE);
+        store().recordStateGeneration(CURSOR_SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        assertTrue(store().saveCursor(CURSOR_SOURCE, PARTITION, "a", Instant.now(), run));
+        close(run, CURSOR_SOURCE);
+        String otherRun = claim(CURSOR_OTHER_SOURCE);
+        store().saveCursor(CURSOR_OTHER_SOURCE, PARTITION, "kept", Instant.now(), otherRun);
+
+        String purge = claim(CURSOR_SOURCE);
+        assertEquals(PurgeOutcome.PURGED, store().purgeSourceGeneration(CURSOR_SOURCE, "gen-1", purge));
+
+        // Kept, the next run would resume a change feed over a source whose documents
+        // were just forgotten, and never list what came before the cursor.
+        assertTrue(store().cursors(CURSOR_SOURCE).isEmpty());
         assertEquals(1, store().cursors(CURSOR_OTHER_SOURCE).size(), "a purge must not touch another source");
     }
 

@@ -10,13 +10,18 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.exception.UnsupportedFeatureException;
+import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
 import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
+import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.filter.Filter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -25,10 +30,12 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -46,6 +53,12 @@ import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metad
  */
 @ApplicationScoped
 public class KnowledgeBaseInspector {
+
+    /**
+     * Inspection is not an agent; see
+     * {@code RagIngestionService.KNOWLEDGE_BASE_INGESTION}.
+     */
+    private static final SecretAccess INSPECTION = SecretAccess.withoutAgent("knowledge base inspection");
 
     private static final Logger LOGGER = Logger.getLogger(KnowledgeBaseInspector.class);
 
@@ -69,6 +82,14 @@ public class KnowledgeBaseInspector {
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final EmbeddingModelFactory embeddingModelFactory;
 
+    /**
+     * Refuses a search in a vector space other than the store's. Field-injected so
+     * the constructor keeps its shape; null when built by hand, which skips the
+     * check.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
+
     @Inject
     public KnowledgeBaseInspector(IIngestionStateStore stateStore, IIngestedFileStore fileStore,
             EmbeddingStoreFactory embeddingStoreFactory, EmbeddingModelFactory embeddingModelFactory) {
@@ -77,6 +98,10 @@ public class KnowledgeBaseInspector {
         this.embeddingStoreFactory = embeddingStoreFactory;
         this.embeddingModelFactory = embeddingModelFactory;
     }
+
+    /** Field-injected; null in tests built with {@code new}. */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
 
     /** One document a source has ingested, as its ingestion state records it. */
     public record DocumentSummary(
@@ -120,6 +145,9 @@ public class KnowledgeBaseInspector {
                 .limit(MAX_DOCUMENTS)
                 // The marker row the orphan sweep keeps is bookkeeping, not a document.
                 .filter(state -> !IngestionPipeline.SWEEP_MARKER.equals(state.documentId()))
+                // Nor is a row the work table created for a document still queued: it
+                // was never ingested, and would read as "removed" with no dates.
+                .filter(state -> !isQueuedOnly(state))
                 .map(state -> summarize(state, source, fileNames))
                 .filter(summary -> needle == null
                         || summary.documentId().toLowerCase(Locale.ROOT).contains(needle)
@@ -132,6 +160,14 @@ public class KnowledgeBaseInspector {
         int from = Math.min(Math.max(0, offset), matching.size());
         int to = Math.min(matching.size(), from + Math.max(1, limit));
         return new DocumentPage(matching.size(), truncated, matching.subList(from, to));
+    }
+
+    /**
+     * A row that exists only because the work table queued a document that was
+     * never ingested: no vectors, no content hash, no ingestion date.
+     */
+    static boolean isQueuedOnly(DocumentState state) {
+        return state.tombstoned() && state.contentHash() == null && state.lastIngestedAt() == null;
     }
 
     /** One chunk of text as the vector store holds it. */
@@ -153,15 +189,42 @@ public class KnowledgeBaseInspector {
      */
     public List<Chunk> documentChunks(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
                                       String documentId, int limit) {
+        return documentChunkPage(ragConfigId, knowledgeBase, source, documentId, limit).chunks();
+    }
+
+    /**
+     * A document's chunks, and whether it has more than were returned.
+     *
+     * @param truncated
+     *            the document has more chunks than {@code limit} (at most
+     *            {@link #MAX_CHUNKS}) allowed; the rest are not listed.
+     *            {@code true} is reliable; {@code false} means the search found no
+     *            more, which on a store that filters after an approximate index
+     *            scan (pgvector with an HNSW index) is not a count: no supported
+     *            store offers an exact, store-independent one
+     */
+    public record ChunkPage(List<Chunk> chunks, boolean truncated) {
+    }
+
+    /**
+     * As {@link #documentChunks}, saying when the list is not the whole document.
+     * The store has no "list everything", so the chunks come from a similarity
+     * search; asking for one more than the limit is how a cut-off is noticed.
+     */
+    public ChunkPage documentChunkPage(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                       String documentId, int limit) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         Filter filter = metadataKey(IngestionPipeline.METADATA_DOCUMENT_ID).isEqualTo(documentId)
                 .and(metadataKey(IngestionPipeline.METADATA_SOURCE_KEY).isEqualTo(sourceKey));
         int max = clamp(limit, 1, MAX_CHUNKS);
-        List<EmbeddingMatch<TextSegment>> matches = search(ragConfigId, knowledgeBase, documentId, filter, max, 0.0);
-        return matches.stream()
+        List<EmbeddingMatch<TextSegment>> matches = search(ragConfigId, knowledgeBase, documentId, filter, max + 1, 0.0);
+        boolean truncated = matches.size() > max;
+        List<Chunk> chunks = matches.stream()
+                .limit(max)
                 .map(match -> toChunk(match, false))
                 .sorted(Comparator.comparing(Chunk::index, Comparator.nullsLast(Comparator.naturalOrder())))
                 .toList();
+        return new ChunkPage(chunks, truncated);
     }
 
     /**
@@ -179,17 +242,56 @@ public class KnowledgeBaseInspector {
                 ? null
                 : metadataKey(IngestionPipeline.METADATA_SOURCE_KEY)
                         .isEqualTo(IngestionPipeline.stateKey(ragConfigId, source));
-        return search(ragConfigId, knowledgeBase, query, filter, clamp(maxResults, 1, MAX_SEARCH_RESULTS),
+        // The same folder scope an agent's retrieval applies, so a search shows what
+        // an agent would get.
+        int wanted = clamp(maxResults, 1, MAX_SEARCH_RESULTS);
+        FolderScopeRetrievalFilter.Scopes scopes = new FolderScopeRetrievalFilter(stateStore)
+                .forKnowledgeBase(ragConfigId, knowledgeBase);
+        return search(ragConfigId, knowledgeBase, query, filter, scopes.fetchSize(wanted),
                 Math.max(0.0, Math.min(1.0, minScore)))
                 .stream()
+                .filter(match -> match.embedded() == null || scopes.admits(match.embedded().metadata()))
+                .limit(wanted)
                 .map(match -> toChunk(match, true))
                 .toList();
     }
 
+    /**
+     * Pins every failure to the credentials of the clients it used, read while
+     * holding them (see {@link ResolvedCredentials#pin}): the REST layer redacts
+     * the failure's log line with exactly those, even if a rotation has since
+     * evicted the clients and their references resolve to something else. The
+     * caller itself only ever gets a fixed sentence ({@code RagFailures}).
+     */
     private List<EmbeddingMatch<TextSegment>> search(String ragConfigId, RagConfiguration knowledgeBase, String text,
                                                      Filter narrowing, int maxResults, double minScore) {
-        Embedding queryVector = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.QUERY)
-                .embed(text).content();
+        Set<String> clientCredentials = new HashSet<>();
+        try {
+            return searchWith(ragConfigId, knowledgeBase, text, narrowing, maxResults, minScore, clientCredentials);
+        } catch (RuntimeException e) {
+            ResolvedCredentials.pin(resolvedCredentials, e, clientCredentials);
+            throw e;
+        }
+    }
+
+    private List<EmbeddingMatch<TextSegment>> searchWith(String ragConfigId, RagConfiguration knowledgeBase, String text,
+                                                         Filter narrowing, int maxResults, double minScore,
+                                                         Set<String> clientCredentials) {
+        // The store's grant first: a store key the grant withholds would refuse the
+        // search anyway, after the query had been sent to (and paid for at) the
+        // embedding provider. The lookup below checks again.
+        embeddingStoreFactory.requireGranted(knowledgeBase, INSPECTION);
+        if (vectorSpaceGuard != null) {
+            // Before the query is embedded: no provider call for a search that cannot
+            // be answered.
+            vectorSpaceGuard.requireCompatible(ragConfigId, knowledgeBase);
+        }
+        EmbeddingModel model = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.QUERY, INSPECTION);
+        clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
+        Embedding queryVector = model.embed(text).content();
+        if (vectorSpaceGuard != null) {
+            vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, queryVector.dimension(), false);
+        }
         // Retrieval's own isolation, always: a knowledge base in the per-id layout
         // only ever sees the chunks tagged with its own id, even in a shared table.
         Filter isolation = EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase);
@@ -201,8 +303,15 @@ public class KnowledgeBaseInspector {
                 .minScore(minScore)
                 .filter(filter)
                 .build();
+        EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, INSPECTION);
+        clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
         try {
-            return embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase).search(request).matches();
+            List<EmbeddingMatch<TextSegment>> matches = store.search(request).matches();
+            if (vectorSpaceGuard != null && !matches.isEmpty()) {
+                // The store holds vectors: an unrecorded model is recorded now.
+                vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(model));
+            }
+            return matches;
         } catch (UnsupportedFeatureException e) {
             LOGGER.infof("The vector store of knowledge base %s cannot filter by metadata: %s",
                     LogSanitizer.sanitize(ragConfigId), e.getMessage());
@@ -234,7 +343,10 @@ public class KnowledgeBaseInspector {
             return new DocumentSummary(id, fileNames.getOrDefault(id, id), null, state.firstIngestedAt(),
                     state.lastIngestedAt(), state.missedRuns(), state.tombstoned());
         }
-        return new DocumentSummary(id, id, id, state.firstIngestedAt(), state.lastIngestedAt(), state.missedRuns(),
+        // A crawled page's id is its URL. Any other source's id is the provider's
+        // file id, which is no link at all.
+        String url = IngestionSource.TYPE_WEB.equals(source.typeOrDefault()) ? id : null;
+        return new DocumentSummary(id, id, url, state.firstIngestedAt(), state.lastIngestedAt(), state.missedRuns(),
                 state.tombstoned());
     }
 

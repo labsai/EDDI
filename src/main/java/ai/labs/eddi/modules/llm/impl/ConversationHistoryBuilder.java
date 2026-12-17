@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.ConversationLog;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.ConversationSummaryConfig;
 import dev.langchain4j.data.message.*;
 import dev.langchain4j.model.TokenCountEstimator;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -41,6 +42,74 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 class ConversationHistoryBuilder {
 
     private static final Logger LOGGER = Logger.getLogger(ConversationHistoryBuilder.class);
+
+    /**
+     * The user turn sent when a request would otherwise hold no user or assistant
+     * message at the opening of a conversation (the greeting step). A default for
+     * the task's {@code emptyInputPrompt} parameter, not a switch.
+     */
+    static final String DEFAULT_EMPTY_INPUT_PROMPT = "(The conversation has just started. Greet the user.)";
+
+    /**
+     * The default when the conversation is already under way (for example a task
+     * with {@code logSizeLimit: 0} and no {@code prompt}), where greeting would be
+     * wrong.
+     */
+    static final String DEFAULT_CONTINUE_PROMPT = "(Continue the conversation.)";
+
+    /**
+     * Whether this is the opening of the conversation: a single step that carries
+     * no user input yet. That is the greeting that runs at CONVERSATION_START.
+     */
+    static boolean isConversationOpening(IConversationMemory memory) {
+        var outputs = memory.getConversationOutputs();
+        if (outputs == null || outputs.isEmpty()) {
+            return true;
+        }
+        if (outputs.size() > 1) {
+            return false;
+        }
+        return isNullOrEmpty(outputs.getFirst().get("input", String.class));
+    }
+
+    /**
+     * The turn to add: the configured {@code emptyInputPrompt} when set and not
+     * blank, otherwise the opening default at the start of the conversation and the
+     * neutral continue default afterwards.
+     */
+    static String resolveEmptyInputPrompt(String configured, IConversationMemory memory) {
+        if (!isNullOrEmpty(configured) && !configured.isBlank()) {
+            return configured;
+        }
+        return isConversationOpening(memory) ? DEFAULT_EMPTY_INPUT_PROMPT : DEFAULT_CONTINUE_PROMPT;
+    }
+
+    /**
+     * Guarantees the request carries conversational content. Providers reject a
+     * request with no user/assistant turn (Gemini:
+     * "GenerateContentRequest.contents: contents is not specified", because EDDI
+     * sends system messages as the system instruction, not as contents). That is
+     * exactly what a greeting at conversation start produces: the opening step has
+     * no user input, so history is empty and only the system message remains.
+     * <p>
+     * When the list holds system messages but no {@link UserMessage} or
+     * {@link AiMessage}, a user turn is appended (see
+     * {@link #resolveEmptyInputPrompt}). A list that already has content and a
+     * completely empty list (the caller skips the call) are left unchanged. The
+     * turn exists only in the request: it is never written to conversation memory.
+     */
+    static void withConversationalContent(List<ChatMessage> messages, IConversationMemory memory, String configuredPrompt) {
+        if (messages.isEmpty()) {
+            return;
+        }
+        for (ChatMessage message : messages) {
+            if (message instanceof UserMessage || message instanceof AiMessage) {
+                return;
+            }
+        }
+        LOGGER.debug("Request has no user or assistant message; adding the empty-input turn (request-only)");
+        messages.add(UserMessage.from(resolveEmptyInputPrompt(configuredPrompt, memory)));
+    }
 
     /**
      * Build the full list of ChatMessages for an LLM call (step-count mode).
@@ -121,6 +190,26 @@ class ConversationHistoryBuilder {
      */
     List<ChatMessage> buildMessages(IConversationMemory memory, String systemMessage, String prompt, int logSizeLimit,
                                     boolean includeFirstAgentMessage, String summaryPrefix, int skipSteps) {
+        return buildMessages(memory, systemMessage, prompt, logSizeLimit, includeFirstAgentMessage, summaryPrefix, skipSteps, false, null);
+    }
+
+    /**
+     * As above, plus the request-only turn added when the request would otherwise
+     * carry no user/assistant message.
+     *
+     * @param emptyInputPrompt
+     *            the task's configured {@code emptyInputPrompt} (null or blank =
+     *            the situation-dependent default)
+     */
+    List<ChatMessage> buildMessages(IConversationMemory memory, String systemMessage, String prompt, int logSizeLimit,
+                                    boolean includeFirstAgentMessage, String summaryPrefix, int skipSteps, String emptyInputPrompt) {
+        return buildMessages(memory, systemMessage, prompt, logSizeLimit, includeFirstAgentMessage, summaryPrefix, skipSteps, true,
+                emptyInputPrompt);
+    }
+
+    private List<ChatMessage> buildMessages(IConversationMemory memory, String systemMessage, String prompt, int logSizeLimit,
+                                            boolean includeFirstAgentMessage, String summaryPrefix, int skipSteps, boolean ensureContent,
+                                            String emptyInputPrompt) {
 
         systemMessage = composeSystemMessage(systemMessage, summaryPrefix);
 
@@ -130,13 +219,14 @@ class ConversationHistoryBuilder {
         if (skipSteps > 0) {
             chatMessages = generateMessagesFromOutputs(memory, skipSteps, logSizeLimit, includeFirstAgentMessage);
         } else {
-            chatMessages = new ArrayList<>(new ConversationLogGenerator(memory).generate(logSizeLimit, includeFirstAgentMessage, true, true)
-                    .getMessages().stream().map(this::convertMessage).toList());
+            chatMessages = new ArrayList<>(
+                    new ConversationLogGenerator(memory).generate(logSizeLimit, includeFirstAgentMessage, true, true, false)
+                            .getMessages().stream().map(this::convertMessage).toList());
         }
 
         // If a custom prompt is defined, replace the last user input with it
         if (!isNullOrEmpty(prompt)) {
-            replaceCurrentInput(chatMessages, prompt, memory, skipSteps == 0);
+            replaceCurrentInput(chatMessages, prompt, memory);
         }
 
         // Assemble full message list: system + history
@@ -145,6 +235,9 @@ class ConversationHistoryBuilder {
             messages.add(new SystemMessage(systemMessage));
         }
         messages.addAll(chatMessages);
+        if (ensureContent) {
+            withConversationalContent(messages, memory, emptyInputPrompt);
+        }
 
         return messages;
     }
@@ -221,6 +314,25 @@ class ConversationHistoryBuilder {
     List<ChatMessage> buildTokenAwareMessages(IConversationMemory memory, String systemMessage, String prompt, int maxContextTokens,
                                               int anchorFirstSteps, boolean includeFirstAgentMessage, TokenCountEstimator estimator,
                                               String summaryPrefix, int skipSteps) {
+        return buildTokenAwareMessages(memory, systemMessage, prompt, maxContextTokens, anchorFirstSteps, includeFirstAgentMessage, estimator,
+                summaryPrefix, skipSteps, false, null);
+    }
+
+    /**
+     * As above, plus the request-only turn added when the request would otherwise
+     * carry no user/assistant message ({@code emptyInputPrompt}: the configured
+     * text, null or blank = the situation-dependent default).
+     */
+    List<ChatMessage> buildTokenAwareMessages(IConversationMemory memory, String systemMessage, String prompt, int maxContextTokens,
+                                              int anchorFirstSteps, boolean includeFirstAgentMessage, TokenCountEstimator estimator,
+                                              String summaryPrefix, int skipSteps, String emptyInputPrompt) {
+        return buildTokenAwareMessages(memory, systemMessage, prompt, maxContextTokens, anchorFirstSteps, includeFirstAgentMessage, estimator,
+                summaryPrefix, skipSteps, true, emptyInputPrompt);
+    }
+
+    private List<ChatMessage> buildTokenAwareMessages(IConversationMemory memory, String systemMessage, String prompt, int maxContextTokens,
+                                                      int anchorFirstSteps, boolean includeFirstAgentMessage, TokenCountEstimator estimator,
+                                                      String summaryPrefix, int skipSteps, boolean ensureContent, String emptyInputPrompt) {
 
         systemMessage = composeSystemMessage(systemMessage, summaryPrefix);
 
@@ -229,13 +341,13 @@ class ConversationHistoryBuilder {
         if (skipSteps > 0) {
             allMessages = generateMessagesFromOutputs(memory, skipSteps, -1, includeFirstAgentMessage);
         } else {
-            allMessages = new ArrayList<>(new ConversationLogGenerator(memory).generate(-1, includeFirstAgentMessage, true, true).getMessages()
-                    .stream().map(this::convertMessage).toList());
+            allMessages = new ArrayList<>(new ConversationLogGenerator(memory).generate(-1, includeFirstAgentMessage, true, true, false)
+                    .getMessages().stream().map(this::convertMessage).toList());
         }
 
         // If a custom prompt is defined, replace the last user input with it
         if (!isNullOrEmpty(prompt)) {
-            replaceCurrentInput(allMessages, prompt, memory, skipSteps == 0);
+            replaceCurrentInput(allMessages, prompt, memory);
         }
 
         // If conversation is short enough, try to fit everything
@@ -247,6 +359,9 @@ class ConversationHistoryBuilder {
                 messages.add(new SystemMessage(systemMessage));
             }
             messages.addAll(allMessages);
+            if (ensureContent) {
+                withConversationalContent(messages, memory, emptyInputPrompt);
+            }
             return messages;
         }
 
@@ -357,6 +472,9 @@ class ConversationHistoryBuilder {
         }
 
         messages.addAll(recentMessages);
+        if (ensureContent) {
+            withConversationalContent(messages, memory, emptyInputPrompt);
+        }
 
         return messages;
     }
@@ -402,6 +520,16 @@ class ConversationHistoryBuilder {
 
         var allSteps = memory.getAllSteps();
         var result = new ArrayList<ChatMessage>();
+        int summaryBoundary = Math.min(skipSteps, outputs.size());
+        if (skipSteps > 0 && startIndex > summaryBoundary) {
+            // The step limit cut turns the summary does not cover yet (it is behind:
+            // failing, falling back, or skipped). Said rather than silent: the summary
+            // header claims everything before these turns is condensed.
+            result.add(SystemMessage.from(String.format(
+                    "[... %d turns between the conversation summary and the turns below are omitted from context; they are "
+                            + "not in the summary yet ...]",
+                    startIndex - summaryBoundary)));
+        }
         boolean mergeNextUser = false;
         for (int i = startIndex; i < outputs.size(); i++) {
             var output = outputs.get(i);
@@ -480,23 +608,27 @@ class ConversationHistoryBuilder {
      * Replaces the current turn's input with the configured prompt. When the turn
      * before was a fallback its unanswered question was merged into the same user
      * message (to keep roles alternating); that earlier question stays, and only
-     * the current input's contents are replaced.
-     *
-     * @param inputFilesAreContents
-     *            whether the history was built by {@link ConversationLogGenerator}
-     *            (input files are separate contents ahead of the text) rather than
-     *            from the plain outputs
+     * the current input's contents are replaced: its text, the last content (the
+     * history a model sees carries no input files, so there is nothing ahead of
+     * it).
      */
-    private static void replaceCurrentInput(List<ChatMessage> messages, String prompt, IConversationMemory memory,
-                                            boolean inputFilesAreContents) {
+    private static void replaceCurrentInput(List<ChatMessage> messages, String prompt, IConversationMemory memory) {
         ChatMessage last = messages.isEmpty() ? null : messages.removeLast();
+        if (last != null && !isCurrentInput(last, memory)) {
+            // The history does not end on this turn's input: the turn already has output
+            // (an earlier LLM task or an output step ran first), or it has no input at
+            // all. Removing the last message deleted that answer, or the previous turn's,
+            // and left the real input in place. Nothing is replaced; the prompt follows.
+            messages.add(last);
+            messages.add(UserMessage.from(prompt));
+            return;
+        }
         var outputs = memory.getConversationOutputs();
         if (last instanceof UserMessage user && outputs != null && outputs.size() >= 2
                 && ConversationLogGenerator.isFallbackStep(memory.getAllSteps(), outputs.size() - 2)) {
-            int current = 1 + (inputFilesAreContents ? ConversationLogGenerator.inputFileCount(outputs.getLast()) : 0);
             var contents = user.contents();
-            if (contents.size() > current) {
-                var merged = new ArrayList<>(contents.subList(0, contents.size() - current));
+            if (contents.size() > 1) {
+                var merged = new ArrayList<>(contents.subList(0, contents.size() - 1));
                 merged.add(TextContent.from(prompt));
                 messages.add(UserMessage.from(merged));
                 return;
@@ -506,23 +638,56 @@ class ConversationHistoryBuilder {
     }
 
     /**
-     * Convert an EDDI ConversationPart into a langchain4j ChatMessage. Supports
-     * multi-modal content (text, image, pdf, audio, video) for user messages.
+     * The step limit for a history that starts at a rolling summary's boundary.
+     * <p>
+     * The turns past the summary are its verbatim window. A step limit no larger
+     * than {@code recentWindowSteps} cut into that window on every turn, so a turn
+     * left the window before the summary reached it and the model saw it in
+     * neither. Such a limit is raised to what a working summary leaves past its
+     * boundary: {@code recentWindowSteps} plus the current turn. A larger limit, or
+     * none ({@code <= 0}), is kept.
+     */
+    static int stepLimitWithSummary(int logSizeLimit, int recentWindowSteps) {
+        // The window the summarizer uses: it raises a value below 1 to the default
+        // (validate() on its own copy; the task's configuration is shared).
+        int window = recentWindowSteps < 1 ? ConversationSummaryConfig.DEFAULT_RECENT_WINDOW_STEPS : recentWindowSteps;
+        return logSizeLimit > 0 && logSizeLimit <= window ? window + 1 : logSizeLimit;
+    }
+
+    /**
+     * Whether {@code last}, the last message of a built history, is this turn's
+     * input: a user message while the current step has an input. A step with output
+     * ends on an assistant message, and a step without input contributes no user
+     * message, so the last user message is then an earlier turn's.
+     */
+    private static boolean isCurrentInput(ChatMessage last, IConversationMemory memory) {
+        if (!(last instanceof UserMessage)) {
+            return false;
+        }
+        var outputs = memory.getConversationOutputs();
+        return outputs != null && !outputs.isEmpty() && outputs.getLast().get("input", String.class) != null;
+    }
+
+    /**
+     * Convert an EDDI ConversationPart into a langchain4j ChatMessage. Only text
+     * contents are carried over. A non-text content of a transcript is a URL a
+     * client once sent as legacy {@code inputFiles}, never checked; turned into an
+     * image, PDF, audio or video part, some model clients (Ollama's among them)
+     * fetch it from inside the EDDI JVM, outside every SSRF check. Files reach a
+     * model through the attachment pipeline instead ({@code AttachmentForwarder}).
      */
     ChatMessage convertMessage(ConversationLog.ConversationPart eddiMessage) {
         return switch (eddiMessage.getRole().toLowerCase()) {
             case "user" -> {
                 var contentList = new LinkedList<Content>();
                 for (var content : eddiMessage.getContent()) {
-                    switch (content.getType()) {
-                        case text -> contentList.add(TextContent.from(content.getValue()));
-                        case pdf -> contentList.add(PdfFileContent.from(content.getValue()));
-                        case audio -> contentList.add(AudioContent.from(content.getValue()));
-                        case video -> contentList.add(VideoContent.from(content.getValue()));
-                        case image -> contentList.add(ImageContent.from(content.getValue()));
-                        default -> {
-                        }
+                    if (content.getType() == ConversationLog.ConversationPart.ContentType.text) {
+                        contentList.add(TextContent.from(content.getValue()));
                     }
+                }
+                if (contentList.isEmpty()) {
+                    // A message needs a content; one made only of files keeps an empty text.
+                    contentList.add(TextContent.from(""));
                 }
                 yield UserMessage.from(contentList);
             }

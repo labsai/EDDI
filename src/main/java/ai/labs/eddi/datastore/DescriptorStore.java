@@ -99,6 +99,8 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
 
     private final ModifiableHistorizedResourceStore<T> descriptorResourceStore;
     private final IResourceStorage<T> resourceStorage;
+    /** Built on first use by {@link #readDescriptorFromPrimary}. */
+    private volatile HistorizedResourceStore<T> primaryDescriptorStore;
 
     public DescriptorStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder, Class<T> documentType) {
         this(storageFactory, documentBuilder, documentType, COLLECTION_DESCRIPTORS);
@@ -267,19 +269,35 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
         return descriptorResourceStore.read(resourceId, version);
     }
 
+    /**
+     * {@link #readDescriptor}, served by the authoritative copy
+     * ({@link IResourceStorage#primaryReads()}: the replica-set primary on MongoDB)
+     * rather than the nearest member, which may not have applied a descriptor
+     * written a moment ago. For a caller that acts on a missing descriptor as
+     * final.
+     */
+    public T readDescriptorFromPrimary(String resourceId, Integer version)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        HistorizedResourceStore<T> primary = primaryDescriptorStore;
+        if (primary == null) {
+            IResourceStorage<T> storage = resourceStorage.primaryReads();
+            primary = storage == resourceStorage ? descriptorResourceStore : new HistorizedResourceStore<>(storage);
+            primaryDescriptorStore = primary;
+        }
+        return primary.read(resourceId, version);
+    }
+
     @Override
     public T readDescriptorWithHistory(String resourceId, Integer version)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         return descriptorResourceStore.readIncludingDeleted(resourceId, version);
     }
 
-    @Override
     public Integer updateDescriptor(String resourceId, Integer version, T documentDescriptor)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         return descriptorResourceStore.update(resourceId, version, documentDescriptor);
     }
 
-    @Override
     public void setDescriptor(String resourceId, Integer version, T documentDescriptor)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         descriptorResourceStore.set(resourceId, version, documentDescriptor);
@@ -287,8 +305,8 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
 
     /**
      * Stamps {@code lastModifiedOn} on the live descriptor with one update, without
-     * reading it first or rewriting any other field (see
-     * {@link IResourceStorage#setNumberField}).
+     * reading it first or rewriting any other field, and never to an earlier time
+     * than it holds (see {@link IResourceStorage#raiseNumberField}).
      *
      * @return {@code false} when there is no live descriptor (deleted, or never
      *         written)
@@ -296,7 +314,7 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
      *             when the storage backend cannot update a single field
      */
     public boolean touchLastModified(String resourceId, long epochMillis) {
-        return resourceStorage.setNumberField(resourceId, FIELD_LAST_MODIFIED, epochMillis);
+        return resourceStorage.raiseNumberField(resourceId, FIELD_LAST_MODIFIED, epochMillis);
     }
 
     /**
@@ -313,18 +331,15 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
         return resourceStorage.setFieldsIf(resourceId, fields, guardField, allowedGuardValues);
     }
 
-    @Override
     public void createDescriptor(String resourceId, Integer version, T documentDescriptor) throws IResourceStore.ResourceStoreException {
         descriptorResourceStore.createNew(resourceId, version, documentDescriptor);
     }
 
-    @Override
     public void deleteDescriptor(String resourceId, Integer version)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException {
         descriptorResourceStore.delete(resourceId, version);
     }
 
-    @Override
     public void deleteAllDescriptor(String resourceId) {
         descriptorResourceStore.deleteAllPermanently(resourceId);
     }

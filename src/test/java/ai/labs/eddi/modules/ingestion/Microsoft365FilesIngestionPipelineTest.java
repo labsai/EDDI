@@ -11,6 +11,7 @@ import ai.labs.eddi.integrations.microsoft.graph.GraphException;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
+import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.microsoft.Microsoft365FilesSourceConnector;
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,9 +72,9 @@ class Microsoft365FilesIngestionPipelineTest {
         var storeFactory = mock(EmbeddingStoreFactory.class);
         var modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
             return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
@@ -171,6 +175,24 @@ class Microsoft365FilesIngestionPipelineTest {
 
         verify(graph, times(1)).getJson(any(), eq(START + "?token=latest"));
         verify(graph, times(1)).getJson(any(), eq(START));
+    }
+
+    @Test
+    @DisplayName("files go through the work table: a throttled download is deferred and the delta cursor moves on")
+    void throttledDownloadIsQueuedNotHeld() throws Exception {
+        when(graph.getJson(any(), eq(START))).thenReturn(json("{'value':[" + file("i1", "a.txt", "c1") + ","
+                + file("i2", "b.txt", "c1") + "," + file("i3", "c.txt", "c1") + "],'@odata.deltaLink':'" + LINK_1 + "'}"));
+        when(graph.downloadContent(any(), eq("/drives/b!lib/items/i2/content"), anyLong()))
+                .thenThrow(new GraphException(GraphException.Kind.THROTTLED, 429, null, Duration.ofSeconds(30), "throttled", null));
+
+        IngestionReport report = run();
+
+        assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason(), report.message());
+        assertTrue(stateStore.cursors(IngestionPipeline.stateKey(KB, source())).getFirst().cursor().contains("token=one"),
+                "the listing queued every file, so the cursor does not wait for the downloads");
+        assertEquals(2, stateStore.workCounts(IngestionPipeline.stateKey(KB, source()), Instant.now()).outstanding(),
+                "i2 deferred to the time Graph named, i3 still queued");
+        verify(graph, never()).downloadContent(any(), eq("/drives/b!lib/items/i3/content"), anyLong());
     }
 
     @Test

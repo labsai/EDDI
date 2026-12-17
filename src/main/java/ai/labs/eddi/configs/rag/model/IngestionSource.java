@@ -8,8 +8,11 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -60,6 +63,12 @@ public class IngestionSource {
     public static final String TYPE_SITEMAP = "sitemap";
 
     /**
+     * Documents are read from a Google Shared Drive through a service-account
+     * connection — see {@link GoogleDriveSource}.
+     */
+    public static final String TYPE_GOOGLE_DRIVE = "googleDrive";
+
+    /**
      * Documents are files of a SharePoint document library (or a OneDrive), read
      * through Microsoft Graph with an app-only {@code SERVICE} connection.
      */
@@ -88,6 +97,9 @@ public class IngestionSource {
     /** Populated when {@link #type} is {@link #TYPE_SITEMAP}. */
     private SitemapSource sitemap;
 
+    /** Populated when {@link #type} is {@link #TYPE_GOOGLE_DRIVE}. */
+    private GoogleDriveSource googleDrive;
+
     /** Populated when {@link #type} is {@link #TYPE_MICROSOFT_365_FILES}. */
     private Microsoft365FilesSource microsoft365Files;
 
@@ -101,7 +113,26 @@ public class IngestionSource {
      */
     private String cron;
 
+    /**
+     * Validates a source as new input: a save, an import. {@code maxBytesPerPage}
+     * above {@link IngestionSettings#MAX_BYTES_PER_PAGE_CEILING} is refused here.
+     */
     public void validate() {
+        validate(true);
+    }
+
+    /**
+     * Validates a source already stored, before it runs: the same checks, except
+     * that a {@code maxBytesPerPage} saved above the ceiling before it existed is
+     * not an error — it is clamped where it is read
+     * ({@code maxBytesPerPageOrDefault}, {@code CrawlRequest.Limits}), so the
+     * source keeps crawling within the limit.
+     */
+    public void validateStored() {
+        validate(false);
+    }
+
+    private void validate(boolean newInput) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("Ingestion source needs a name");
         }
@@ -122,6 +153,13 @@ public class IngestionSource {
                 }
                 sitemap.validate(name);
             }
+            case TYPE_GOOGLE_DRIVE -> {
+                if (googleDrive == null) {
+                    throw new IllegalArgumentException(
+                            "Google Drive ingestion source '" + name + "' needs a 'googleDrive' block");
+                }
+                googleDrive.validate(name);
+            }
             case TYPE_MICROSOFT_365_FILES -> {
                 if (microsoft365Files == null) {
                     throw new IllegalArgumentException("Microsoft 365 files ingestion source '" + name
@@ -132,9 +170,9 @@ public class IngestionSource {
             default -> throw new IllegalArgumentException(
                     "Unsupported ingestion source type '" + type + "' on source '" + name
                             + "'. Supported: " + TYPE_WEB + ", " + TYPE_UPLOAD + ", " + TYPE_SITEMAP + ", "
-                            + TYPE_MICROSOFT_365_FILES);
+                            + TYPE_GOOGLE_DRIVE + ", " + TYPE_MICROSOFT_365_FILES);
         }
-        settings().validate(name);
+        settings().validate(name, newInput);
     }
 
     /**
@@ -159,6 +197,25 @@ public class IngestionSource {
     /** Whether this source's documents come from uploaded files. */
     public boolean isUpload() {
         return TYPE_UPLOAD.equals(type);
+    }
+
+    /**
+     * Whether two configurations of one source of the same type read the same
+     * documents, so that what a run of the first wrote still belongs to the second.
+     * Only a Google Drive source compares its scope (connection, drive, folders,
+     * formats, excluded names); the other types answer {@link #sameTypeAs}.
+     */
+    public boolean sameScopeAs(IngestionSource other) {
+        if (!sameTypeAs(other)) {
+            return false;
+        }
+        if (!TYPE_GOOGLE_DRIVE.equals(typeOrDefault())) {
+            return true;
+        }
+        if (googleDrive == null || other.googleDrive == null) {
+            return googleDrive == other.googleDrive;
+        }
+        return googleDrive.listsSameFilesAs(other.googleDrive);
     }
 
     /**
@@ -240,6 +297,14 @@ public class IngestionSource {
 
     public void setSitemap(SitemapSource sitemap) {
         this.sitemap = sitemap;
+    }
+
+    public GoogleDriveSource getGoogleDrive() {
+        return googleDrive;
+    }
+
+    public void setGoogleDrive(GoogleDriveSource googleDrive) {
+        this.googleDrive = googleDrive;
     }
 
     public Microsoft365FilesSource getMicrosoft365Files() {
@@ -747,6 +812,510 @@ public class IngestionSource {
     }
 
     /**
+     * A Google <b>Shared Drive</b>, or folders within one, read with a
+     * service-account connection.
+     *
+     * <p>
+     * The scope is always a Shared Drive, narrowed to folders when
+     * {@link #folderIds} is set. There is no "My Drive" option: a service account
+     * sees only what it was added to, and Shared Drive membership is the one grant
+     * an operator can give it without a Workspace administrator.
+     *
+     * <pre>
+     * "googleDrive": {
+     *   "connection": "google-drive-sa",
+     *   "sharedDriveId": "0AB…",
+     *   "folders": [{ "path": "Sales/Offers" }, { "id": "1xY…", "label": "Legal" }],
+     *   "excludeFolders": [{ "path": "Sales/Offers/Archive" }],
+     *   "includeSubfolders": true,
+     *   "mimeTypes": ["google-docs", "google-sheets", "pdf"],
+     *   "excludeNamePatterns": ["*DRAFT*"]
+     * }
+     * </pre>
+     */
+    public static class GoogleDriveSource {
+
+        /**
+         * The formats {@link #mimeTypes} may name, in the order they are documented.
+         */
+        public static final List<String> FORMATS = List.of("google-docs", "google-sheets", "google-slides", "pdf",
+                "docx", "xlsx", "pptx", "text", "markdown", "csv", "html");
+
+        /**
+         * The connection-name rule of the connections framework. Checked here too
+         * because the name is spliced into a {@code ${connection:…}} reference, and the
+         * {@code tenant/name} form would reach across tenants.
+         */
+        private static final Pattern CONNECTION_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
+
+        /**
+         * What a Drive id looks like. Ids are spliced into the listing query
+         * ({@code 'id' in parents}), so anything else — a quote above all — is refused
+         * rather than escaped.
+         */
+        public static final Pattern DRIVE_ID = Pattern.compile("^[A-Za-z0-9_-]{1,200}$");
+
+        static final int MAX_FOLDERS = 50;
+        static final int MAX_EXCLUDE_FOLDERS = 50;
+        static final int MAX_EXCLUDE_PATTERNS = 50;
+        static final int DEFAULT_MAX_FILES = 2_000;
+        static final long DEFAULT_MAX_FILE_BYTES = 25L * 1024 * 1024;
+        private static final long MAX_FILE_BYTES_CEILING = 50L * 1024 * 1024;
+
+        /**
+         * Name of a {@code SERVICE}-bound connection, usually {@code OAUTH2_JWT_BEARER}
+         * holding a Google service-account key.
+         */
+        private String connection;
+
+        /** The Shared Drive to read. Required. */
+        private String sharedDriveId;
+
+        /**
+         * Folders of that drive to read, by id — the form before {@link #folders}
+         * existed, kept for old configurations and ZIPs. Each id here reads exactly as
+         * a {@code folders} entry {@code {"id": …}} does; both lists may be used, and
+         * together they may name at most {@value #MAX_FOLDERS} folders.
+         */
+        private List<String> folderIds = new ArrayList<>();
+
+        /**
+         * Folders of that drive to read, each by {@code path} from the drive's root
+         * ({@code "Sales/Offers"}) or by {@code id}. Empty, with {@link #folderIds}
+         * empty too, means the whole drive.
+         * <p>
+         * A path is resolved to a folder id on the first run that sees it, and the id
+         * is recorded in the source's ingestion state — never in this configuration.
+         * Later runs read that id, so renaming or moving the folder does not move the
+         * scope; the run reports the folder's new path instead.
+         */
+        private List<DriveFolder> folders = new ArrayList<>();
+
+        /**
+         * Folders, by path or id, whose whole subtree is not read. Exclusion wins over
+         * inclusion at any depth: a configured folder inside an excluded one is not
+         * read either.
+         */
+        private List<DriveFolder> excludeFolders = new ArrayList<>();
+
+        /** Read the folders' subfolders too, breadth-first. */
+        private boolean includeSubfolders = true;
+
+        /**
+         * Formats to read, from {@link #FORMATS}; empty or absent means all of them.
+         */
+        private List<String> mimeTypes = new ArrayList<>();
+
+        /** File-name globs to skip ({@code *DRAFT*}, {@code ~$*}). */
+        private List<String> excludeNamePatterns = new ArrayList<>();
+
+        /** Files one run reads at most. A drive larger than this is read in part. */
+        private Integer maxFiles;
+
+        /**
+         * Bytes one file may be. A stored file over it is skipped without being
+         * downloaded, and an export over it is skipped when it arrives.
+         */
+        private Long maxFileBytes;
+
+        /**
+         * Reserved for per-document access control ({@code DOCUMENT_ACL}), which is not
+         * built yet. {@code true} is refused rather than ignored: an operator who asks
+         * for it believes retrieval respects each file's sharing, and it does not.
+         */
+        private Boolean captureAcl;
+
+        void validate(String sourceName) {
+            String prefix = "googleDrive";
+            if (connection == null || connection.isBlank()) {
+                throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
+                        + "' is required: name a SERVICE-bound connection (OAUTH2_JWT_BEARER with a Google service "
+                        + "account)");
+            }
+            if (!CONNECTION_NAME.matcher(connection).matches()) {
+                throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
+                        + "' is not a connection name (letters, digits, '.', '_' and '-', at most 64): " + connection);
+            }
+            if (sharedDriveId == null || sharedDriveId.isBlank()) {
+                throw new IllegalArgumentException(prefix + ".sharedDriveId of ingestion source '" + sourceName
+                        + "' is required: the id of the Shared Drive, from its URL "
+                        + "(drive.google.com/drive/folders/<id>)");
+            }
+            requireDriveId(sharedDriveId, prefix + ".sharedDriveId", sourceName);
+            if (folderIds.size() + folders.size() > MAX_FOLDERS) {
+                throw new IllegalArgumentException(prefix + ".folders and " + prefix + ".folderIds of ingestion source '"
+                        + sourceName + "' may name at most " + MAX_FOLDERS + " folders together, got: "
+                        + (folderIds.size() + folders.size()));
+            }
+            for (String folderId : folderIds) {
+                requireDriveId(folderId, prefix + ".folderIds", sourceName);
+            }
+            for (DriveFolder folder : folders) {
+                validateFolder(folder, prefix + ".folders", sourceName);
+            }
+            if (excludeFolders.size() > MAX_EXCLUDE_FOLDERS) {
+                throw new IllegalArgumentException(prefix + ".excludeFolders of ingestion source '" + sourceName
+                        + "' may name at most " + MAX_EXCLUDE_FOLDERS + " folders, got: " + excludeFolders.size());
+            }
+            for (DriveFolder folder : excludeFolders) {
+                validateFolder(folder, prefix + ".excludeFolders", sourceName);
+            }
+            for (String format : mimeTypes) {
+                if (format == null || !FORMATS.contains(format)) {
+                    throw new IllegalArgumentException(prefix + ".mimeTypes of ingestion source '" + sourceName
+                            + "' contains '" + format + "'. Accepted: " + String.join(", ", FORMATS));
+                }
+            }
+            if (excludeNamePatterns.size() > MAX_EXCLUDE_PATTERNS) {
+                throw new IllegalArgumentException(prefix + ".excludeNamePatterns of ingestion source '" + sourceName
+                        + "' may list at most " + MAX_EXCLUDE_PATTERNS + " patterns, got: "
+                        + excludeNamePatterns.size());
+            }
+            for (String pattern : excludeNamePatterns) {
+                if (pattern == null || pattern.isBlank() || pattern.length() > 512) {
+                    throw new IllegalArgumentException(prefix + ".excludeNamePatterns of ingestion source '"
+                            + sourceName + "' contains an empty pattern or one longer than 512 characters");
+                }
+            }
+            if (maxFiles != null && (maxFiles <= 0 || maxFiles > 50_000)) {
+                throw new IllegalArgumentException(prefix + ".maxFiles of ingestion source '" + sourceName
+                        + "' must be between 1 and 50000, got: " + maxFiles);
+            }
+            if (maxFileBytes != null && (maxFileBytes <= 0 || maxFileBytes > MAX_FILE_BYTES_CEILING)) {
+                throw new IllegalArgumentException(prefix + ".maxFileBytes of ingestion source '" + sourceName
+                        + "' must be between 1 and " + MAX_FILE_BYTES_CEILING + ", got: " + maxFileBytes);
+            }
+            if (Boolean.TRUE.equals(captureAcl)) {
+                throw new IllegalArgumentException(prefix + ".captureAcl of ingestion source '" + sourceName
+                        + "' is not supported yet: per-document access control (DOCUMENT_ACL) is a later phase, and "
+                        + "until it exists every conversation of an agent using this knowledge base can retrieve "
+                        + "what this source ingests, whatever each file's sharing says. Remove captureAcl or set it "
+                        + "to false.");
+            }
+        }
+
+        private static void requireDriveId(String id, String field, String sourceName) {
+            if (id == null || !DRIVE_ID.matcher(id).matches()) {
+                throw new IllegalArgumentException(field + " of ingestion source '" + sourceName
+                        + "' is not a Drive id (letters, digits, '-' and '_'): " + id);
+            }
+        }
+
+        private static void validateFolder(DriveFolder folder, String field, String sourceName) {
+            if (folder == null) {
+                throw new IllegalArgumentException(field + " of ingestion source '" + sourceName
+                        + "' contains an empty entry");
+            }
+            boolean hasId = folder.getId() != null && !folder.getId().isBlank();
+            boolean hasPath = folder.getPath() != null && !folder.getPath().isBlank();
+            if (hasId == hasPath) {
+                throw new IllegalArgumentException(field + " of ingestion source '" + sourceName
+                        + "' needs exactly one of 'id' and 'path' in every entry, got: "
+                        + (hasId ? "both" : "neither"));
+            }
+            if (hasId) {
+                requireDriveId(folder.getId(), field + ".id", sourceName);
+            } else {
+                try {
+                    DriveFolder.segmentsOf(folder.getPath());
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException(field + ".path of ingestion source '" + sourceName + "': "
+                            + e.getMessage(), e);
+                }
+            }
+            if (folder.getLabel() != null && folder.getLabel().length() > DriveFolder.MAX_LABEL_LENGTH) {
+                throw new IllegalArgumentException(field + ".label of ingestion source '" + sourceName
+                        + "' may be at most " + DriveFolder.MAX_LABEL_LENGTH + " characters");
+            }
+        }
+
+        /**
+         * The folders to read from by id: {@link #folderIds} and the {@code id} entries
+         * of {@link #folders}, or the drive's root when no folder is configured at all.
+         * Path entries are not here — they become ids only when a run resolves them.
+         */
+        public List<String> rootFolderIds() {
+            if (!hasConfiguredFolders()) {
+                return List.of(sharedDriveId);
+            }
+            Set<String> ids = new LinkedHashSet<>(folderIds);
+            for (DriveFolder folder : folders) {
+                if (folder.getId() != null && !folder.getId().isBlank()) {
+                    ids.add(folder.getId());
+                }
+            }
+            return List.copyOf(ids);
+        }
+
+        /** Whether any folder is configured to read, by id or by path. */
+        public boolean hasConfiguredFolders() {
+            return !folderIds.isEmpty() || !folders.isEmpty();
+        }
+
+        /**
+         * Every folder to read as one list: {@link #folderIds} as {@code id} entries
+         * first, then {@link #folders}.
+         */
+        public List<DriveFolder> includedFolders() {
+            List<DriveFolder> all = new ArrayList<>();
+            for (String id : folderIds) {
+                all.add(DriveFolder.ofId(id));
+            }
+            all.addAll(folders);
+            return all;
+        }
+
+        /**
+         * Whether two configurations of one Drive source list the same files: the same
+         * connection, drive, effective root folders (an empty list is the drive's
+         * root), subfolder rule, formats and excluded names. Order and duplicates do
+         * not count, and an empty format list equals the full one it stands for. The
+         * limits ({@code maxFiles}, {@code maxFileBytes}) are not scope: they decide
+         * how much of the listing is read, not what it lists.
+         */
+        public boolean listsSameFilesAs(GoogleDriveSource other) {
+            return other != null && Objects.equals(connection, other.connection)
+                    && Objects.equals(sharedDriveId, other.sharedDriveId)
+                    && includeSubfolders == other.includeSubfolders
+                    && Objects.equals(new LinkedHashSet<>(rootFolderIds()), new LinkedHashSet<>(other.rootFolderIds()))
+                    && Objects.equals(formatsOrDefault(), other.formatsOrDefault())
+                    && Objects.equals(foldedPatterns(), other.foldedPatterns());
+        }
+
+        /**
+         * The excluded name patterns as the connector applies them: it matches
+         * case-insensitively, so {@code *DRAFT*} and {@code *draft*} exclude the same
+         * files.
+         */
+        private Set<String> foldedPatterns() {
+            Set<String> folded = new LinkedHashSet<>();
+            for (String pattern : excludeNamePatterns) {
+                // Runs of '*' match what one does: "draft**" excludes the same names as
+                // "draft*".
+                folded.add(pattern == null ? null : pattern.toLowerCase(Locale.ROOT).replaceAll("\\*{2,}", "*"));
+            }
+            return folded;
+        }
+
+        /** The formats to read; never empty. */
+        public Set<String> formatsOrDefault() {
+            return mimeTypes.isEmpty() ? new LinkedHashSet<>(FORMATS) : new LinkedHashSet<>(mimeTypes);
+        }
+
+        public int maxFilesOrDefault() {
+            return maxFiles == null ? DEFAULT_MAX_FILES : maxFiles;
+        }
+
+        public long maxFileBytesOrDefault() {
+            return maxFileBytes == null ? DEFAULT_MAX_FILE_BYTES : maxFileBytes;
+        }
+
+        public String getConnection() {
+            return connection;
+        }
+
+        public void setConnection(String connection) {
+            this.connection = connection;
+        }
+
+        public String getSharedDriveId() {
+            return sharedDriveId;
+        }
+
+        public void setSharedDriveId(String sharedDriveId) {
+            this.sharedDriveId = sharedDriveId;
+        }
+
+        public List<String> getFolderIds() {
+            return folderIds;
+        }
+
+        public void setFolderIds(List<String> folderIds) {
+            this.folderIds = folderIds == null ? new ArrayList<>() : folderIds;
+        }
+
+        public List<DriveFolder> getFolders() {
+            return folders;
+        }
+
+        public void setFolders(List<DriveFolder> folders) {
+            this.folders = folders == null ? new ArrayList<>() : folders;
+        }
+
+        public List<DriveFolder> getExcludeFolders() {
+            return excludeFolders;
+        }
+
+        public void setExcludeFolders(List<DriveFolder> excludeFolders) {
+            this.excludeFolders = excludeFolders == null ? new ArrayList<>() : excludeFolders;
+        }
+
+        public boolean isIncludeSubfolders() {
+            return includeSubfolders;
+        }
+
+        public void setIncludeSubfolders(boolean includeSubfolders) {
+            this.includeSubfolders = includeSubfolders;
+        }
+
+        public List<String> getMimeTypes() {
+            return mimeTypes;
+        }
+
+        public void setMimeTypes(List<String> mimeTypes) {
+            this.mimeTypes = mimeTypes == null ? new ArrayList<>() : mimeTypes;
+        }
+
+        public List<String> getExcludeNamePatterns() {
+            return excludeNamePatterns;
+        }
+
+        public void setExcludeNamePatterns(List<String> excludeNamePatterns) {
+            this.excludeNamePatterns = excludeNamePatterns == null ? new ArrayList<>() : excludeNamePatterns;
+        }
+
+        public Integer getMaxFiles() {
+            return maxFiles;
+        }
+
+        public void setMaxFiles(Integer maxFiles) {
+            this.maxFiles = maxFiles;
+        }
+
+        public Long getMaxFileBytes() {
+            return maxFileBytes;
+        }
+
+        public void setMaxFileBytes(Long maxFileBytes) {
+            this.maxFileBytes = maxFileBytes;
+        }
+
+        public Boolean getCaptureAcl() {
+            return captureAcl;
+        }
+
+        public void setCaptureAcl(Boolean captureAcl) {
+            this.captureAcl = captureAcl;
+        }
+    }
+
+    /**
+     * One folder of a Shared Drive, named by its {@code path} from the drive's root
+     * or by its {@code id} — exactly one of the two. {@code label} is a name for
+     * people, shown in the Manager; it is not used to find the folder.
+     *
+     * <p>
+     * A path is a list of folder names separated by {@code /}, matched one level at
+     * a time. A name that itself contains {@code /} cannot be written as a path;
+     * name that folder by its id. Names are compared in Unicode NFC, exactly first
+     * and then ignoring case, and two folders that match at one level are an error
+     * naming both, never a guess.
+     */
+    public static class DriveFolder {
+
+        static final int MAX_PATH_LENGTH = 1024;
+        static final int MAX_SEGMENT_LENGTH = 255;
+        static final int MAX_DEPTH = 32;
+        static final int MAX_LABEL_LENGTH = 200;
+
+        private String id;
+        private String path;
+        private String label;
+
+        public DriveFolder() {
+        }
+
+        public static DriveFolder ofId(String id) {
+            DriveFolder folder = new DriveFolder();
+            folder.setId(id);
+            return folder;
+        }
+
+        public static DriveFolder ofPath(String path) {
+            DriveFolder folder = new DriveFolder();
+            folder.setPath(path);
+            return folder;
+        }
+
+        /**
+         * The folder names of a path, from the drive's root down. A leading or trailing
+         * {@code /} is ignored, and so are spaces around each name
+         * ({@code Sales / Offers} is {@code Sales/Offers}; a folder whose own name
+         * starts or ends with a space is named by its id). An empty name, a control
+         * character or a path deeper or longer than the limits is refused.
+         *
+         * @throws IllegalArgumentException
+         *             naming what is wrong with the path
+         */
+        public static List<String> segmentsOf(String path) {
+            if (path == null || path.isBlank()) {
+                throw new IllegalArgumentException("a folder path must not be empty");
+            }
+            if (path.length() > MAX_PATH_LENGTH) {
+                throw new IllegalArgumentException("a folder path may be at most " + MAX_PATH_LENGTH + " characters");
+            }
+            for (int i = 0; i < path.length(); i++) {
+                if (Character.getType(path.charAt(i)) == Character.CONTROL) {
+                    throw new IllegalArgumentException("a folder path must not contain control characters");
+                }
+            }
+            String trimmed = path;
+            if (trimmed.startsWith("/")) {
+                trimmed = trimmed.substring(1);
+            }
+            if (trimmed.endsWith("/")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 1);
+            }
+            String[] parts = trimmed.split("/", -1);
+            if (parts.length > MAX_DEPTH) {
+                throw new IllegalArgumentException("a folder path may be at most " + MAX_DEPTH + " folders deep");
+            }
+            List<String> segments = new ArrayList<>(parts.length);
+            for (String part : parts) {
+                if (part.isBlank()) {
+                    throw new IllegalArgumentException("'" + path + "' has an empty folder name; separate the names "
+                            + "with a single '/'");
+                }
+                if (part.length() > MAX_SEGMENT_LENGTH) {
+                    throw new IllegalArgumentException("a folder name may be at most " + MAX_SEGMENT_LENGTH
+                            + " characters");
+                }
+                segments.add(part.strip());
+            }
+            return segments;
+        }
+
+        /** The path as runs compare it: its segments joined by a single {@code /}. */
+        public String normalizedPath() {
+            return String.join("/", segmentsOf(path));
+        }
+
+        public String getId() {
+            return id;
+        }
+
+        public void setId(String id) {
+            this.id = id;
+        }
+
+        public String getPath() {
+            return path;
+        }
+
+        public void setPath(String path) {
+            this.path = path;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(String label) {
+            this.label = label;
+        }
+    }
+
+    /**
      * One SharePoint document library, or one OneDrive, read through Microsoft
      * Graph for a {@link #TYPE_MICROSOFT_365_FILES} source.
      *
@@ -1011,7 +1580,25 @@ public class IngestionSource {
          */
         private Integer fullResyncEveryDays = DEFAULT_FULL_RESYNC_EVERY_DAYS;
 
+        /**
+         * Leave out text the document hides from a reader. Unset means the default,
+         * which differs by source type: {@code true} for an upload (Word text marked
+         * hidden, hidden Excel sheets, rows and columns, hidden PowerPoint slides and
+         * shapes, hidden HTML elements), {@code false} for a crawl, where a page hides
+         * accordions and tabs that a script reveals and that a knowledge base wants.
+         * Retrieved text is prompt input, and hidden text is the classic carrier for
+         * instructions aimed at a model, so set it {@code true} on a web source for
+         * content you do not control, or {@code false} on an upload whose hidden sheets
+         * are data you do want. A PDF is not affected: its invisible text is also an
+         * OCR'd scan's only text.
+         */
+        private Boolean visibleTextOnly;
+
         void validate(String sourceName) {
+            validate(sourceName, true);
+        }
+
+        void validate(String sourceName, boolean newInput) {
             if (maxContentLength != null && maxContentLength <= 0) {
                 throw new IllegalArgumentException(
                         "maxContentLength of ingestion source '" + sourceName + "' must be positive");
@@ -1051,6 +1638,33 @@ public class IngestionSource {
                 throw new IllegalArgumentException(
                         "maxBytesPerPage of ingestion source '" + sourceName + "' must be positive");
             }
+            // Each page is buffered whole in memory up to this cap, so an unbounded value
+            // let one source pin the heap with a single large response.
+            if (newInput) {
+                UploadSource.requirePositiveAtMost(maxBytesPerPage, MAX_BYTES_PER_PAGE_CEILING, "maxBytesPerPage", sourceName);
+            }
+        }
+
+        /**
+         * The largest {@code maxBytesPerPage}: the same ceiling as an uploaded file.
+         * The crawler buffers a page in memory up to the cap.
+         */
+        public static final long MAX_BYTES_PER_PAGE_CEILING = 50L * 1024 * 1024;
+
+        /**
+         * Lowers a {@code maxBytesPerPage} above {@link #MAX_BYTES_PER_PAGE_CEILING} to
+         * the ceiling, the value a stored source already runs with
+         * ({@link #maxBytesPerPageOrDefault()}). For an archive from a release without
+         * the ceiling, which cannot be edited before it is imported.
+         *
+         * @return whether the value was changed
+         */
+        public boolean clampMaxBytesPerPage() {
+            if (maxBytesPerPage != null && maxBytesPerPage > MAX_BYTES_PER_PAGE_CEILING) {
+                maxBytesPerPage = MAX_BYTES_PER_PAGE_CEILING;
+                return true;
+            }
+            return false;
         }
 
         public int maxContentLengthOrDefault() {
@@ -1066,11 +1680,28 @@ public class IngestionSource {
         }
 
         public long maxBytesPerPageOrDefault() {
-            return maxBytesPerPage == null ? 5L * 1024 * 1024 : maxBytesPerPage;
+            // Clamped for documents stored before the ceiling was validated.
+            return maxBytesPerPage == null ? 5L * 1024 * 1024 : Math.min(maxBytesPerPage, MAX_BYTES_PER_PAGE_CEILING);
         }
 
         public int timeBudgetMinutesOrDefault() {
             return timeBudgetMinutes == null ? 10 : timeBudgetMinutes;
+        }
+
+        /**
+         * Whether hidden text is left out, for a source that is or is not an upload —
+         * see {@link #visibleTextOnly}.
+         */
+        public boolean visibleTextOnlyOrDefault(boolean upload) {
+            return visibleTextOnly == null ? upload : visibleTextOnly;
+        }
+
+        public Boolean getVisibleTextOnly() {
+            return visibleTextOnly;
+        }
+
+        public void setVisibleTextOnly(Boolean visibleTextOnly) {
+            this.visibleTextOnly = visibleTextOnly;
         }
 
         public Integer getMaxContentLength() {

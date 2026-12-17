@@ -193,6 +193,25 @@ class RestAgentAdministrationExtendedTest {
             verify(agentFactory, never()).deployAgent(any(), anyString(), anyInt(), any());
             // But should still fire the event
             verify(deploymentListener).onDeploymentEvent(any(DeploymentEvent.class));
+            // autoDeploy=true promises the version is deployed again after a restart,
+            // also when this node already serves it without a record.
+            verify(deploymentStore).setDeploymentInfo("test", "agent-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        }
+
+        @Test
+        @DisplayName("an already served version deployed with autoDeploy=false is still not recorded")
+        void alreadyServedWithoutAutoDeployIsNotRecorded() throws Exception {
+            var agent = mock(IAgent.class);
+            when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
+            when(agentFactory.getAgent(any(), eq("agent-1"), eq(1))).thenReturn(agent);
+            when(runtime.submitCallable(any(Callable.class), any()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+            when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of());
+
+            admin.deployAgent(Deployment.Environment.test, "agent-1", 1, false, false);
+            captureAndExecuteCallable();
+
+            verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
         }
 
         @Test
@@ -247,6 +266,7 @@ class RestAgentAdministrationExtendedTest {
             schedule.setEnabled(false);
             schedule.setDisabledReason(ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
             schedule.setNextFire(Instant.now());
+            schedule.setEnvironment("test");
 
             when(agentFactory.getAgent(any(), eq("agent-1"), eq(1))).thenReturn(null);
             when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(schedule));
@@ -269,6 +289,7 @@ class RestAgentAdministrationExtendedTest {
             schedule.setEnabled(false);
             schedule.setDisabledReason(ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
             schedule.setNextFire(null);
+            schedule.setEnvironment("test");
 
             when(agentFactory.getAgent(any(), eq("agent-1"), eq(1))).thenReturn(null);
             when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(schedule));
@@ -280,6 +301,62 @@ class RestAgentAdministrationExtendedTest {
             captureAndExecuteCallable();
 
             verify(scheduleStore).setScheduleEnabled(eq("sched-2"), eq(true), any(Instant.class));
+        }
+
+        @Test
+        @DisplayName("a deploy to test leaves the production schedules an undeploy disabled as they are")
+        void deployElsewhereLeavesOtherEnvironmentsSchedules() throws Exception {
+            var unset = undeployDisabled("sched-prod-unset", null);
+            var blank = undeployDisabled("sched-prod-blank", " ");
+            var named = undeployDisabled("sched-prod-named", "production");
+            var unknown = undeployDisabled("sched-prod-unknown", "staging");
+            var test = undeployDisabled("sched-test", "TEST");
+
+            when(agentFactory.getAgent(any(), eq("agent-1"), eq(1))).thenReturn(null);
+            when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(unset, blank, named, unknown, test));
+            when(runtime.submitCallable(any(Callable.class), any()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+
+            admin.deployAgent(Deployment.Environment.test, "agent-1", 1, false, false);
+            captureAndExecuteCallable();
+
+            // An environment a schedule does not name, or names wrongly, is production:
+            // the same reading the fire uses.
+            verify(scheduleStore).setScheduleEnabled(eq("sched-test"), eq(true), any(Instant.class));
+            for (String production : List.of("sched-prod-unset", "sched-prod-blank", "sched-prod-named", "sched-prod-unknown")) {
+                verify(scheduleStore, never()).setScheduleEnabled(eq(production), anyBoolean(), any());
+                verify(scheduleStore, never()).setScheduleEnabled(eq(production), anyBoolean(), any(), any());
+            }
+        }
+
+        @Test
+        @DisplayName("a deploy does not re-arm a one-shot that fired while the agent was undeployed")
+        void deployLeavesSpentOneShotDisabled() throws Exception {
+            var spent = undeployDisabled("sched-spent", "test");
+            spent.setNextFire(null);
+            spent.setLastFired(Instant.now().minusSeconds(60));
+
+            when(agentFactory.getAgent(any(), eq("agent-1"), eq(1))).thenReturn(null);
+            when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(spent));
+            when(runtime.submitCallable(any(Callable.class), any()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+
+            admin.deployAgent(Deployment.Environment.test, "agent-1", 1, false, false);
+            captureAndExecuteCallable();
+
+            verify(scheduleStore, never()).setScheduleEnabled(anyString(), eq(true), any());
+            verify(scheduleStore, never()).setScheduleEnabled(anyString(), eq(true), any(), any());
+        }
+
+        private ScheduleConfiguration undeployDisabled(String id, String environment) {
+            var schedule = new ScheduleConfiguration();
+            schedule.setId(id);
+            schedule.setName(id);
+            schedule.setEnabled(false);
+            schedule.setDisabledReason(ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            schedule.setNextFire(Instant.now());
+            schedule.setEnvironment(environment);
+            return schedule;
         }
 
         @Test
@@ -357,6 +434,7 @@ class RestAgentAdministrationExtendedTest {
             schedule.setId("sched-1");
             schedule.setName("Task");
             schedule.setEnabled(true);
+            schedule.setEnvironment("test");
             when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(schedule));
 
             admin.undeployAgent(Deployment.Environment.test, "agent-1", 1, false, false);
@@ -370,6 +448,35 @@ class RestAgentAdministrationExtendedTest {
         }
 
         @Test
+        @DisplayName("undeploying from test leaves the agent's production schedules running")
+        void undeployElsewhereLeavesOtherEnvironmentsSchedules() throws Exception {
+            when(conversationMemoryStore.getActiveConversationCount("agent-1", 1)).thenReturn(0L);
+            when(runtime.submitCallable(any(Callable.class), any()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+
+            var unset = enabledSchedule("sched-prod-unset", null);
+            var named = enabledSchedule("sched-prod-named", "production");
+            var test = enabledSchedule("sched-test", "test");
+            when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(unset, named, test));
+
+            admin.undeployAgent(Deployment.Environment.test, "agent-1", 1, false, false);
+            captureAndExecuteCallable();
+
+            verify(scheduleStore).setScheduleEnabled("sched-test", false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            verify(scheduleStore, never()).setScheduleEnabled(eq("sched-prod-unset"), anyBoolean(), any(), any());
+            verify(scheduleStore, never()).setScheduleEnabled(eq("sched-prod-named"), anyBoolean(), any(), any());
+        }
+
+        private ScheduleConfiguration enabledSchedule(String id, String environment) {
+            var schedule = new ScheduleConfiguration();
+            schedule.setId(id);
+            schedule.setName(id);
+            schedule.setEnabled(true);
+            schedule.setEnvironment(environment);
+            return schedule;
+        }
+
+        @Test
         @DisplayName("undeploy leaves HITL approval timeouts armed")
         void undeployKeepsHitlTimeoutsArmed() throws Exception {
             when(conversationMemoryStore.getActiveConversationCount("agent-1", 1)).thenReturn(0L);
@@ -378,6 +485,7 @@ class RestAgentAdministrationExtendedTest {
             var timeout = new ScheduleConfiguration();
             timeout.setId("hitl-1");
             timeout.setEnabled(true);
+            timeout.setEnvironment("test");
             timeout.setMetadata(HitlSchedules.timeoutMetadata("AUTO_REJECT", HitlSchedules.SURFACE_REGULAR, "conv-1", "1"));
             when(scheduleStore.readSchedulesByAgentId("agent-1")).thenReturn(List.of(timeout));
 
