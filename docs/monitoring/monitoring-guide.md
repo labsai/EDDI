@@ -651,7 +651,7 @@ The Kubernetes monitoring component provisions all three dashboards into the sam
 and its Prometheus datasource has the fixed uid `prometheus`. There the Full Metrics
 Reference arrives as three dashboards, "(1/3)" to "(3/3)", linked to each other: as
 one, its ConfigMap no longer fits the 256 KiB annotation client-side `kubectl apply`
-writes. `scripts/sync-monitoring-assets.py` splits it at a row boundary; part 1 keeps
+writes. `scripts/sync-monitoring-assets.py` splits it at row boundaries; part 1 keeps
 the uid `eddi-metrics-all`.
 
 > **Percentile panels.** Only `eddi_pipeline_task_duration` and

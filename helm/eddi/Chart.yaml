@@ -56,7 +56,7 @@ type: application
 #     as written. On images up to 6.7.1, an external NATS credential
 #     (nats.externalUsername / nats.externalPassword) holding a backslash
 #     together with "${" read back correctly before and no longer does.
-version: 3.0.1
+version: 3.1.0
 appVersion: "6.7.1"
 home: https://eddi.technology
 sources:
