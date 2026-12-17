@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,6 +62,30 @@ public class OpenAiPermitModePathTraversalIT extends BaseIntegrationIT {
         assertEquals(401, rawStatus(PROTECTED, null));
         assertEquals(401, rawStatus(PROTECTED, "Bearer " + OpenAiCompatTestProfile.API_KEY));
         assertEquals(200, rawStatus(PROTECTED, "Bearer " + FakeOidcProviderResource.token("it-admin", "eddi-admin")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/v1/models/Sales%2FSupport", "/v1/models/Sales%3BSupport", "/v1/models/100%25%20Sales"})
+    @DisplayName("an agent name with an encoded slash, semicolon or percent sign is left to OIDC (documented, deliberate)")
+    void encodedAgentNameIsLeftToOidc(String target) {
+        // OpenAI SDKs percent-encode the model id into the path. The mechanism stands
+        // down for such a path (fail closed), so OIDC answers instead of the adapter.
+        // Changing this is a security decision: see docs/open-webui-integration.md.
+        var response = given().urlEncodingEnabled(false)
+                .header("Authorization", "Bearer " + OpenAiCompatTestProfile.API_KEY)
+                .header("X-OpenWebUI-User-Id", "traversal-it")
+                .when().get(target).then().statusCode(401).extract();
+        assertTrue(response.header("WWW-Authenticate") != null, target + ": expected OIDC's challenge");
+        assertFalse(response.asString().contains("invalid_api_key"), target + ": the adapter must not have answered");
+    }
+
+    @Test
+    @DisplayName("a valid OIDC token is not the adapter's key: /v1 still answers invalid_api_key")
+    void validJwtWithoutTheAdapterKeyIsRefusedByTheAdapter() {
+        String body = given().header("Authorization", "Bearer " + FakeOidcProviderResource.token("it-admin", "eddi-admin"))
+                .header("X-OpenWebUI-User-Id", "traversal-it")
+                .when().get("/v1/models").then().statusCode(401).extract().asString();
+        assertTrue(body.contains("invalid_api_key"), body);
     }
 
     @Test

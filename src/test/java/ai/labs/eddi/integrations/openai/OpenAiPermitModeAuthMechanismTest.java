@@ -55,6 +55,12 @@ import static org.mockito.Mockito.when;
  * permission. The {@link Ordering} tests reproduce what Quarkus'
  * {@code HttpAuthenticator} does with the two mechanisms; the property test
  * pins the shipped configuration the mechanism depends on.
+ * <p>
+ * The path inputs are raw spellings handed straight to the mechanism; in
+ * production the router normalises a request (and Quarkus rejects ambiguous
+ * paths) before the mechanism sees it, so these tests are defence in depth for
+ * the mechanism itself. That nothing reaches a protected resource end to end is
+ * proven by {@code OpenAiPermitModePathTraversalIT}.
  */
 class OpenAiPermitModeAuthMechanismTest {
 
