@@ -255,8 +255,8 @@ public final class DiscordHitlCards {
     }
 
     /**
-     * The edited answer as the reviewer typed it: leading indentation (a code block,
-     * YAML) is content, so only a blank answer counts as none.
+     * The edited answer as the reviewer typed it: leading indentation (a code
+     * block, YAML) is content, so only a blank answer counts as none.
      */
     private static String capped(String value, int max) {
         if (value == null || value.isBlank()) {
