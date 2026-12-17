@@ -45,6 +45,24 @@ is told which files were left out. Off by default; with it off nothing is downlo
 - **Platform Operator unchanged.** Its Teams line already sends admins to `teams-integration` for fields and setup,
   where the Files section is; a prompt edit would only add a revision bump that collides with other operator PRs.
 
+### Review fixes (independent review of a5e6efddae, 2026-12-17)
+
+- **Downloads keep to the message's deadline.** `download` takes the handler's `givesUpAt`; a file that cannot start
+  with two seconds to spare is skipped as `timeout`, and each request gets only the time left (at most 30 s).
+- **Memory is bounded.** At most eight downloads run at once per node (`MAX_CONCURRENT_DOWNLOADS`); a file still
+  waiting for a slot at the deadline is skipped as `busy`.
+- **An ended conversation's files are moved, not copied.** After the copy into the replacement conversation the
+  original is deleted, so a file is stored and counted against the quotas once; a failed copy is named to the user.
+- **The token reaches only the shared file's area.** On a OneDrive host it is sent only for paths under `/personal/`;
+  the docs ask for an app registration without SharePoint or Graph application permissions.
+- **A refused token falls back to `tempauth`.** A 401 or 403 with the token, while the link still carries `tempauth`,
+  is retried once without it.
+- **Not changed, documented:** after 2027-03-01 only the home tenant and one OneDrive host get tokens; other files are
+  skipped as `no token` and the user is told. A host list is a follow-up if a multi-geo tenant needs it.
+- **Refuted:** the extra-connection check in `ChannelConnectionCredentials.validateForSave` runs after the early
+  return taken when `platformConfig.connection` is absent. For Teams that branch cannot be reached (`connection` is
+  required and its absence refuses the save), and no other type declares an additional connection key.
+
 ### Verification
 
 Unit tests: `TeamsFileDownloaderTest` (targets, tempauth, encoding kept, token only for its host, tenant and

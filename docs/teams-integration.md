@@ -181,7 +181,10 @@ What is fetched, and how:
 
 - Only the attachment's `downloadUrl`, exactly as Teams sent it, from an `https` host directly under
   `sharepoint.com`. No redirects; a body over `eddi.teams.max-file-bytes` is refused, not cut. At most five files per
-  message, one at a time.
+  message, one at a time, and at most eight downloads at once per node (which bounds the memory files can take).
+- Downloads share the message's `eddi.teams.request-timeout-seconds` budget with the agent's turn: a file that cannot
+  start with two seconds to spare is skipped (`timeout`), so a slow download never pushes the answer past the
+  deadline.
 - Executables (by name and by content) are refused; the attachment store then applies its own type and quota checks.
 - The URL carries a temporary credential (`tempauth`), so it is never logged or stored; only its host is.
 
@@ -201,8 +204,12 @@ To be ready:
 3. On or after 2027-01-15, download the app package again with a higher `packageVersion` and update the app in Teams.
    Packages built earlier leave the permission out, because Teams refuses to install an app that declares it sooner.
 
-A token is sent only to `fileHost`, and only for files of the integration's own tenant. While no token can be obtained,
-a link that still carries `tempauth` is fetched without one. One host per integration: OneDrive in other geographies of
+A token is sent only to `fileHost`, only for files of the integration's own tenant and, on a OneDrive host, only for
+paths under `/personal/` (where a file sent in a chat lives). Give the app registration no SharePoint or Graph
+application permissions beyond the file RSC permission: the token is then good for nothing but the shared file. While
+no token can be obtained, or SharePoint refuses it, a link that still carries `tempauth` is fetched without one.
+After 2027-03-01, files from users of other tenants (`allowedTenantIds`) and from other OneDrive hosts are skipped
+with the reason `no token`, and the user is told so. One host per integration: OneDrive in other geographies of
 a multi-geo tenant, and sovereign clouds (GCC High, DoD, 21Vianet, where Teams offers no bot files), are not supported.
 
 ## Settings

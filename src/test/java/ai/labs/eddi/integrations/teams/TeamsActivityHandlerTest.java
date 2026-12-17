@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
@@ -600,7 +601,7 @@ class TeamsActivityHandlerTest {
         when(store.store(any(), any(), anyString(), anyString(), any(), anyString()))
                 .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
         TeamsFileDownloader downloader = filesHandler(store);
-        when(downloader.download(any(), any())).thenAnswer(inv -> {
+        when(downloader.download(any(), any(), anyLong())).thenAnswer(inv -> {
             TeamsFileDownloader.FileRef file = inv.getArgument(1);
             return "a.pdf".equals(file.name())
                     ? new TeamsFileDownloader.Outcome("a.pdf", PDF, null)
@@ -631,6 +632,23 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "hello"), "a.pdf"));
         integration("chan", APP, CHANNEL, "agent-chan", Map.of("files", "true"));
         handler.handle(APP, withFiles(message(CHANNEL, "channel", TENANT, "<at>Bot</at> hello"), "a.pdf"));
-        verify(downloader, never()).download(any(), any());
+        verify(downloader, never()).download(any(), any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("files moved to the replacement of an ended conversation are removed from the ended one; a failed copy is named")
+    void filesMoveToTheReplacement() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.load("ref-1", "old")).thenReturn(PDF);
+        when(store.store(PDF, null, "a.pdf", "new", null, "u")).thenReturn(new IAttachmentStore.Attachment("ref-2", "a.pdf", null, 8, "new"));
+        when(store.load("ref-3", "old")).thenThrow(new IAttachmentStore.AttachmentStoreException("gone"));
+        var before = new TeamsActivityHandler.StoredFiles(List.of(new HashMap<>(Map.of("fileName", "a.pdf", "attachmentId", "ref-1")),
+                new HashMap<>(Map.of("fileName", "b.pdf", "attachmentId", "ref-3")),
+                new HashMap<>(Map.of("fileName", "c.pdf", "skipped", "too_large"))));
+        var after = before.copyTo(store, "old", "new", "u");
+        assertEquals("ref-2", after.described().get(0).get("attachmentId"));
+        verify(store).delete("ref-1", "old");
+        assertEquals("store_refused", after.described().get(1).get("skipped"));
+        assertEquals(List.of("b.pdf (store refused)"), after.newlySkipped(before));
     }
 }

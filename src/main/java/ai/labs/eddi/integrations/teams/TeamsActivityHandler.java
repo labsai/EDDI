@@ -448,7 +448,7 @@ public class TeamsActivityHandler {
         long givesUpAt = clock.getAsLong() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
-            StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId);
+            StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId, givesUpAt);
             try {
                 deliver(integration, activity, sendAndWait(thread.conversationId(), message, givesUpAt, stored.context()));
             } catch (IConversationService.ConversationEndedException e) {
@@ -458,6 +458,10 @@ public class TeamsActivityHandler {
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
                 StoredFiles moved = stored.copyTo(attachmentStore(), thread.conversationId(), fresh.conversationId(), userId);
+                List<String> lost = moved.newlySkipped(stored);
+                if (!lost.isEmpty()) {
+                    noticeSkipped(integration, activity, lost);
+                }
                 deliver(integration, activity, sendAndWait(fresh.conversationId(), message, givesUpAt, moved.context()));
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
@@ -552,7 +556,9 @@ public class TeamsActivityHandler {
 
         /**
          * The same files in another conversation, after the first one turned out to
-         * have ended. A file that cannot be copied is reported as skipped.
+         * have ended: each is copied, then removed from the ended conversation, so it
+         * is stored (and counted against the quotas) once. A file that cannot be copied
+         * is reported as skipped.
          */
         StoredFiles copyTo(IAttachmentStore store, String fromConversationId, String toConversationId, String userId) {
             if (described.isEmpty()) {
@@ -571,10 +577,26 @@ public class TeamsActivityHandler {
                     } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
                         entry.put("skipped", "store_refused");
                     }
+                    try {
+                        store.delete(ref.toString(), fromConversationId);
+                    } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                        LOGGER.debugf("[TEAMS] A file stored in an ended conversation could not be removed: %s", e.getMessage());
+                    }
                 }
                 copied.add(entry);
             }
             return new StoredFiles(copied);
+        }
+
+        /** Files skipped here that were stored in {@code before}, as notice lines. */
+        List<String> newlySkipped(StoredFiles before) {
+            List<String> lost = new ArrayList<>();
+            for (int i = 0; i < described.size() && i < before.described().size(); i++) {
+                if (described.get(i).get("skipped") != null && before.described().get(i).get("skipped") == null) {
+                    lost.add(described.get(i).get("fileName") + " (" + described.get(i).get("skipped").toString().replace('_', ' ') + ")");
+                }
+            }
+            return lost;
         }
     }
 
@@ -588,7 +610,7 @@ public class TeamsActivityHandler {
      * files that were left out.
      */
     StoredFiles storeFiles(ChannelIntegrationConfiguration integration, Activity activity, List<TeamsFileDownloader.FileRef> sentFiles,
-                           String conversationId, String userId) {
+                           String conversationId, String userId, long givesUpAt) {
         if (sentFiles.isEmpty()) {
             return StoredFiles.NONE;
         }
@@ -606,7 +628,7 @@ public class TeamsActivityHandler {
             } else if (store == null) {
                 reason = "store_unavailable";
             } else {
-                TeamsFileDownloader.Outcome outcome = files.download(integration, file);
+                TeamsFileDownloader.Outcome outcome = files.download(integration, file, givesUpAt);
                 reason = outcome.refused();
                 if (outcome.ok()) {
                     try {
@@ -624,14 +646,18 @@ public class TeamsActivityHandler {
             described.add(entry);
         }
         if (!skipped.isEmpty()) {
-            try {
-                reply(integration, activity, "⚠️ I could not read: " + String.join(", ", skipped) + ".");
-            } catch (TeamsDeliveryException e) {
-                // The turn goes on; the agent sees the skipped files in teamsFiles.
-                LOGGER.debugf("[TEAMS] The skipped-files notice could not be posted: %s", e.getMessage());
-            }
+            noticeSkipped(integration, activity, skipped);
         }
         return new StoredFiles(described);
+    }
+
+    private void noticeSkipped(ChannelIntegrationConfiguration integration, Activity activity, List<String> skipped) {
+        try {
+            reply(integration, activity, "⚠️ I could not read: " + String.join(", ", skipped) + ".");
+        } catch (TeamsDeliveryException e) {
+            // The turn goes on; the agent sees the skipped files in teamsFiles.
+            LOGGER.debugf("[TEAMS] The skipped-files notice could not be posted: %s", e.getMessage());
+        }
     }
 
     private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt, Map<String, Context> extraContext)

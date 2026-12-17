@@ -38,6 +38,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -80,16 +83,33 @@ public class TeamsFileDownloader {
 
     static final Duration TIMEOUT = Duration.ofSeconds(30);
 
+    /**
+     * Downloads running at once on this node. Each holds up to
+     * {@code eddi.teams.max-file-bytes} in memory, so this bounds the heap files
+     * can take whatever {@code eddi.teams.max-in-flight} allows.
+     */
+    static final int MAX_CONCURRENT_DOWNLOADS = 8;
+
+    /** Less time than this left before the message's deadline: not started. */
+    static final long MIN_TIME_LEFT_MS = 2_000;
+
     private final OutboundHttp http;
     private final Instance<ConnectionResolver> connectionResolver;
     private final long maxBytes;
+    private final LongSupplier clock;
+    private final Semaphore slots = new Semaphore(MAX_CONCURRENT_DOWNLOADS);
 
     @Inject
     public TeamsFileDownloader(OutboundHttp http, Instance<ConnectionResolver> connectionResolver,
             @ConfigProperty(name = "eddi.teams.max-file-bytes", defaultValue = "10485760") long maxBytes) {
+        this(http, connectionResolver, maxBytes, System::currentTimeMillis);
+    }
+
+    TeamsFileDownloader(OutboundHttp http, Instance<ConnectionResolver> connectionResolver, long maxBytes, LongSupplier clock) {
         this.http = http;
         this.connectionResolver = connectionResolver;
         this.maxBytes = maxBytes;
+        this.clock = clock;
     }
 
     /** A file attachment of an activity, as Teams describes it. */
@@ -105,7 +125,9 @@ public class TeamsFileDownloader {
      * The result of one download: the bytes, or why there are none
      * ({@code refused}: {@code bad_url}, {@code host_not_allowed},
      * {@code executable}, {@code no_token}, {@code too_large},
-     * {@code http_<status>}, {@code network}).
+     * {@code http_<status>}, {@code network}, {@code timeout} (the message's
+     * deadline left too little time), {@code busy} (every download slot stayed
+     * taken until then)).
      */
     public record Outcome(String name, byte[] bytes, String refused) {
         public boolean ok() {
@@ -137,8 +159,11 @@ public class TeamsFileDownloader {
         return files;
     }
 
-    /** Downloads one file for {@code integration}. Never throws. */
-    public Outcome download(ChannelIntegrationConfiguration integration, FileRef file) {
+    /**
+     * Downloads one file for {@code integration}, finishing before
+     * {@code givesUpAt} (epoch milliseconds, the message's deadline). Never throws.
+     */
+    public Outcome download(ChannelIntegrationConfiguration integration, FileRef file, long givesUpAt) {
         String name = file.name() == null || file.name().isBlank() ? "file" : file.name();
         if (AttachmentClassifier.isExecutable(name, null, null)) {
             return Outcome.refused(name, "executable");
@@ -162,26 +187,52 @@ public class TeamsFileDownloader {
                     sanitize(integration.getName()), uri.getHost());
             return Outcome.refused(name, "no_token");
         }
+        long left = givesUpAt - clock.getAsLong();
+        if (left < MIN_TIME_LEFT_MS) {
+            return Outcome.refused(name, "timeout");
+        }
+        try {
+            if (!slots.tryAcquire(left - MIN_TIME_LEFT_MS / 2, TimeUnit.MILLISECONDS)) {
+                return Outcome.refused(name, "busy");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Outcome.refused(name, "network");
+        }
+        try {
+            return fetch(integration.getName(), name, uri, credential, givesUpAt);
+        } finally {
+            slots.release();
+        }
+    }
+
+    private Outcome fetch(String integrationName, String name, URI uri, Optional<ResolvedCredential> credential, long givesUpAt) {
         OutboundResponse<byte[]> response;
         try {
-            var request = OutboundRequest.get(Profile.DEFAULT, uri)
-                    .ssrf(SsrfPolicy.STRICT)
-                    .redirects(RedirectPolicy.NEVER)
-                    .timeout(TIMEOUT);
-            credential.ifPresent(c -> request.header(c.headerName(), c.headerValue()));
-            response = http.send(request.build(), BodyMode.bytes(maxBytes, BodyMode.OnOverflow.FAIL));
+            response = get(uri, credential, givesUpAt);
+            if (credential.isPresent() && (response.status() == 401 || response.status() == 403) && hasTempauth(uri)) {
+                // The token was refused (the permission not granted yet, a wrong
+                // credential) while the link still carries tempauth: SharePoint takes that
+                // on its own until 2027-03-01.
+                LOGGER.warnf("[TEAMS] Integration '%s': %s refused the file token with HTTP %d — retrying with the link alone",
+                        sanitize(integrationName), uri.getHost(), response.status());
+                if (givesUpAt - clock.getAsLong() < MIN_TIME_LEFT_MS) {
+                    return Outcome.refused(name, "timeout");
+                }
+                response = get(uri, Optional.empty(), givesUpAt);
+            }
         } catch (BodyTooLargeException e) {
             return Outcome.refused(name, "too_large");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Outcome.refused(name, "network");
         } catch (IOException | OutboundBlockedException e) {
-            LOGGER.infof("[TEAMS] Integration '%s': download from %s failed: %s", sanitize(integration.getName()), uri.getHost(),
+            LOGGER.infof("[TEAMS] Integration '%s': download from %s failed: %s", sanitize(integrationName), uri.getHost(),
                     e.getClass().getSimpleName());
             return Outcome.refused(name, "network");
         }
         if (response.status() != 200) {
-            LOGGER.infof("[TEAMS] Integration '%s': %s answered HTTP %d to a file download", sanitize(integration.getName()), uri.getHost(),
+            LOGGER.infof("[TEAMS] Integration '%s': %s answered HTTP %d to a file download", sanitize(integrationName), uri.getHost(),
                     response.status());
             return Outcome.refused(name, "http_" + response.status());
         }
@@ -193,6 +244,17 @@ public class TeamsFileDownloader {
             return Outcome.refused(name, "executable");
         }
         return new Outcome(name, bytes, null);
+    }
+
+    private OutboundResponse<byte[]> get(URI uri, Optional<ResolvedCredential> credential, long givesUpAt)
+            throws IOException, InterruptedException {
+        long left = Math.max(1, givesUpAt - clock.getAsLong());
+        var request = OutboundRequest.get(Profile.DEFAULT, uri)
+                .ssrf(SsrfPolicy.STRICT)
+                .redirects(RedirectPolicy.NEVER)
+                .timeout(Duration.ofMillis(Math.min(TIMEOUT.toMillis(), left)));
+        credential.ifPresent(c -> request.header(c.headerName(), c.headerValue()));
+        return http.send(request.build(), BodyMode.bytes(maxBytes, BodyMode.OnOverflow.FAIL));
     }
 
     /**
@@ -212,6 +274,12 @@ public class TeamsFileDownloader {
         }
         if (fileTenantId != null && !fileTenantId.equalsIgnoreCase(tenantId)) {
             // A token of the bot's tenant is worthless for another tenant's OneDrive.
+            return Optional.empty();
+        }
+        if (host.get().endsWith("-my.sharepoint.com") && (uri.getRawPath() == null || !uri.getRawPath().startsWith("/personal/"))) {
+            // A file sent in a chat lives in the sender's OneDrive (/personal/<user>/).
+            // An app-only token must not fetch anything else on the host, should the
+            // app registration hold wider permissions than the file RSC.
             return Optional.empty();
         }
         String reference = connection.get().toReferenceString();

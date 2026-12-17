@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,6 +57,9 @@ class TeamsFileDownloaderTest {
     static final String PLAIN_URL = "https://contoso-my.sharepoint.com/personal/u/_layouts/15/download.aspx?UniqueId=abc";
     static final byte[] PDF = "%PDF-1.7 hello".getBytes();
 
+    static final long DEADLINE = 1_000_000L + 60_000;
+
+    private long now = 1_000_000L;
     private OutboundHttp http;
     private ConnectionResolver resolver;
     private TeamsFileDownloader downloader;
@@ -67,7 +72,7 @@ class TeamsFileDownloaderTest {
         Instance<ConnectionResolver> instance = mock(Instance.class);
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(resolver);
-        downloader = new TeamsFileDownloader(http, instance, 1024);
+        downloader = new TeamsFileDownloader(http, instance, 1024, () -> now);
         when(resolver.oauthClientAuthMethodOf(anyString())).thenReturn(Optional.of(OAuthConfig.CLIENT_AUTH_PRIVATE_KEY_JWT));
         when(resolver.resolveService(anyString(), any(), any())).thenReturn(new ResolvedCredential("Authorization", "Bearer file-token"));
     }
@@ -90,6 +95,10 @@ class TeamsFileDownloaderTest {
         }
         integration.setPlatformConfig(pc);
         return integration;
+    }
+
+    private TeamsFileDownloader.Outcome download(ChannelIntegrationConfiguration integration, TeamsFileDownloader.FileRef file) {
+        return downloader.download(integration, file, DEADLINE);
     }
 
     private static TeamsFileDownloader.FileRef file(String name, String url) {
@@ -144,7 +153,7 @@ class TeamsFileDownloaderTest {
     @DisplayName("a tempauth link is fetched without a token, no redirects, strict SSRF, refused whole when too large")
     void tempauthWithoutToken() throws Exception {
         answer(200, PDF);
-        var outcome = downloader.download(integration(false), file("report.pdf", TEMPAUTH_URL));
+        var outcome = download(integration(false), file("report.pdf", TEMPAUTH_URL));
         assertTrue(outcome.ok());
         assertArrayEquals(PDF, outcome.bytes());
         OutboundRequest request = sentRequest();
@@ -162,14 +171,14 @@ class TeamsFileDownloaderTest {
     void urlKeptAsReceived() throws Exception {
         answer(200, PDF);
         String raw = "https://contoso-my.sharepoint.com/personal/o'brien/Doc%20One.pdf?UniqueId=%7Babc%7D&tempauth=v1.a%2Bb";
-        downloader.download(integration(false), file("Doc One.pdf", raw));
+        download(integration(false), file("Doc One.pdf", raw));
         assertEquals(raw, sentRequest().uri().toString());
     }
 
     @Test
     @DisplayName("without tempauth and without a file connection nothing is fetched")
     void noTokenNoTempauth() throws Exception {
-        var outcome = downloader.download(integration(false), file("report.pdf", PLAIN_URL));
+        var outcome = download(integration(false), file("report.pdf", PLAIN_URL));
         assertEquals("no_token", outcome.refused());
         verify(http, never()).send(any(), any());
     }
@@ -178,7 +187,7 @@ class TeamsFileDownloaderTest {
     @DisplayName("the file connection's token is sent to its own host")
     void tokenForTheConfiguredHost() throws Exception {
         answer(200, PDF);
-        var outcome = downloader.download(integration(true), file("report.pdf", PLAIN_URL));
+        var outcome = download(integration(true), file("report.pdf", PLAIN_URL));
         assertTrue(outcome.ok());
         assertEquals(List.of("Bearer file-token"), sentRequest().headers().get("Authorization"));
         verify(resolver).requireServiceIdentity("${connection:teams-files}", APP, TeamsChannelType.tokenUrl(TENANT),
@@ -192,12 +201,12 @@ class TeamsFileDownloaderTest {
     void noTokenElsewhere() throws Exception {
         answer(200, PDF);
         String otherHost = "https://fabrikam-my.sharepoint.com/personal/u/download.aspx?UniqueId=abc";
-        assertEquals("no_token", downloader.download(integration(true), file("a.pdf", otherHost)).refused());
+        assertEquals("no_token", download(integration(true), file("a.pdf", otherHost)).refused());
         assertEquals("no_token",
-                downloader.download(integration(true), new TeamsFileDownloader.FileRef("a.pdf", "pdf", PLAIN_URL, "0" + TENANT.substring(1)))
+                download(integration(true), new TeamsFileDownloader.FileRef("a.pdf", "pdf", PLAIN_URL, "0" + TENANT.substring(1)))
                         .refused());
         when(resolver.oauthClientAuthMethodOf(anyString())).thenReturn(Optional.of(OAuthConfig.CLIENT_AUTH_BASIC));
-        assertEquals("no_token", downloader.download(integration(true), file("a.pdf", PLAIN_URL)).refused());
+        assertEquals("no_token", download(integration(true), file("a.pdf", PLAIN_URL)).refused());
         verify(http, never()).send(any(), any());
         verify(resolver, never()).resolveService(anyString(), any(), any());
     }
@@ -208,7 +217,7 @@ class TeamsFileDownloaderTest {
         answer(200, PDF);
         doThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "down")).when(resolver)
                 .requireServiceIdentity(anyString(), anyString(), anyString(), anyString());
-        var outcome = downloader.download(integration(true), file("report.pdf", TEMPAUTH_URL));
+        var outcome = download(integration(true), file("report.pdf", TEMPAUTH_URL));
         assertTrue(outcome.ok());
         assertNull(sentRequest().headers().get("Authorization"));
     }
@@ -217,21 +226,56 @@ class TeamsFileDownloaderTest {
     @DisplayName("a redirect is a failure, a too-large body is refused, other hosts and executables are never fetched")
     void refusals() throws Exception {
         answer(302, null);
-        assertEquals("http_302", downloader.download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
+        assertEquals("http_302", download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
 
         when(http.send(any(), any())).thenThrow(new BodyTooLargeException(1024));
-        assertEquals("too_large", downloader.download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
+        assertEquals("too_large", download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
 
         assertEquals("host_not_allowed",
-                downloader.download(integration(false), file("a.pdf", "https://evil.example/x?tempauth=1")).refused());
-        assertEquals("bad_url", downloader.download(integration(false), file("a.pdf", "https://x y")).refused());
-        assertEquals("executable", downloader.download(integration(false), file("setup.exe", TEMPAUTH_URL)).refused());
+                download(integration(false), file("a.pdf", "https://evil.example/x?tempauth=1")).refused());
+        assertEquals("bad_url", download(integration(false), file("a.pdf", "https://x y")).refused());
+        assertEquals("executable", download(integration(false), file("setup.exe", TEMPAUTH_URL)).refused());
     }
 
     @Test
     @DisplayName("content that is an executable is refused after the download")
     void executableContent() throws Exception {
         answer(200, new byte[]{'M', 'Z', 0, 0, 1, 2, 3});
-        assertEquals("executable", downloader.download(integration(false), file("invoice.pdf", TEMPAUTH_URL)).refused());
+        assertEquals("executable", download(integration(false), file("invoice.pdf", TEMPAUTH_URL)).refused());
+    }
+
+    @Test
+    @DisplayName("a download is not started when the message's deadline is too close, and is given only the time left")
+    void deadline() throws Exception {
+        answer(200, PDF);
+        now = DEADLINE - 1_000;
+        assertEquals("timeout", download(integration(false), file("a.pdf", TEMPAUTH_URL)).refused());
+        verify(http, never()).send(any(), any());
+        now = DEADLINE - 5_000;
+        assertTrue(download(integration(false), file("a.pdf", TEMPAUTH_URL)).ok());
+        assertEquals(Duration.ofMillis(5_000), sentRequest().timeoutOverride());
+    }
+
+    @Test
+    @DisplayName("no token for a path outside /personal/ on a OneDrive host")
+    void tokenOnlyForPersonalFiles() throws Exception {
+        answer(200, PDF);
+        String site = "https://contoso-my.sharepoint.com/sites/finance/download.aspx?UniqueId=abc";
+        assertEquals("no_token", download(integration(true), file("a.pdf", site)).refused());
+        verify(resolver, never()).resolveService(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a refused token is retried once without it while the link still carries tempauth")
+    void refusedTokenFallsBackToTempauth() throws Exception {
+        when(http.send(any(), any())).thenReturn(
+                new OutboundResponse<>(401, "", Map.of(), URI.create(PLAIN_URL), List.of(), null, false),
+                new OutboundResponse<>(200, "", Map.of(), URI.create(PLAIN_URL), List.of(), PDF, false));
+        String url = "https://contoso-my.sharepoint.com/personal/u/download.aspx?UniqueId=abc&tempauth=v1.x";
+        assertTrue(download(integration(true), file("a.pdf", url)).ok());
+        ArgumentCaptor<OutboundRequest> requests = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http, times(2)).send(requests.capture(), any());
+        assertEquals(List.of("Bearer file-token"), requests.getAllValues().get(0).headers().get("Authorization"));
+        assertNull(requests.getAllValues().get(1).headers().get("Authorization"));
     }
 }
