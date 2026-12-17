@@ -76,13 +76,15 @@ fragment must be a line of the default the PR leaves; skipped on the integrated 
 where a later PR may have removed such a line).
 
 **Release tags and retractions.** A tag build runs the integrated check from the previous
-release tag reachable from it (`git describe`, filtered by the release-tag pattern the
-docker job uses; unshallow; skipped when there is none), so an RC on an enabling commit
+release tag reachable from it that has a published GitHub Release (a rejected tag has
+none; filtered by the release-tag pattern the docker job uses; unshallow; skipped when
+there is none, failing on a lookup error other than "not found"), so an RC on an enabling commit
 followed by a release on a later commit whose provisioning change had no note fails the
 release build. Range check rather than per commit: a render costs about 15 s and a
 release range can hold hundreds of commits. A merged lineage fragment stays immutable,
 but a newer fragment (named after its own note) can carry `# retracts: <hash> …`; the
-Manager drops those hashes (`shippedHashes`), the check accepts a retraction only in a
+Manager drops those hashes from older files only (`shippedHashes` applies files oldest
+first, so a later default can list the wording again), the check accepts a retraction only in a
 fragment the change adds and refuses to retract a line of the default the change leaves,
 and `gen-operator-prompt-lineage.mjs --retract <hashes> --note <name>` writes it.
 

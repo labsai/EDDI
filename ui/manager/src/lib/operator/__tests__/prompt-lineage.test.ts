@@ -179,4 +179,24 @@ describe("retracting a lineage entry", () => {
     expect(after.has(lineHash(normalizeLine(wrong)))).toBe(false);
     expect(classifyInstructions(body, NEW_DEFAULT, after).lineage).toBe("edited");
   });
+
+  it("a later default can restore a retracted line; once it moves on, the line is an older default, not an edit", () => {
+    const h = lineHash(normalizeLine(wrong));
+    const withRestore = {
+      ...files,
+      "2026-12-20-restore.txt": `# revision note 2026-12-20-restore added\n${h}\n`,
+    };
+    const shipped = shippedHashes(withRestore);
+    expect(shipped.has(h)).toBe(true);
+    // The restoring default no longer has the line: an operator still holding it is on an older default.
+    expect(classifyInstructions(`Line one.\n${wrong}`, NEW_DEFAULT, shipped).lineage).toBe("older-default");
+    // A retraction newer than the restoration withdraws it again.
+    const again = { ...withRestore, "2026-12-22-again.txt": `# retracts: ${h}\n` };
+    expect(shippedHashes(again).has(h)).toBe(false);
+  });
+
+  it("a file that lists and retracts the same hash keeps it", () => {
+    const h = lineHash(normalizeLine(wrong));
+    expect(shippedHashes({ "2026-12-20-x.txt": `# retracts: ${h}\n${h}\n` }).has(h)).toBe(true);
+  });
 });

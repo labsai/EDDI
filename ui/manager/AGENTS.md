@@ -451,7 +451,7 @@ what it finds. Off by default. Worth knowing before touching it:
   (`--integrated`). It asks only that provisioning changing somewhere in the range comes
   with a note somewhere in the range, so it catches a change that reaches `main` with
   no note at all, not an unnoted change next to a separately noted one (the PR check
-  covers that). A release tag runs it again from the previous release tag, so an RC
+  covers that). A release tag runs it again from the previous published release tag, so an RC
   followed by a later release without a note of its own fails the release build. A changed default prompt also adds its own lines, as one file in
   `src/lib/operator/prompt-lineage/` **named after that change's revision note**
   (`UPDATE_OPERATOR_LINEAGE=<note name> npx vitest run …`, which rewrites the file

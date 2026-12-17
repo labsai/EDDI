@@ -94,11 +94,24 @@ export function parseRetractions(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Every listed hash of every file, minus every retracted one. */
+/**
+ * The shipped hashes: files are applied oldest first (`history.txt`, then the
+ * fragments by name, whose date prefix is when their change was written); a file
+ * first withdraws what it retracts, then adds what it lists. So a retraction
+ * removes a hash only from files OLDER than itself: a later default that needs
+ * the same wording again lists it in its own fragment and it ships again, and
+ * once that default moves on the line is an older default, not an admin's edit.
+ */
 export function shippedHashes(files: Record<string, string>): Set<string> {
-  const listed = new Set(Object.values(files).flatMap(parseLineage));
-  for (const text of Object.values(files)) for (const hash of parseRetractions(text)) listed.delete(hash);
-  return listed;
+  const names = Object.keys(files).sort((a, b) =>
+    a === "history.txt" ? -1 : b === "history.txt" ? 1 : a < b ? -1 : a > b ? 1 : 0,
+  );
+  const shipped = new Set<string>();
+  for (const name of names) {
+    for (const hash of parseRetractions(files[name] ?? "")) shipped.delete(hash);
+    for (const hash of parseLineage(files[name] ?? "")) shipped.add(hash);
+  }
+  return shipped;
 }
 
 const SHIPPED: ReadonlySet<string> = shippedHashes(LINEAGE_FILES);
