@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
@@ -120,14 +121,19 @@ class LibraryToolsProvider implements ToolSourceProvider {
             return;
         }
         Caller caller = new Caller(user.get(), agentId, conversationId);
+        // Computed here, on the turn's thread, like the memory tool's: a memory card
+        // the
+        // tools write carries the conversation's taint (UserMemoryEntry#origin).
+        String origin = TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId());
         TurnCounter changes = TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES);
         int maxChanges = effectiveSettings.libraryMaxChangesPerTurn();
         tools.add(new LibraryTools(memory, library, caller, changes, maxChanges, TurnCounter.onStep(memory, LibraryTools.KEY_OPENS),
-                effectiveSettings.libraryMaxOpensPerTurn(), config.memoryCard()));
+                effectiveSettings.libraryMaxOpensPerTurn(), config.memoryCard(), origin));
         if (config.promote() == EffectiveDocumentsConfig.Promote.TOOL) {
             Set<Scope> offered = DocumentLibraryService.offeredScopes(config, effectiveSettings.libraryAllowedScopes());
             if (!offered.isEmpty()) {
-                tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard()));
+                tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard(),
+                        origin));
             }
         }
     }

@@ -146,9 +146,10 @@ public final class DocumentCardStoreChecks {
     }
 
     /**
-     * The bulk deletes that are memory housekeeping, not erasure — "delete all my
-     * memories", the flat properties delete and the retention sweep — leave the
-     * cards alone: a card goes with its library document.
+     * The bulk deletes a caller asks for — "delete all my memories" and the flat
+     * properties delete — leave the cards alone: a card goes with its library
+     * document. The memory retention sweep does not (an operator's retention
+     * applies to cards too; an open writes the card again).
      */
     public static void bulkDeletesKeepCards(IUserMemoryStore store) throws Exception {
         Instant old = Instant.parse("2026-01-01T00:00:00Z");
@@ -164,10 +165,6 @@ public final class DocumentCardStoreChecks {
 
         assertEquals(1, store.deleteAllExceptReserved(USER), "only the fact");
         assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "delete-all-memories keeps the cards");
-
-        tick();
-        store.deleteOlderThan(0);
-        assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "the retention sweep keeps the cards");
     }
 
     /**

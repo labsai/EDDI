@@ -62,6 +62,17 @@ class DocumentCardWritePathsTest {
                 Visibility.self, agentId, List.of(), null, false, 0, at, at);
     }
 
+    /**
+     * A card and a fact of user-1, with the store's real
+     * delete-all-except-reserved.
+     */
+    private void cardAndFact() throws Exception {
+        var fact = new UserMemoryEntry("id-fact", "user-1", "colour", "blue", "fact", Visibility.global, null, List.of(), null, false, 0,
+                Instant.now(), Instant.now());
+        when(store.getAllEntries("user-1")).thenReturn(List.of(card("agent-1", Instant.now()), fact));
+        when(store.deleteAllExceptReserved(anyString())).thenCallRealMethod();
+    }
+
     @Nested
     @DisplayName("the in-conversation memory tool")
     class MemoryTool {
@@ -161,6 +172,15 @@ class DocumentCardWritePathsTest {
             assertEquals(400, response.getStatus());
             verify(store, never()).deleteEntry(anyString());
         }
+
+        @Test
+        @DisplayName("delete-all-memories deletes the memories and keeps the card")
+        void deleteAllKeepsCard() throws Exception {
+            cardAndFact();
+            assertEquals(204, rest.deleteAllForUser("user-1").getStatus());
+            verify(store).deleteEntry("id-fact");
+            verify(store, never()).deleteEntry("id-card");
+        }
     }
 
     @Nested
@@ -214,6 +234,15 @@ class DocumentCardWritePathsTest {
             String result = tools.deleteUserMemory("id-card");
             assertTrue(result.contains("document library"), result);
             verify(store, never()).deleteEntry(anyString());
+        }
+
+        @Test
+        @DisplayName("delete_all_user_memories deletes the memories and keeps the card")
+        void deleteAllKeepsCard() throws Exception {
+            cardAndFact();
+            tools.deleteAllUserMemories("user-1", "CONFIRM");
+            verify(store).deleteEntry("id-fact");
+            verify(store, never()).deleteEntry("id-card");
         }
     }
 }

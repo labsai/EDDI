@@ -716,11 +716,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
     public long deleteOlderThan(int olderThanDays) throws IResourceStore.ResourceStoreException {
         Instant cutoff = Instant.now().minus(Duration.ofDays(olderThanDays));
         // Exclude GDPR system keys (e.g. _gdpr_processing_restricted) from retention
-        // cleanup, and a document library's memory cards: a card goes with its
-        // document, which has a retention of its own.
+        // cleanup
         Bson filter = and(
                 Filters.lt(FIELD_UPDATED_AT, cutoff.toString()),
-                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)), ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
+                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)));
         DeleteResult result = memoriesCollection.deleteMany(filter);
         return result.getDeletedCount();
     }

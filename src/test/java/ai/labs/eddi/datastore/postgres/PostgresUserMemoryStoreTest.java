@@ -82,7 +82,7 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
         }
 
         @Test
-        @DisplayName("delete-all-memories, the properties delete and the retention sweep keep the cards")
+        @DisplayName("delete-all-memories and the properties delete keep the cards")
         void bulkDeletes() throws Exception {
             DocumentCardStoreChecks.bulkDeletesKeepCards(store);
         }
