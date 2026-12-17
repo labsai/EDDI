@@ -281,6 +281,18 @@ class SecretScrubberTemplatePathTest {
         }
 
         @Test
+        @DisplayName("a key-like dotted literal in a quoted Qute argument is judged, an unquoted path is not")
+        void quotedQuteArgumentIsNotAPointer() {
+            String key = "properties.kQzWmXpLvBrTnHjDsYcF";
+            String quoted = scrubber
+                    .scrubJson("{\"request\": {\"body\": \"{\\\"t\\\": \\\"{properties.t.or('" + key + "')}\\\", \\\"k\\\": \\\"${vault:k}\\\"}\"}}");
+            assertFalse(quoted.contains(key), quoted);
+
+            String unquoted = scrubber.scrubJson("{\"request\": {\"body\": \"{\\\"t\\\": \\\"{" + key + "}\\\", \\\"k\\\": \\\"${vault:k}\\\"}\"}}");
+            assertTrue(unquoted.contains(key), unquoted);
+        }
+
+        @Test
         @DisplayName("containsCredential takes none of the export formatting exemptions")
         void containsCredentialTakesNoExemptions() {
             assertTrue(scrubber.containsCredential("{\"valuePath\": \"properties.trackingObj\"}"));

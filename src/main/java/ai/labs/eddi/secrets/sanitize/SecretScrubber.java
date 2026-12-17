@@ -1243,12 +1243,41 @@ public class SecretScrubber {
         if (literals.isBlank()) {
             return false;
         }
-        for (String token : NON_KEY_CHARACTERS.split(literals.trim())) {
-            if (isSecretLikeToken(token)) {
+        String text = literals.trim();
+        int start = 0;
+        Matcher separator = NON_KEY_CHARACTERS.matcher(text);
+        while (start <= text.length()) {
+            int end = separator.find() ? separator.start() : text.length();
+            String token = text.substring(start, end);
+            if (!token.isEmpty() && isSecretLikeToken(token, !strict && isQuoted(text, start))) {
                 return true;
             }
+            if (end >= text.length()) {
+                break;
+            }
+            start = separator.end();
         }
         return false;
+    }
+
+    /**
+     * Whether the token starting at {@code start} is quoted text: right behind a
+     * quote, or inside a single-quoted Qute argument of the {@code {…}} expression
+     * it sits in. A quoted argument is a literal the author wrote, never a path
+     * into the data model, so {@link #TEMPLATE_DATA_PATH} does not apply to it.
+     */
+    private static boolean isQuoted(String text, int start) {
+        if (start > 0 && (text.charAt(start - 1) == '\'' || text.charAt(start - 1) == '"')) {
+            return true;
+        }
+        int open = text.lastIndexOf('{', start);
+        int quotes = 0;
+        for (int i = open + 1; i < start; i++) {
+            if (text.charAt(i) == '\'') {
+                quotes++;
+            }
+        }
+        return open >= 0 && quotes % 2 == 1;
     }
 
     /**
@@ -1256,13 +1285,17 @@ public class SecretScrubber {
      * and not a path into the template data model ({@link #TEMPLATE_DATA_PATH}).
      */
     private boolean isSecretLikeToken(String token) {
+        return isSecretLikeToken(token, false);
+    }
+
+    private boolean isSecretLikeToken(String token, boolean quoted) {
         if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches()) {
             return false;
         }
         if (strict) {
             return shannonEntropy(token) > ENTROPY_THRESHOLD;
         }
-        if (TEMPLATE_DATA_PATH.matcher(token).matches()) {
+        if (!quoted && TEMPLATE_DATA_PATH.matcher(token).matches()) {
             return false;
         }
         if (RELATIVE_URL_PATH.matcher(token).matches() && !hasRandomLookingSegment(token)) {
