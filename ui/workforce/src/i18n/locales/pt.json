@@ -17,7 +17,8 @@
       "unparsedJudgment": "Veredicto não interpretado",
       "minorityReport": "Voto vencido",
       "finalAnswer": "Resposta final",
-      "phase": "Fase"
+      "phase": "Fase",
+      "roundResult": "Resultado da rodada"
     }
   },
   "Workforce": {
@@ -187,7 +188,8 @@
       "toolsAllBuiltIn": "Todas as ferramentas integradas",
       "toolsMemory": "Memória",
       "toolsShowMore": "Mostrar mais {{hidden}}",
-      "toolsShowFewer": "Mostrar menos"
+      "toolsShowFewer": "Mostrar menos",
+      "noPromptStep": "Este agente não tem um passo LLM no seu primeiro fluxo de trabalho, por isso não há prompt de sistema para editar aqui."
     },
     "settings": {
       "hitlApprovalPointsNote": "Estas definições controlam como uma aprovação se comporta. Quais pontos de uma discussão a exigem é configurado por fase no Manager.",

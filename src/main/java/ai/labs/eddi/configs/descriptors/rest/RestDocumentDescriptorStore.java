@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.configs.descriptors.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
 import ai.labs.eddi.configs.patch.PatchInstruction;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -38,6 +40,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  */
 
 @ApplicationScoped
+@OrgBound
 public class RestDocumentDescriptorStore implements IRestDocumentDescriptorStore {
     private final IDocumentDescriptorStore documentDescriptorStore;
     private final ResourceAccessGuard accessGuard;
@@ -206,7 +209,7 @@ public class RestDocumentDescriptorStore implements IRestDocumentDescriptorStore
             // a descriptor predating it converges on this write rather than waiting for
             // the backfill migration.
             accessGuard.stampModification(documentDescriptor);
-            documentDescriptorStore.setDescriptor(id, version, documentDescriptor);
+            documentDescriptorStore.setDescriptor(id, version, documentDescriptor, ChangeKind.RENAME);
             requireStillCurrent(id, version);
         } catch (IResourceStore.ResourceStoreException e) {
             log.error(e.getLocalizedMessage(), e);

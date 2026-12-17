@@ -7,6 +7,7 @@ package ai.labs.eddi.backup.impl;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.AgentSourceData;
 import ai.labs.eddi.backup.IResourceSource.ExtensionSourceData;
+import ai.labs.eddi.backup.IResourceSource.SnippetSourceData;
 import ai.labs.eddi.backup.IResourceSource.WorkflowSourceData;
 import ai.labs.eddi.backup.model.ImportPreview;
 import ai.labs.eddi.backup.model.ImportPreview.DiffAction;
@@ -19,35 +20,47 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
+import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -55,6 +68,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -80,6 +94,10 @@ class UpgradeExecutorSyncTest {
     private static final String SRC_WF2 = "b8b8b8b8b8b8b8b8b8b8b8b8";
     private static final String SRC_LLM = "c9c9c9c9c9c9c9c9c9c9c9c9";
     private static final String SRC_OUT = "d9d9d9d9d9d9d9d9d9d9d9d9";
+    private static final String SRC_SNIPPET = "a9a9a9a9a9a9a9a9a9a9a9a9";
+    private static final String CREATED_SNIPPET = "a1a1a1a1a1a1a1a1a1a1a1a1";
+    private static final String VALID_HEALTH = "{\"healthConfig\":{\"outcomes\":{\"order_done\":\"RESOLVED\"}}}";
+    private static final String INVALID_HEALTH = "{\"healthConfig\":{\"outcomes\":{\"order_done\":\"NOT_AN_OUTCOME\"}}}";
     private static final String OUTPUT_JSON = "{\"outputSet\":[]}";
     private static final String LLM_JSON = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"systemMessage\":\"new\"}}]}";
 
@@ -94,6 +112,7 @@ class UpgradeExecutorSyncTest {
     private UpgradeExecutor executor;
     private AgentConfiguration targetAgent;
     private ResourceAccessGuard accessGuard;
+    private IRestPromptSnippetStore snippetStore;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -105,9 +124,10 @@ class UpgradeExecutorSyncTest {
         workflowDocuments = mock(IWorkflowStore.class);
         llmStore = mock(IRestLlmStore.class);
         accessGuard = mock(ResourceAccessGuard.class);
+        snippetStore = mock(IRestPromptSnippetStore.class);
         lenient().when(accessGuard.stampNewDescriptor(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        executor = new UpgradeExecutor(agentStore, workflowStore, mock(IRestPromptSnippetStore.class),
+        executor = new UpgradeExecutor(agentStore, workflowStore, snippetStore,
                 new JsonSerialization(mapper), matcher, descriptorStore, mock(BackupMetrics.class), accessGuard);
 
         targetAgent = new AgentConfiguration();
@@ -207,6 +227,48 @@ class UpgradeExecutorSyncTest {
 
         verify(outputDocuments, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(failure -> failure.reason().contains("Second output")),
+                result.failures().toString());
+    }
+
+    /**
+     * The same orphan through an authoring policy: two steps added, the second
+     * refused (a restricted LLM provider, say). Checked one create at a time, the
+     * first was created, the second refused, the adoption then refused for the
+     * missing step — and the first stayed behind, unreferenced, on every retry.
+     */
+    @Test
+    @DisplayName("an added step is not created when an authoring policy refuses a sibling added step")
+    void addedStepIsNotCreatedWhenAPolicyRefusesItsSibling() throws Exception {
+        String secondOut = "d8d8d8d8d8d8d8d8d8d8d8d8";
+        var config = workflow(step("llm", uri("llm", SRC_LLM, 1)), step("output", uri("output", SRC_OUT, 1)),
+                step("output", uri("output", secondOut, 1)));
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>(llmAndOutputExtensions());
+        extensions.put("eddi://ai.labs.output#1/config",
+                new ExtensionSourceData(secondOut, "Second output", "output", "eddi://ai.labs.output", OUTPUT_JSON));
+        var source = source(workflowData(SRC_WF, 0, config, extensions));
+        givenPreview(agentRow(DiffAction.SKIP, null),
+                row(SRC_WF, "workflow", DiffAction.UPDATE, WF, 2, 0),
+                row(SRC_LLM, "langchain", DiffAction.SKIP, LLM, 3, -1),
+                row(SRC_OUT, "output", DiffAction.CREATE, null, null, -1),
+                row(secondOut, "output", DiffAction.CREATE, null, null, -1));
+        // The first added resource passes, the second is refused — whichever check
+        // asks second, the preflight or the create.
+        var policy = mock(LlmProviderAuthorPolicy.class);
+        var calls = new AtomicInteger();
+        doAnswer(inv -> {
+            if (calls.incrementAndGet() == 2) {
+                throw new ForbiddenException("restricted provider");
+            }
+            return null;
+        }).when(policy).requireMayAuthor(any(), any(), anyString());
+        executor.useLlmProviderAuthorPolicy(policy);
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
+
+        verify(outputDocuments, never()).create(any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
+        verify(workflowStore, never()).updateWorkflow(any(), any(), any());
+        assertTrue(result.failures().stream().anyMatch(failure -> failure.reason().contains("restricted provider")),
                 result.failures().toString());
     }
 
@@ -316,6 +378,44 @@ class UpgradeExecutorSyncTest {
         verify(agentStore).updateAgent(eq(AGENT), eq(5), agent.capture(), eq(false));
         assertEquals("promoted from staging", agent.getValue().getDescription());
         assertEquals("did:target", agent.getValue().getIdentity().getAgentDid());
+    }
+
+    /**
+     * The adopted settings were rewritten onto the target as the preview read it
+     * (v5), the target's own credentials restored into them. When the agent has
+     * moved on by the time it is written — a rotated key, say — writing them
+     * against the newer version would silently restore the old one.
+     */
+    @Test
+    @DisplayName("adopted settings are not written over an agent that changed after the preview")
+    void adoptedSettingsAreRefusedWhenTheAgentMovedOn() throws Exception {
+        var adopted = new AgentConfiguration();
+        adopted.setWorkflows(new ArrayList<>(List.of(uri("workflow", WF, 2))));
+        adopted.setDescription("promoted from staging");
+        var source = source(workflowData(SRC_WF, 0, workflow(step("llm", uri("llm", SRC_LLM, 1))), Map.of()));
+        givenPreview(agentRow(DiffAction.UPDATE, mapper.writeValueAsString(adopted)),
+                row(SRC_WF, "workflow", DiffAction.SKIP, WF, 2, 0));
+        // The preview compared against v5; by the write the agent is at v6, which
+        // reads fine, so only the version check can stop the write.
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(resourceId(AGENT, 6));
+        var rotated = new AgentConfiguration();
+        rotated.setWorkflows(new ArrayList<>(List.of(uri("workflow", WF, 2))));
+        rotated.setDescription("rotated here at v6");
+        lenient().when(agentStore.readAgent(AGENT, 6)).thenReturn(rotated);
+        lenient().when(agentStore.updateAgent(eq(AGENT), eq(6), any(), any())).thenReturn(Response.ok().build());
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
+
+        assertFalse(result.agentUpdated());
+        verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType()) && f.reason().contains("v5 → v6")),
+                result.failures().toString());
+        // A re-run cannot recover: the versions this run wrote stay, the agent keeps
+        // its old references, and the next preview sees them as local changes. The
+        // reason must say so rather than advise upgrading again.
+        String reason = result.failures().stream().filter(f -> "agent".equals(f.resourceType())).findFirst().orElseThrow().reason();
+        assertFalse(reason.contains("preview and upgrade again"), reason);
+        assertTrue(reason.contains("Upgrading again does not clear this"), reason);
     }
 
     /**
@@ -447,8 +547,284 @@ class UpgradeExecutorSyncTest {
         inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
 
         var descriptor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture());
+        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture(), any());
         assertEquals(4, descriptor.getValue().getSyncedVersion());
+    }
+
+    /**
+     * Agent settings the agent update would refuse. The store checks them only at
+     * the agent update, which is the last write of an upgrade, so a refusal used to
+     * arrive after the snippet, the extensions and the workflow had landed, wrapped
+     * into a generic "Upgrade failed" 500 with none of them rolled back.
+     */
+    static Stream<Arguments> refusedSettings() {
+        return Stream.of(
+                Arguments.of("healthConfig.outcomes", INVALID_HEALTH),
+                Arguments.of("ratingConfig.ratingWindowHours", "{\"ratingConfig\":{\"ratingWindowHours\":-1}}"),
+                Arguments.of("maxContinuations", "{\"maxContinuations\":1000000}"),
+                Arguments.of("userMemoryConfig.dream.summarizeTargetEntries",
+                        "{\"userMemoryConfig\":{\"dream\":{\"summarizeTargetEntries\":0}}}"),
+                Arguments.of("appearance.accentColor", "{\"appearance\":{\"accentColor\":\"red\"}}"),
+                Arguments.of("titleGeneration.maxLength", "{\"titleGeneration\":{\"maxLength\":5}}"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("refusedSettings")
+    @DisplayName("adopted agent settings the update would refuse are a 400 naming the field, before anything is written")
+    void refusedAdoptedSettingsWriteNothing(String field, String settings) throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, settings);
+        var source = sourceWithSnippet();
+
+        var thrown = assertThrows(BadRequestException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null)));
+
+        assertEquals(400, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains(field), thrown.getMessage());
+        verify(snippetStore, never()).createSnippet(any());
+        verify(snippetStore, never()).updateSnippet(anyString(), any(), any());
+        verify(outputDocuments, never()).create(any());
+        verify(workflowDocuments, never()).create(any());
+        verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
+        verify(workflowStore, never()).updateWorkflow(any(), any(), any());
+        verify(agentStore, never()).updateAgent(any(), any(), any(), any());
+        verify(descriptorStore, never()).updateDescriptor(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("checkAdoptedSettings refuses what the upgrade would refuse, writes nothing, and passes settings it would not adopt")
+    void checkAdoptedSettingsBeforeAnyWrite() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, INVALID_HEALTH);
+        var source = sourceWithSnippet();
+        var thrown = assertThrows(BadRequestException.class, () -> inCdi(() -> {
+            check(source);
+            return null;
+        }));
+        assertTrue(thrown.getMessage().contains("healthConfig.outcomes"), thrown.getMessage());
+        verify(snippetStore, never()).createSnippet(any());
+        verify(agentStore, never()).updateAgent(any(), any(), any(), any());
+
+        givenEverySourceResourceWouldBeWritten(DiffAction.CONFLICT, INVALID_HEALTH);
+        inCdi(() -> {
+            check(source);
+            return null;
+        });
+    }
+
+    @Test
+    @DisplayName("a settings conflict that was not selected is not adopted, so its settings are not checked")
+    void unadoptedSettingsAreNotChecked() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.CONFLICT, INVALID_HEALTH);
+        var source = sourceWithSnippet();
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
+
+        // The target keeps its own settings and gets the new workflow, as before.
+        var agent = ArgumentCaptor.forClass(AgentConfiguration.class);
+        verify(agentStore).updateAgent(eq(AGENT), eq(5), agent.capture(), eq(false));
+        assertNull(agent.getValue().getHealthConfig());
+        verify(snippetStore).createSnippet(any());
+        verify(outputDocuments).create(any());
+        verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType())), result.failures().toString());
+    }
+
+    @Test
+    @DisplayName("valid adopted settings pass the early check and are written with everything else")
+    void validAdoptedSettingsAreWritten() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE,
+                "{\"healthConfig\":{\"outcomes\":{\"order_done\":\"RESOLVED\"}}}");
+        var source = sourceWithSnippet();
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
+
+        assertTrue(result.agentUpdated(), result.failures().toString());
+        var agent = ArgumentCaptor.forClass(AgentConfiguration.class);
+        verify(agentStore).updateAgent(eq(AGENT), eq(5), agent.capture(), eq(false));
+        assertEquals("RESOLVED", agent.getValue().getHealthConfig().getOutcomes().get("order_done"));
+        verify(snippetStore).createSnippet(any());
+        assertTrue(result.failures().isEmpty(), "a clean run: " + result.failures());
+        verify(descriptorStore).createDescriptor(eq(CREATED_SNIPPET), eq(1), any(), any());
+        verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
+    }
+
+    @Test
+    @DisplayName("an upgrade checked first proceeds when the target is as the check saw it")
+    void checkedUpgradeOfAnUnchangedTargetProceeds() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, check(source)));
+
+        assertTrue(result.agentUpdated(), result.failures().toString());
+        verify(snippetStore).createSnippet(any());
+        verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
+        verify(agentStore).updateAgent(eq(AGENT), eq(5), any(), eq(false));
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 and writes nothing when the target agent moved on after the check")
+    void checkedUpgradeOfAChangedTargetIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        assertEquals(new UpgradeExecutor.AdoptionCheck(5, true), checked);
+        // Another save of the target between the check and the upgrade.
+        givenPreviewAgentAt(6, DiffAction.UPDATE, VALID_HEALTH);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("version 5, now 6"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 when it would no longer decide as the check did about the agent's settings")
+    void checkedUpgradeWhoseAdoptionChangedIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        // Same version, but the agent row now reads as a local change that is not
+        // adopted unless named.
+        givenPreviewAgentAt(5, DiffAction.CONFLICT, VALID_HEALTH);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("no longer adopt"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 and writes nothing when the store moved on after the upgrade's own preview")
+    void checkedUpgradeOfATargetSavedAfterItsPreviewIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        assertEquals(new UpgradeExecutor.AdoptionCheck(5, true), checked);
+        // Both previews compared against v5, so the preview comparison passes; a save
+        // landed after the upgrade's preview was built, and only the store knows.
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(resourceId(AGENT, 6));
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("version 5, now 6"), thrown.getMessage());
+        assertTrue(thrown.getMessage().contains("wrote nothing"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 and writes nothing when the target's current version cannot be established before the first write")
+    void checkedUpgradeOfATargetWhoseVersionIsUnknownIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        // Neither the store nor the descriptor names a version any more: the agent
+        // write would fail on it after everything else had landed.
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(null);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("could not be established"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 when the store lookup fails before the first write, even if the descriptor still names the checked version")
+    void checkedUpgradeDoesNotFallBackToTheDescriptorBeforeTheFirstWrite() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        assertEquals(new UpgradeExecutor.AdoptionCheck(5, true), checked);
+        // The store cannot be read; the descriptor still names v5, the version both
+        // previews saw. A save may have created v6 meanwhile: the descriptor's answer
+        // must not let the check pass.
+        when(agentStore.getCurrentResourceId(AGENT)).thenThrow(new RuntimeException("agent store unavailable"));
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(IRestAgentStore.resourceURI + AGENT + "?version=5"));
+        when(descriptorStore.readCurrentDescriptor(AGENT)).thenReturn(descriptor);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("could not be established"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade without a precondition does not compare, as before")
+    void uncheckedUpgradeIsNotCompared() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        inCdi(() -> check(source));
+        givenPreviewAgentAt(6, DiffAction.UPDATE, VALID_HEALTH);
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, null));
+
+        // Not refused up front: the run reaches its writes, and the agent write itself
+        // is still held to the version its own preview saw (v6, the store is at v5).
+        verify(snippetStore).createSnippet(any());
+        verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
+        verify(agentStore, never()).updateAgent(any(), any(), any(), any());
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType())), result.failures().toString());
+    }
+
+    private void verifyNothingWritten() throws Exception {
+        verify(snippetStore, never()).createSnippet(any());
+        verify(outputDocuments, never()).create(any());
+        verify(workflowStore, never()).updateWorkflow(any(), any(), any());
+        verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
+        verify(agentStore, never()).updateAgent(any(), any(), any(), any());
+        verify(descriptorStore, never()).updateDescriptor(any(), any(), any(), any());
+    }
+
+    /**
+     * {@link #givenEverySourceResourceWouldBeWritten}, its agent row at
+     * {@code version}.
+     */
+    private void givenPreviewAgentAt(int version, DiffAction agentAction, String settings) throws Exception {
+        var adopted = mapper.readValue(settings, AgentConfiguration.class);
+        adopted.setWorkflows(new ArrayList<>(List.of(uri("workflow", WF, 2))));
+        givenPreview(new ResourceDiff("src-agent", "agent", "Agent", agentAction, AGENT, version, "targetAgent",
+                mapper.writeValueAsString(adopted), null, -1),
+                row(SRC_SNIPPET, "snippet", DiffAction.CREATE, null, null, -1),
+                row(SRC_WF, "workflow", DiffAction.UPDATE, WF, 2, 0),
+                row(SRC_LLM, "langchain", DiffAction.SKIP, LLM, 3, -1),
+                row(SRC_OUT, "output", DiffAction.CREATE, null, null, -1));
+    }
+
+    /**
+     * A preview in which the run would create a snippet and an output, update the
+     * workflow and, when {@code agentAction} is UPDATE, adopt {@code settings}.
+     */
+    private void givenEverySourceResourceWouldBeWritten(DiffAction agentAction, String settings) throws Exception {
+        var adopted = mapper.readValue(settings, AgentConfiguration.class);
+        adopted.setWorkflows(new ArrayList<>(List.of(uri("workflow", WF, 2))));
+        // The header the run reads to write the snippet's descriptor
+        // (createDescriptorFor).
+        lenient().when(snippetStore.createSnippet(any())).thenReturn(Response.status(201)
+                .header("X-Resource-URI", "eddi://ai.labs.snippet/snippetstore/snippets/" + CREATED_SNIPPET + "?version=1").build());
+        givenPreview(agentRow(agentAction, mapper.writeValueAsString(adopted)),
+                row(SRC_SNIPPET, "snippet", DiffAction.CREATE, null, null, -1),
+                row(SRC_WF, "workflow", DiffAction.UPDATE, WF, 2, 0),
+                row(SRC_LLM, "langchain", DiffAction.SKIP, LLM, 3, -1),
+                row(SRC_OUT, "output", DiffAction.CREATE, null, null, -1));
+    }
+
+    private IResourceSource sourceWithSnippet() {
+        var source = source(workflowData(SRC_WF, 0, llmAndOutput(), llmAndOutputExtensions()));
+        var snippet = new PromptSnippet();
+        snippet.setName("tone");
+        snippet.setContent("Be brief.");
+        when(source.readSnippets()).thenReturn(List.of(new SnippetSourceData(SRC_SNIPPET, "tone", snippet)));
+        return source;
     }
 
     // ==================== helpers ====================
@@ -537,6 +913,14 @@ class UpgradeExecutorSyncTest {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
+    private UpgradeExecutor.AdoptionCheck check(IResourceSource source) {
+        try {
+            return executor.checkAdoptedSettings(source, AGENT, null);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private <T> T inCdi(Supplier<T> action) {
         MockedStatic<CDI> cdiMock = Mockito.mockStatic(CDI.class);
         try (cdiMock) {

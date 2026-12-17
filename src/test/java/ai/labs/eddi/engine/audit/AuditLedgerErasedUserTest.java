@@ -4,16 +4,20 @@
  */
 package ai.labs.eddi.engine.audit;
 
+import ai.labs.eddi.datastore.postgres.PostgresText;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.cluster.KvKeys;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -129,6 +133,123 @@ class AuditLedgerErasedUserTest {
 
         assertNotNull(stored.hmac());
         assertEquals(AuditVerificationStatus.VALID, ledger.verifyEntry(stored));
+    }
+
+    // ==================== a user id the store changes (PostgreSQL, U+0000)
+
+    /** The caller's id; PostgreSQL stores it with U+FFFD in place of U+0000. */
+    private static final String NUL_USER = "erased\u0000user";
+
+    private void storeReplacesNul() {
+        when(auditStore.storableText()).thenReturn(PostgresText::text);
+    }
+
+    private static void assertRedacted(AuditEntry stored) {
+        assertTrue(AuditLedgerService.isRedacted(stored), "the erased user's content reached the store: " + stored.input());
+        assertNull(stored.output());
+    }
+
+    /**
+     * The entry is queued with the stored form of the id, the erasure marks the id
+     * as the caller has it: the drain-time check must still find it, or the content
+     * lands after the erasure's sweep and stays.
+     */
+    @Test
+    void anEntryQueuedUnderAnIdTheStoreChangesIsRedactedWhenDrained() {
+        storeReplacesNul();
+        ledger.submit(entryFor(NUL_USER, "queued"));
+
+        ledger.markUserErased(NUL_USER);
+
+        var stored = flushed().getFirst();
+        assertRedacted(stored);
+        assertEquals(ledger.pseudonymOf(NUL_USER), stored.userId(), "the pseudonym the erasure sweeps for");
+        assertEquals(AuditVerificationStatus.VALID, ledger.verifyEntry(stored));
+    }
+
+    /**
+     * A failed flush re-queues the entry: it is checked again on the next drain.
+     */
+    @Test
+    void anEntryRequeuedAfterAFailedFlushIsRedactedWhenTheErasureComesInBetween() {
+        storeReplacesNul();
+        var outage = new RuntimeException("connection lost", new SQLException("connection lost", "08006"));
+        doThrow(outage).doNothing().when(auditStore).appendBatch(anyList());
+        doThrow(outage).when(auditStore).appendEntry(any());
+        ledger.submit(entryFor(NUL_USER, "queued"));
+        ledger.flush();
+        assertEquals(1, ledger.getQueueSize(), "precondition: the entry went back into the queue");
+
+        ledger.markUserErased(NUL_USER);
+
+        assertRedacted(flushed().getLast());
+    }
+
+    /**
+     * Cluster mode: the gdpr-stop of the erasing node names the user by the hash of
+     * the id it was asked to erase; the node holding the queued entry only has the
+     * stored form.
+     */
+    @Test
+    void anEntryQueuedOnAPeerIsRedactedAfterTheGdprStopForTheCallersId() {
+        storeReplacesNul();
+        ledger.submit(entryFor(NUL_USER, "queued"));
+
+        ledger.stopInFlightWorkByHash(KvKeys.sha256(NUL_USER));
+
+        assertRedacted(flushed().getFirst());
+    }
+
+    @Test
+    void theErasureCountsAnEntryRedactedOnDrainUnderTheStoredId() {
+        storeReplacesNul();
+        ledger.submit(entryFor(NUL_USER, "queued"));
+
+        var result = ledger.eraseUser(NUL_USER);
+
+        assertEquals(1, result.redacted(), "the queued entry is the erasure's own work");
+        assertTrue(result.complete());
+    }
+
+    /**
+     * The GDPR cascade's pseudonymize step derives its pseudonym from the id as
+     * given; a re-run of the erasure must still find rows moved under it.
+     */
+    @Test
+    void theSweepStillVisitsThePseudonymOfTheIdAsGiven() {
+        storeReplacesNul();
+        var moved = entryFor(AuditHmac.pseudonymFor(NUL_USER), "moved");
+        when(auditStore.getEntriesByUserId(AuditHmac.pseudonymFor(NUL_USER), 0, AuditLedgerService.REDACTION_PAGE_SIZE))
+                .thenReturn(List.of(moved));
+        when(auditStore.redactEntry(any(), any())).thenReturn(true);
+
+        var result = ledger.eraseUser(NUL_USER);
+
+        verify(auditStore).redactEntry(argThat(e -> e.id().equals("moved") && AuditLedgerService.isRedacted(e)), any());
+        assertEquals(1, result.redacted());
+    }
+
+    @Test
+    void theErasingNodeAnnouncesTheStoredFormToo() {
+        storeReplacesNul();
+        IAuditClusterSupport cluster = mock(IAuditClusterSupport.class);
+        var clustered = new AuditLedgerService(auditStore, true, 60, Optional.of("master-key"), "deadletter.jsonl", false, "default",
+                AuditLedgerService.DEFAULT_MAX_QUEUE_SIZE, true, 500, new SimpleMeterRegistry(), cluster, null, new ObjectMapper());
+
+        clustered.markUserErased(NUL_USER);
+
+        verify(cluster).announceUserErased(NUL_USER);
+        verify(cluster).announceUserErased(PostgresText.text(NUL_USER));
+    }
+
+    @Test
+    void anotherUserIsNotTouched() {
+        storeReplacesNul();
+        ledger.submit(entryFor("someone\u0000else", "other"));
+
+        ledger.markUserErased(NUL_USER);
+
+        assertEquals("someone\uFFFDelse", flushed().getFirst().userId());
     }
 
     /**

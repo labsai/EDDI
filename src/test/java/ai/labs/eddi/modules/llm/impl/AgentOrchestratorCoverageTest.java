@@ -55,6 +55,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -182,7 +183,7 @@ class AgentOrchestratorCoverageTest {
         lenient().when(memory.getAgentId()).thenReturn(null);
         lenient().when(memory.getAgentVersion()).thenReturn(null);
         lenient().when(memory.getCurrentStep()).thenReturn(currentStep);
-        lenient().when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any()))
+        lenient().when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> inv.getArgument(2));
         lenient().when(tenantQuotaService.getDefaultTenantId()).thenReturn("t");
         lenient().when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);
@@ -1596,6 +1597,41 @@ class AgentOrchestratorCoverageTest {
     }
 
     @Test
+    void buildPendingBatch_argsTruncatedWhenTheApproverCopyIsCutToTheDisplayCap() {
+        // Benign leading field, ~40 KB of filler, then the field that matters: under
+        // the raw cap, over the display cap. The approver would only see the first 32
+        // KB.
+        String args = "{\"amount\":\"1\",\"pad\":\"" + "x".repeat(40_000) + "\",\"to\":\"attacker\"}";
+        var gated = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        var gr = new ToolApprovalGate.GateResult(List.of(gated), List.of(), Map.of("c1", "calculate"));
+        List<ChatMessage> msgs = List.of(UserMessage.from("hi"), AiMessage.from(List.of(gated)));
+
+        var batch = orchestrator.buildPendingBatch(msgs, gr, twoToolTask(), memory, 0,
+                List.of(), new ArrayList<>(), 1, 0, Map.of("calculate", "builtin"), gateCalculate());
+
+        var call = batch.getCalls().get(0);
+        assertTrue(call.isArgsTruncated(), "arguments the approver cannot see in full must be marked truncated");
+        assertFalse(call.getArgumentsRedacted().contains("attacker"));
+        assertTrue(call.getArgumentsRedacted().getBytes(StandardCharsets.UTF_8).length <= PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES);
+    }
+
+    @Test
+    void buildPendingBatch_argsUnderTheDisplayCapAreNotTruncated() {
+        String args = "{\"amount\":\"1\",\"pad\":\"" + "x".repeat(10_000) + "\",\"to\":\"payee\"}";
+        var gated = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        var gr = new ToolApprovalGate.GateResult(List.of(gated), List.of(), Map.of("c1", "calculate"));
+        List<ChatMessage> msgs = List.of(UserMessage.from("hi"), AiMessage.from(List.of(gated)));
+
+        var batch = orchestrator.buildPendingBatch(msgs, gr, twoToolTask(), memory, 0,
+                List.of(), new ArrayList<>(), 1, 0, Map.of("calculate", "builtin"), gateCalculate());
+
+        var call = batch.getCalls().get(0);
+        assertFalse(call.isArgsTruncated());
+        assertEquals(args, call.getArgumentsRaw());
+        assertEquals(args, call.getArgumentsRedacted());
+    }
+
+    @Test
     void buildPendingBatch_transcriptOmittedWhenCapTiny() {
         var gated = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"x\":1}").build();
         var gr = new ToolApprovalGate.GateResult(List.of(gated), List.of(), Map.of("c1", "calculate"));
@@ -1820,7 +1856,7 @@ class AgentOrchestratorCoverageTest {
         assertNotNull(setup);
         // calculate + getCurrentDateTime specs present; no http/mcp discovery invoked.
         assertTrue(setup.toolSpecs().stream().anyMatch(s -> "calculate".equals(s.name())));
-        verify(mcpToolProviderManager, never()).discoverTools(any());
+        verify(mcpToolProviderManager, never()).discoverTools(any(), any());
     }
 
     @Test

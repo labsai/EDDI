@@ -4,13 +4,15 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import io.vertx.ext.web.RoutingContext;
+import io.vertx.core.http.HttpServerRequest;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.TaskId;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -33,6 +35,7 @@ import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -48,10 +51,12 @@ class RestAgentEngineStreamingTest {
     private RestAgentEngineStreaming streaming;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         conversationAccessGuard = mock(ConversationAccessGuard.class);
         streaming = new RestAgentEngineStreaming(conversationService, conversationAccessGuard);
+        // Disconnect handling runs on a virtual thread in production; here at once.
+        streaming.sseStreams.clientGoneExecutor = Runnable::run;
     }
 
     @Nested
@@ -60,7 +65,7 @@ class RestAgentEngineStreamingTest {
 
         @Test
         @DisplayName("should replace newlines, carriage returns, and tabs")
-        void replacesControlChars() {
+        void replacesControlChars() throws Exception {
             assertEquals("hello_world", LogSanitizer.sanitize("hello\nworld"));
             assertEquals("hello_world", LogSanitizer.sanitize("hello\rworld"));
             assertEquals("hello_world", LogSanitizer.sanitize("hello\tworld"));
@@ -278,6 +283,31 @@ class RestAgentEngineStreamingTest {
         }
 
         @Test
+        @DisplayName("without ?retractable=true the client cannot retract: a replaceable answer is buffered for it")
+        void retractionIsOptIn() throws Exception {
+            var eventSink = mock(SseEventSink.class);
+            var sse = mock(Sse.class);
+            var inputData = new InputData();
+            inputData.setInput("Hi");
+            when(eventSink.isClosed()).thenReturn(false);
+
+            streaming.sayStreaming("conv-1", false, false, List.of(), inputData, eventSink, sse);
+            var cap = org.mockito.ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
+            verify(conversationService).sayStreaming(eq("conv-1"), any(), any(), any(), any(), cap.capture());
+            assertFalse(cap.getValue().canRetractStreamedText(), "no active request: no opt-in");
+
+            var routingContext = mock(RoutingContext.class);
+            var request = mock(HttpServerRequest.class);
+            when(routingContext.request()).thenReturn(request);
+            when(request.getParam(RestAgentEngineStreaming.RETRACTABLE_PARAM)).thenReturn(null);
+            streaming.currentVertxRequest = mock(CurrentVertxRequest.class);
+            when(streaming.currentVertxRequest.getCurrent()).thenReturn(routingContext);
+            assertFalse(streaming.clientAcceptsRetraction(), "parameter absent");
+            when(request.getParam(RestAgentEngineStreaming.RETRACTABLE_PARAM)).thenReturn("true");
+            assertTrue(streaming.clientAcceptsRetraction());
+        }
+
+        @Test
         @DisplayName("cascade, retry and guardrail handler methods emit their SSE events")
         void forwardsCascadeEvents() throws Exception {
             var eventSink = mock(SseEventSink.class);
@@ -292,6 +322,14 @@ class RestAgentEngineStreamingTest {
             when(eventBuilder.name(anyString())).thenReturn(eventBuilder);
             when(eventBuilder.data(any(Class.class), anyString())).thenReturn(eventBuilder);
             when(eventBuilder.build()).thenReturn(sseEvent);
+            // The client opts in to stream_retracted (?retractable=true), as the EDDI
+            // clients do.
+            var routingContext = mock(RoutingContext.class);
+            var request = mock(HttpServerRequest.class);
+            when(routingContext.request()).thenReturn(request);
+            when(request.getParam(RestAgentEngineStreaming.RETRACTABLE_PARAM)).thenReturn("true");
+            streaming.currentVertxRequest = mock(CurrentVertxRequest.class);
+            when(streaming.currentVertxRequest.getCurrent()).thenReturn(routingContext);
 
             streaming.sayStreaming("conv-1", false, false, List.of(), inputData, eventSink, sse);
 
@@ -318,6 +356,13 @@ class RestAgentEngineStreamingTest {
             verify(eventBuilder).data(any(Class.class),
                     eq(" {\"type\":\"pii-redaction\",\"phase\":\"output\",\"action\":\"redact\",\"taskId\":\"support\"}"));
             verify(eventSink, times(4)).send(sseEvent);
+
+            // A client that opted in takes streamed text back on stream_retracted.
+            assertTrue(handler.canRetractStreamedText());
+            handler.onStreamRetracted("guardrail", "support", 12);
+            verify(eventBuilder).name("stream_retracted");
+            verify(eventBuilder).data(any(Class.class), eq(" {\"reason\":\"guardrail\",\"taskId\":\"support\",\"chars\":12}"));
+            verify(eventSink, times(5)).send(sseEvent);
         }
 
         @Test
@@ -489,6 +534,9 @@ class RestAgentEngineStreamingTest {
 
         private SseEventSink eventSink;
 
+        /** The handle the service reports for the turn a stream follows. */
+        private static final Object TURN = new Object();
+
         /** Starts a stream and returns the handler the endpoint wired up. */
         private IConversationService.StreamingResponseHandler start(String conversationId) throws Exception {
             eventSink = mock(SseEventSink.class);
@@ -507,6 +555,8 @@ class RestAgentEngineStreamingTest {
 
             var captor = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
             verify(conversationService).sayStreaming(eq(conversationId), any(), any(), any(), any(), captor.capture());
+            // As ConversationService does before the turn runs.
+            captor.getValue().onTurnBound(TURN);
             return captor.getValue();
         }
 
@@ -529,8 +579,8 @@ class RestAgentEngineStreamingTest {
             handler.onToken("tok-6");
             handler.onTaskComplete(new TaskId("ai.labs.llm"), "langchain", 5L, Map.of());
 
-            verify(conversationService, times(1)).cancelConversation("conv-1",
-                    ControlSignal.CANCEL_GRACEFUL, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+            verify(conversationService, times(1)).cancelLocalTurn("conv-1",
+                    TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
             // …and nothing is written to a sink the client is no longer reading.
             verify(eventSink, never()).send(any(OutboundSseEvent.class));
         }
@@ -548,8 +598,8 @@ class RestAgentEngineStreamingTest {
 
             handler.onToken("tok-5");
 
-            verify(conversationService, times(1)).cancelConversation("conv-4",
-                    ControlSignal.CANCEL_GRACEFUL, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+            verify(conversationService, times(1)).cancelLocalTurn("conv-4",
+                    TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
         }
 
         @Test
@@ -563,7 +613,7 @@ class RestAgentEngineStreamingTest {
 
             handler.onToken("tok-5");
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         @Test
@@ -574,7 +624,7 @@ class RestAgentEngineStreamingTest {
             handler.onToken("hi");
             handler.onComplete(readySnapshot());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         @Test
@@ -587,7 +637,7 @@ class RestAgentEngineStreamingTest {
             when(eventSink.isClosed()).thenReturn(true);
             handler.onComplete(readySnapshot());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         /**
@@ -602,6 +652,7 @@ class RestAgentEngineStreamingTest {
         @DisplayName("with eddi.streaming.cancel-on-client-disconnect off, a disconnect lets the turn finish and persist")
         void disconnectDoesNotCancelWhenTheSwitchIsOff() throws Exception {
             streaming = new RestAgentEngineStreaming(conversationService, conversationAccessGuard, false);
+            streaming.sseStreams.clientGoneExecutor = Runnable::run;
 
             var handler = start("conv-6");
             when(eventSink.isClosed()).thenReturn(true);
@@ -610,7 +661,7 @@ class RestAgentEngineStreamingTest {
             handler.onToken("tok-6");
             handler.onTaskComplete(new TaskId("ai.labs.llm"), "langchain", 5L, Map.of());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         /**
@@ -659,7 +710,7 @@ class RestAgentEngineStreamingTest {
 
         @Test
         @DisplayName("a bare carriage return is normalised so its continuation line stays padded")
-        void carriageReturnContinuationIsPadded() {
+        void carriageReturnContinuationIsPadded() throws Exception {
             // RESTEasy's SSE serializer starts a new data: line on \r as well
             // as \n - an unnormalised \r would produce an UNPADDED continuation
             // whose first character the consumer then eats.
@@ -668,14 +719,14 @@ class RestAgentEngineStreamingTest {
         }
 
         @org.junit.jupiter.api.Test
-        void aLeadingSpaceSurvivesTheConsumersStrip() {
+        void aLeadingSpaceSurvivesTheConsumersStrip() throws Exception {
             String padded = RestAgentEngineStreaming.padDataLines(" alpha");
             // What the consumer does: drop exactly one leading space per line.
             assertEquals(" alpha", stripOneSpacePerLine(padded));
         }
 
         @org.junit.jupiter.api.Test
-        void everyLineIsPadded_notOnlyTheFirst() {
+        void everyLineIsPadded_notOnlyTheFirst() throws Exception {
             // RESTEasy emits one data: line per newline, so an indented continuation
             // line loses a space of its own indentation unless each line is padded.
             String value = "a\n  indented";
@@ -683,7 +734,7 @@ class RestAgentEngineStreamingTest {
         }
 
         @org.junit.jupiter.api.Test
-        void ordinaryPayloadsRoundTripUnchanged() {
+        void ordinaryPayloadsRoundTripUnchanged() throws Exception {
             for (String value : new String[]{"-", "plain token", "{\"taskId\":\"x\"}", "line1\nline2"}) {
                 assertEquals(value, stripOneSpacePerLine(RestAgentEngineStreaming.padDataLines(value)),
                         "round-trip must be lossless for: " + value);
@@ -691,7 +742,7 @@ class RestAgentEngineStreamingTest {
         }
 
         @org.junit.jupiter.api.Test
-        void nullAndEmptyAreLeftAlone() {
+        void nullAndEmptyAreLeftAlone() throws Exception {
             assertNull(RestAgentEngineStreaming.padDataLines(null));
             assertEquals("", RestAgentEngineStreaming.padDataLines(""));
         }
@@ -730,7 +781,7 @@ class RestAgentEngineStreamingTest {
         private ArgumentCaptor<String> payloads;
 
         @BeforeEach
-        void wireSse() {
+        void wireSse() throws Exception {
             eventSink = mock(SseEventSink.class);
             sse = mock(Sse.class);
             eventBuilder = mock(OutboundSseEvent.Builder.class);
@@ -874,14 +925,25 @@ class RestAgentEngineStreamingTest {
         }
 
         @Test
-        @DisplayName("anything else stays opaque: fixed message + correlationId, no code")
+        @DisplayName("a turn refused because the node drains or is at capacity → capacity_exceeded, retryable, not an internal error")
+        void rejectedTurnIsRetryable() throws Exception {
+            String payload = errorPayloadFor(new RejectedExecutionException("This node is shutting down; retry against another node"));
+
+            assertTrue(payload.contains("\"code\":\"capacity_exceeded\""), payload);
+            assertTrue(payload.contains("\"retryable\":true"), payload);
+            assertFalse(payload.contains("Internal server error"), payload);
+        }
+
+        @Test
+        @DisplayName("anything else stays opaque: fixed message + correlationId, the generic internal_error code, not retryable")
         void unknownExceptionsStayOpaque() throws Exception {
             String payload = errorPayloadFor(
                     new RuntimeException("mongodb://replica-set-member:27017 unreachable"));
 
             assertTrue(payload.contains("Internal server error"), payload);
             assertTrue(payload.contains("correlationId"), payload);
-            assertFalse(payload.contains("\"code\""), payload);
+            assertTrue(payload.contains("\"code\":\"internal_error\""), payload);
+            assertTrue(payload.contains("\"retryable\":false"), payload);
             assertFalse(payload.contains("mongodb://"), payload);
         }
     }

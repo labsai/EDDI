@@ -216,6 +216,13 @@ export interface LlmTask {
   // Conversation Summary (Rolling Summary Strategy)
   conversationSummary?: ConversationSummaryConfig;
 
+  /**
+   * Cross-turn tool context: a digest of this task's tool calls in earlier
+   * turns, added to the system message. Absent is off (prompt unchanged); a
+   * present object is on unless `enabled: false`, every field a default.
+   */
+  toolContext?: ToolContextConfig;
+
   // Tool Response Truncation
   toolResponseLimits?: ToolResponseLimitsConfig;
 
@@ -236,6 +243,12 @@ export interface LlmTask {
    * Independent of `responseValidation.enabled`.
    */
   nonBlankFields?: string[];
+  /**
+   * Top-level field of the `convertToObject` reply whose string value streams
+   * to the client while the model writes it (EDDI 6.7+); everything else is
+   * held back. Needs `convertToObject: "true"`; not with `answerMode: "tool"`.
+   */
+  streamTextField?: string;
   /**
    * Renames applied to top-level keys of the parsed `convertToObject` reply:
    * `{ "htmlResponseStr": "htmlResponseText" }` renames the key when the target
@@ -313,6 +326,70 @@ export interface LlmTask {
    * answer instead of streaming it; `warn` keeps streaming.
    */
   outputGuardrails?: GuardrailConfig[];
+
+  /**
+   * How the agent treats PDF documents (EDDI 6.7+): structure, units, handing
+   * files to delegates. Every field is optional and absent means the deployment
+   * default. The backend refuses, at save, a key that is not available in its
+   * version, so the editor writes only what the author set and never a default.
+   */
+  documents?: DocumentsConfig;
+}
+
+/**
+ * The LLM task's `documents` block — mirrors the backend `DocumentsConfig`.
+ * Which keys the server accepts in this version is `lib/documents/live-keys.ts`
+ * in the Manager; the rest of the shape is here so a stored value round-trips.
+ */
+export interface DocumentsConfig {
+  /** `OFF` | `ON_DEMAND` | `AUTO_EXPAND` (the last reserved for a later version). */
+  structure?: string;
+  split?: {
+    /** `AUTO` | `OUTLINE` | `HEADINGS` | `PAGES` */
+    strategy?: string;
+    pagesPerUnit?: number;
+    maxUnitTokens?: number;
+    minUnitTokens?: number;
+    maxUnits?: number;
+  };
+  unitForm?: string;
+  images?: {
+    mode?: string;
+    pageRender?: string;
+    maxPerUnit?: number;
+    maxEdgePx?: number;
+    minEdgePx?: number;
+    renderDpi?: number;
+  };
+  tables?: { image?: string; format?: string; maxInlineRows?: number };
+  audio?: { extract?: boolean; maxFiles?: number; maxPerUnit?: number; maxDurationSeconds?: number };
+  embeddedFiles?: { extract?: string; mimeTypes?: string[] };
+  derived?: { maxPerSource?: number; maxBytesPerSource?: number };
+  sharing?: {
+    delegation?: boolean;
+    handoff?: boolean;
+    maxFilesPerShare?: number;
+    maxSharesPerTurn?: number;
+    maxDepth?: number;
+  };
+  library?: {
+    enabled?: boolean;
+    promote?: string;
+    scopes?: string[];
+    teams?: string[];
+    memoryCard?: boolean;
+    maxCardsRecalled?: number;
+    retentionDays?: number | null;
+  };
+  index?: { rag?: string | null };
+  large?: {
+    thresholdPages?: number;
+    thresholdBytes?: number;
+    processOnUpload?: boolean;
+    onReady?: string;
+    summary?: Record<string, unknown>;
+  };
+  bridge?: Record<string, unknown> | null;
 }
 
 /** What a guardrail finding does. Mirrors the backend `GuardrailAction`. */
@@ -320,6 +397,13 @@ export type GuardrailActionName = "block" | "redact" | "reprompt" | "warn";
 
 /** What a `reprompt` guardrail does once its retries are spent. */
 export type GuardrailOnExhausted = "block" | "deliver-best";
+
+/**
+ * How an output guardrail that can change the answer treats a streaming client:
+ * `buffer` holds the answer back until it is screened; `retract` streams it and
+ * takes it back (`stream_retracted`) when the guardrail changes or blocks it.
+ */
+export type GuardrailStreaming = "buffer" | "retract";
 
 /**
  * One input or output guardrail of an LLM task. Mirrors the backend
@@ -343,6 +427,12 @@ export interface GuardrailConfig {
    * best, still screened by every other guardrail.
    */
   onExhausted?: GuardrailOnExhausted;
+  /**
+   * Output guardrails only (EDDI 6.7+): absent = `buffer`. `retract` lets the
+   * answer stream and takes it back when this guardrail changes it — the user
+   * will have seen the text, so only for quality, tone and format checks.
+   */
+  streaming?: GuardrailStreaming;
   /** The answer when this guardrail blocks; used verbatim (never templated). */
   blockMessage?: string;
   /** Per-type settings as plain strings, e.g. `{ patterns: "email,ssn" }`. */
@@ -409,10 +499,11 @@ export interface ResponseValidation {
   onContentFilter?: RetryableResponseValidationAction;
   /**
    * Action when a `convertToObject` reply is not valid JSON after the local
-   * repair. `retry` re-asks the same model with `correctiveMessage`.
-   * Default `ignore`.
+   * repair. `retry` re-asks the same model with `correctiveMessage`. `wrap`
+   * wraps prose into `wrapField` and recovers `recoverFields` (set it in the
+   * JSON view; the policy select does not offer it yet). Default `ignore`.
    */
-  onInvalidJson?: RetryableResponseValidationAction;
+  onInvalidJson?: RetryableResponseValidationAction | "wrap";
   /**
    * Action when a reply parses but breaks the response shape (`responseSchema`
    * or `nonBlankFields`). `retry` re-asks with the violation as the reason;
@@ -429,6 +520,20 @@ export interface ResponseValidation {
   wrapDefaults?: Record<string, unknown>;
   /** Longest reply, in characters, that `wrap` wraps. Default 20000. */
   wrapMaxChars?: number;
+  /**
+   * Top-level string fields to lift out of a reply that starts with `{` but is
+   * not valid JSON (an unescaped quote, a reply cut off mid-string), e.g.
+   * `["htmlResponseText"]`. Runs before `wrap`. Only string fields are
+   * recovered; give an array field a default in `wrapDefaults`. Needs
+   * `convertToObject`. Absent = off.
+   */
+  recoverFields?: string[];
+  /**
+   * With `onInvalidJson: "wrap"`: what happens to a reply that can be neither
+   * wrapped nor recovered. `retry` re-asks the model once (shares
+   * `maxRetries`), then `fallbackAction` applies. Default `fallback`.
+   */
+  onUnwrappable?: "fallback" | "retry";
   /**
    * Action when the prompt exceeds the model's context window. `retry` re-sends
    * once with the history window halved. Default `error`.
@@ -499,6 +604,36 @@ export interface ConversationSummaryConfig {
   recentWindowSteps?: number;
   maxRecallTurns?: number;
   summarizationPrompt?: string;
+}
+
+/** `LlmConfiguration.Task.toolContext` (backend `ToolContextConfig`). */
+export interface ToolContextConfig {
+  enabled?: boolean;
+  /** Earlier turns shown (default 6, 1-50). */
+  maxTurns?: number;
+  /** Token budget of the block (default 1500, 100-20000). */
+  maxTokens?: number;
+  /** Tool patterns never shown; absent = ["discover_tools"]. */
+  exclude?: string[];
+  /** Tool patterns shown without their result. */
+  argumentsOnly?: string[];
+  /** Tool patterns kept beyond maxTurns; absent = the http mutations. */
+  pin?: string[];
+  /** Most pinned calls (default 20, 0-200). */
+  maxPinned?: number;
+  /** Show failed, refused and declined calls (default true). */
+  includeFailed?: boolean;
+  result?: ToolContextResultDigest;
+}
+
+/** How one tool result is reduced (`ToolContextConfig.ResultDigest`). */
+export interface ToolContextResultDigest {
+  maxChars?: number;
+  maxArrayItems?: number;
+  maxStringChars?: number;
+  maxDepth?: number;
+  itemFields?: string[];
+  dropFields?: string[];
 }
 
 export interface ToolResponseLimitsConfig {

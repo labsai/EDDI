@@ -69,6 +69,14 @@ export interface ConversationMessage {
   guardrails?: GuardrailNotice[];
   /** The reply ended in an error the client appended. */
   isError?: boolean;
+  /**
+   * The turn this message belongs to was stopped and the server stored nothing
+   * of it (a cancelled turn is discarded). The message stays on screen, but it
+   * is no conversation step: it is not counted (`stepIndexes`), and "the last
+   * step" on the server is the turn BEFORE it, so rerun and undo must not be
+   * aimed at it (`AgentConversation.discardedTurn`).
+   */
+  discarded?: boolean;
 }
 
 /** Everything the controller owns about one conversation. */
@@ -213,7 +221,18 @@ export type ConversationAction =
       wasSecret?: boolean;
     }
   | { type: "CLEAR_RESTORE_DRAFT" }
+  | {
+      type: "SET_TURN_DISCARDED";
+      /** The turn's user message; its reply bubbles up to the next user message follow it. */
+      userMessageId: string;
+      value: boolean;
+    }
   | { type: "RECONCILE_LAST_AGENT"; content: string }
+  /**
+   * `stream_retracted`: the last `chars` UTF-16 code units of the reply in
+   * progress are withdrawn (clamped); without `chars`, all of its text.
+   */
+  | { type: "CLEAR_LAST_AGENT_TEXT"; chars?: number }
   | { type: "ADD_GUARDRAIL"; notice: GuardrailNotice }
   | { type: "SET_START_FAILED"; value: boolean }
   | { type: "SET_OPENED_AGENT"; agentId: string | null | undefined };
@@ -245,7 +264,9 @@ const ACTION_TYPES: ReadonlySet<string> = new Set<ConversationAction["type"]>([
   "SET_APPROVAL_STATUS",
   "WITHDRAW_LAST_USER_MESSAGE",
   "CLEAR_RESTORE_DRAFT",
+  "SET_TURN_DISCARDED",
   "RECONCILE_LAST_AGENT",
+  "CLEAR_LAST_AGENT_TEXT",
   "ADD_GUARDRAIL",
   "SET_START_FAILED",
   "SET_OPENED_AGENT",
@@ -265,7 +286,7 @@ export function isConversationAction(action: { type: string }): action is Conver
  * Falls back to a trailing agent message so a finished bubble is still
  * reconcilable.
  */
-function streamingIndex(messages: ConversationMessage[]): number {
+export function streamingIndex(messages: ConversationMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m && m.role === "agent" && m.isStreaming) return i;
@@ -539,6 +560,26 @@ export function conversationReducer<S extends AgentConversationState>(state: S, 
     case "CLEAR_RESTORE_DRAFT":
       return { ...state, restoreDraft: null };
 
+    case "SET_TURN_DISCARDED": {
+      // The turn is its user message and what the agent said after it, up to
+      // the next user message. Notices are the client's own lines, not the turn's.
+      const start = state.messages.findIndex((m) => m.id === action.userMessageId);
+      if (start === -1) return state;
+      let changed = false;
+      const msgs = [...state.messages];
+      for (let i = start; i < msgs.length; i++) {
+        const m = msgs[i] as ConversationMessage;
+        if (i > start && m.role === "user") break;
+        if (m.kind === "notice" || !!m.discarded === action.value) continue;
+        const next = { ...m };
+        if (action.value) next.discarded = true;
+        else delete next.discarded;
+        msgs[i] = next;
+        changed = true;
+      }
+      return changed ? { ...state, messages: msgs } : state;
+    }
+
     case "RECONCILE_LAST_AGENT": {
       // The final snapshot is authoritative. responseValidation `fallback`
       // substitutes its own text AFTER tokens were streamed, so what the user
@@ -550,6 +591,21 @@ export function conversationReducer<S extends AgentConversationState>(state: S, 
       if (idx === -1) return state;
       if (state.messages[idx]?.content.trim() === incoming) return state;
       return { ...state, messages: patchAt(state.messages, idx, { content: action.content }) };
+    }
+
+    case "CLEAR_LAST_AGENT_TEXT": {
+      // The server took the streamed text back (a re-ask, a guardrail's rewrite,
+      // a fallback). The bubble stays — still streaming, so the replacement
+      // tokens land in it — and keeps its guardrail notices.
+      // Only the retracting task's own text goes (`chars`): an earlier task of the
+      // same turn streamed into this bubble too, and its text is still valid.
+      const idx = streamingIndex(state.messages);
+      const content = idx === -1 ? "" : (state.messages[idx]?.content ?? "");
+      if (content === "") return state;
+      const chars = action.chars;
+      const keep =
+        typeof chars === "number" && Number.isFinite(chars) && chars >= 0 ? Math.max(0, content.length - Math.floor(chars)) : 0;
+      return { ...state, messages: patchAt(state.messages, idx, { content: content.slice(0, keep) }) };
     }
 
     case "ADD_GUARDRAIL": {

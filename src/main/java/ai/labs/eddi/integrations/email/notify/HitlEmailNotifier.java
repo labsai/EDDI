@@ -195,7 +195,9 @@ public class HitlEmailNotifier {
     }
 
     private Counter outbound(String outcome) {
-        return meterRegistry.counter(METER_OUTBOUND, "kind", "notify", "outcome", outcome);
+        // System mail is not S/MIME-signed (v3 plan §15 Q3); the tag keeps one tag set
+        // per name.
+        return meterRegistry.counter(METER_OUTBOUND, "kind", "notify", "outcome", outcome, "signed", "false");
     }
 
     // --- The trigger ---------------------------------------------------------
@@ -217,19 +219,135 @@ public class HitlEmailNotifier {
         if (!mailer.isEnabled() || conversationId == null || pauseId == null) {
             return;
         }
-        Optional<PauseContext> context = loadPause(conversationId, pauseId);
+        Optional<PauseContext> context;
+        try {
+            context = loadPause(conversationId, pauseId);
+        } catch (IllegalStateException e) {
+            // Which recipients the agent names is unknown until the read succeeds, and
+            // the sweep retries rows, it never creates them: without a row of some kind
+            // a transient store error lost this pause's notifications for good (o31-1).
+            // A placeholder row stands in for the recipients; the sweep expands it.
+            deferExpansion(conversationId, pauseId, e, now);
+            return;
+        }
         if (context.isEmpty()) {
             return;
         }
-        List<String> recipients = recipients(context.get().agent());
-        if (recipients.isEmpty()) {
+        if (!notifyRecipients(conversationId, pauseId, context.get(), now)) {
+            // A recipient's row could not be written. The sweep retries rows, it never
+            // creates them, so a placeholder stands in until every recipient has one;
+            // rows already written are not written twice (idempotency key).
+            deferExpansion(conversationId, pauseId, new IllegalStateException("a recipient's notification row could not be written"), now);
+        }
+    }
+
+    /**
+     * The recipient of a placeholder row: a pause whose recipients are not known
+     * yet. Not an address, so it can never be mailed.
+     */
+    static final String EXPAND_RECIPIENT = "*";
+
+    /** The terminal note of a placeholder row once its recipients have rows. */
+    static final String EXPANDED = "EXPANDED: the pause's recipients have rows of their own";
+
+    /**
+     * Waits before each further attempt to write a placeholder row. The read that
+     * failed and this write go to the same datastore, so a failover or an exhausted
+     * pool usually fails the first write too; about 40 seconds covers the common
+     * outage. Runs on the async observer's thread, never on a request.
+     */
+    static final List<Duration> PLACEHOLDER_INSERT_BACKOFF = List.of(Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(30));
+
+    /**
+     * Sleeps between placeholder attempts; replaceable only so tests need not wait.
+     */
+    interface Sleeper {
+        void sleep(Duration duration) throws InterruptedException;
+    }
+
+    Sleeper sleeper = duration -> Thread.sleep(duration.toMillis());
+
+    private void deferExpansion(String conversationId, String pauseId, IllegalStateException cause, Instant now) {
+        // Due at once, not after the lease: nothing else is attempting a placeholder,
+        // and
+        // a finite pause timeout (PT2M) can expire before a five-minute wait is over,
+        // which would complete the row as PAUSE_RESOLVED with nobody notified.
+        MailAddress from = mailer.from().orElseThrow();
+        LedgerEntry placeholder = new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY,
+                Direction.OUT, MessageIds.generate(from.domain()), conversationId, pauseId,
+                idempotencyKey(conversationId, pauseId, EXPAND_RECIPIENT), EXPAND_RECIPIENT, State.PENDING, 1, now,
+                UUID.randomUUID().toString(), null, "UNREADABLE: " + truncate(cause.getMessage(), 300), now, now, now.plus(retention));
+        RuntimeException last = null;
+        for (int attempt = 0; attempt <= PLACEHOLDER_INSERT_BACKOFF.size(); attempt++) {
+            try {
+                if (attempt > 0) {
+                    sleeper.sleep(PLACEHOLDER_INSERT_BACKOFF.get(attempt - 1));
+                }
+                if (ledger.insertIfAbsent(placeholder)) {
+                    count("retry");
+                    LOGGER.warnf("HITL notification for conversation %s deferred: %s", sanitize(conversationId), cause.getMessage());
+                }
+                return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (RuntimeException e) {
+                last = e;
+            }
+        }
+        // Nothing is left for the sweep: say so loudly. The pause is still on the
+        // approvals page.
+        LOGGER.errorf("HITL notification for conversation %s is LOST: neither its pause nor a placeholder row could be written to the "
+                + "store (%s)", sanitize(conversationId), last != null ? last.getMessage() : "interrupted");
+        count("failed");
+    }
+
+    /**
+     * A claimed placeholder row: read the pause again and give every recipient its
+     * row, or defer once more with the send backoff.
+     */
+    private void expand(LedgerEntry row, Instant now) {
+        Optional<PauseContext> context;
+        try {
+            context = loadPause(row.conversationId(), row.sourceRef());
+        } catch (IllegalStateException e) {
+            String error = "UNREADABLE: " + truncate(e.getMessage(), 300);
+            retry.deferOrFail(row, error, false, now, () -> {
+                if (ledger.complete(row.id(), row.claimToken(), State.FAILED, null, error, now)) {
+                    count("failed");
+                    LOGGER.warnf("HITL notification for conversation %s FAILED after %d attempt(s): its pause could not be read",
+                            sanitize(row.conversationId()), row.attempts());
+                }
+            }, () -> count("retry"));
             return;
         }
+        if (context.isPresent() && !notifyRecipients(row.conversationId(), row.sourceRef(), context.get(), now)) {
+            // Closing the placeholder now would leave the recipient whose row failed with
+            // nothing: keep it, and expand again after the backoff.
+            String error = "RECIPIENT_ROW_FAILED: a recipient's notification row could not be written";
+            retry.deferOrFail(row, error, false, now, () -> {
+                if (ledger.complete(row.id(), row.claimToken(), State.FAILED, null, error, now)) {
+                    count("failed");
+                }
+            }, () -> count("retry"));
+            return;
+        }
+        ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, context.isPresent() ? EXPANDED : PAUSE_RESOLVED, now);
+    }
+
+    /** @return whether every recipient ended with a row (or there were none) */
+    private boolean notifyRecipients(String conversationId, String pauseId, PauseContext context, Instant now) {
+        List<String> recipients = recipients(context.agent());
+        if (recipients.isEmpty()) {
+            return true;
+        }
         MailAddress from = mailer.from().orElseThrow();
+        boolean allWritten = true;
         for (String recipient : recipients) {
             try {
-                notifyRecipient(conversationId, pauseId, recipient, from, context.get(), now);
+                notifyRecipient(conversationId, pauseId, recipient, from, context, now);
             } catch (RuntimeException e) {
+                allWritten = false;
                 // One recipient's failure (a store error, say) must not leave the rest
                 // without a row: the sweep retries rows, it never creates them. A row
                 // this recipient already got stays PENDING under its lease.
@@ -237,6 +355,7 @@ public class HitlEmailNotifier {
                         sanitize(conversationId), e.getMessage());
             }
         }
+        return allWritten;
     }
 
     /**
@@ -388,6 +507,10 @@ public class HitlEmailNotifier {
      * just read it (the first attempt); retries read it again.
      */
     void attempt(LedgerEntry row, PauseContext known, Instant now) {
+        if (EXPAND_RECIPIENT.equals(row.recipient())) {
+            expand(row, now);
+            return;
+        }
         Optional<PauseContext> context;
         try {
             context = known != null ? Optional.of(known) : loadPause(row.conversationId(), row.sourceRef());
@@ -566,8 +689,9 @@ public class HitlEmailNotifier {
      * unkeyed hash beside the recipient's domain would allow. Only when a
      * deployment has neither a key nor a salt does the pseudonymizer fall back to
      * an unsalted SHA-256 (see its class comment), and then that guarantee does not
-     * hold. It is the same token GDPR erasure writes for that identifier, so both
-     * name one person alike.
+     * hold. It is the same token email replies and refused-mail audits write for
+     * that address; GDPR erasure pseudonymises a user id rather than a bare
+     * address, so its token for the same person differs.
      */
     String recipientPseudonym(String recipient) {
         return pseudonymizer.pseudonymFor(recipient.toLowerCase(Locale.ROOT));

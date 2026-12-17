@@ -6,8 +6,8 @@ package ai.labs.eddi.engine.model;
 
 import java.util.List;
 import java.util.Map;
-import com.fasterxml.jackson.databind.annotation.JsonSerialize;
-import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+import tools.jackson.databind.annotation.JsonSerialize;
+import tools.jackson.databind.ser.std.ToStringSerializer;
 
 /**
  * The shapes of the cluster console API ({@code /administration/cluster}).
@@ -17,6 +17,12 @@ import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
  * turn, which is filled in only for {@code eddi-admin} callers of the
  * dead-letter listing and stays {@code null} everywhere a read-only role can
  * look.
+ * <p>
+ * The {@code @JsonSerialize} annotations are Jackson 3's
+ * ({@code tools.jackson}). These views are only ever written by the REST layer,
+ * which Quarkus 4 runs on Jackson 3, and Jackson 3 silently ignores Jackson 2's
+ * databind annotations: a revision would go out as a JSON number, which
+ * JavaScript cannot represent exactly above 2^53.
  */
 public final class ClusterAdminModels {
 

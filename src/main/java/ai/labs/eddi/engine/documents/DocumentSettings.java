@@ -1,0 +1,552 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents;
+
+import ai.labs.eddi.engine.attachments.DerivedCaps;
+import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
+import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
+import jakarta.enterprise.context.ApplicationScoped;
+import org.eclipse.microprofile.config.Config;
+import org.eclipse.microprofile.config.ConfigProvider;
+import org.jboss.logging.Logger;
+
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+
+/**
+ * The operator properties the documents feature reads at runtime.
+ *
+ * <p>
+ * <b>Deployment defaults</b> follow one convention:
+ * {@code eddi.documents.defaults.<path>}, where {@code <path>} is the dotted
+ * designer path of the agent's {@code documents} block — e.g.
+ * {@code eddi.documents.defaults.split.maxUnitTokens=8000}. A default applies
+ * where the designer left the key unset, and only to a key that is available in
+ * this version. <b>Bounds</b> come from {@link DocumentBounds}.
+ * </p>
+ *
+ * <p>
+ * Append-only: each package that adds an operator property for documents adds
+ * its accessor here in a delimited block.
+ * </p>
+ */
+@ApplicationScoped
+public class DocumentSettings {
+
+    /** Prefix of every deployment default for a designer key. */
+    public static final String DEFAULTS_PREFIX = "eddi.documents.defaults.";
+
+    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none(), true);
+
+    private Function<String, Optional<String>> defaults;
+    private DocumentBounds bounds;
+    /**
+     * Built by {@link #of} or {@link #none} rather than by CDI: such settings never
+     * read the deployment's configuration, whatever {@link #bounds} they hold.
+     */
+    private boolean explicit;
+
+    /** CDI: the deployment's configuration. */
+    public DocumentSettings() {
+        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null, false);
+    }
+
+    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds, boolean explicit) {
+        this.defaults = defaults;
+        this.bounds = bounds;
+        this.explicit = explicit;
+    }
+
+    /**
+     * Explicit defaults (keyed by designer path, without the prefix) and bounds.
+     * {@code null} bounds read the deployment's current bounds; the derived-blob
+     * caps of explicit settings are always the built-in defaults.
+     */
+    public static DocumentSettings of(Map<String, String> defaults, DocumentBounds bounds) {
+        Map<String, String> copy = Map.copyOf(defaults);
+        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds, true);
+    }
+
+    /** No operator default and no bound: the built-in defaults apply. */
+    public static DocumentSettings none() {
+        return NONE;
+    }
+
+    /** The operator default for a designer path, as configured (unparsed). */
+    public Optional<String> defaultFor(String path) {
+        String value = defaults.apply(path).map(String::strip).orElse(null);
+        return value == null || value.isEmpty() ? Optional.empty() : Optional.of(value);
+    }
+
+    /**
+     * The operator bounds. A CDI instance reads them <b>on every call</b>, never
+     * caching: the save validator reads {@link DocumentBounds#current()} fresh on
+     * every save, so a deploy must see the same values a save would (a resolution
+     * reads them once, at its start). Explicit settings ({@link #of}) return the
+     * bounds they were given.
+     */
+    public DocumentBounds bounds() {
+        return bounds != null ? bounds : DocumentBounds.current();
+    }
+
+    // --- WP-0.1: the mechanism only; later packages append below ---
+
+    // --- WP-2a.2: per-source caps on derived blobs ---
+
+    /**
+     * The per-source caps on derived blobs ({@code eddi.attachments.derived.*}).
+     * The attachment stores enforce them, reading the same properties; this is for
+     * runtime code that wants to know a cap before it produces a view. A CDI
+     * instance reads the deployment's configuration on every call; explicit
+     * settings ({@link #of}, {@link #none}) return the built-in defaults.
+     */
+    public DerivedCaps.Limits derivedCaps() {
+        if (explicit) {
+            return DerivedCaps.Limits.defaults();
+        }
+        Config config = ConfigProvider.getConfig();
+        return new DerivedCaps.Limits(
+                derived(config, "eddi.attachments.derived.max-per-source", DerivedCaps.DEFAULT_MAX_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-total-bytes-per-source", DerivedCaps.DEFAULT_MAX_TOTAL_BYTES_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-slices-per-source", DerivedCaps.DEFAULT_MAX_SLICES_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-slice-bytes-per-source", DerivedCaps.DEFAULT_MAX_SLICE_BYTES_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-text-bytes-per-source", DerivedCaps.DEFAULT_MAX_TEXT_BYTES_PER_SOURCE));
+    }
+
+    private static long derived(Config config, String property, long fallback) {
+        return config.getOptionalValue(property, Long.class).orElse(fallback);
+    }
+
+    // --- WP-4.2: windowed reading of large PDFs ---
+
+    /**
+     * Pages one window of a large PDF holds
+     * ({@code eddi.documents.structure.window-pages}, default 50): the document is
+     * opened afresh per window, and a crash loses at most one. Values below 1 fall
+     * back to the default. Explicit settings return the default.
+     */
+    public int windowPages() {
+        if (bounds != null) {
+            return PdfWindowReader.DEFAULT_WINDOW_PAGES;
+        }
+        int pages = ConfigProvider.getConfig().getOptionalValue("eddi.documents.structure.window-pages", Integer.class)
+                .orElse(PdfWindowReader.DEFAULT_WINDOW_PAGES);
+        return pages > 0 ? pages : PdfWindowReader.DEFAULT_WINDOW_PAGES;
+    }
+
+    /**
+     * How long one window may take
+     * ({@code eddi.documents.structure.window-deadline-seconds}, default 90).
+     * Values below 1 fall back to the default. Explicit settings return the
+     * default.
+     */
+    public Duration windowDeadline() {
+        if (bounds != null) {
+            return PdfWindowReader.DEFAULT_WINDOW_DEADLINE;
+        }
+        long seconds = ConfigProvider.getConfig()
+                .getOptionalValue("eddi.documents.structure.window-deadline-seconds", Long.class)
+                .orElse(PdfWindowReader.DEFAULT_WINDOW_DEADLINE.toSeconds());
+        return seconds > 0 ? Duration.ofSeconds(seconds) : PdfWindowReader.DEFAULT_WINDOW_DEADLINE;
+    }
+
+    /**
+     * How long one whole read of a large PDF may take, all its windows and passes
+     * together ({@code eddi.documents.structure.read-deadline-seconds}, default
+     * 600). A turn's read; a background job sets a longer one of its own. Values
+     * below 1 fall back to the default. Explicit settings return the default.
+     */
+    public Duration readDeadline() {
+        if (bounds != null) {
+            return PdfWindowReader.DEFAULT_READ_DEADLINE;
+        }
+        long seconds = ConfigProvider.getConfig()
+                .getOptionalValue("eddi.documents.structure.read-deadline-seconds", Long.class)
+                .orElse(PdfWindowReader.DEFAULT_READ_DEADLINE.toSeconds());
+        return seconds > 0 ? Duration.ofSeconds(seconds) : PdfWindowReader.DEFAULT_READ_DEADLINE;
+    }
+
+    // --- WP-6.1: the deployment's default document index ---
+
+    /**
+     * The deployment's default document index: a RAG configuration id or URI,
+     * validated at startup ({@code DocumentIndexDefaultCheck}) and before every
+     * write. Unset by default: without it, and without a task's
+     * {@code documents.index.rag}, document search stays lexical.
+     */
+    public static final String INDEX_DEFAULT_RAG = "eddi.documents.index.default-rag";
+
+    /** {@link #INDEX_DEFAULT_RAG}, when set to something other than blank. */
+    public Optional<String> indexDefaultRag() {
+        return ConfigProvider.getConfig().getOptionalValue(INDEX_DEFAULT_RAG, String.class).map(String::strip).filter(value -> !value.isEmpty());
+    }
+
+    // --- WP-4b.1: daily document spend ceilings ---
+
+    /**
+     * The cumulative daily ceilings and the bucket retention
+     * ({@code eddi.documents.spend.*}). A CDI instance reads the deployment's
+     * configuration on every call; explicit settings ({@link #of}, {@link #none})
+     * return the built-in defaults (no ceiling, 35 days).
+     */
+    public DocumentSpendLimits spendLimits() {
+        if (explicit) {
+            return DocumentSpendLimits.defaults();
+        }
+        return spendLimits(ConfigProvider.getConfig());
+    }
+
+    /**
+     * A malformed ceiling throws: admission fails closed on it, as on an unreadable
+     * counter. A malformed retention does not: it has nothing to do with admitting
+     * work, so it falls back to the default (35 days) and says so once, rather than
+     * refusing every document job with a message about the ceilings.
+     */
+    static DocumentSpendLimits spendLimits(Config config) {
+        return new DocumentSpendLimits(usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, Double.class)),
+                usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_TEAM_PER_DAY, Double.class)), retentionDays(config));
+    }
+
+    private static int retentionDays(Config config) {
+        try {
+            return config.getOptionalValue(DocumentSpendLimits.RETENTION_DAYS, Integer.class).orElse(DocumentSpendLimits.DEFAULT_RETENTION_DAYS);
+        } catch (RuntimeException e) {
+            if (RETENTION_WARNED.compareAndSet(false, true)) {
+                LOGGER.warnf("%s is not a whole number of days; using the default of %d days", DocumentSpendLimits.RETENTION_DAYS,
+                        DocumentSpendLimits.DEFAULT_RETENTION_DAYS);
+            }
+            return DocumentSpendLimits.DEFAULT_RETENTION_DAYS;
+        }
+    }
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentSettings.class);
+    private static final AtomicBoolean RETENTION_WARNED = new AtomicBoolean();
+
+    private static OptionalDouble usd(Optional<Double> value) {
+        return value.map(OptionalDouble::of).orElse(OptionalDouble.empty());
+    }
+
+    // --- WP-2b.2a: the pixel cap on embedded images ---
+
+    /** The most pixels one embedded image may declare before it is decoded. */
+    public static final String IMAGES_MAX_PIXELS = "eddi.documents.images.max-pixels";
+
+    /** {@link #IMAGES_MAX_PIXELS} unless set: 40 megapixels. */
+    public static final long DEFAULT_IMAGES_MAX_PIXELS = 40_000_000L;
+
+    /**
+     * {@link #IMAGES_MAX_PIXELS}: an image that declares more pixels, or a mask
+     * that does, is refused before anything is allocated for it. A CDI instance
+     * reads the deployment's configuration on every call, and a value that is not a
+     * positive number falls back to the default; explicit settings ({@link #of},
+     * {@link #none}) return the default.
+     */
+    public long imagesMaxPixels() {
+        if (explicit) {
+            return DEFAULT_IMAGES_MAX_PIXELS;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue("eddi.documents.images.max-pixels", Long.class)
+                    .filter(pixels -> pixels > 0).orElse(DEFAULT_IMAGES_MAX_PIXELS);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_IMAGES_MAX_PIXELS;
+        }
+    }
+
+    // --- WP-5a.1: the personal library's store limits ---
+
+    /**
+     * The personal library's limits ({@code eddi.documents.library.max-per-user},
+     * {@code .max-total-bytes-per-user}, {@code .retention-days},
+     * {@code .max-grants-per-document}). The attachment stores enforce them,
+     * reading the same properties; this is for runtime code that names a limit to a
+     * user before the store refuses. A CDI instance reads the deployment's
+     * configuration on every call; explicit settings return the built-in defaults.
+     */
+    public LibraryStoreSupport.Limits libraryLimits() {
+        if (bounds != null) {
+            return LibraryStoreSupport.Limits.defaults();
+        }
+        Config config = ConfigProvider.getConfig();
+        return new LibraryStoreSupport.Limits(
+                derived(config, "eddi.documents.library.max-per-user", LibraryStoreSupport.DEFAULT_MAX_PER_USER),
+                derived(config, "eddi.documents.library.max-total-bytes-per-user", LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_USER),
+                (int) derived(config, "eddi.documents.library.retention-days", LibraryStoreSupport.DEFAULT_RETENTION_DAYS),
+                (int) derived(config, "eddi.documents.library.max-grants-per-document", LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT));
+    }
+
+    // --- WP-2b.2b: images taken from one document ---
+
+    /** The most images taken from one document, across all its units. */
+    public static final String IMAGES_MAX_PER_DOCUMENT = "eddi.documents.images.max-per-document";
+
+    /** {@link #IMAGES_MAX_PER_DOCUMENT} unless set. */
+    public static final int DEFAULT_IMAGES_MAX_PER_DOCUMENT = 300;
+
+    // --- WP-5a.2: the library tools ---
+
+    /** {@link LibraryIdentity#ALLOW_SELF_ASSERTED} unless set. */
+    public static final boolean DEFAULT_LIBRARY_ALLOW_SELF_ASSERTED = false;
+
+    /**
+     * The library scopes this deployment offers at all; an agent's
+     * {@code library.scopes} are narrowed to them.
+     */
+    public static final String LIBRARY_ALLOWED_SCOPES = "eddi.documents.library.allowed-scopes";
+
+    /** {@link #LIBRARY_ALLOWED_SCOPES} unless set. */
+    public static final List<String> DEFAULT_LIBRARY_ALLOWED_SCOPES = List.of("self", "global", "team");
+
+    /**
+     * Most {@code saveToLibrary} and {@code removeFromLibrary} calls, together, in
+     * one turn of a conversation.
+     */
+    public static final String LIBRARY_MAX_CHANGES_PER_TURN = "eddi.documents.library.tools.max-changes-per-turn";
+
+    /** {@link #LIBRARY_MAX_CHANGES_PER_TURN} unless set. */
+    public static final int DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN = 3;
+
+    /** Most {@code openLibraryDocument} calls in one turn of a conversation. */
+    public static final String LIBRARY_MAX_OPENS_PER_TURN = "eddi.documents.library.tools.max-opens-per-turn";
+
+    /** {@link #LIBRARY_MAX_OPENS_PER_TURN} unless set. */
+    public static final int DEFAULT_LIBRARY_MAX_OPENS_PER_TURN = 5;
+
+    /**
+     * {@link LibraryIdentity#ALLOW_SELF_ASSERTED}: whether a self-asserted user id
+     * may have a library. Anything but {@code true} reads as {@code false};
+     * explicit settings return the default.
+     */
+    public boolean libraryAllowSelfAsserted() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_ALLOW_SELF_ASSERTED;
+        }
+        return ConfigProvider.getConfig().getOptionalValue(LibraryIdentity.ALLOW_SELF_ASSERTED, String.class)
+                .map(value -> "true".equalsIgnoreCase(value.strip())).orElse(DEFAULT_LIBRARY_ALLOW_SELF_ASSERTED);
+    }
+
+    /**
+     * {@link #LIBRARY_ALLOWED_SCOPES}, lower-cased; an unset or blank property is
+     * the default (all scopes), unknown names are kept and simply match nothing.
+     * Explicit settings return the default.
+     */
+    public List<String> libraryAllowedScopes() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_ALLOWED_SCOPES;
+        }
+        String configured = ConfigProvider.getConfig().getOptionalValue(LIBRARY_ALLOWED_SCOPES, String.class).map(String::strip)
+                .orElse("");
+        if (configured.isEmpty()) {
+            return DEFAULT_LIBRARY_ALLOWED_SCOPES;
+        }
+        return Arrays.stream(configured.split(",")).map(s -> s.strip().toLowerCase(Locale.ROOT)).filter(s -> !s.isEmpty()).toList();
+    }
+
+    /**
+     * {@link #LIBRARY_MAX_CHANGES_PER_TURN}; a value that is not a positive number
+     * falls back to the default, and explicit settings return it.
+     */
+    public int libraryMaxChangesPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(LIBRARY_MAX_CHANGES_PER_TURN, Integer.class).filter(changes -> changes > 0)
+                    .orElse(DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #LIBRARY_MAX_OPENS_PER_TURN}; a value that is not a positive number
+     * falls back to the default, and explicit settings return it.
+     */
+    public int libraryMaxOpensPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_MAX_OPENS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(LIBRARY_MAX_OPENS_PER_TURN, Integer.class).filter(opens -> opens > 0)
+                    .orElse(DEFAULT_LIBRARY_MAX_OPENS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_LIBRARY_MAX_OPENS_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #IMAGES_MAX_PER_DOCUMENT}: once this many images of one document are
+     * stored, further ones become placeholders. Also caps how many one unit may
+     * take. A CDI instance reads the deployment's configuration on every call, and
+     * a value that is not a positive number falls back to the default; explicit
+     * settings ({@link #of}, {@link #none}) return the default.
+     */
+    public int imagesMaxPerDocument() {
+        if (bounds != null) {
+            return DEFAULT_IMAGES_MAX_PER_DOCUMENT;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(IMAGES_MAX_PER_DOCUMENT, Integer.class).filter(count -> count > 0)
+                    .orElse(DEFAULT_IMAGES_MAX_PER_DOCUMENT);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_IMAGES_MAX_PER_DOCUMENT;
+        }
+    }
+
+    // --- WP-2a.6: the document tools ---
+
+    /** Most {@code readDocumentUnit} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_READS_PER_TURN = "eddi.documents.tools.max-reads-per-turn";
+
+    /** {@link #TOOLS_MAX_READS_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_READS_PER_TURN = 10;
+
+    /**
+     * {@link #TOOLS_MAX_READS_PER_TURN}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings ({@link #of}, {@link #none}) return
+     * the default.
+     */
+    public int toolsMaxReadsPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_TOOLS_MAX_READS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_READS_PER_TURN, Integer.class).filter(reads -> reads > 0)
+                    .orElse(DEFAULT_TOOLS_MAX_READS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_READS_PER_TURN;
+        }
+    }
+
+    // --- WP-4.3a: background document jobs ---
+
+    /**
+     * The limits on background document jobs ({@code eddi.documents.processing.*}).
+     * A CDI instance reads the deployment's configuration on every call, so a
+     * changed limit applies at the next sweep; explicit settings ({@link #of},
+     * {@link #none}) return the built-in defaults. A value below a limit's minimum
+     * reads as the minimum; a value that is not a number makes every limit fall
+     * back to its default (they are capacities, so failing a sweep or a request
+     * over a typo would only stall the queue).
+     */
+    public DocumentJobLimits jobLimits() {
+        if (bounds != null) {
+            return DocumentJobLimits.defaults();
+        }
+        try {
+            return configuredJobLimits(ConfigProvider.getConfig());
+        } catch (IllegalArgumentException notANumber) {
+            return DocumentJobLimits.defaults();
+        }
+    }
+
+    private static DocumentJobLimits configuredJobLimits(Config config) {
+        return new DocumentJobLimits(
+                config.getOptionalValue(DocumentJobLimits.MAX_CONCURRENT, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_CONCURRENT),
+                config.getOptionalValue(DocumentJobLimits.MAX_CONCURRENT_PER_USER, Integer.class)
+                        .orElse(DocumentJobLimits.DEFAULT_MAX_CONCURRENT_PER_USER),
+                config.getOptionalValue(DocumentJobLimits.MAX_CONCURRENT_PER_TEAM, Integer.class)
+                        .orElse(DocumentJobLimits.DEFAULT_MAX_CONCURRENT_PER_TEAM),
+                config.getOptionalValue(DocumentJobLimits.MAX_QUEUED_PER_USER, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_QUEUED_PER_USER),
+                config.getOptionalValue(DocumentJobLimits.MAX_QUEUED, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_QUEUED),
+                config.getOptionalValue(DocumentJobLimits.MAX_ATTEMPTS, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_ATTEMPTS),
+                Duration.ofSeconds(config.getOptionalValue(DocumentJobLimits.HEARTBEAT_STALE_SECONDS, Long.class)
+                        .orElse(DocumentJobLimits.DEFAULT_HEARTBEAT_STALE_SECONDS)));
+    }
+
+    // --- WP-2b.3: ordered blocks, AUTO_EXPAND, extractDocumentImages ---
+
+    /**
+     * Prefix of the per-provider cap on the images one request carries from
+     * documents: {@code eddi.documents.max-images-per-request.<provider>}, the
+     * provider as an LLM task's {@code type} names it (e.g. {@code anthropic}).
+     */
+    public static final String MAX_IMAGES_PER_REQUEST_PREFIX = "eddi.documents.max-images-per-request.";
+
+    /** Tokens one image is estimated at, when units are fitted into a budget. */
+    public static final String ESTIMATE_TOKENS_PER_IMAGE = "eddi.documents.estimate.tokens-per-image";
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_IMAGE} unless set: about what an image of the
+     * default {@code images.maxEdgePx} (1568 pixels) costs on the providers that
+     * publish a figure.
+     */
+    public static final int DEFAULT_ESTIMATE_TOKENS_PER_IMAGE = 1_600;
+
+    /**
+     * Most {@code extractDocumentImages} calls one LLM task may make in one turn.
+     */
+    public static final String TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN = "eddi.documents.tools.max-image-extractions-per-turn";
+
+    /** {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN = 3;
+
+    /**
+     * The most images one request to {@code provider} may carry from documents, or
+     * empty when the operator set none — then {@code images.maxPerUnit} and the
+     * byte budgets alone limit them. A CDI instance reads the deployment's
+     * configuration on every call; a value that is not a positive number counts as
+     * unset. Explicit settings ({@link #of}, {@link #none}) set none.
+     */
+    public OptionalInt maxImagesPerRequest(String provider) {
+        if (bounds != null || provider == null || provider.isBlank()) {
+            return OptionalInt.empty();
+        }
+        // The constant is a prefix, not a property: the property is this name.
+        String property = MAX_IMAGES_PER_REQUEST_PREFIX + provider.strip().toLowerCase(Locale.ROOT);
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(property, Integer.class).filter(count -> count > 0).map(OptionalInt::of)
+                    .orElse(OptionalInt.empty());
+        } catch (IllegalArgumentException notANumber) {
+            return OptionalInt.empty();
+        }
+    }
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_IMAGE}. A CDI instance reads the deployment's
+     * configuration on every call; a negative value or one that is not a number
+     * falls back to the default. Explicit settings return the default.
+     */
+    public int estimateTokensPerImage() {
+        if (bounds != null) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_IMAGE;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(ESTIMATE_TOKENS_PER_IMAGE, Integer.class).filter(tokens -> tokens >= 0)
+                    .orElse(DEFAULT_ESTIMATE_TOKENS_PER_IMAGE);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_IMAGE;
+        }
+    }
+
+    /**
+     * {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN}. A CDI instance reads the
+     * deployment's configuration on every call, and a value that is not a positive
+     * number falls back to the default; explicit settings return the default.
+     */
+    public int toolsMaxImageExtractionsPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN, Integer.class)
+                    .filter(calls -> calls > 0).orElse(DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
+        }
+    }
+}

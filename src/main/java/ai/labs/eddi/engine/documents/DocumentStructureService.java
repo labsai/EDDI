@@ -1,0 +1,756 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents;
+
+import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.documents.SelectorException.Reason;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
+import ai.labs.eddi.modules.ingestion.extract.document.Block;
+import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import ai.labs.eddi.utils.LogSanitizer;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * The structure of a stored PDF, and <em>the only place a unit label becomes
+ * pages</em>.
+ * <p>
+ * {@link #manifest} returns a document's {@link DocumentManifest} under a split
+ * configuration. It is persisted as a {@link Derivation.Kind#MANIFEST} derived
+ * blob of the root, keyed {@code unitId = "manifest:" + split.hash()}, written
+ * through {@link IAttachmentStore#storeDerived} with the <em>requesting</em>
+ * conversation — the store gives it the root's owner, so a manifest a grantee
+ * caused belongs to the file's owner. Two owners with the same bytes have two
+ * roots and so two manifests: nothing is shared by content.
+ * <p>
+ * A node-local cache keyed {@code (ownerKey, rootRef, split hash)} sits in
+ * front of the store. It is never authoritative and never consulted before the
+ * store has confirmed that the requesting conversation may read the file: every
+ * call asks the store first. Its values hold no storage reference. An entry is
+ * flushed per root on {@link AttachmentRootDeleted} and
+ * {@link AttachmentOwnerChanged}, and otherwise leaves by expiry; the store
+ * check before every read is what decides whether a caller may have the answer.
+ * <p>
+ * {@link #resolve} applies the selector rule ({@link SelectorResolver}): pages
+ * are authoritative; a unit without pages becomes the pages of that unit under
+ * the given split; a unit carrying another split's hash and no pages is an
+ * error.
+ *
+ * @since 6.7.0
+ */
+@ApplicationScoped
+public class DocumentStructureService {
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentStructureService.class);
+
+    /** The {@code unitId} prefix of a stored manifest. */
+    public static final String MANIFEST_UNIT_PREFIX = "manifest:";
+
+    /** The MIME type of a stored manifest. */
+    static final String MANIFEST_MIME = "application/json";
+
+    /** The only MIME type that has a structure today. */
+    static final String PDF = "application/pdf";
+
+    /** Version of the persisted manifest envelope. */
+    static final int STORED_VERSION = 1;
+
+    static final Duration CACHE_EXPIRY = Duration.ofMinutes(30);
+    static final long CACHE_MAX_ENTRIES = 2_000;
+
+    private static final String NOT_FOUND = "not found";
+
+    private static final ObjectMapper JSON = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    /**
+     * What is persisted: the split hash is part of the payload so that two splits
+     * that cut a file identically still store different bytes — the store
+     * de-duplicates by content, and a de-duplicated blob is not findable under the
+     * second split's key.
+     */
+    record StoredManifest(int version, String split, DocumentManifest manifest) {
+    }
+
+    record Key(String ownerKey, String rootRef, String split) {
+    }
+
+    private final Instance<IAttachmentStore> storeInstance;
+    private final IAttachmentStore directStore;
+    private final PdfStructureExtractor extractor;
+    private final DocumentSettings settings;
+    private final MeterRegistry meterRegistry;
+    private final Cache<Key, DocumentManifest> cache = Caffeine.newBuilder().expireAfterAccess(CACHE_EXPIRY)
+            .maximumSize(CACHE_MAX_ENTRIES).build();
+
+    @Inject
+    public DocumentStructureService(Instance<IAttachmentStore> attachmentStore, PdfStructureExtractor extractor,
+            DocumentSettings settings, MeterRegistry meterRegistry) {
+        this.storeInstance = attachmentStore;
+        this.directStore = null;
+        this.extractor = extractor;
+        this.settings = settings;
+        this.meterRegistry = meterRegistry;
+    }
+
+    /**
+     * Direct construction, for tests and code without a CDI context.
+     *
+     * @param attachmentStore
+     *            the store, or {@code null} — every call then fails as "not found"
+     */
+    public DocumentStructureService(IAttachmentStore attachmentStore, PdfStructureExtractor extractor, DocumentSettings settings) {
+        this(attachmentStore, extractor, settings, new SimpleMeterRegistry());
+    }
+
+    /** Direct construction with the registry the meters go to. */
+    public DocumentStructureService(IAttachmentStore attachmentStore, PdfStructureExtractor extractor, DocumentSettings settings,
+            MeterRegistry meterRegistry) {
+        this.storeInstance = null;
+        this.directStore = attachmentStore;
+        this.extractor = extractor;
+        this.settings = settings != null ? settings : DocumentSettings.none();
+        this.meterRegistry = meterRegistry != null ? meterRegistry : new SimpleMeterRegistry();
+    }
+
+    private IAttachmentStore store() {
+        if (storeInstance != null) {
+            return storeInstance.isResolvable() ? storeInstance.get() : null;
+        }
+        return directStore;
+    }
+
+    /**
+     * The manifest of a stored PDF under {@code split}: from the cache, else the
+     * stored {@code MANIFEST} blob, else extracted and stored.
+     *
+     * @param storageRef
+     *            the PDF (a root, or a view of one: its root is described)
+     * @param conversationId
+     *            the conversation asking — the authorization boundary
+     * @param split
+     *            how to cut it; {@code null} for {@link SplitConfig#defaults()}
+     * @return the manifest; its {@code rootRef} is the root's reference
+     * @throws SelectorException
+     *             {@link Reason#NOT_FOUND} when the conversation cannot read the
+     *             file, {@link Reason#NOT_PDF}, or {@link Reason#UNREADABLE}
+     */
+    public DocumentManifest manifest(String storageRef, String conversationId, SplitConfig split) {
+        SplitConfig config = split != null ? split : SplitConfig.defaults();
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, storageRef, conversationId);
+        return manifestOfRoot(store, root, conversationId, config);
+    }
+
+    /**
+     * {@link #resolve(String, String, String, String, String, SplitConfig)} without
+     * a carried split hash.
+     */
+    public AttachmentSelector resolve(String storageRef, String conversationId, String unitOrNull, String pagesOrNull,
+                                      SplitConfig split) {
+        return resolve(storageRef, conversationId, unitOrNull, pagesOrNull, null, split);
+    }
+
+    /**
+     * The ONLY place a unit label becomes pages. Returns a selector with pages, and
+     * — when a unit was resolved — unit and split set; pages that were given are
+     * kept and never re-derived from the unit.
+     *
+     * @param storageRef
+     *            the stored PDF; a part is always of a root
+     * @param conversationId
+     *            the conversation asking — the authorization boundary
+     * @param unitOrNull
+     *            a unit label such as {@code u3}
+     * @param pagesOrNull
+     *            a page range {@code "<from>-<to>"}
+     * @param carriedSplitOrNull
+     *            the split hash that came with the unit, if any
+     * @param split
+     *            the receiving split; {@code null} for
+     *            {@link SplitConfig#defaults()}
+     * @throws SelectorException
+     *             with a model-safe message
+     */
+    public AttachmentSelector resolve(String storageRef, String conversationId, String unitOrNull, String pagesOrNull,
+                                      String carriedSplitOrNull, SplitConfig split) {
+        boolean noPart = isBlank(unitOrNull) && isBlank(pagesOrNull);
+        if (noPart) {
+            return AttachmentSelector.wholeFile(storageRef);
+        }
+        SplitConfig config = split != null ? split : SplitConfig.defaults();
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, storageRef, conversationId);
+        if (isView(store, storageRef, conversationId)) {
+            throw new SelectorException(Reason.NOT_PDF, "only a stored PDF can be sent in parts, not a view of one");
+        }
+        requirePdf(store, root, conversationId);
+        SelectorResolver.DocumentFacts facts = new SelectorResolver.DocumentFacts() {
+            @Override
+            public int pageCount() {
+                Integer known = null;
+                try {
+                    known = store.pageCount(root, conversationId);
+                } catch (AttachmentStoreException e) {
+                    throw notFound(e);
+                }
+                return known != null && known > 0 ? known : manifestOfRoot(store, root, conversationId, config).pageCount();
+            }
+
+            @Override
+            public DocumentManifest manifest() {
+                return manifestOfRoot(store, root, conversationId, config);
+            }
+        };
+        return SelectorResolver.resolve(root, unitOrNull, pagesOrNull, carriedSplitOrNull, config.hash(), facts);
+    }
+
+    /**
+     * The resolver the conversation applies to a {@code storageRef} attachment that
+     * names a part ({@code pages}, {@code unit}, {@code split} fields of
+     * {@code attachment_N}) when a turn arrives: with {@code split} as the
+     * receiving split.
+     */
+    public AttachmentContextExtractor.PartResolver partResolver(SplitConfig split) {
+        return (storageRef, conversationId, unit, pages, carriedSplit) -> resolve(storageRef, conversationId, unit, pages,
+                carriedSplit, split);
+    }
+
+    // --- WP-2b.2b: a part's blocks and its IMAGE blobs ---
+
+    /** Meter: images taken from documents and stored, by {@code origin}. */
+    public static final String METER_IMAGES_EXTRACTED = "eddi.document.images.extracted";
+
+    /**
+     * Meter: time taken to work out a document's structure (its manifest), by the
+     * split {@code strategy} that cut it.
+     */
+    public static final String METER_STRUCTURE_DURATION = "eddi.document.structure.duration";
+
+    /** Meter: document content refused or left out, by {@code reason}. */
+    public static final String METER_REFUSED = "eddi.document.refused";
+
+    /** Longest edge an agent may ask images to keep; a larger value is clamped. */
+    public static final int MAX_EDGE_PX_CEILING = 4096;
+
+    /**
+     * The {@code unitId} prefix of a stored image:
+     * {@code image:<imageId>:<maxEdgePx>}.
+     */
+    public static final String IMAGE_UNIT_PREFIX = "image:";
+
+    /**
+     * Part of a stored PDF as blocks in reading order: its text, and — when
+     * {@code images.mode} is set — its embedded images, each stored once as a
+     * derived {@link Derivation.Kind#IMAGE} blob of the file and found again by
+     * {@code (imageId, maxEdgePx)} on a later call.
+     *
+     * <p>
+     * The first call with images on also counts the document's images
+     * ({@link PdfStructureExtractor#imageCensus}): the repeated ones (logos) are
+     * kept in the manifest and left out of every unit, and each unit's
+     * {@code imageCount} is filled. Calls without images never pay for that.
+     *
+     * <p>
+     * An image that cannot be stored — the file's per-source cap, the owner's
+     * quota, {@code eddi.documents.images.max-per-document} — becomes a placeholder
+     * block, and the reason is in {@link UnitBlocks#errors()} for the caller's
+     * {@code attachments:errors}.
+     *
+     * @param selector
+     *            the file and the part: its pages, else its unit under
+     *            {@code split}, else the whole file (at most
+     *            {@link ExtractionLimits#maxParts()} pages are read)
+     * @param conversationId
+     *            the conversation asking — the authorization boundary
+     * @param split
+     *            the receiving split; {@code null} for
+     *            {@link SplitConfig#defaults()}
+     * @param images
+     *            the agent's effective {@code images} block; {@code null}, or a
+     *            {@code null} mode, takes no image
+     * @throws SelectorException
+     *             as {@link #resolve} does, and {@link Reason#UNREADABLE}
+     */
+    public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
+                             EffectiveDocumentsConfig.Images images) {
+        return blocks(selector, conversationId, split, images, ExtractionLimits.defaults());
+    }
+
+    /**
+     * {@link #blocks(AttachmentSelector, String, SplitConfig, EffectiveDocumentsConfig.Images)}
+     * under the given reading bounds: a caller that puts the blocks into a prompt
+     * reads no more characters than it would send as text.
+     *
+     * @param limits
+     *            what reading the part may cost; {@code null} for
+     *            {@link ExtractionLimits#defaults()}
+     */
+    public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
+                             EffectiveDocumentsConfig.Images images, ExtractionLimits limits) {
+        if (selector == null) {
+            throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
+        }
+        SplitConfig config = split != null ? split : SplitConfig.defaults();
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, selector.storageRef(), conversationId);
+        if (isView(store, selector.storageRef(), conversationId)) {
+            throw new SelectorException(Reason.NOT_PDF, "only a stored PDF can be read in parts, not a view of one");
+        }
+        requirePdf(store, root, conversationId);
+        DocumentManifest manifest = manifestOfRoot(store, root, conversationId, config);
+        DocumentUnit unit = unitFor(selector, root, conversationId, config, manifest);
+        byte[] bytes;
+        try {
+            bytes = store.load(root, conversationId);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        boolean withImages = images != null && images.mode() != null;
+        if (withImages && !manifest.imagesCounted()) {
+            manifest = countImages(store, root, conversationId, config, manifest, bytes);
+        }
+        StoringSink sink = withImages ? new StoringSink(store, root, conversationId, fileName(store, root, conversationId), images) : null;
+        BlockOptions options = sink == null
+                ? BlockOptions.textOnly()
+                : BlockOptions.withImages(new BlockOptions.Images(sink.maxPerUnit, sink.maxEdgePx, Math.max(0, images.minEdgePx()),
+                        settings.imagesMaxPixels(), Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()),
+                        sink));
+        List<Block> blocks;
+        try {
+            blocks = extractor.blocks(bytes, unit, options, limits != null ? limits : ExtractionLimits.defaults());
+        } catch (UnreadableDocumentException e) {
+            // The extractor's messages describe the file, never quote it.
+            throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
+        }
+        return sink == null ? new UnitBlocks(blocks, Map.of(), List.of()) : new UnitBlocks(blocks, sink.refs, sink.errors);
+    }
+
+    /**
+     * The unit to read: the manifest's unit with exactly the selector's pages (the
+     * named unit first), else pages without a title, so no mid-page note is written
+     * for them.
+     */
+    private DocumentUnit unitFor(AttachmentSelector selector, String root, String conversationId, SplitConfig config,
+                                 DocumentManifest manifest) {
+        int first;
+        int last;
+        if (selector.isWholeFile()) {
+            first = 1;
+            last = manifest.pageCount();
+        } else {
+            AttachmentSelector resolved = resolve(root, conversationId, selector.unit(), selector.pages(), selector.split(), config);
+            SelectorResolver.PageRange range = SelectorResolver.parsePages(resolved.pages());
+            first = range.from();
+            last = range.to();
+        }
+        DocumentUnit match = null;
+        for (DocumentUnit candidate : manifest.units()) {
+            if (candidate.firstPage() == first && candidate.lastPage() == last
+                    && (match == null || candidate.id().equals(selector.unit()))) {
+                match = candidate;
+            }
+        }
+        return match != null ? match : new DocumentUnit(null, null, 1, null, first, last, 0, 0, 0, 0);
+    }
+
+    /**
+     * Counts the document's images once and keeps the result in its manifest:
+     * repeated images, and each unit's {@code imageCount}. A document whose images
+     * cannot be counted is recorded as counted with nothing repeated and counts of
+     * 0, with a warning — so a file that defeats the count costs that pass once,
+     * not on every read — and is read without the repeated-image filter.
+     */
+    private DocumentManifest countImages(IAttachmentStore store, String root, String conversationId, SplitConfig config,
+                                         DocumentManifest manifest, byte[] bytes) {
+        PdfStructureExtractor.ImageCensus census;
+        String warning = null;
+        try {
+            census = extractor.imageCensus(bytes, ExtractionLimits.defaults());
+            warning = census.truncated() ? WARNING_IMAGES_PARTLY_COUNTED : null;
+        } catch (UnreadableDocumentException e) {
+            LOGGER.debugf("The images of a stored PDF could not be counted: %s", LogSanitizer.sanitize(e.getMessage()));
+            census = new PdfStructureExtractor.ImageCensus(List.of(), new int[0], true);
+            warning = WARNING_IMAGES_NOT_COUNTED;
+        }
+        List<DocumentUnit> units = new ArrayList<>(manifest.units().size());
+        for (DocumentUnit u : manifest.units()) {
+            units.add(new DocumentUnit(u.id(), u.title(), u.level(), u.parentId(), u.firstPage(), u.lastPage(), u.estimatedTokens(),
+                    census.figures(u.firstPage(), u.lastPage()), u.tableCount(), u.audioCount()));
+        }
+        List<String> warnings = new ArrayList<>(manifest.warnings());
+        if (warning != null) {
+            warnings.add(warning);
+        }
+        DocumentManifest counted = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), units,
+                manifest.embeddedFiles(), warnings, census.repeatedImages());
+        String hash = config.hash();
+        persist(store, root, conversationId, MANIFEST_UNIT_PREFIX + hash, hash, counted);
+        OwnerRef owner;
+        try {
+            owner = store.ownerOf(root, conversationId);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        if (owner != null) {
+            cache.put(new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash), withRoot(counted, null));
+        }
+        return counted;
+    }
+
+    static final String WARNING_IMAGES_PARTLY_COUNTED = "Only part of this PDF's images were looked at when its images were "
+            + "counted: image counts are low, and an image repeated only further on is not recognised as repeated.";
+
+    static final String WARNING_IMAGES_NOT_COUNTED = "This PDF's images could not be counted: image counts are 0, and "
+            + "logos and other repeated images are not recognised.";
+
+    private static String fileName(IAttachmentStore store, String root, String conversationId) {
+        try {
+            IAttachmentStore.Attachment meta = store.getMetadata(root, conversationId);
+            return meta != null && meta.filename() != null ? meta.filename() : "the document";
+        } catch (AttachmentStoreException | RuntimeException e) {
+            return "the document";
+        }
+    }
+
+    /**
+     * Stores each image the extractor hands over as an {@code IMAGE} blob of the
+     * root, keyed {@code image:<imageId>:<maxEdgePx>}: found again rather than
+     * stored twice, refused past the per-document cap, and degraded to a
+     * placeholder with an error when the store refuses it. One per call.
+     */
+    private final class StoringSink implements ImageSink {
+        private final IAttachmentStore store;
+        private final String root;
+        private final String conversationId;
+        private final String fileName;
+        private final int maxPerDocument;
+        final int maxPerUnit;
+        final int maxEdgePx;
+        private int stored = -1;
+        final Map<String, String> refs = new LinkedHashMap<>();
+        final List<String> errors = new ArrayList<>();
+
+        StoringSink(IAttachmentStore store, String root, String conversationId, String fileName, EffectiveDocumentsConfig.Images images) {
+            this.store = store;
+            this.root = root;
+            this.conversationId = conversationId;
+            this.fileName = fileName;
+            this.maxPerDocument = settings.imagesMaxPerDocument();
+            this.maxPerUnit = Math.min(Math.max(0, images.maxPerUnit()), maxPerDocument);
+            int edge = images.maxEdgePx() > 0 ? images.maxEdgePx() : ImageLimits.DEFAULT_MAX_EDGE_PX;
+            this.maxEdgePx = Math.min(edge, MAX_EDGE_PX_CEILING);
+        }
+
+        @Override
+        public Kept accept(ExtractedImage image) {
+            String key = IMAGE_UNIT_PREFIX + image.imageId() + ":" + maxEdgePx;
+            try {
+                Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.IMAGE, key, conversationId);
+                if (existing.isPresent()) {
+                    refs.put(image.imageId(), existing.get().storageRef());
+                    return Kept.KEPT;
+                }
+            } catch (AttachmentStoreException | RuntimeException e) {
+                // not found again: stored again, and the store de-duplicates the bytes
+            }
+            if (stored < 0) {
+                stored = storedImages();
+            }
+            if (stored >= maxPerDocument) {
+                return refused(image, "IMAGE_PER_DOCUMENT_CAP", "this document's limit of " + maxPerDocument + " images was reached");
+            }
+            String extension = "image/png".equals(image.mimeType()) ? ".png" : ".jpg";
+            try {
+                IAttachmentStore.Attachment kept = store.storeDerived(image.bytes(), image.mimeType(), "image-" + image.imageId() + extension,
+                        Derivation.of(root, Derivation.Kind.IMAGE, key).withPage(image.page()), conversationId);
+                stored++;
+                refs.put(image.imageId(), kept.storageRef());
+                meterRegistry.counter(METER_IMAGES_EXTRACTED, "origin", ImageBlock.Origin.EMBEDDED.name()).increment();
+                return Kept.KEPT;
+            } catch (AttachmentDerivedCapException e) {
+                return refused(image, "IMAGE_DERIVED_CAP", "the file has reached its limit of stored views (" + e.getCap() + ")");
+            } catch (AttachmentQuotaExceededException e) {
+                return refused(image, "IMAGE_QUOTA", "the storage quota of the file's owner is full");
+            } catch (AttachmentStoreException | RuntimeException e) {
+                LOGGER.debugf("An image of a stored PDF could not be stored: %s", LogSanitizer.sanitize(e.getMessage()));
+                return refused(image, "IMAGE_NOT_STORED", "it could not be stored");
+            }
+        }
+
+        @Override
+        public void notExtracted(int page, String reason) {
+            meterRegistry.counter(METER_REFUSED, "reason", "IMAGE_" + reason).increment();
+        }
+
+        private Kept refused(ExtractedImage image, String reason, String why) {
+            meterRegistry.counter(METER_REFUSED, "reason", reason).increment();
+            errors.add("An image on page " + image.page() + " of '" + fileName + "' was not included: " + why + ".");
+            return Kept.refused(why);
+        }
+
+        /** Images of the file stored so far, by any agent; unknown counts as none. */
+        private int storedImages() {
+            try {
+                return store.listDerived(root, Derivation.Kind.IMAGE, conversationId).size();
+            } catch (AttachmentStoreException | RuntimeException e) {
+                return 0;
+            }
+        }
+    }
+
+    /**
+     * The split an agent gets when it configures none: the operator defaults
+     * ({@code eddi.documents.defaults.split.*}), else the built-in ones. The
+     * receiving split at turn intake, where no task is known — so a client that
+     * sends a unit without pages gets it resolved under this split, not under the
+     * task's own {@code split.*}. Everything server code hands on carries pages,
+     * which the receiver keeps.
+     */
+    public SplitConfig deploymentSplit() {
+        return splitConfig(EffectiveDocumentsConfig.resolve(null, settings).split());
+    }
+
+    /** The extractor's split configuration for an effective {@code split} block. */
+    public static SplitConfig splitConfig(EffectiveDocumentsConfig.Split split) {
+        if (split == null) {
+            return SplitConfig.defaults();
+        }
+        SplitStrategy strategy = split.strategy() == null
+                ? SplitStrategy.AUTO
+                : SplitStrategy.valueOf(split.strategy().name().toUpperCase(Locale.ROOT));
+        return new SplitConfig(strategy, split.pagesPerUnit(), split.maxUnitTokens(), split.minUnitTokens(), split.maxUnits());
+    }
+
+    /** Drops every cached manifest of one owner. */
+    public void evictOwner(String ownerKey) {
+        if (ownerKey != null) {
+            cache.asMap().keySet().removeIf(k -> ownerKey.equals(k.ownerKey()));
+        }
+    }
+
+    /** Drops every cached manifest of one root. */
+    public void evictRoot(String rootRef) {
+        if (rootRef != null) {
+            cache.asMap().keySet().removeIf(k -> rootRef.equals(k.rootRef()));
+        }
+    }
+
+    void onRootDeleted(@Observes AttachmentRootDeleted event) {
+        try {
+            evictRoot(event.rootRef());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not evict the cached structure of a deleted attachment: %s", LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    void onOwnerChanged(@Observes AttachmentOwnerChanged event) {
+        try {
+            evictRoot(event.rootRef());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not evict the cached structure of an attachment whose owner changed: %s",
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /** Number of cached manifests, for tests. */
+    long cachedCount() {
+        cache.cleanUp();
+        return cache.estimatedSize();
+    }
+
+    private DocumentManifest manifestOfRoot(IAttachmentStore store, String root, String conversationId, SplitConfig config) {
+        // The store answers first, on every call: a cache hit must never answer a
+        // conversation that cannot read the file.
+        OwnerRef owner;
+        try {
+            owner = store.ownerOf(root, conversationId);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        if (owner == null) {
+            throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
+        }
+        String hash = config.hash();
+        Key key = new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash);
+        DocumentManifest cached = cache.getIfPresent(key);
+        if (cached != null) {
+            return withRoot(cached, root);
+        }
+        String unitId = MANIFEST_UNIT_PREFIX + hash;
+        DocumentManifest manifest = loadStored(store, root, conversationId, unitId, hash);
+        if (manifest == null) {
+            requirePdf(store, root, conversationId);
+            manifest = extract(store, root, conversationId, config);
+            persist(store, root, conversationId, unitId, hash, manifest);
+        }
+        DocumentManifest refless = withRoot(manifest, null);
+        cache.put(key, refless);
+        return withRoot(refless, root);
+    }
+
+    private DocumentManifest loadStored(IAttachmentStore store, String root, String conversationId, String unitId, String hash) {
+        try {
+            Optional<IAttachmentStore.Attachment> stored = store.findDerived(root, Derivation.Kind.MANIFEST, unitId, conversationId);
+            if (stored.isEmpty()) {
+                return null;
+            }
+            StoredManifest envelope = JSON.readValue(store.load(stored.get().storageRef(), conversationId), StoredManifest.class);
+            if (envelope == null || envelope.manifest() == null || !hash.equals(envelope.split())) {
+                return null;
+            }
+            return envelope.manifest();
+        } catch (AttachmentStoreException | IOException | RuntimeException e) {
+            // Never authoritative: an unreadable stored manifest is rebuilt.
+            LOGGER.debugf("A stored manifest could not be read and is rebuilt: %s", LogSanitizer.sanitize(e.getMessage()));
+            return null;
+        }
+    }
+
+    private DocumentManifest extract(IAttachmentStore store, String root, String conversationId, SplitConfig config) {
+        byte[] bytes;
+        try {
+            bytes = store.load(root, conversationId);
+        } catch (AttachmentTooLargeForMemoryException e) {
+            // The conversation can read the file; it is the structure that cannot be built,
+            // whole in memory, above the guard. "Not found" would be a wrong answer.
+            throw new SelectorException(Reason.UNREADABLE,
+                    "the file is too large to read its structure: %d bytes, limit %d".formatted(e.getSizeBytes(), e.getLimitBytes()), e);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        DocumentManifest manifest;
+        long started = System.nanoTime();
+        try {
+            manifest = extractor.manifest(bytes, root, config, ExtractionLimits.defaults());
+            SplitStrategy used = manifest.splitUsed() != null ? manifest.splitUsed() : config.strategy();
+            meterRegistry.timer(METER_STRUCTURE_DURATION, "strategy", used != null ? used.name() : "UNKNOWN")
+                    .record(Duration.ofNanos(System.nanoTime() - started));
+        } catch (UnreadableDocumentException e) {
+            // The extractor's messages describe the file, never quote it.
+            throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
+        }
+        try {
+            store.setPageCount(root, manifest.pageCount());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not record the page count of an attachment: %s", LogSanitizer.sanitize(e.getMessage()));
+        }
+        return manifest;
+    }
+
+    private void persist(IAttachmentStore store, String root, String conversationId, String unitId, String hash,
+                         DocumentManifest manifest) {
+        try {
+            byte[] json = JSON.writeValueAsBytes(new StoredManifest(STORED_VERSION, hash, withRoot(manifest, null)));
+            store.storeDerived(json, MANIFEST_MIME, "manifest-" + hash + ".json", Derivation.of(root, Derivation.Kind.MANIFEST, unitId),
+                    conversationId);
+        } catch (AttachmentStoreException | JsonProcessingException | RuntimeException e) {
+            // A cap refusal or a race with a delete: the manifest still answers this
+            // call, it just is not kept.
+            LOGGER.debugf("A manifest was not stored: %s", LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    private static DocumentManifest withRoot(DocumentManifest m, String root) {
+        return new DocumentManifest(root, m.sha256(), m.pageCount(), m.splitUsed(), m.units(), m.embeddedFiles(), m.warnings(),
+                m.repeatedImages());
+    }
+
+    private IAttachmentStore requireStore() {
+        IAttachmentStore store = store();
+        if (store == null) {
+            throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
+        }
+        return store;
+    }
+
+    private static String rootOf(IAttachmentStore store, String storageRef, String conversationId) {
+        if (isBlank(storageRef) || isBlank(conversationId)) {
+            throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
+        }
+        try {
+            String root = store.rootOf(storageRef, conversationId);
+            if (isBlank(root)) {
+                throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
+            }
+            return root;
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+    }
+
+    /**
+     * Whether a reference names a derived view rather than a root. Asked of the
+     * store, not by comparing references: a store may accept more than one spelling
+     * of a root's reference.
+     */
+    private static boolean isView(IAttachmentStore store, String storageRef, String conversationId) {
+        try {
+            return store.getDerivation(storageRef, conversationId).isPresent();
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+    }
+
+    private static void requirePdf(IAttachmentStore store, String root, String conversationId) {
+        IAttachmentStore.Attachment meta;
+        try {
+            meta = store.getMetadata(root, conversationId);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        if (meta == null || meta.mimeType() == null || !PDF.equals(meta.mimeType().strip().toLowerCase(Locale.ROOT))) {
+            throw new SelectorException(Reason.NOT_PDF, "only a PDF can be sent in parts");
+        }
+    }
+
+    private static SelectorException notFound(Exception cause) {
+        // The same answer whether the file does not exist or cannot be read here.
+        return new SelectorException(Reason.NOT_FOUND, NOT_FOUND, cause);
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+}

@@ -5,23 +5,30 @@
 package ai.labs.eddi.integrations.slack.rest;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.SlackEventHandler;
 import ai.labs.eddi.integrations.slack.SlackInteractivityHandler;
 import ai.labs.eddi.integrations.slack.SlackSignatureVerifier;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.security.PermitAll;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.logging.Logger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -66,6 +73,7 @@ import java.util.Set;
 // policy permits the path). quarkus.security.jaxrs.deny-unannotated-endpoints
 // denies anything unannotated.
 @PermitAll
+@OrgBound
 public class RestSlackWebhook {
 
     private static final Logger LOGGER = Logger.getLogger(RestSlackWebhook.class);
@@ -73,27 +81,72 @@ public class RestSlackWebhook {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
 
+    /** Default of {@code eddi.slack.max-body-bytes}. */
+    static final int DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+
+    private static final String INVALID_SIGNATURE = "{\"error\":\"Invalid signature\"}";
+
     private final ChannelTargetRouter channelTargetRouter;
     private final SlackSignatureVerifier signatureVerifier;
     private final SlackEventHandler eventHandler;
     private final SlackInteractivityHandler interactivityHandler;
     private final ObjectMapper objectMapper;
+    private final SlackWorkspaceVerifier workspaceVerifier;
+    private final int maxBodyBytes;
 
     @Inject
     public RestSlackWebhook(ChannelTargetRouter channelTargetRouter,
             SlackSignatureVerifier signatureVerifier,
             SlackEventHandler eventHandler,
             SlackInteractivityHandler interactivityHandler,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            SlackWorkspaceVerifier workspaceVerifier,
+            @ConfigProperty(name = "eddi.slack.max-body-bytes", defaultValue = "1048576") int maxBodyBytes) {
         this.channelTargetRouter = channelTargetRouter;
         this.signatureVerifier = signatureVerifier;
         this.eventHandler = eventHandler;
         this.interactivityHandler = interactivityHandler;
         this.objectMapper = objectMapper;
+        this.workspaceVerifier = workspaceVerifier;
+        this.maxBodyBytes = maxBodyBytes > 0 ? maxBodyBytes : DEFAULT_MAX_BODY_BYTES;
+    }
+
+    /** With the default body limit. */
+    public RestSlackWebhook(ChannelTargetRouter channelTargetRouter,
+            SlackSignatureVerifier signatureVerifier,
+            SlackEventHandler eventHandler,
+            SlackInteractivityHandler interactivityHandler,
+            ObjectMapper objectMapper,
+            SlackWorkspaceVerifier workspaceVerifier) {
+        this(channelTargetRouter, signatureVerifier, eventHandler, interactivityHandler, objectMapper, workspaceVerifier,
+                DEFAULT_MAX_BODY_BYTES);
     }
 
     /**
-     * Receive Slack Events API webhooks.
+     * Receive Slack Events API webhooks. The body is read as a stream, at most
+     * {@code eddi.slack.max-body-bytes} of it (413 above): the endpoint is public
+     * and answers before any signature is known, so it must not buffer whatever an
+     * anonymous caller sends.
+     *
+     * @return 200 OK (immediately) for valid requests; 403 for invalid signatures;
+     *         413 for a body over the limit
+     */
+    @POST
+    @Path("/events")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response handleEvents(InputStream body,
+                                 @Context HttpHeaders httpHeaders,
+                                 @HeaderParam("X-Slack-Signature") String signature,
+                                 @HeaderParam("X-Slack-Request-Timestamp") String timestamp) {
+        String rawBody = readBounded(body, httpHeaders);
+        if (rawBody == null) {
+            return tooLarge();
+        }
+        return handleEvents(rawBody, signature, timestamp);
+    }
+
+    /**
+     * The events endpoint after the body has been read.
      *
      * @param rawBody
      *            the raw request body (needed for signature verification)
@@ -103,12 +156,10 @@ public class RestSlackWebhook {
      *            the X-Slack-Request-Timestamp header
      * @return 200 OK (immediately) for valid requests; 403 for invalid signatures
      */
-    @POST
-    @Path("/events")
-    @Consumes(MediaType.APPLICATION_JSON)
-    public Response handleEvents(String rawBody,
-                                 @HeaderParam("X-Slack-Signature") String signature,
-                                 @HeaderParam("X-Slack-Request-Timestamp") String timestamp) {
+    public Response handleEvents(String rawBody, String signature, String timestamp) {
+        if (rawBody != null && rawBody.length() > maxBodyBytes) {
+            return tooLarge();
+        }
 
         // Step 1: Verify signature against all known signing secrets
         Set<String> signingSecrets = channelTargetRouter.getSigningSecrets("slack");
@@ -153,6 +204,30 @@ public class RestSlackWebhook {
                                 .build();
                     }
 
+                    // The declared teamId names the workspace of every user id this event
+                    // creates, and the integration's editor typed it: honour it only when
+                    // Slack says the integration's bot token belongs to that workspace.
+                    // Otherwise an editor could declare another integration's workspace
+                    // and act as its users (inbound-channels-2).
+                    if (origin.pinnedTeamId() != null) {
+                        switch (workspaceVerifier.verify(origin.botToken(), origin.pinnedTeamId())) {
+                            case VERIFIED -> {
+                                // the declaration holds
+                            }
+                            case UNAVAILABLE -> {
+                                // Slack redelivers an event that was not answered 2xx.
+                                return Response.status(Response.Status.SERVICE_UNAVAILABLE).build();
+                            }
+                            case REFUSED -> {
+                                LOGGER.warnf("Slack integration declares workspace %s, but its bot token does not belong to it "
+                                        + "(auth.test) — rejecting the event", sanitize(origin.pinnedTeamId()));
+                                return Response.status(Response.Status.FORBIDDEN)
+                                        .entity("{\"error\":\"Invalid signature\"}")
+                                        .build();
+                            }
+                        }
+                    }
+
                     // Pin the workspace to the SIGNING/owning integration's declared
                     // teamId. A validly-signed event whose claimed workspace disagrees
                     // with that declaration is forged — reject it.
@@ -174,9 +249,21 @@ public class RestSlackWebhook {
                     // in the payload. A team-less identity (slack:<user>) is used, which
                     // never equals a slack:<team>:<user> of a workspace that is declared.
                     String teamId = origin.pinnedTeamId();
-                    eventHandler.handleEventAsync(eventId, event, botUserId(payload),
+                    var admission = eventHandler.handleEventAsync(eventId, event, botUserId(payload),
                             new SlackEventHandler.EventOrigin(teamId, origin.signingIntegrationName(),
                                     origin.signingSecret()));
+                    // At capacity: refuse with a retryable status rather than take the
+                    // event and drop it. Slack redelivers an event it got no 2xx for
+                    // (up to three times, backing off over minutes), and the handler
+                    // claims an event_id only once it has admitted the event, so the
+                    // redelivery is processed rather than skipped as a duplicate.
+                    if (admission == SlackEventHandler.Admission.OVERLOADED) {
+                        return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                                .header("Retry-After", "1")
+                                .entity("{\"error\":\"Busy\"}")
+                                .type(MediaType.APPLICATION_JSON)
+                                .build();
+                    }
                 }
             }
 
@@ -208,7 +295,7 @@ public class RestSlackWebhook {
      *            channel. The handler holds every route the event takes to it. A
      *            resolved secret: never logged
      */
-    private record VerifiedOrigin(String signingIntegrationName, String pinnedTeamId, String signingSecret) {
+    private record VerifiedOrigin(String signingIntegrationName, String pinnedTeamId, String signingSecret, String botToken) {
         @Override
         public String toString() {
             return "VerifiedOrigin[signingIntegrationName=" + signingIntegrationName + ", pinnedTeamId="
@@ -236,7 +323,7 @@ public class RestSlackWebhook {
         if (channel == null) {
             // Nothing channel-bound to act on: the handler drops events without a
             // channel, so the pooled check is all there is to bind.
-            return new VerifiedOrigin(null, null, null);
+            return new VerifiedOrigin(null, null, null, null);
         }
         if (channelTargetRouter.isChannelOwned(CHANNEL_TYPE_SLACK, channel)) {
             var ownerSecret = channelTargetRouter.getSigningSecretForChannel(CHANNEL_TYPE_SLACK, channel);
@@ -246,16 +333,15 @@ public class RestSlackWebhook {
                         sanitize(channel));
                 return null;
             }
-            return new VerifiedOrigin(null,
-                    configuredTeamId(channelTargetRouter.getIntegration(CHANNEL_TYPE_SLACK, channel).orElse(null)),
-                    ownerSecret.get());
+            var owner = channelTargetRouter.getIntegration(CHANNEL_TYPE_SLACK, channel).orElse(null);
+            return new VerifiedOrigin(null, configuredTeamId(owner), ownerSecret.get(), botTokenOf(owner));
         }
         for (var identity : channelTargetRouter.getSigningIdentities(CHANNEL_TYPE_SLACK)) {
             if (signatureVerifier.verifyWithSecret(timestamp, rawBody, signature, identity.signingSecret())) {
                 var config = channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, identity.integrationName())
                         .orElse(null);
                 return new VerifiedOrigin(identity.integrationName(), configuredTeamId(config),
-                        identity.signingSecret());
+                        identity.signingSecret(), botTokenOf(config));
             }
         }
         // The pooled check passed a moment ago, so this is a refresh racing the
@@ -276,6 +362,11 @@ public class RestSlackWebhook {
         return teamId != null && !teamId.isBlank() ? teamId : null;
     }
 
+    /** The integration's resolved bot token, or {@code null}. */
+    private static String botTokenOf(ChannelIntegrationConfiguration config) {
+        return config == null || config.getPlatformConfig() == null ? null : stringOrNull(config.getPlatformConfig().get("botToken"));
+    }
+
     private static String stringOrNull(Object value) {
         return value instanceof String s && !s.isBlank() ? s : null;
     }
@@ -294,8 +385,35 @@ public class RestSlackWebhook {
      * ChannelConnector secrets are excluded — a decision that cannot be bound to a
      * new-style integration is rejected.
      * <p>
+     * Nothing of the body is decoded or parsed before a signature is known to be
+     * genuine: missing headers and a stale timestamp are refused first, then the
+     * raw body must verify against one of the configured signing secrets (the pool,
+     * as {@code /events} checks first) — only then is the payload read to find the
+     * owning integration, whose secret alone must verify it again.
+     * <p>
      * Responds 200 within Slack's 3-second window and processes the decision
-     * asynchronously.
+     * asynchronously. The body is read as a stream, at most
+     * {@code eddi.slack.max-body-bytes} of it (413 above).
+     *
+     * @return 200 OK for valid requests; 403 for invalid/unbindable signatures; 400
+     *         for a missing/malformed payload; 413 for a body over the limit
+     */
+    @POST
+    @Path("/interactive")
+    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+    public Response handleInteractive(InputStream body,
+                                      @Context HttpHeaders httpHeaders,
+                                      @HeaderParam("X-Slack-Signature") String signature,
+                                      @HeaderParam("X-Slack-Request-Timestamp") String timestamp) {
+        String rawBody = readBounded(body, httpHeaders);
+        if (rawBody == null) {
+            return tooLarge();
+        }
+        return handleInteractive(rawBody, signature, timestamp);
+    }
+
+    /**
+     * The interactivity endpoint after the body has been read.
      *
      * @param rawBody
      *            the raw request body (needed for signature verification)
@@ -303,15 +421,22 @@ public class RestSlackWebhook {
      *            the X-Slack-Signature header
      * @param timestamp
      *            the X-Slack-Request-Timestamp header
-     * @return 200 OK for valid requests; 403 for invalid/unbindable signatures; 400
-     *         for a missing/malformed payload
      */
-    @POST
-    @Path("/interactive")
-    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
-    public Response handleInteractive(String rawBody,
-                                      @HeaderParam("X-Slack-Signature") String signature,
-                                      @HeaderParam("X-Slack-Request-Timestamp") String timestamp) {
+    public Response handleInteractive(String rawBody, String signature, String timestamp) {
+        if (rawBody != null && rawBody.length() > maxBodyBytes) {
+            return tooLarge();
+        }
+        // Step 0: before any decoding — the headers, their freshness, and a signature
+        // by SOME configured Slack app. No configured secret at all: nothing can be
+        // genuine.
+        if (signature == null || timestamp == null || !signatureVerifier.isTimestampFresh(timestamp)) {
+            return Response.status(Response.Status.FORBIDDEN).entity(INVALID_SIGNATURE).build();
+        }
+        Set<String> signingSecrets = channelTargetRouter.getSigningSecrets(CHANNEL_TYPE_SLACK);
+        if (signingSecrets.isEmpty() || !signatureVerifier.verify(timestamp, rawBody, signature, signingSecrets)) {
+            LOGGER.warnf("Slack interactive signature verification failed (timestamp=%s)", sanitize(timestamp));
+            return Response.status(Response.Status.FORBIDDEN).entity(INVALID_SIGNATURE).build();
+        }
 
         // Step 1: Extract the "payload" form parameter (URL-encoded JSON string).
         String payloadJson = extractPayloadParam(rawBody);
@@ -353,6 +478,33 @@ public class RestSlackWebhook {
         // Step 4: Process async (Slack's 3-second requirement) and ack immediately.
         interactivityHandler.handlePayloadAsync(payloadJson);
         return Response.ok().build();
+    }
+
+    /**
+     * The body as UTF-8 text, or null when it is (or declares to be) larger than
+     * {@code eddi.slack.max-body-bytes}. A body that cannot be read is empty, which
+     * no signature verifies.
+     */
+    private String readBounded(InputStream body, HttpHeaders httpHeaders) {
+        long declared = httpHeaders != null ? httpHeaders.getLength() : -1;
+        if (declared > maxBodyBytes) {
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = body == null ? new byte[0] : body.readNBytes(maxBodyBytes + 1);
+        } catch (IOException e) {
+            return "";
+        }
+        if (raw.length > maxBodyBytes) {
+            return null;
+        }
+        return new String(raw, StandardCharsets.UTF_8);
+    }
+
+    private Response tooLarge() {
+        return Response.status(413).type(MediaType.APPLICATION_JSON)
+                .entity("{\"error\":\"The request body exceeds " + maxBodyBytes + " bytes.\"}").build();
     }
 
     /**

@@ -103,7 +103,9 @@ export function CommandPalette() {
   const { data: agentRows } = useQuery({
     queryKey: agentKeys.descriptors(AGENT_SEARCH_LIMIT, 0, debouncedSearch),
     queryFn: () => getAgentDescriptors(AGENT_SEARCH_LIMIT, 0, debouncedSearch),
-    enabled: isOpen,
+    // Agent descriptors are an author endpoint: for a role that cannot open the
+    // Agents page the request would only be answered 403.
+    enabled: isOpen && mayOpen("/manage/agents"),
     staleTime: 30_000,
   });
   const agents = useMemo(() => dedupeAgents(agentRows ?? []), [agentRows]);
@@ -280,33 +282,40 @@ export function CommandPalette() {
         )}
 
         {/* Quick Actions */}
-        <Command.Group
-          heading={
-            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-              <Sparkles className="h-3 w-3" aria-hidden="true" />
-              {t("commandPalette.actions", "Quick Actions")}
-            </span>
-          }
-        >
-          <Command.Item
-            value="action new agent create"
-            onSelect={() =>
-              handleSelect("/manage/agents/wizard", t("commandPalette.createAgent", "Create New Agent"))
+        {/* Each action is offered only to a role that can open where it leads. */}
+        {(mayOpen("/manage/agents") || mayOpen("/manage/chat")) && (
+          <Command.Group
+            heading={
+              <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                {t("commandPalette.actions", "Quick Actions")}
+              </span>
             }
-            className={itemClass}
           >
-            <Bot className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-            <span>{t("commandPalette.createAgent", "Create New Agent")}</span>
-          </Command.Item>
-          <Command.Item
-            value="action open chat start conversation"
-            onSelect={() => handleSelect("/manage/chat", t("commandPalette.openChat", "Open Chat"))}
-            className={itemClass}
-          >
-            <MessageCircle className="h-4 w-4 shrink-0 text-blue-500" aria-hidden="true" />
-            <span>{t("commandPalette.openChat", "Open Chat")}</span>
-          </Command.Item>
-        </Command.Group>
+            {mayOpen("/manage/agents") && (
+              <Command.Item
+                value="action new agent create"
+                onSelect={() =>
+                  handleSelect(mayOpen("/manage/agents/wizard") ? "/manage/agents/wizard" : "/manage/agents", t("commandPalette.createAgent", "Create New Agent"))
+                }
+                className={itemClass}
+              >
+                <Bot className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+                <span>{t("commandPalette.createAgent", "Create New Agent")}</span>
+              </Command.Item>
+            )}
+            {mayOpen("/manage/chat") && (
+              <Command.Item
+                value="action open chat start conversation"
+                onSelect={() => handleSelect("/manage/chat", t("commandPalette.openChat", "Open Chat"))}
+                className={itemClass}
+              >
+                <MessageCircle className="h-4 w-4 shrink-0 text-blue-500" aria-hidden="true" />
+                <span>{t("commandPalette.openChat", "Open Chat")}</span>
+              </Command.Item>
+            )}
+          </Command.Group>
+        )}
       </Command.List>
 
       {/* Footer */}

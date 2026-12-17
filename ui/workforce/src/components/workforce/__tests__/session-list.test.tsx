@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
@@ -27,7 +27,18 @@ interface Seen {
 
 let seen: Seen[];
 
+/**
+ * Local midday on a fixed date, so every fixture timestamp ("ten minutes ago",
+ * "three days ago") lands in the date group the assertions expect. With the real
+ * clock, conv3 (last active ten minutes ago) was "Yesterday" for the first ten
+ * minutes after local midnight and the grouping test failed on main's CI.
+ * Only `Date` is faked: MSW, `findBy` and `waitFor` keep their real timers.
+ */
+const FIXED_NOW = new Date(2026, 5, 17, 12, 0, 0);
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(FIXED_NOW);
   seen = [];
   useChatStore.getState().reset();
   server.events.removeAllListeners();
@@ -37,6 +48,10 @@ beforeEach(() => {
     const body = request.method === "PATCH" ? await request.clone().json() : undefined;
     seen.push({ method: request.method, path: url.pathname, body });
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("SessionList", () => {

@@ -17,6 +17,13 @@ licenses/** linguist-generated
 ui/package-lock.json text eol=lf
 ui/*/package-lock.json text eol=lf
 
+# The Kubernetes copies of the Grafana dashboards (scripts/sync-monitoring-assets.py)
+# have one JSON token per line, so their line breaks are part of the ConfigMap that
+# `kubectl apply -k` ships from the checkout. As CRLF each break escapes to four
+# bytes instead of two, ~21 KB more per part against the 256 KiB last-applied
+# annotation (DeploymentManifestsTest#dashboardConfigMapsFitClientSideApply).
+k8s/overlays/monitoring/dashboards/*.json text eol=lf
+
 # Mail fixtures are RFC 5322 messages: CRLF line endings and, in places, 8-bit
 # bytes in a declared (or deliberately wrong) charset. Byte-exact, never
 # normalised -- a DKIM fixture whose line endings changed no longer verifies.

@@ -104,6 +104,14 @@ fi
 kubectl apply -k k8s/overlays/mongodb/
 ```
 
+The helper scripts do not print the generated vault master key unless asked
+(`--show-key` / `-ShowKey`): whether output is "redirected" cannot be told reliably
+(`tee`, `script`, `*>`, transcripts, CI ptys), so by default the key stays in the Secret
+and the scripts name it instead. Read it back from a terminal with
+`kubectl get secret eddi-secrets -n eddi -o jsonpath='{.data.application-secrets\.properties}' | base64 -d`
+(bash), or in PowerShell
+`[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((kubectl get secret eddi-secrets -n eddi -o jsonpath='{.data.application-secrets\.properties}')))`.
+
 PowerShell — **PowerShell 7 (`pwsh`)**, not the Windows PowerShell 5.1 that
 `powershell.exe` starts. The script declares `#Requires -Version 7` and refuses
 to run under 5.1, whose .NET Framework has no `RandomNumberGenerator.Fill` to
@@ -280,10 +288,14 @@ fi
 # MongoDB + Keycloak auth + Monitoring
 kubectl apply -k k8s/examples/mongodb-full/
 
-# PostgreSQL + Production hardening (PDB, NetworkPolicy, resource limits).
-# No database password is shipped: create postgres-secrets with the command in
-# k8s/overlays/postgres/postgres-secret.yaml.example first.
+# PostgreSQL + Production hardening (PDB, NetworkPolicy, resource limits,
+# SSRF protection). No database password is shipped: create postgres-secrets with
+# the command in k8s/overlays/postgres/postgres-secret.yaml.example first.
 kubectl apply -k k8s/examples/postgres-ha/
+# EDDI reads eddi-config only at container start. A re-apply that changes its SSRF
+# setting but not the pod template (the component was already in use) leaves the
+# running pods on the old value: restart them in that case.
+# kubectl rollout restart deployment/eddi -n eddi
 ```
 
 ## Architecture on Kubernetes
@@ -614,6 +626,41 @@ agent, conversation and the audit ledger. Now:
 NetworkPolicies need a CNI that enforces them (Calico, Cilium and most managed
 offerings do); authentication is what holds without one.
 
+**The unauthenticated EDDI is covered too.** `quickstart.yaml` and `k8s/base` run
+EDDI with all three `*_ALLOW_UNAUTHENTICATED` flags on, so anyone who can open a
+connection to the `eddi` Service is an administrator. Both now ship an `eddi-ingress`
+NetworkPolicy that admits only the pods of EDDI's own namespace on port 7070; the
+`ingress` component adds `eddi-ingress-controller` for an Ingress controller in
+another namespace (edit its namespace and pod labels if yours is not ingress-nginx).
+Every pod it admits is still an unauthenticated administrator, and on a CNI that
+does not enforce NetworkPolicy (kindnet, a stock minikube) it does nothing, so keep
+other workloads out of the namespace and turn authentication on
+([Authentication (Keycloak)](#authentication-keycloak)) before exposing the Service.
+The one-file quickstart MongoDB stays unauthenticated: the authenticated pattern in
+`overlays/mongodb` needs a separately created Secret, an init container and a second
+config file, which does not fit a single `kubectl apply -f`.
+
+> ⚠️ **Upgrading a Kustomize or quickstart install: check who still reaches EDDI.**
+> Re-applying `k8s/base` or `k8s/quickstart.yaml` adds `eddi-ingress` to a running
+> install. On a CNI that enforces NetworkPolicy, every client outside EDDI's own
+> namespace then loses access to port 7070 at that moment: an Ingress controller
+> (ingress-nginx included, unless the `ingress` component is applied too), a
+> Prometheus scraping `/q/metrics` from a monitoring namespace, an application or
+> MCP client in another namespace. Before you re-apply, decide how each of them gets
+> back in:
+>
+> - **ingress-nginx in the `ingress-nginx` namespace:** apply the `ingress` component,
+>   whose `eddi-ingress-controller` policy admits it.
+> - **Another Ingress controller (Traefik, HAProxy, a cloud controller):** apply the
+>   `ingress` component and edit that policy's namespace and pod labels, or add your
+>   own NetworkPolicy that selects the EDDI pods
+>   (`app.kubernetes.io/name: eddi`, `app.kubernetes.io/component: server`).
+> - **Any other client:** add your own NetworkPolicy of that shape, with a namespace
+>   and pod selector for that client and port 7070. Policies add up, so it widens
+>   `eddi-ingress` without editing it.
+>
+> Each pod admitted that way is an administrator while authentication is off.
+
 > ⚠️ **Upgrading a Kustomize install whose MongoDB ran without authentication.**
 > The mongo image creates the root user only when it initialises an **empty** data
 > directory, but it switches `--auth` on every time. So create the user in the
@@ -661,7 +708,7 @@ conversation turns a node runs at once. Each in-flight turn holds its conversati
 | Memory limit | 3 GiB (Helm, base), 4 GiB (production overlay) | The heap is **75 %** of it (`JAVA_MAX_MEM_RATIO` in the image); the rest covers metaspace, thread stacks and direct buffers. Raise it for more turns per node |
 | Memory request | equal to the limit | Guaranteed QoS: the pod is not the first evicted under node pressure |
 | CPU | request 1 (2 in the production overlay), limit 4 | The JVM sizes its GC, virtual-thread carrier and Jlama threads from the **limit**; without one it sees every core on the node |
-| GC | G1 (`GC_CONTAINER_OPTIONS`) | Short pauses with hundreds of turns in flight. For heaps of 8 GB and more, `-XX:+UseZGC` |
+| GC | G1 with G1's own sizing ratios (`GC_CONTAINER_OPTIONS`, `GC_TIME_RATIO`, `GC_MIN_HEAP_FREE_RATIO`, `GC_MAX_HEAP_FREE_RATIO`) | Short pauses with hundreds of turns in flight; see [Garbage collector](#garbage-collector) for the alternatives |
 | Out of memory | the JVM exits (`-XX:+ExitOnOutOfMemoryError`) | The orchestrator restarts it instead of a half-working JVM holding its turns |
 
 Guidelines:
@@ -677,6 +724,83 @@ Guidelines:
 - **In-process Jlama models** are memory-mapped outside the heap: lower
   `JAVA_MAX_MEM_RATIO` and add the model size to the memory limit, see
   [LLM configuration](langchain.md).
+
+### Garbage collector
+
+The image's entrypoint (`run-java.sh` from the Red Hat base image) builds the JVM flags
+from environment variables. EDDI's image sets:
+
+| Variable | Value | Becomes |
+|---|---|---|
+| `GC_CONTAINER_OPTIONS` | `-XX:+UseG1GC` | the collector (the base image's own default is ParallelGC) |
+| `GC_TIME_RATIO` | `12` | `-XX:GCTimeRatio=12`, G1's default (the base image passes `4`) |
+| `GC_MIN_HEAP_FREE_RATIO` | `40` | `-XX:MinHeapFreeRatio=40`, the JVM default (the base image passes `10`) |
+| `GC_MAX_HEAP_FREE_RATIO` | `70` | `-XX:MaxHeapFreeRatio=70`, the JVM default (the base image passes `20`) |
+
+The base image passes the three ratios to **every** collector, with values tuned for
+ParallelGC; G1 honours them, and `GCTimeRatio=4` lets it spend up to a fifth of the time
+collecting so that it can keep the heap small. The image therefore puts G1's own values
+back. To choose a different collector, set these variables. Two options, neither measured
+against the image's setting:
+
+- **ParallelGC tuned for throughput:** `GC_CONTAINER_OPTIONS=-XX:+UseParallelGC`,
+  `GC_TIME_RATIO=19` (keep the two free ratios). Its full collections stop every thread.
+- **Generational ZGC** (near-zero pauses, uses much more memory):
+  `GC_CONTAINER_OPTIONS=-XX:+UseZGC`; the ratio flags are ignored.
+
+> **Do not put `-XX:+Use…GC` in `JAVA_OPTS_APPEND`.** The image already selects G1 through
+> `GC_CONTAINER_OPTIONS`, so a second collector flag makes the JVM stop at startup with
+> "Multiple garbage collectors selected". And setting `JAVA_OPTS` replaces *everything*
+> the entrypoint generates — the collector, these ratios and the 75 % heap
+> (`JAVA_MAX_MEM_RATIO`) — leaving the JVM's own defaults (G1 only on 2 or more CPUs and
+> at least 1792 MB, the serial collector below that, and a heap of 25 % of memory).
+
+> **Set the two heap-free ratios as a pair.** The JVM refuses to start when the minimum is
+> above the maximum: `MinHeapFreeRatio (40) must be less than or equal to MaxHeapFreeRatio (30)`,
+> then `Error: Could not create the Java Virtual Machine.` The image now sets
+> `GC_MIN_HEAP_FREE_RATIO=40` and `GC_MAX_HEAP_FREE_RATIO=70`, so a deployment that
+> overrides only one of them can now fail where it started before: `GC_MAX_HEAP_FREE_RATIO`
+> alone below 40 (it used to be paired with 10). `GC_MIN_HEAP_FREE_RATIO` alone above 70
+> fails too, as one above 20 did before. Set both, with the minimum not above the maximum.
+> `GC_TIME_RATIO` alone is safe.
+
+**Measured locally, on one workload.** The product image built from this repository's
+Dockerfile, a three-member MongoDB replica set and a mock LLM that answers instantly,
+90 s warm-up and 90 s measured; G1 with the base image's ratios (4 / 10 / 20) against G1's
+own (12 / 40 / 70). Median, with the range over the rounds in parentheses:
+
+| Setup | Time in GC pauses | Collections per second | Longest pause | Container memory peak |
+|---|---|---|---|---|
+| 4 CPUs / 3 GB, 24 users, 10-turn conversations, 4 rounds | 3.56 % (2.79–3.95) → 1.21 % (1.04–1.28) | 5.1 → 1.5 | 94 ms (87–105) → 141 ms (114–184) | 683 MB (677–688) → 763 MB (749–843) |
+| 4 CPUs / 3 GB, 8 users, 100-turn conversations, 3 rounds | 1.84 % (1.53–6.83) → 1.00 % (0.97–1.13) | 3.1 → 1.3 | 131 ms (89–134) → 103 ms (77–117) | 772 MB (670–775) → 799 MB (794–849) |
+| 1 CPU / 1 GB, 6 users, 10-turn conversations, 3 rounds | 7.64 % (5.99–8.83) → 1.38 % (1.18–1.84) | 3.0 → 0.9 | 385 ms (209–681) → 267 ms (264–328) | 466 MB (422–501) → 502 MB (495–524) |
+| 1 CPU / 512 MB, 3 users, 10-turn conversations, 1 round | 9.25 % → 3.11 % | 5.7 → 1.5 | 208 ms → 205 ms | 420 MB → 435 MB |
+
+What this establishes and what it does not:
+
+- **What the numbers show.** Every round was measured on a host that other jobs loaded,
+  so these are observations from a contended host, not clean figures; a GC worker thread
+  that is descheduled during a pause makes that pause longer, so the pause share and the
+  longest pause are affected by the contention too. Two things still read reasonably well:
+  the number of collections per second, which follows the allocation rate and the heap
+  sizing far more than scheduling, fell in every setup, to between about a quarter and under half; and the
+  direction of the pause-share difference was the same in every round, every round with
+  G1's own ratios below every round with the base image's. Container memory was 15–80 MB
+  higher at the median (80 MB on the busiest setup). The small containers were not
+  worse: no errors and no out-of-memory exit, also at 512 MB. On the busiest setup the
+  longest single pause was longer (141 ms against 94 ms median).
+- **Not established:** CPU per turn and throughput. The same variant swung by up to 2x
+  between rounds; the medians favour G1's ratios, but the difference is within that noise.
+- The mock LLM answers at once, so the allocation rate per second is far above what a
+  deployment that waits on real models sees; the share of time in GC pauses will be lower
+  in production with either setting. Confirm on a production-like setup before relying
+  on this default.
+- `MaxHeapFreeRatio=70` makes the JVM give memory back to the operating system less
+  eagerly, so a pod's working set stays nearer its peak. Keep the memory request equal to
+  the limit (the default above). The live data after a collection was 40–90 MB in these
+  runs; how the heap grows towards the limit with a much larger live set was not measured.
+- With 1 CPU, G1 runs with a single worker thread; it ran without errors at 1 GB and at
+  512 MB above.
 
 ### Upgrades replace the pod (no surge)
 
@@ -756,6 +880,9 @@ helm install eddi ./helm/eddi \
 | Value | Default | In cluster mode |
 |---|---|---|
 | `eddi.replicas` | `1` | Any number; omitted while `autoscaling.enabled=true` |
+| `eddi.security.ssrfProtection.enabled` | `""` | `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`. Empty follows the install: `true` when `eddi.oidc.enabled` or `ingress.enabled` is true, otherwise `false` (chart 3.0.0). Set `true`/`false` to override. One switch for every configured outbound target: httpCalls, LLM and embedding endpoints, vector-store hosts, MCP servers, A2A peers and OpenAPI spec locations. With it on, an in-cluster Service is refused unless listed below — an httpCall's API, an Ollama, the chart's PostgreSQL as a pgvector store; on images up to and including 6.7.1 (the chart's default 6.6.0 among them) an in-cluster MCP server or A2A peer is refused even when listed. **Upgrading an install with `ingress.enabled` or `eddi.oidc.enabled` turns it on**: list those hosts first, or, on one of those images, set `false` if the install uses an in-cluster MCP server or A2A peer. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `eddi.security.ssrfProtection.allowedHosts` | `["127.0.0.1:7070", "localhost:7070"]` | Internal `host` or `host:port` entries that stay reachable with protection on (a list or one comma-separated string), compared as exact host text. Honoured by httpCalls, LLM and embedding endpoints, vector-store hosts and OpenAPI spec locations, and by MCP server and A2A peer URLs on images newer than 6.7.1; images up to and including 6.7.1 (the chart's default 6.6.0 among them) ignore it for MCP and A2A. The default keeps the Platform Operator's calls to EDDI's own API (`127.0.0.1:7070`) and the shipped rule-based reference agent, whose httpCalls target `http://localhost:7070`; the cloud-metadata check still applies. The chart falls back to the same two entries when the key is absent, as after `helm upgrade --reuse-values` from a chart older than 3.0.0; `[]` allows none. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `ingress.allowPlainHttp` | `false` | With `ingress.enabled` and `eddi.oidc.enabled` the chart refuses to render an Ingress with no `ingress.tls` entry, because bearer tokens, secret values and vault master keys would cross it in cleartext. `true` acknowledges that TLS is terminated in front of the Ingress (chart 3.0.0) |
 | `autoscaling.enabled` | `false` | Renders an HPA (`minReplicas` 2, `maxReplicas` 6, CPU 70 %). `targetMemoryUtilizationPercentage` is `null` since chart 2.14.0: a JVM keeps the heap it grew to, so a memory target ratcheted the HPA up to `maxReplicas` |
 | `autoscaling.extraMetrics` / `autoscaling.behavior` | `[]` / `{}` | Further `autoscaling/v2` metrics and scaling behavior, as given. CPU is a weak signal for a node that mostly waits on LLMs; scale on in-flight turns instead — see [Clustering → Autoscaling](clustering.md#autoscaling). A target set to `null` drops that metric |
 | `eddi.updateStrategy` | `""` | Empty picks `RollingUpdate` (maxSurge 1, maxUnavailable 0); in-memory picks `Recreate`. A string, or the Deployment's own strategy object (`{type: RollingUpdate, rollingUpdate: {...}}`) |
@@ -808,8 +935,8 @@ rules loaded (`docs/monitoring/eddi-alerts.yml`, runbooks in the
 the Prometheus datasource (uid `prometheus`) and all three EDDI dashboards
 provisioned into an "EDDI" folder. The rules and dashboards come from generated
 ConfigMaps, each inside the 256 KiB limit of client-side `kubectl apply`. To stay
-under it, the Full Metrics Reference ships as two linked dashboards, "(1/2)" and
-"(2/2)"; part 1 keeps its uid `eddi-metrics-all`:
+under it, the Full Metrics Reference ships as three linked dashboards, "(1/3)" to
+"(3/3)"; part 1 keeps its uid `eddi-metrics-all`:
 
 ```bash
 # Kustomize (with MongoDB + Auth + Monitoring)
@@ -866,7 +993,9 @@ Prometheus also honours the `prometheus.io/*` pod annotations, clear
 chart's ingress rules admit only the release namespace and
 `networkPolicy.allowedIngressNamespaces`: a Prometheus in another namespace (kube-prometheus-stack
 usually runs in `monitoring`) must be listed there, or every scrape times out and
-`EddiDown` fires. Import the dashboards from
+`EddiDown` fires. The same list admits it to the NATS exporter on port 7777 when
+`nats.metrics.enabled=true` (chart 3.0.0; earlier charts dropped those scrapes, so the
+`eddi-cluster-nats` alerts had no data while a NetworkPolicy was on). Import the dashboards from
 `docs/monitoring/` (they pick the datasource through a variable).
 
 **Tracing.** `--set eddi.tracing.otlpEndpoint=http://<collector>:4317` turns the

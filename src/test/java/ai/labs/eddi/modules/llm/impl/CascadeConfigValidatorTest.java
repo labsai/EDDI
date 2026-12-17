@@ -243,12 +243,27 @@ class CascadeConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("cross-provider step without its own apiKey — validates (warns only)")
-    void crossProviderStepMissingApiKey_ok() {
+    @DisplayName("cross-provider step without its own apiKey — refused: credentials never cross provider types")
+    void crossProviderStepMissingApiKey_refused() {
         // task provider is openai (with apiKey); step 2 is anthropic without its own
         // key
         var c = enabled(List.of(step("openai", 0.7), step("anthropic", null)));
+        var ex = assertThrows(WorkflowConfigurationException.class, () -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k"))));
+        assertTrue(ex.getMessage().contains("step 1") && ex.getMessage().contains("anthropic"), ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("cross-provider step of a keyless provider (ollama) needs no apiKey")
+    void crossProviderKeylessStep_ok() {
+        var c = enabled(List.of(step("openai", 0.7), step("ollama", null)));
         assertDoesNotThrow(() -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k"))));
+    }
+
+    @Test
+    @DisplayName("cross-provider step is fine when the task carries no secret to inherit")
+    void crossProviderNoTaskSecret_ok() {
+        var c = enabled(List.of(step("openai", 0.7), step("anthropic", null)));
+        assertDoesNotThrow(() -> CascadeConfigValidator.validate(configWith(c, Map.of("temperature", "0.2"))));
     }
 
     @Test
@@ -259,6 +274,35 @@ class CascadeConfigValidatorTest {
         s2.setParameters(Map.of("apiKey", "anthropic-key"));
         var c = enabled(List.of(step("openai", 0.7), s2));
         assertDoesNotThrow(() -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k"))));
+    }
+
+    @Test
+    @DisplayName("same-type step with its own endpoint and no apiKey — refused: another endpoint is a crossing")
+    void sameTypeStepOnAnotherEndpointMissingApiKey_refused() {
+        var typed = step("openai", null);
+        typed.setParameters(Map.of("baseUrl", "https://api.some-hosted-vendor.example/v1"));
+        var untyped = step(null, null);
+        untyped.setParameters(Map.of("baseURL", "https://other.example/v1"));
+        var c = enabled(List.of(step("openai", 0.7), typed, untyped));
+
+        var ex = assertThrows(WorkflowConfigurationException.class,
+                () -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k", "baseUrl", "https://api.openai.com/v1"))));
+
+        assertTrue(ex.getMessage().contains("step 1") && ex.getMessage().contains("'baseUrl'"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("step 2") && ex.getMessage().contains("'baseURL'"),
+                "a step without a type runs on the task's provider and is judged the same way: " + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("same-type step whose endpoint is the task's (any case, trailing slash), or that brings its own apiKey — ok")
+    void sameTypeStepOnTheTasksEndpointOrWithOwnKey_ok() {
+        var sameEndpoint = step("openai", null);
+        sameEndpoint.setParameters(Map.of("baseURL", " https://API.openai.com/v1/ "));
+        var ownKey = step("openai", null);
+        ownKey.setParameters(Map.of("baseUrl", "https://api.some-hosted-vendor.example/v1", "apiKey", "${eddivault:vendor-key}"));
+        var c = enabled(List.of(step("openai", 0.7), sameEndpoint, ownKey));
+
+        assertDoesNotThrow(() -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k", "baseUrl", "https://api.openai.com/v1"))));
     }
 
     @Test

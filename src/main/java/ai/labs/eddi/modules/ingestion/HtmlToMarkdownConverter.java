@@ -8,6 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -477,7 +478,11 @@ public class HtmlToMarkdownConverter {
         if (indentLevel == 0) {
             output.append("\n");
         }
-        String indent = "    ".repeat(indentLevel);
+        // Capped like the other prefixes (MAX_PREFIXED_NESTING): the indent is written
+        // in front of every item, and up to MAX_DEPTH levels made an empty <li> of
+        // four input bytes cost about 800 output characters - a few megabytes of
+        // nested lists built several hundred megabytes before any cap applied.
+        String indent = "    ".repeat(Math.min(indentLevel, MAX_PREFIXED_NESTING));
         int number = 1;
         for (Element item : element.children()) {
             if (!item.tagName().equalsIgnoreCase("li")) {
@@ -489,7 +494,10 @@ public class HtmlToMarkdownConverter {
                 break;
             }
 
-            output.append(indent).append(ordered ? number + "." : "-").append(" ");
+            String marker = ordered ? number + "." : "-";
+            int itemStart = output.length();
+            output.append(indent).append(marker).append(" ");
+            int contentStart = output.length();
             List<Element> nestedLists = new ArrayList<>();
             if (walk.prefixNesting < MAX_PREFIXED_NESTING) {
                 // The item's own content, without its directly nested lists: the only
@@ -505,6 +513,16 @@ public class HtmlToMarkdownConverter {
                 if (!endsWithNewline(output)) {
                     output.append("\n");
                 }
+            }
+            if (nestedLists.isEmpty() && output.substring(contentStart).isBlank()) {
+                // An item that renders nothing is dropped, marker and all: it adds no
+                // text to embed, only output a page of empty items could multiply.
+                output.setLength(itemStart);
+            } else {
+                // The prefix of an item that stays is output like text, and charged
+                // like it. Not before the item is known to stay: empty items would then
+                // spend a small cap before the content that follows them.
+                walk.chargeMarkup(indent.length() + marker.length() + 1);
             }
 
             for (Element nested : nestedLists) {
@@ -559,8 +577,26 @@ public class HtmlToMarkdownConverter {
      */
     private void appendDefinitionList(StringBuilder output, Element element, Walk walk, int depth) {
         output.append("\n");
-        for (Element child : element.children()) {
+        appendDefinitionItems(output, element, walk, depth, true);
+        output.append("\n");
+    }
+
+    /**
+     * The {@code dt} and {@code dd} children of {@code container}. HTML lets a
+     * {@code dl} group each term with its definitions in a {@code div}, which many
+     * documentation themes do; such a group is read for its own
+     * {@code dt}/{@code dd} children, one level deep as HTML allows. It used to be
+     * skipped, and with it every term and definition of the list.
+     */
+    private void appendDefinitionItems(StringBuilder output, Element container, Walk walk, int depth, boolean groupsAllowed) {
+        for (Element child : container.children()) {
             String tag = child.tagName().toLowerCase();
+            if (groupsAllowed && tag.equals("div")) {
+                if (walk.visit()) {
+                    appendDefinitionItems(output, child, walk, depth + 1, false);
+                }
+                continue;
+            }
             StringBuilder inner = new StringBuilder();
             appendInline(inner, child, walk, depth + 1);
             String text = inner.toString().trim();
@@ -573,7 +609,6 @@ public class HtmlToMarkdownConverter {
                 output.append(": ").append(text).append("\n");
             }
         }
-        output.append("\n");
     }
 
     /** {@code <details>}: the summary is the label, the rest the content. */
@@ -751,8 +786,16 @@ public class HtmlToMarkdownConverter {
         }
 
         href = resolveUrl(href, walk.baseUrl);
+        if (href == null) {
+            // A javascript:, data: or otherwise unusable destination: the visible text
+            // stays, the attribute — text no reader of the page ever saw — does not.
+            // Escaped as the image fallback escapes its alt text: the label was link
+            // text, and "Use *literal* markers" must not turn into emphasis.
+            output.append(escapeMarkdown(text));
+            return;
+        }
         if (text.equals(href)) {
-            output.append("<").append(href).append(">");
+            output.append("<").append(href.replace("<", "%3C").replace(">", "%3E")).append(">");
         } else {
             output.append("[").append(escapeMarkdown(text)).append("](").append(asDestination(href)).append(")");
         }
@@ -771,6 +814,11 @@ public class HtmlToMarkdownConverter {
         if (href == null || href.isEmpty()) {
             return "";
         }
+        // A backslash escapes the next character in a Markdown destination, so "a\()x"
+        // has balanced parentheses to the count below but ends the link at its ")" and
+        // spills the rest into the text. Percent-encoded, as a browser sends it, no
+        // backslash is left to escape anything - in either destination form.
+        href = href.replace("\\", "%5C");
         if (!href.contains(" ") && parenthesesBalance(href)) {
             return href;
         }
@@ -804,7 +852,15 @@ public class HtmlToMarkdownConverter {
         if (src.isBlank() || alt.isBlank()) {
             return;
         }
-        output.append("![").append(escapeMarkdown(alt.trim())).append("](").append(resolveUrl(src, walk.baseUrl)).append(")");
+        String destination = resolveUrl(src, walk.baseUrl);
+        if (destination == null) {
+            // The alt text is what an image contributes; an unusable source adds nothing.
+            output.append(escapeMarkdown(alt.trim()));
+            return;
+        }
+        // Through asDestination like a link's: a ')' in a raw src closed the image
+        // early and spilled the rest of the attribute into the chunk as text.
+        output.append("![").append(escapeMarkdown(alt.trim())).append("](").append(asDestination(destination)).append(")");
     }
 
     private void appendInline(StringBuilder output, Element element, Walk walk, int depth) {
@@ -828,18 +884,85 @@ public class HtmlToMarkdownConverter {
         output.append(wrapper).append(text.trim()).append(wrapper);
     }
 
+    /**
+     * Longest link or image destination kept; anything longer is not a citation.
+     */
+    static final int MAX_DESTINATION_LENGTH = 2048;
+
+    /**
+     * A link or image destination fit for a RAG chunk: an {@code http},
+     * {@code https} or {@code mailto} URL after resolution against the base, at
+     * most {@value #MAX_DESTINATION_LENGTH} characters — or null. A
+     * {@code javascript:} or {@code data:} URL, a relative one with no base to
+     * resolve it against, and arbitrary text hidden in the attribute used to reach
+     * the chunk, and from there the model's context.
+     */
     private String resolveUrl(String url, String baseUrl) {
-        if (url == null || baseUrl == null) {
-            return url;
+        if (url == null) {
+            return null;
         }
-        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("//")) {
-            return url;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty() || trimmed.length() > MAX_DESTINATION_LENGTH) {
+            return null;
+        }
+        if (hasControlCharacter(trimmed)) {
+            // CommonMark forbids a line ending in any destination, angle brackets
+            // included: one ended the link early and spilled the rest of the attribute
+            // into the chunk.
+            return null;
+        }
+        String resolved;
+        if (hasSafeScheme(trimmed)) {
+            resolved = trimmed;
+        } else if (baseUrl == null) {
+            // No base (an uploaded file): a relative link stays relative, as the
+            // extractor promises — but only a real relative reference, never prose
+            // or a javascript:/data: URL hidden in the attribute.
+            return isSafeRelativeReference(trimmed) ? trimmed : null;
+        } else {
+            try {
+                resolved = new URI(baseUrl).resolve(trimmed).toString();
+            } catch (URISyntaxException | IllegalArgumentException e) {
+                return null;
+            }
+        }
+        return hasSafeScheme(resolved) && resolved.length() <= MAX_DESTINATION_LENGTH ? resolved : null;
+    }
+
+    /**
+     * A relative reference kept as written when there is no base to resolve it
+     * against: it parses as a URI with no scheme and no authority (so neither
+     * {@code javascript:} nor {@code //host}), holds no whitespace — attribute
+     * prose has spaces, a path does not — and no {@code <}, {@code >} or backslash.
+     */
+    static boolean isSafeRelativeReference(String reference) {
+        for (int i = 0; i < reference.length(); i++) {
+            char c = reference.charAt(i);
+            if (Character.isWhitespace(c) || Character.isISOControl(c) || c == '<' || c == '>' || c == '\\') {
+                return false;
+            }
         }
         try {
-            return new URI(baseUrl).resolve(url).toString();
-        } catch (URISyntaxException | IllegalArgumentException e) {
-            return url;
+            URI uri = new URI(reference);
+            return uri.getScheme() == null && uri.getRawAuthority() == null;
+        } catch (URISyntaxException e) {
+            return false;
         }
+    }
+
+    private static boolean hasControlCharacter(String url) {
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (Character.isISOControl(c) || c == ' ' || c == ' ') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSafeScheme(String url) {
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:");
     }
 
     private String normalizeWhitespace(String text) {
@@ -990,6 +1113,20 @@ public class HtmlToMarkdownConverter {
                 exhausted = true;
             }
             return text;
+        }
+
+        /**
+         * Charges characters of markup the walk writes itself (a list item's indent and
+         * marker), which {@link #charge} never sees.
+         */
+        void chargeMarkup(int chars) {
+            if (exhausted) {
+                return;
+            }
+            textChars += chars;
+            if (textChars > maxTextChars) {
+                exhausted = true;
+            }
         }
 
         boolean exhausted() {

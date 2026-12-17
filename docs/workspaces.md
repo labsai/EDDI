@@ -102,6 +102,25 @@ and re-sharing stay with whoever created it.
 a different act from letting them *read how it was built* — and the first is by
 far the more common request.
 
+### Team membership inside a conversation
+
+Team membership always comes from the **current token's** groups claim. A REST
+request reads it directly. Inside a conversation turn — a tool runs on a worker
+or virtual thread, where the token is no longer readable — the teams are a
+snapshot taken when the request that started the turn arrived, carried with
+the caller's identity to every thread the turn uses
+(`CallerIdentityContext.current().teamSubjects()`). The snapshot is not
+refreshed mid-turn and is never stored with the conversation, so a membership
+change in Keycloak applies from the caller's next request.
+
+It is empty — "no team", never "unknown" — whenever no token stands behind the
+turn: scheduled runs, team cadences, and a turn resumed after somebody other
+than its owner approved a paused tool call (the approver's own teams are never
+added). Team features fail closed there. The user directory's recorded teams
+(see [Finding people](#finding-people-the-user-directory)) are last-seen
+memberships: they are never a fallback for an empty snapshot and never grant a
+team membership (a schedule uses them only to *narrow* its creator's teams).
+
 ---
 
 ## Sharing
@@ -543,14 +562,21 @@ hash in practice cannot.
 ### Conversation review
 
 Conversations stay private to the person chatting — the agent's owner cannot
-read them. An agent can opt in to review:
+read them. The exception is an administrator: `eddi-admin` passes the same
+owner-or-admin check as the owner, on every conversation, whether or not the
+agent opted in to review, and is not limited to the dialogue as a reviewer is.
+An agent can opt in to review:
 
 ```json
 "conversationReview": { "enabled": true, "notice": "The support team may read this conversation to improve the agent." }
 ```
 
-Then the people who maintain the agent (`EDIT` on it) may read its
-conversations, and **only read** them — and only the dialogue: the simple log
+Then the people who maintain the agent may read its conversations: they hold an
+authoring role (`eddi-admin` or `eddi-editor`) and, with workspaces enforced,
+`EDIT` on the agent as well. Membership of the agent's team space alone is not
+enough — a team space grants `EDIT` to every member whatever their role, and a
+chat-only `eddi-user`, viewer or approver in it does not review. They may
+**only read** them — and only the dialogue: the simple log
 (`/conversationstore/conversations/simple/{id}`), without the detailed view and
 without the conversation's properties, which carry the person's long-term
 memory from other conversations. The raw memory document stays owner-only.

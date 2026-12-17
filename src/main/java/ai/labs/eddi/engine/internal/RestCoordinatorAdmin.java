@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.org.PlatformPlane;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -48,6 +49,7 @@ import java.util.concurrent.TimeUnit;
  * @since 6.0.0
  */
 @ApplicationScoped
+@PlatformPlane("the conversation coordinator's queues are cluster-wide (plan §8.9)")
 public class RestCoordinatorAdmin implements IRestCoordinatorAdmin {
 
     private static final Logger log = Logger.getLogger(RestCoordinatorAdmin.class);
@@ -104,18 +106,12 @@ public class RestCoordinatorAdmin implements IRestCoordinatorAdmin {
 
     @Override
     public List<DeadLetterEntry> getDeadLetters(int limit, String after) {
-        List<DeadLetterEntry> all = coordinator.getDeadLetters();
         int max = limit <= 0 ? 100 : Math.min(limit, 1000);
-        int start = 0;
-        if (after != null) {
-            for (int i = 0; i < all.size(); i++) {
-                if (after.equals(all.get(i).id())) {
-                    start = i + 1;
-                    break;
-                }
-            }
-        }
-        return all.subList(Math.min(start, all.size()), Math.min(all.size(), start + max));
+        // The coordinator pages. Paging its unpaged list here stopped at the 1,000
+        // entries a cluster coordinator returns at most, so nothing past them (and no
+        // node-local entry behind a full stream) could be listed, and a cursor whose
+        // entry was gone restarted at the first page.
+        return coordinator.getDeadLetters(max, after == null || after.isBlank() ? null : after);
     }
 
     /**

@@ -69,7 +69,7 @@ public class MemoryItemConverter implements IMemoryItemConverter {
 
         if (!contextMap.isEmpty()) {
             conversationDataObjects.put(KEY_CONTEXT, contextMap);
-            conversationDataObjects.putAll(contextMap);
+            flattenContext(conversationDataObjects, contextMap);
         }
 
         if (!conversationProperties.isEmpty()) {
@@ -93,17 +93,69 @@ public class MemoryItemConverter implements IMemoryItemConverter {
     }
 
     /**
+     * Top-level template names only the engine fills. Context is client input, so a
+     * context entry of one of these names is not copied to the top level: it would
+     * otherwise stand in for the deployment's global variables
+     * ({@code {vars.apiHost}} in an httpcall URL), its prompt snippets, the
+     * conversation's properties (on a turn before the first one is set), its
+     * memory, or its log. The entry stays readable as {@code {context.<name>}}. The
+     * same names are kept out of LLM tool arguments
+     * ({@code HttpCallToolsProvider.RESERVED_TEMPLATE_KEYS}).
+     */
+    static final Set<String> ENGINE_NAMES = Set.of(KEY_CONTEXT, KEY_PROPERTIES, KEY_MEMORY, KEY_SNIPPETS, KEY_VARS, KEY_CONVERSATION_LOG);
+
+    /**
+     * Top-level names the engine fills in part: an object a client sends under one
+     * of these is kept, as a copy, and the engine's ids are then written over the
+     * same fields ({@code {userInfo.name}} from the client,
+     * {@code {userInfo.userId}} always the conversation's). Anything but an object
+     * is not copied, so it cannot blank the engine's ids.
+     */
+    static final Set<String> SHARED_NAMES = Set.of(KEY_USER_INFO, KEY_CONVERSATION_INFO);
+
+    /**
+     * The fields of {@link #SHARED_NAMES} only the engine fills, never taken from a
+     * client's copy, whether or not the engine has a value for them this turn.
+     */
+    static final Set<String> ENGINE_IDS = Set.of(KEY_USER_ID, KEY_CONVERSATION_ID, KEY_AGENT_ID, KEY_AGENT_VERSION);
+
+    /**
+     * Context names already reported as no longer shadowing an engine name, so the
+     * warning is emitted once per process rather than once per turn. Bounded by
+     * construction: it can only hold {@link #ENGINE_NAMES}.
+     */
+    private static final Set<String> shadowAttemptsWarned = ConcurrentHashMap.newKeySet();
+
+    private static void flattenContext(Map<String, Object> conversationDataObjects, Map<String, Object> contextMap) {
+        contextMap.forEach((key, value) -> {
+            if (ENGINE_NAMES.contains(key)) {
+                if (shadowAttemptsWarned.add(key)) {
+                    LOGGER.warnf("A context entry named '%s' is not placed at the top level of the template data, where '%s' is "
+                            + "the engine's; templates read it as {context.%s}. This is reported once per process.", key, key, key);
+                }
+                return;
+            }
+            if (SHARED_NAMES.contains(key)) {
+                if (value instanceof Map<?, ?> map) {
+                    // A copy: the engine writes its ids into it, and the original is the
+                    // context value stored with the turn. The ids are removed first: the
+                    // engine writes one only when it has it, so with no user id (or no
+                    // conversation id) the client's would otherwise render in its place.
+                    var copy = new LinkedHashMap<Object, Object>(map);
+                    copy.keySet().removeAll(ENGINE_IDS);
+                    conversationDataObjects.put(key, copy);
+                }
+                return;
+            }
+            conversationDataObjects.put(key, value);
+        });
+    }
+
+    /**
      * Adds the {@code snippets} and {@code vars} namespaces. Never lets a snippet /
      * variable lookup failure break a conversation turn — a missing namespace
-     * renders empty, exactly as it did before it was injected here.
-     * <p>
-     * <strong>Never overwrites an existing key.</strong> The context map is
-     * flattened onto the top level before this runs, so a plain {@code put} let a
-     * deployment-wide global-variable set silently replace a client-supplied
-     * context variable literally named {@code vars} (or {@code snippets}) — a
-     * template that resolved the caller's data before this namespace was injected
-     * would suddenly resolve the deployment's. Explicit per-turn context wins, as
-     * it always did.
+     * renders empty, exactly as it did before it was injected here. A context entry
+     * of the same name never stands in for one (see {@link #ENGINE_NAMES}).
      */
     private void addSnippetsAndVars(Map<String, Object> conversationDataObjects, String agentId) {
         if (promptSnippetService != null) {
@@ -112,7 +164,7 @@ public class MemoryItemConverter implements IMemoryItemConverter {
                 // getAll() would expose every workspace's snippets to this render.
                 Map<String, Object> snippets = promptSnippetService.getForAgent(agentId);
                 if (!snippets.isEmpty()) {
-                    putNamespaceIfAbsent(conversationDataObjects, KEY_SNIPPETS, snippets);
+                    conversationDataObjects.put(KEY_SNIPPETS, snippets);
                 }
             } catch (RuntimeException e) {
                 LOGGER.warnf("Could not resolve prompt snippets for template data: %s", LogSanitizer.sanitize(e.getMessage()));
@@ -123,31 +175,11 @@ public class MemoryItemConverter implements IMemoryItemConverter {
             try {
                 Map<String, Object> globalVars = globalVariableResolver.getTemplateData();
                 if (!globalVars.isEmpty()) {
-                    putNamespaceIfAbsent(conversationDataObjects, KEY_VARS, globalVars);
+                    conversationDataObjects.put(KEY_VARS, globalVars);
                 }
             } catch (RuntimeException e) {
                 LOGGER.warnf("Could not resolve global variables for template data: %s", LogSanitizer.sanitize(e.getMessage()));
             }
-        }
-    }
-
-    /**
-     * Namespaces already reported as shadowed, so the warning is emitted once per
-     * process rather than once per turn.
-     * <p>
-     * Shadowing is a legitimate (if awkward) client choice: a caller may genuinely
-     * send a context variable named {@code vars} or {@code snippets}. Warning on
-     * every turn would then produce a line per request for the lifetime of that
-     * integration, which buries the warnings that do need acting on. Bounded by
-     * construction — there are only two namespace keys — so this cannot grow.
-     */
-    private static final Set<String> shadowedNamespacesWarned = ConcurrentHashMap.newKeySet();
-
-    private static void putNamespaceIfAbsent(Map<String, Object> conversationDataObjects, String key, Map<String, Object> namespace) {
-        if (conversationDataObjects.putIfAbsent(key, namespace) != null && shadowedNamespacesWarned.add(key)) {
-            LOGGER.warnf("Template namespace '%s' is shadowed by a context variable of the same name — "
-                    + "the context value wins; rename the context variable to reach the '%s' namespace. "
-                    + "This is reported once per process.", key, key);
         }
     }
 

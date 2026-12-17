@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.rest;
 
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -47,6 +48,7 @@ import java.util.regex.Pattern;
  * @since 6.0.0
  */
 @ApplicationScoped
+@OrgBound
 public class RestSecretStore implements IRestSecretStore {
 
     private static final Logger LOGGER = Logger.getLogger(RestSecretStore.class);
@@ -54,6 +56,14 @@ public class RestSecretStore implements IRestSecretStore {
 
     /** See {@link VaultGrantRequests#MAX_ALLOWED_AGENTS}. */
     private static final int MAX_ALLOWED_AGENTS = VaultGrantRequests.MAX_ALLOWED_AGENTS;
+
+    /**
+     * Appended to the adopt-master-key answer when the checksum key was replaced:
+     * the GDPR erasure tombstone key is derived from it.
+     */
+    static final String ERASURE_KEY_RESET_NOTE = "The keyed-checksum key was replaced, and the GDPR erasure tombstone key is derived "
+            + "from it: guarded writes, erasures and permanent conversation deletes now fail closed until the stored "
+            + "'tombstone-key-check' row is resolved (see the GDPR guide, 'The tombstone key').";
 
     private final ISecretProvider secretProvider;
     private final SecretResolver secretResolver;
@@ -168,6 +178,7 @@ public class RestSecretStore implements IRestSecretStore {
 
         try {
             var ref = new SecretReference(tenantId, keyName);
+            String createWarning = null;
 
             // Check if exists (for correct HTTP status)
             boolean exists;
@@ -191,11 +202,14 @@ public class RestSecretStore implements IRestSecretStore {
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
                 // Agents deployed while this secret was absent were never checked against
-                // its grant; this is that check.
-                String refusal = grantImpactAnalyzer.refusalToCreate(ref, allowedAgents, grantEnforcement);
-                if (refusal != null) {
-                    return Response.status(Response.Status.CONFLICT).entity(Map.of("error", refusal)).build();
+                // its grant. Under enforce the create is refused (409) unless every node is
+                // known to enforce grants at resolution; then it is stored with a warning.
+                // This endpoint is for administrators, who may see every agent.
+                var check = grantImpactAnalyzer.checkCreate(ref, allowedAgents, grantEnforcement, agentId -> true);
+                if (check.refused()) {
+                    return Response.status(Response.Status.CONFLICT).entity(Map.of("error", check.message())).build();
                 }
+                createWarning = check.message();
             }
 
             secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
@@ -206,7 +220,13 @@ public class RestSecretStore implements IRestSecretStore {
             // resolution).
             secretResolver.invalidateCache(ref);
 
-            var responseRef = Map.of("reference", ref.toReferenceString(), "tenantId", tenantId, "keyName", keyName);
+            var responseRef = new LinkedHashMap<String, Object>();
+            responseRef.put("reference", ref.toReferenceString());
+            responseRef.put("tenantId", tenantId);
+            responseRef.put("keyName", keyName);
+            if (createWarning != null) {
+                responseRef.put("warning", createWarning);
+            }
 
             if (exists) {
                 return Response.ok(responseRef).build();
@@ -295,6 +315,17 @@ public class RestSecretStore implements IRestSecretStore {
                     after = expected == null
                             ? secretProvider.updateGrant(ref, grant, body.description())
                             : secretProvider.updateGrant(ref, grant, body.description(), expected);
+                } catch (ISecretProvider.GrantConflictException e) {
+                    throw e; // refused, so nothing was written: nothing to evict
+                } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                    // A write that failed may still have committed, its acknowledgement
+                    // lost: a narrowed grant left cached would keep admitting the removed
+                    // agent, on this node too, until the TTL. A spurious eviction costs one
+                    // metadata read. (With the host list written, the finally evicts more.)
+                    if (!hostsWritten) {
+                        secretResolver.invalidateGrant(ref);
+                    }
+                    throw e;
                 } finally {
                     if (hostsWritten) {
                         // Invalidated for the host list, unlike the grant below: the list is
@@ -307,17 +338,16 @@ public class RestSecretStore implements IRestSecretStore {
                         secretResolver.invalidateCache(ref);
                     }
                 }
-                // For the agent grant alone, deliberately NOT invalidating the
-                // SecretResolver cache.
-                //
-                // storeSecret has to, because the plaintext behind the cached entry may
-                // have changed. Here it cannot have: the value is untouched, so every
-                // cached entry is still correct. And the cache plays no part in the
-                // grant decision — VaultGrantChecker calls
-                // ISecretProvider.getMetadata, which reads persistence directly on
-                // every call, so the new grant is in force for the very next
-                // deployment either way. Invalidating would only force a needless
-                // decrypt for every agent already using the key.
+                // The agent grant is checked at every resolution against a cached copy
+                // of the grant (#1179), so the new one must reach every node's cache
+                // now: a narrowed grant that waited for the TTL would leave a removed
+                // agent resolving the secret for minutes, and a widened one would keep
+                // refusing the agent just added. Only the grant cache: the value and the
+                // host list are unchanged, so the clients built from the secret stay, and
+                // other agents' MCP sessions are not closed. The event reaches the cluster.
+                if (!hostsWritten) {
+                    secretResolver.invalidateGrant(ref);
+                }
             }
 
             return Response.ok(grantResponse(ref, before, after, impact, dryRun)).build();
@@ -443,12 +473,13 @@ public class RestSecretStore implements IRestSecretStore {
         response.put("agentsLosingAccess", losingAccess);
         // Said in the payload, not only in the docs: the list covers every recorded
         // deployment in the shared database plus this node's runtime registry. An
-        // autoDeploy=false deployment made on another node is unrecorded, and is seen
-        // here once that node's announcement has deployed it on this one too.
+        // autoDeploy=false deployment made on another node is unrecorded, and one that
+        // comes up on another node after the scan is not in it either. Advisory only:
+        // the grant itself is enforced whenever a secret is resolved, for every agent,
+        // whether this list names it or not.
         response.put("agentsLosingAccessScope", "cluster");
-        // False when an environment could not be listed. A caller must be able to
-        // tell "nothing breaks" from "could not tell", or it will read the empty
-        // list as the former and narrow the grant on that basis.
+        // False when a source could not be read. True means every source was read, not
+        // that every deployment in the cluster was seen (see above).
         response.put("agentsLosingAccessComplete", impact.complete());
         // One key, both reasons: an incomplete scan and a named casualty can be true
         // at once, and a second put() would have silently dropped whichever came
@@ -456,9 +487,13 @@ public class RestSecretStore implements IRestSecretStore {
         var warnings = new ArrayList<String>();
         if (!losingAccess.isEmpty()) {
             warnings.add(losingAccess.size() + " deployed agent(s) reference this secret and are not on the new grant list. "
-                    + "They keep running — the grant is checked when an agent is deployed, not when a secret is resolved — but under "
-                    + "eddi.vault.grant-enforcement=enforce their next deployment will be REFUSED. Add them to allowedAgents, or "
-                    + "remove the reference from their configuration first.");
+                    + (dryRun
+                            ? "If this change is applied, under eddi.vault.grant-enforcement=enforce they would be refused the secret — "
+                                    + "the grant is checked whenever a secret is resolved — and their next deployment would be refused too. "
+                            : "Under eddi.vault.grant-enforcement=enforce they are refused the secret on this node now, and on the others "
+                                    + "as the change reaches them — the grant is checked "
+                                    + "whenever a secret is resolved — and their next deployment is refused too. ")
+                    + "Add them to allowedAgents, or remove the reference from their configuration first.");
         }
         if (!impact.complete()) {
             warnings.add("The deployed agents could not be listed in full, so this list may be short. Treat it as unknown "
@@ -677,7 +712,8 @@ public class RestSecretStore implements IRestSecretStore {
                             + (adoption.tenantsNeedingReset().isEmpty()
                                     ? "No tenant holds unreadable DEKs."
                                     : "Reset each tenant listed in tenantsNeedingReset with POST /secretstore/secrets/{tenantId}/reset?confirm=true — "
-                                            + "their secrets were sealed under the lost key.")))
+                                            + "their secrets were sealed under the lost key.")
+                            + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")))
                     .build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to adopt the master key", e);

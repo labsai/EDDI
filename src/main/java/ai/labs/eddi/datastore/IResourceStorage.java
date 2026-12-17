@@ -59,7 +59,7 @@ public interface IResourceStorage<T> {
     }
 
     /**
-     * Guards {@link #setNumberField}: the name becomes part of a MongoDB update
+     * Guards {@link #raiseNumberField}: the name becomes part of a MongoDB update
      * path and a PostgreSQL JSON path, so only plain top-level names are accepted.
      */
     static void requireTopLevelFieldName(String fieldName) {
@@ -70,11 +70,12 @@ public interface IResourceStorage<T> {
 
     /**
      * A view of this storage whose reads are served by the authoritative copy of
-     * the data (the replica-set primary on MongoDB) rather than by whichever member
-     * is nearest. The deployment reads from the nearest member by default, which
-     * may lag; a caller that acts on the <em>latest</em> write (a credential's
-     * allow-list just narrowed, say) asks for this view for the reads that decide
-     * it. Writes through the view behave exactly as through this storage.
+     * the data (the replica-set primary on MongoDB). The MongoDB client reads from
+     * the primary by default too ({@code PersistenceModule}); a caller that acts on
+     * the <em>latest</em> write (a credential's allow-list just narrowed, say) asks
+     * for this view explicitly for the reads that decide it, so it stays correct if
+     * that default ever moves. Writes through the view behave exactly as through
+     * this storage.
      * <p>
      * The default returns {@code this}: a backend with no replicas has nothing
      * fresher to offer.
@@ -123,6 +124,28 @@ public interface IResourceStorage<T> {
     void remove(String id);
 
     void removeAllPermanently(String id);
+
+    /**
+     * Removes {@code id}'s version history, but only while {@code id} has no
+     * current version — unlike {@link #removeAllPermanently}, it never removes a
+     * current version. For finishing a permanent delete that removed the current
+     * version and then failed: a retry that runs after the id was written again
+     * must not erase what was written.
+     * <p>
+     * The check reads the authoritative copy (the replica-set primary on MongoDB).
+     * PostgreSQL makes the check and the removal one statement; MongoDB, which has
+     * no transaction here, checks and then removes, so a write of the same id from
+     * another node between the two is not excluded. On one node the per-id lock of
+     * {@code HistorizedResourceStore} keeps them apart.
+     * <p>
+     * The default refuses: only the MongoDB and PostgreSQL backends implement it.
+     *
+     * @return {@code true} when the id has no current version (its history, if any,
+     *         is now gone); {@code false} when it has one, and nothing was removed
+     */
+    default boolean removeHistoryIfNoCurrentVersion(String id) {
+        throw new UnsupportedOperationException("removeHistoryIfNoCurrentVersion is not supported by " + getClass().getSimpleName());
+    }
 
     IHistoryResource<T> readHistory(String id, Integer version);
 
@@ -298,9 +321,13 @@ public interface IResourceStorage<T> {
     }
 
     /**
-     * Sets one top-level numeric field of the <em>current</em> version of a
+     * Raises one top-level numeric field of the <em>current</em> version of a
      * resource in place, in a single write, leaving every other field and the
-     * version untouched. Nothing is read first and nothing is historized.
+     * version untouched: the stored value becomes {@code value} unless it already
+     * is a larger number (a value that is not a number is replaced). Nothing is
+     * read first and nothing is historized. Monotonic, so two writers that stamp
+     * the same resource out of order (a turn that moved to another node, a slow
+     * write) cannot move it backwards.
      * <p>
      * For bookkeeping fields such as a descriptor's {@code lastModifiedOn}, which
      * every conversation turn stamps: a read-modify-write costs three reads and a
@@ -314,20 +341,24 @@ public interface IResourceStorage<T> {
      * @param fieldName
      *            a top-level field name (letters, digits, underscore)
      * @return {@code false} when there is no current version of {@code id} (it was
-     *         deleted or never existed), so nothing was written
+     *         deleted or never existed), so nothing was written; {@code true} when
+     *         it exists, also when the stored value was already larger
      * @throws UnsupportedOperationException
      *             when the backend cannot do it; callers fall back to a full write
+     *             (for a descriptor stamp: a read-modify-write that keeps the
+     *             larger value too, but is not atomic; both shipped storages
+     *             implement this)
      */
-    default boolean setNumberField(String id, String fieldName, long value) {
+    default boolean raiseNumberField(String id, String fieldName, long value) {
         throw new UnsupportedOperationException(
-                "setNumberField is not implemented by " + getClass().getName());
+                "raiseNumberField is not implemented by " + getClass().getName());
     }
 
     /**
      * Sets top-level fields of the <em>current</em> version of a resource in place,
-     * in a single conditional write — like {@link #setNumberField}, nothing is read
-     * first, nothing is historized, and every other field and the version stay as
-     * they are.
+     * in a single conditional write — like {@link #raiseNumberField}, nothing is
+     * read first, nothing is historized, and every other field and the version stay
+     * as they are.
      * <p>
      * The condition makes it a compare-and-set: when {@code guardField} is not
      * null, the write happens only if the stored document's {@code guardField} is
@@ -424,6 +455,25 @@ public interface IResourceStorage<T> {
      */
     default List<IResourceStore.IResourceId> findHistoryResourceIdsContaining(String jsonPath, String value) {
         return Collections.emptyList();
+    }
+
+    /**
+     * {@link #findResourceIdsContaining} for several values at once: the ids of
+     * current resources holding any of {@code values} at {@code jsonPath}. MongoDB
+     * and PostgreSQL answer it with one indexed query (the same indexes as the
+     * single-value form); this default asks once per value.
+     */
+    default List<IResourceStore.IResourceId> findResourceIdsContainingAny(String jsonPath, Collection<String> values) {
+        List<IResourceStore.IResourceId> ids = new ArrayList<>();
+        values.forEach(value -> ids.addAll(findResourceIdsContaining(jsonPath, value)));
+        return ids;
+    }
+
+    /** {@link #findHistoryResourceIdsContaining} for several values at once. */
+    default List<IResourceStore.IResourceId> findHistoryResourceIdsContainingAny(String jsonPath, Collection<String> values) {
+        List<IResourceStore.IResourceId> ids = new ArrayList<>();
+        values.forEach(value -> ids.addAll(findHistoryResourceIdsContaining(jsonPath, value)));
+        return ids;
     }
 
     /**

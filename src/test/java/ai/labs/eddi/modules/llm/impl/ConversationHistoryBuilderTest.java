@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -854,65 +856,54 @@ class ConversationHistoryBuilderTest {
     // ==================== Multimodal Content Tests ====================
 
     @Nested
-    @DisplayName("convertMessage — multimodal content types")
+    @DisplayName("convertMessage — only text reaches a model")
     class MultimodalConvertTests {
 
-        @Test
-        @DisplayName("pdf content type — creates PdfFileContent")
-        void pdfContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.pdf, "base64data");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
+        /**
+         * Non-text contents of a transcript are legacy client-sent inputFiles URLs.
+         * Turned into media parts, a model client such as Ollama's fetches them from
+         * inside the EDDI JVM, outside every SSRF check — so none is passed on.
+         */
+        @ParameterizedTest(name = "{0} content is dropped")
+        @EnumSource(value = ConversationLog.ConversationPart.ContentType.class, names = {"pdf", "audio", "video", "image"})
+        void mediaContentIsDropped(ConversationLog.ConversationPart.ContentType type) {
+            var media = new ConversationLog.ConversationPart.Content(type, "http://127.0.0.1:11434/api/tags");
+            var question = new ConversationLog.ConversationPart.Content(text, "Look at this");
+            var part = new ConversationLog.ConversationPart("user", List.of(media, question));
 
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
+            UserMessage result = assertInstanceOf(UserMessage.class, builder.convertMessage(part));
+
+            assertEquals(1, result.contents().size());
+            assertInstanceOf(TextContent.class, result.contents().getFirst());
+            assertEquals("Look at this", ((TextContent) result.contents().getFirst()).text());
         }
 
         @Test
-        @DisplayName("audio content type — creates AudioContent")
-        void audioContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.audio, "audiodata");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
+        @DisplayName("a user part made only of files still converts, to an empty text")
+        void onlyFiles() {
+            var media = new ConversationLog.ConversationPart.Content(ConversationLog.ConversationPart.ContentType.image, "file:///etc/passwd");
+            var part = new ConversationLog.ConversationPart("user", List.of(media));
 
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
+            UserMessage result = assertInstanceOf(UserMessage.class, builder.convertMessage(part));
+
+            assertEquals(1, result.contents().size());
+            assertEquals("", ((TextContent) result.contents().getFirst()).text());
         }
 
         @Test
-        @DisplayName("video content type — creates VideoContent")
-        void videoContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.video, "videodata");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
+        @DisplayName("a stored turn with legacy inputFiles reaches the model as text only")
+        void legacyInputFilesNeverReachTheModel() {
+            var output = new ConversationOutput();
+            output.put("input", "what is in it?");
+            output.put("context", Map.of("inputFiles", List.of(Map.of("type", "image", "url", "http://127.0.0.1:7070/secret.png"))));
+            var memory = mock(IConversationMemory.class);
+            when(memory.getConversationOutputs()).thenReturn(new ArrayList<>(List.of(output)));
 
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
-        }
+            List<ChatMessage> messages = builder.buildMessages(memory, null, null, -1, true);
 
-        @Test
-        @DisplayName("image content type — creates ImageContent")
-        void imageContentType() {
-            var content = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.image, "https://example.com/img.png");
-            var part = new ConversationLog.ConversationPart("user", List.of(content));
-
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
-        }
-
-        @Test
-        @DisplayName("mixed content types in single message")
-        void mixedContentTypes() {
-            var textContent = new ConversationLog.ConversationPart.Content(text, "Look at this");
-            var imageContent = new ConversationLog.ConversationPart.Content(
-                    ConversationLog.ConversationPart.ContentType.image, "https://example.com/img.png");
-            var part = new ConversationLog.ConversationPart("user", List.of(textContent, imageContent));
-
-            ChatMessage result = builder.convertMessage(part);
-            assertInstanceOf(UserMessage.class, result);
-            UserMessage userMsg = (UserMessage) result;
-            assertEquals(2, userMsg.contents().size());
+            var user = (UserMessage) messages.getLast();
+            assertTrue(user.contents().stream().allMatch(TextContent.class::isInstance), user.contents().toString());
+            assertEquals("what is in it?", ((TextContent) user.contents().getLast()).text());
         }
     }
 
@@ -1059,6 +1050,115 @@ class ConversationHistoryBuilderTest {
 
             assertEquals(2, messages.size());
             assertInstanceOf(UserMessage.class, messages.getFirst());
+        }
+    }
+
+    // ==================== emptyInputPrompt ====================
+
+    @Nested
+    @DisplayName("emptyInputPrompt — a request never leaves without conversational content")
+    class EmptyInputPromptTests {
+
+        private IConversationMemory openingMemory() {
+            IConversationMemory memory = mock(IConversationMemory.class);
+            when(memory.getConversationOutputs()).thenReturn(List.of(new ConversationOutput()));
+            return memory;
+        }
+
+        @Test
+        @DisplayName("without the argument a greeting request is system-only (the Gemini 400)")
+        void legacyOverloadAddsNothing() {
+            List<ChatMessage> messages = builder.buildMessages(openingMemory(), "System", null, -1, true);
+
+            assertEquals(1, messages.size());
+            assertInstanceOf(SystemMessage.class, messages.getFirst());
+        }
+
+        @Test
+        @DisplayName("step-count mode appends the turn after the system message")
+        void stepCountAddsTurn() {
+            List<ChatMessage> messages = builder.buildMessages(openingMemory(), "System", null, -1, true, null, 0, "Greet.");
+
+            assertEquals(2, messages.size());
+            assertInstanceOf(SystemMessage.class, messages.getFirst());
+            assertEquals("Greet.", ((UserMessage) messages.getLast()).singleText());
+        }
+
+        @Test
+        @DisplayName("token-aware mode appends the turn too")
+        void tokenAwareAddsTurn() {
+            var estimator = new TokenCounterFactory.ApproximateTokenCountEstimator();
+            List<ChatMessage> messages = builder.buildTokenAwareMessages(openingMemory(), "System", null, 4000, 2, true, estimator, null, 0,
+                    "Greet.");
+
+            assertEquals("Greet.", ((UserMessage) messages.getLast()).singleText());
+        }
+
+        @Test
+        @DisplayName("history with a user turn is left alone")
+        void contentIsUnchanged() {
+            IConversationMemory memory = mock(IConversationMemory.class);
+            var output = new ConversationOutput();
+            output.put("input", "Hi");
+            when(memory.getConversationOutputs()).thenReturn(List.of(output));
+
+            List<ChatMessage> messages = builder.buildMessages(memory, "System", null, -1, true, null, 0, "Greet.");
+
+            assertEquals(2, messages.size());
+            assertEquals("Hi", ((UserMessage) messages.getLast()).singleText());
+        }
+
+        @Test
+        @DisplayName("a completely empty list stays empty (the caller skips the call)")
+        void emptyListIsLeftAlone() {
+            assertTrue(builder.buildMessages(openingMemory(), null, null, -1, true, null, 0, "Greet.").isEmpty());
+        }
+
+        @Test
+        @DisplayName("unset prompt at the conversation opening: the greeting default")
+        void openingDefault() {
+            List<ChatMessage> messages = builder.buildMessages(openingMemory(), "System", null, -1, true, null, 0, null);
+
+            assertEquals(ConversationHistoryBuilder.DEFAULT_EMPTY_INPUT_PROMPT, ((UserMessage) messages.getLast()).singleText());
+        }
+
+        private IConversationMemory midConversationMemory() {
+            IConversationMemory memory = mock(IConversationMemory.class);
+            var opening = new ConversationOutput();
+            var turn = new ConversationOutput();
+            turn.put("input", "a question");
+            when(memory.getConversationOutputs()).thenReturn(List.of(opening, turn));
+            return memory;
+        }
+
+        @Test
+        @DisplayName("unset prompt mid-conversation (logSizeLimit 0, no prompt): the neutral continue default, not a greeting")
+        void midConversationDefault() {
+            List<ChatMessage> messages = builder.buildMessages(midConversationMemory(), "System", null, 0, true, null, 0, null);
+
+            assertEquals(2, messages.size());
+            assertEquals(ConversationHistoryBuilder.DEFAULT_CONTINUE_PROMPT, ((UserMessage) messages.getLast()).singleText());
+        }
+
+        @Test
+        @DisplayName("a configured prompt overrides both defaults")
+        void configuredOverridesBoth() {
+            assertEquals("Hallo.", ((UserMessage) builder.buildMessages(openingMemory(), "System", null, -1, true, null, 0, "Hallo.").getLast())
+                    .singleText());
+            assertEquals("Hallo.", ((UserMessage) builder.buildMessages(midConversationMemory(), "System", null, 0, true, null, 0, "Hallo.")
+                    .getLast()).singleText());
+        }
+
+        @Test
+        @DisplayName("resolveEmptyInputPrompt: configured text wins, unset or blank gives the situation's default")
+        void resolve() {
+            var opening = openingMemory();
+            var mid = midConversationMemory();
+            assertEquals("Hello.", ConversationHistoryBuilder.resolveEmptyInputPrompt("Hello.", opening));
+            assertEquals(ConversationHistoryBuilder.DEFAULT_EMPTY_INPUT_PROMPT, ConversationHistoryBuilder.resolveEmptyInputPrompt(null, opening));
+            assertEquals(ConversationHistoryBuilder.DEFAULT_EMPTY_INPUT_PROMPT, ConversationHistoryBuilder.resolveEmptyInputPrompt("   ", opening));
+            assertEquals(ConversationHistoryBuilder.DEFAULT_CONTINUE_PROMPT, ConversationHistoryBuilder.resolveEmptyInputPrompt(null, mid));
+            assertEquals(ConversationHistoryBuilder.DEFAULT_CONTINUE_PROMPT, ConversationHistoryBuilder.resolveEmptyInputPrompt("", mid));
         }
     }
 }

@@ -20,7 +20,14 @@ import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.MongoWriteException;
+import com.mongodb.MongoBulkWriteException;
+import com.mongodb.bulk.BulkWriteError;
+import com.mongodb.client.model.BulkWriteOptions;
+import com.mongodb.client.model.InsertOneModel;
+import com.mongodb.client.model.UpdateOneModel;
+import com.mongodb.client.model.WriteModel;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -28,7 +35,13 @@ import org.bson.Document;
 import org.bson.conversions.Bson;
 
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -73,10 +86,52 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     static final String RUNS_COLLECTION = "rag_ingestion_runs";
     /** One row per source, for what is about the source rather than a document. */
     static final String SOURCES_COLLECTION = "rag_ingestion_sources";
+    /**
+     * Removals of a removed source's content that were refused and are owed a retry
+     * — see {@link IIngestionStateStore#recordPendingCleanup}.
+     */
+    static final String PENDING_CLEANUPS_COLLECTION = "rag_ingestion_pending_cleanups";
+
+    private static final String FIELD_CLEANUP_KEY = "cleanupKey";
+    private static final String FIELD_RAG_CONFIG_ID = "ragConfigId";
+    private static final String FIELD_KNOWLEDGE_BASE = "knowledgeBase";
+    private static final String FIELD_SOURCE = "source";
+    private static final String FIELD_RECORDED_AT = "recordedAt";
+    private static final String FIELD_DESTINATION = "destination";
+    private static final String FIELD_ATTEMPTS = "attempts";
+    private static final String FIELD_LAST_ATTEMPT_AT = "lastAttemptAt";
+    private static final String FIELD_VECTORS_REMOVED = "vectorsRemoved";
+    private static final String FIELD_RECORD_ID = "recordId";
+    /** On a pending cleanup: the state generation its vectors belong to. */
+    private static final String FIELD_CLEANUP_STATE_GENERATION = "stateGeneration";
+    /** On the per-source row: the generation of the source's state. */
+    private static final String FIELD_STATE_GENERATION = "stateGeneration";
+    /** On the per-source row: where that generation's vectors are. */
+    private static final String FIELD_STATE_DESTINATION = "stateDestination";
 
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
+    private static final String FIELD_RESOLVED_SCOPE = "resolvedScope";
+    private static final String FIELD_SCOPE_SIGNATURE = "scopeSignature";
     private static final String FIELD_UPDATED_AT = "updatedAt";
+    /**
+     * On the per-source row: the ownership token {@link #purgeSourceGeneration}
+     * deletes the row under — a fresh unique value (never a counter, so a row
+     * deleted and created again cannot repeat an earlier one) set by every write to
+     * the row and by every successful claim of the source, including claims that
+     * keep the generation. A row written before the token existed has none, which
+     * reads as "never touched since" (a filter on {@code null} matches a missing
+     * field); the first claim or write gives it a value. {@link #FIELD_UPDATED_AT}
+     * is matched as well, because a node of the previous release writes the row
+     * without a token but does stamp that.
+     */
+    private static final String FIELD_REVISION = "rev";
+    /**
+     * The run that holds the source's claim, stamped on the per-source row by every
+     * successful claim. It is what lets a write to the row be fenced in the row's
+     * own filter: a run that was reaped finds the replacement's id there.
+     */
+    private static final String FIELD_OWNER_RUN = "ownerRun";
     private static final String FIELD_DOCUMENT_ID = "documentId";
     private static final String FIELD_CONTENT_HASH = "contentHash";
     private static final String FIELD_ETAG = "etag";
@@ -86,6 +141,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_LAST_RUN_ID = "lastRunId";
     private static final String FIELD_MISSED_RUNS = "missedRuns";
     private static final String FIELD_TOMBSTONED = "tombstoned";
+    private static final String FIELD_CITATION_HASH = "citationHash";
     /** The run that currently owns this document row — see the class comment. */
     private static final String FIELD_FENCING_RUN_ID = "fencingRunId";
     /** The claim sequence number that stamped {@link #FIELD_FENCING_RUN_ID}. */
@@ -108,22 +164,55 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_DOCS_SKIPPED = "documentsSkipped";
     private static final String FIELD_STOP_REASON = "stopReason";
     private static final String FIELD_TRIGGER = "trigger";
+    private static final String FIELD_DOCS_THROTTLED = "documentsThrottled";
+    private static final String FIELD_RESUME_AFTER = "resumeAfter";
+
+    // The work table (IngestionWorkQueue), on the document rows. Absent on a row
+    // written before it, which reads as "no work".
+    private static final String FIELD_WORK_STATE = "workState";
+    private static final String FIELD_WORK_VERSION = "workVersion";
+    private static final String FIELD_WORK_TOKEN = "workToken";
+    private static final String FIELD_WORK_PAYLOAD = "workPayload";
+    private static final String FIELD_NOT_BEFORE = "notBefore";
+    private static final String FIELD_LAST_ERROR = "lastError";
+    private static final String FIELD_CLAIMED_BY = "claimedBy";
+    private static final String FIELD_CLAIM_UNTIL = "claimUntil";
+
+    /** The longest error text a work row keeps. */
+    private static final int MAX_WORK_ERROR_LENGTH = 1_000;
 
     private final MongoCollection<Document> documents;
     private final MongoCollection<Document> runs;
     private final MongoCollection<Document> sources;
+    private final MongoCollection<Document> pendingCleanups;
 
     @Inject
     public MongoIngestionStateStore(MongoDatabase database) {
         this.documents = database.getCollection(DOCUMENTS_COLLECTION);
         this.runs = database.getCollection(RUNS_COLLECTION);
         this.sources = database.getCollection(SOURCES_COLLECTION);
+        this.pendingCleanups = database.getCollection(PENDING_CLEANUPS_COLLECTION);
 
+        this.pendingCleanups.createIndex(Indexes.ascending(FIELD_CLEANUP_KEY),
+                new IndexOptions().name("idx_ingestion_pending_cleanup").unique(true).background(true));
+        this.pendingCleanups.createIndex(Indexes.ascending(FIELD_RAG_CONFIG_ID, FIELD_RECORDED_AT),
+                new IndexOptions().name("idx_ingestion_pending_cleanup_kb").background(true));
+        this.pendingCleanups.createIndex(Indexes.ascending(FIELD_LAST_ATTEMPT_AT, FIELD_RECORDED_AT, FIELD_CLEANUP_KEY),
+                new IndexOptions().name("idx_ingestion_pending_cleanup_sweep").background(true));
         this.sources.createIndex(Indexes.ascending(FIELD_SOURCE_ID),
                 new IndexOptions().name("idx_ingestion_source").unique(true).background(true));
 
         this.documents.createIndex(Indexes.ascending(FIELD_SOURCE_ID, FIELD_DOCUMENT_ID),
                 new IndexOptions().name("idx_ingestion_doc").unique(true).background(true));
+        // The claim's index: only rows with work to claim, by due time. Partial on
+        // the field's presence, so rows that never had work cost it nothing.
+        // With the claim's tiebreak, so the sort is served by the index. Replaces an
+        // index of the same purpose without it.
+        dropIndexQuietly(this.documents, "idx_ingestion_work_due");
+        this.documents.createIndex(
+                Indexes.ascending(FIELD_SOURCE_ID, FIELD_WORK_STATE, FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID),
+                new IndexOptions().name("idx_ingestion_work_due_v2").background(true)
+                        .partialFilterExpression(Filters.exists(FIELD_WORK_STATE, true)));
         this.runs.createIndex(Indexes.ascending(FIELD_RUN_ID),
                 new IndexOptions().name("idx_ingestion_run").unique(true).background(true));
         this.runs.createIndex(Indexes.descending(FIELD_SOURCE_ID, FIELD_STARTED_AT),
@@ -177,7 +266,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordIngested(String sourceId, String documentId, String contentHash,
-                               String etag, String lastModified, String runId) {
+                               String etag, String lastModified, String runId, String citationHash) {
 
         Instant now = Instant.now();
         Bson update = Updates.combine(
@@ -188,6 +277,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_LAST_RUN_ID, runId),
                 Updates.set(FIELD_MISSED_RUNS, 0),
                 Updates.set(FIELD_TOMBSTONED, false),
+                Updates.set(FIELD_CITATION_HASH, citationHash),
                 // setOnInsert, so re-ingesting a changed page keeps the date it first
                 // entered the knowledge base rather than resetting its history.
                 Updates.setOnInsert(FIELD_FIRST_INGESTED_AT, Date.from(now)));
@@ -213,6 +303,14 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public void recordCitation(String sourceId, String documentId, String runId, String citationHash) {
+        translating("record a document's citation",
+                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+                        Updates.set(FIELD_CITATION_HASH, citationHash),
+                        new UpdateOptions().upsert(false)));
+    }
+
+    @Override
     public void recordSeen(String sourceId, String documentId, String runId) {
         translating("record a document as seen",
                 () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
@@ -225,12 +323,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified) {
-        translating("record a document as seen",
-                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+        recordSeen(sourceId, documentId, runId);
+        // The validators only while the row still records what was embedded: once
+        // invalidateContent has cleared the hash, a run that read the row before that
+        // must not put back validators that would let the next request come back 304
+        // for a document whose chunks are gone. Conditional in the same update that
+        // writes them.
+        translating("record a document's validators",
+                () -> documents.updateOne(
+                        Filters.and(ownedDocument(sourceId, documentId, runId), Filters.ne(FIELD_CONTENT_HASH, null)),
                         Updates.combine(
-                                Updates.set(FIELD_LAST_RUN_ID, runId),
-                                Updates.set(FIELD_MISSED_RUNS, 0),
-                                Updates.set(FIELD_TOMBSTONED, false),
                                 Updates.set(FIELD_ETAG, etag),
                                 Updates.set(FIELD_LAST_MODIFIED, lastModified)),
                         new UpdateOptions().upsert(false)));
@@ -282,6 +384,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                                     String lastModified) {
+        translating("record a document's content version",
+                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+                        Updates.combine(
+                                Updates.set(FIELD_CONTENT_HASH, contentHash),
+                                Updates.set(FIELD_ETAG, etag),
+                                Updates.set(FIELD_LAST_MODIFIED, lastModified)),
+                        new UpdateOptions().upsert(false)));
+    }
+
+    @Override
     public void invalidateContent(String sourceId) {
         translating("invalidate a source's content", () -> documents.updateMany(
                 Filters.eq(FIELD_SOURCE_ID, sourceId),
@@ -305,8 +419,378 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(
                         Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                        Updates.set(FIELD_REVISION, newToken()),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId) {
+        return translating("record a source's store fingerprint", () -> {
+            // Read from the primary right before the write: the claim lives in another
+            // collection, which the write cannot be conditioned on.
+            if (runs.withReadPreference(ReadPreference.primary()).find(Filters.and(Filters.eq(FIELD_RUN_ID, claimId),
+                    Filters.eq(FIELD_SOURCE_ID, claimSourceId), Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first() == null) {
+                return false;
+            }
+            sources.updateOne(
+                    Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Updates.combine(
+                            Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                            Updates.set(FIELD_REVISION, newToken()),
+                            Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                    new UpdateOptions().upsert(true));
+            return true;
+        });
+    }
+
+    @Override
+    public Optional<String> resolvedScope(String sourceId) {
+        return readSourceField(sourceId, FIELD_RESOLVED_SCOPE, "read a source's resolved scope");
+    }
+
+    @Override
+    public void recordResolvedScope(String sourceId, String resolvedScope) {
+        writeSourceField(sourceId, FIELD_RESOLVED_SCOPE, resolvedScope, "record a source's resolved scope");
+    }
+
+    @Override
+    public Optional<String> scopeSignature(String sourceId) {
+        return readSourceField(sourceId, FIELD_SCOPE_SIGNATURE, "read a source's scope signature");
+    }
+
+    @Override
+    public void recordScopeSignature(String sourceId, String signature) {
+        writeSourceField(sourceId, FIELD_SCOPE_SIGNATURE, signature, "record a source's scope signature");
+    }
+
+    private Optional<String> readSourceField(String sourceId, String field, String what) {
+        return translating(what, () -> {
+            Document found = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            return Optional.ofNullable(found).map(row -> row.getString(field));
+        });
+    }
+
+    private void writeSourceField(String sourceId, String field, String value, String what) {
+        translating(what, () -> sources.updateOne(
+                Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.combine(
+                        Updates.set(field, value),
+                        Updates.set(FIELD_REVISION, newToken()),
+                        Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
+        return translating("record a source's store fingerprint if none is recorded", () -> {
+            try {
+                // Matches the row only while it holds no fingerprint (a null filter value also
+                // matches a missing field); a row that holds one does not match, the upsert
+                // tries to insert, and the unique sourceId index rejects it.
+                var result = sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.eq(FIELD_STORE_FINGERPRINT, null), Filters.eq(FIELD_STORE_FINGERPRINT, ""))),
+                        Updates.combine(
+                                Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                                Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                        new UpdateOptions().upsert(true));
+                return result.getMatchedCount() > 0 || result.getUpsertedId() != null;
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    return false;
+                }
+                throw e;
+            }
+        });
+    }
+
+    @Override
+    public Optional<StateGeneration> stateGeneration(String sourceId) {
+        return translating("read a source's state generation", () -> {
+            // From the primary, as the claim reads are: this decides whether an owed
+            // removal
+            // invalidates the content of a generation, and a lagging secondary would answer
+            // with an older one.
+            Document found = sources.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            if (found == null || found.getString(FIELD_STATE_GENERATION) == null) {
+                return Optional.<StateGeneration>empty();
+            }
+            return Optional.of(new StateGeneration(found.getString(FIELD_STATE_GENERATION), found.getString(FIELD_STATE_DESTINATION)));
+        });
+    }
+
+    @Override
+    public void recordStateGeneration(String sourceId, StateGeneration generation) {
+        translating("record a source's state generation", () -> sources.updateOne(
+                Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.combine(
+                        Updates.set(FIELD_STATE_GENERATION, generation.generation()),
+                        Updates.set(FIELD_STATE_DESTINATION, generation.destination()),
+                        Updates.set(FIELD_REVISION, newToken()),
+                        Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                new UpdateOptions().upsert(true)));
+    }
+
+    /**
+     * Fenced in the row's own filter: the write matches only a row whose owner is
+     * this run (or that no claim has stamped yet), and every successful claim
+     * stamps its run id on the row, creating it when it is absent. A reaped run
+     * therefore matches nothing and its upsert is refused by the unique index on
+     * the source id. The claim is read first so a run that is already over does not
+     * touch the row at all.
+     */
+    @Override
+    public boolean recordStateGeneration(String sourceId, StateGeneration generation, String runId) {
+        return translating("record a source's state generation", () -> {
+            if (runningClaim(sourceId, runId) == null) {
+                return false;
+            }
+            try {
+                sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.eq(FIELD_OWNER_RUN, runId), Filters.exists(FIELD_OWNER_RUN, false))),
+                        Updates.combine(
+                                Updates.set(FIELD_STATE_GENERATION, generation.generation()),
+                                Updates.set(FIELD_STATE_DESTINATION, generation.destination()),
+                                Updates.set(FIELD_OWNER_RUN, runId),
+                                Updates.set(FIELD_REVISION, newToken()),
+                                Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                        new UpdateOptions().upsert(true));
+                return true;
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    // The row exists under another owner: this run lost its claim.
+                    return false;
+                }
+                throw e;
+            }
+        });
+    }
+
+    /**
+     * Statement by statement, in the order the interface gives, each one fenced on
+     * its own: MongoDB cannot make them one transaction on a standalone server (see
+     * the class comment).
+     *
+     * <p>
+     * The claim is read first and again before the last statement. A claim reaped
+     * in between costs nothing a newer claim owns: the document delete carries the
+     * claim in its filter and the run delete stops below the claim's sequence
+     * number. The per-source row is deleted under an ownership token: the unique
+     * value every write to it and every successful claim of the source sets, read
+     * together with the generation at the start and part of the delete's filter. A
+     * replacement run that claimed the source after the final claim check — or
+     * recorded its fingerprint or generation — changes the row, so the conditional
+     * delete matches nothing and the purge answers {@link PurgeOutcome#CLAIM_LOST}:
+     * nothing of the replacement is removed, the caller's removal stays owed and is
+     * decided again under a claim of its own. A row written before the token
+     * existed has none and is deleted only while it still has none (and while its
+     * {@code updatedAt} is as read, which a previous-release node's write changes).
+     * What stays open: the instant between a replacement claim's insert and its
+     * re-stamp of the row, which must coincide with the gap between this method's
+     * last claim check and its delete.
+     */
+    @Override
+    public PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
+        return translating("purge a generation of a source's state", () -> {
+            Document claim = runningClaim(sourceId, claimId);
+            if (claim == null) {
+                return PurgeOutcome.CLAIM_LOST;
+            }
+            // The primary: a secondary behind it would report an older generation as "not
+            // current", and the caller would acknowledge a removal that is still owed.
+            Document row = sources.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            String current = row == null ? null : row.getString(FIELD_STATE_GENERATION);
+            if (!Objects.equals(current, expectedGeneration)) {
+                return PurgeOutcome.NOT_CURRENT;
+            }
+            // Read with the generation: the token the row is deleted under. Null for a
+            // row without a token (or no row), which the delete's filter matches only
+            // while the row still has none.
+            Object revision = row == null ? null : row.get(FIELD_REVISION);
+            Object updatedAt = row == null ? null : row.get(FIELD_UPDATED_AT);
+            Number claimSequence = claim.get(FIELD_GENERATION, Number.class);
+            documents.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, claimId)));
+            // A row from before claims were numbered has no sequence, and counts as 0 —
+            // as PostgreSQL's column default makes it there.
+            runs.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.ne(FIELD_RUN_ID, claimId),
+                    Filters.or(Filters.exists(FIELD_GENERATION, false),
+                            Filters.lt(FIELD_GENERATION, claimSequence == null ? 0L : claimSequence.longValue()))));
+            if (runningClaim(sourceId, claimId) == null) {
+                return PurgeOutcome.CLAIM_LOST;
+            }
+            beforeSourceRowDelete();
+            // Matches a missing field too, which is what a null generation (or a missing
+            // revision) means. Nothing matched although a row was read: a run wrote to it
+            // since, so it is no longer the row this purge owns.
+            long deleted = sources.deleteOne(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Filters.eq(FIELD_STATE_GENERATION, expectedGeneration), Filters.eq(FIELD_REVISION, revision),
+                    Filters.eq(FIELD_UPDATED_AT, updatedAt))).getDeletedCount();
+            return deleted == 0 && row != null ? PurgeOutcome.CLAIM_LOST : PurgeOutcome.PURGED;
+        });
+    }
+
+    /**
+     * Stamps the claim's run id on the per-source row, creating the row when the
+     * source has none yet (a row with only an owner and a token reads as no
+     * fingerprint and no generation). The unique index can reject a concurrent
+     * upsert once; the retry then updates.
+     */
+    protected void stampOwner(String sourceId, String runId) {
+        Bson update = Updates.combine(Updates.set(FIELD_REVISION, newToken()), Updates.set(FIELD_OWNER_RUN, runId));
+        for (int attempt = 0;; attempt++) {
+            try {
+                sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId), update, new UpdateOptions().upsert(true));
+                return;
+            } catch (MongoWriteException e) {
+                if (attempt > 0 || e.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static String newToken() {
+        return UUID.randomUUID().toString();
+    }
+
+    /**
+     * Seam for tests to interleave a replacement run's write between the last claim
+     * check and the delete of the per-source row; does nothing.
+     */
+    protected void beforeSourceRowDelete() {
+    }
+
+    private Document runningClaim(String sourceId, String claimId) {
+        // The primary: a secondary that has not applied the run's insert would answer
+        // "no
+        // claim" and stop a run that holds it.
+        return runs.withReadPreference(ReadPreference.primary()).find(Filters.and(Filters.eq(FIELD_RUN_ID, claimId),
+                Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first();
+    }
+
+    @Override
+    public void recordPendingCleanup(PendingCleanup cleanup) {
+        translating("record a pending cleanup", () -> pendingCleanups.updateOne(
+                Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()),
+                Updates.combine(
+                        Updates.set(FIELD_RAG_CONFIG_ID, cleanup.ragConfigId()),
+                        Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
+                        Updates.set(FIELD_SOURCE, cleanup.source()),
+                        Updates.set(FIELD_RECORDED_AT, Date.from(cleanup.recordedAt())),
+                        Updates.set(FIELD_DESTINATION, cleanup.destination()),
+                        Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
+                        Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
+                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved()),
+                        Updates.set(FIELD_RECORD_ID, cleanup.recordId()),
+                        Updates.set(FIELD_CLEANUP_STATE_GENERATION, cleanup.stateGeneration())),
+                new UpdateOptions().upsert(true)));
+    }
+
+    /**
+     * The record's identity: its key and its id. {@code eq(null)} also matches a
+     * missing field, which is how a record written before ids reads.
+     */
+    private static Bson sameRecord(PendingCleanup cleanup) {
+        return Filters.and(Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()), Filters.eq(FIELD_RECORD_ID, cleanup.recordId()));
+    }
+
+    @Override
+    public Optional<PendingCleanup> pendingCleanup(String cleanupKey) {
+        return translating("read a pending cleanup", () -> readPendingCleanups(Filters.eq(FIELD_CLEANUP_KEY, cleanupKey),
+                Sorts.ascending(FIELD_CLEANUP_KEY), 1).stream().findFirst());
+    }
+
+    @Override
+    public boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at) {
+        // No upsert: a record another retry cleared stays cleared. One statement, so
+        // the
+        // attempt and the pin land together or not at all. attempts is added to rather
+        // than set, so two retries noting at once both count; and never vectorsRemoved,
+        // which only goes to true.
+        return translating("note an attempt at a pending cleanup", () -> pendingCleanups.updateOne(sameRecord(cleanup), List.of(
+                new Document("$set", new Document(FIELD_KNOWLEDGE_BASE, literal(cleanup.knowledgeBase()))
+                        .append(FIELD_SOURCE, literal(cleanup.source()))
+                        .append(FIELD_ATTEMPTS,
+                                new Document("$add", List.of(new Document("$ifNull", Arrays.asList("$" + FIELD_ATTEMPTS, 0)), 1)))
+                        .append(FIELD_LAST_ATTEMPT_AT, literal(Date.from(at)))
+                        .append(FIELD_DESTINATION, pinned(cleanup)))))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
+        // One conditional statement: the acknowledgment and the pin commit together,
+        // and
+        // a record pinned to another destination than the one its vectors were removed
+        // at
+        // is not acknowledged (it stays owed, for the destination it names).
+        return translating("acknowledge a pending cleanup's vectors", () -> pendingCleanups.updateOne(
+                Filters.and(sameRecord(cleanup),
+                        Filters.or(Filters.eq(FIELD_DESTINATION, null), Filters.eq(FIELD_DESTINATION, cleanup.destination()))),
+                List.of(new Document("$set", new Document(FIELD_VECTORS_REMOVED, true).append(FIELD_DESTINATION, pinned(cleanup)))))
+                .getMatchedCount() > 0);
+    }
+
+    /**
+     * The record's own destination when it has one, else {@code cleanup}'s: a pin
+     * is set once, never over a pinned one.
+     */
+    private static Document pinned(PendingCleanup cleanup) {
+        return new Document("$ifNull", Arrays.asList("$" + FIELD_DESTINATION, literal(cleanup.destination())));
+    }
+
+    /** A value an update pipeline stores as it is, never reads as a field path. */
+    private static Document literal(Object value) {
+        return new Document("$literal", value);
+    }
+
+    @Override
+    public List<PendingCleanup> pendingCleanups(String ragConfigId) {
+        return translating("list a knowledge base's pending cleanups",
+                () -> readPendingCleanups(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),
+                        Sorts.ascending(FIELD_RECORDED_AT, FIELD_CLEANUP_KEY), Integer.MAX_VALUE));
+    }
+
+    @Override
+    public List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            // Not clamped: MongoDB reads a limit of 0 as "no limit".
+            return List.of();
+        }
+        // Ascending puts a missing or null lastAttemptAt first, which is the order the
+        // contract asks for: never attempted, then least recently attempted.
+        return translating("list pending cleanups", () -> readPendingCleanups(new Document(),
+                Sorts.ascending(FIELD_LAST_ATTEMPT_AT, FIELD_RECORDED_AT, FIELD_CLEANUP_KEY), limit));
+    }
+
+    private List<PendingCleanup> readPendingCleanups(Bson filter, Bson sort, int limit) {
+        List<PendingCleanup> found = new ArrayList<>();
+        // The primary: the admission check for a source at a destination whose removal
+        // is still
+        // owed reads these, and a secondary that has not applied the record would admit
+        // it.
+        for (Document row : pendingCleanups.withReadPreference(ReadPreference.primary()).find(filter).sort(sort).limit(limit)) {
+            Date recordedAt = row.getDate(FIELD_RECORDED_AT);
+            Date lastAttemptAt = row.getDate(FIELD_LAST_ATTEMPT_AT);
+            Number attempts = row.get(FIELD_ATTEMPTS, Number.class);
+            // A row written before these fields existed reads as never attempted,
+            // nothing removed yet, and no destination pinned.
+            found.add(new PendingCleanup(row.getString(FIELD_CLEANUP_KEY), row.getString(FIELD_RAG_CONFIG_ID),
+                    row.getString(FIELD_KNOWLEDGE_BASE), row.getString(FIELD_SOURCE),
+                    recordedAt != null ? recordedAt.toInstant() : null, row.getString(FIELD_DESTINATION),
+                    attempts == null ? 0 : attempts.intValue(), lastAttemptAt != null ? lastAttemptAt.toInstant() : null,
+                    Boolean.TRUE.equals(row.getBoolean(FIELD_VECTORS_REMOVED)), row.getString(FIELD_RECORD_ID),
+                    row.getString(FIELD_CLEANUP_STATE_GENERATION)));
+        }
+        return found;
+    }
+
+    @Override
+    public void clearPendingCleanup(String cleanupKey, String recordId) {
+        translating("clear a pending cleanup", () -> pendingCleanups.deleteOne(
+                Filters.and(Filters.eq(FIELD_CLEANUP_KEY, cleanupKey), Filters.eq(FIELD_RECORD_ID, recordId))));
     }
 
     @Override
@@ -362,9 +846,41 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 // falls through to translating, which names it as what it is.
                 throw e;
             }
-            takeOwnership(sourceId, runId, generation);
+            try {
+                takeOwnership(sourceId, runId, generation);
+                // Every successful claim stamps its run id and a fresh token on the source
+                // row (creating it when absent), so a purge under an earlier claim that has
+                // not yet deleted the row finds it changed — also when the new run keeps the
+                // generation and records nothing — and a write under an earlier claim finds
+                // another owner.
+                stampOwner(sourceId, runId);
+            } catch (RuntimeException e) {
+                // The run's row is inserted and nobody will work on it: the caller gets the
+                // failure, not the run id, so it is closed here or the source stays claimed
+                // until the reaper takes it. If that fails too, the original failure stands.
+                try {
+                    runs.updateOne(Filters.and(Filters.eq(FIELD_RUN_ID, runId), Filters.eq(FIELD_SOURCE_ID, sourceId)),
+                            Updates.set(FIELD_STATUS, IngestionRun.Status.FAILED.name()));
+                } catch (RuntimeException closing) {
+                    LOGGER.warnf(closing, "Could not close the claim %s of source '%s' after its start failed; it expires on its own",
+                            LogSanitizer.sanitize(runId), LogSanitizer.sanitize(sourceId));
+                }
+                throw e;
+            }
             return Optional.of(runId);
         });
+    }
+
+    @Override
+    public boolean renewRun(String sourceId, String runId, Instant staleAfter) {
+        // One conditional update on the claim's row, like the reaper's: the server
+        // orders the two, so a claim reaped first is never revived.
+        var result = translating("renew a claim", () -> runs.updateOne(
+                Filters.and(Filters.eq(FIELD_RUN_ID, runId),
+                        Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())),
+                Updates.max(FIELD_STALE_AFTER, Date.from(staleAfter))));
+        return result.getMatchedCount() > 0;
     }
 
     @Override
@@ -377,6 +893,9 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         if (run.stopReason() != null) {
             updates.add(Updates.set(FIELD_STOP_REASON, run.stopReason()));
         }
+        if (run.resumeAfter() != null) {
+            updates.add(Updates.set(FIELD_RESUME_AFTER, Date.from(run.resumeAfter())));
+        }
         var result = translating("finish a run", () -> runs.updateOne(
                 Filters.and(Filters.eq(FIELD_RUN_ID, run.runId()),
                         Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())),
@@ -386,6 +905,14 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             // discarded — the reaper already declared it dead, and a second run may
             // have started since — but it must not pass unrecorded.
             LOGGER.warnf("Ingestion run %s was already closed (reaped) before it finished; its result is discarded",
+                    LogSanitizer.sanitize(run.runId()));
+        }
+        // A finished run holds no claims: whatever its drain did not release goes
+        // back to pending here too.
+        try {
+            releaseClaims(run.sourceId(), run.runId());
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "Could not release the claims of run %s; the next run takes them over",
                     LogSanitizer.sanitize(run.runId()));
         }
     }
@@ -414,7 +941,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_DOCS_TOMBSTONED, run.documentsTombstoned()),
                 Updates.set(FIELD_DOCS_SKIPPED, run.documentsSkipped()),
                 Updates.set(FIELD_SEGMENTS_STORED, run.segmentsStored()),
-                Updates.set(FIELD_COST_USD, run.costUsd())));
+                Updates.set(FIELD_COST_USD, run.costUsd()),
+                Updates.set(FIELD_DOCS_THROTTLED, run.documentsThrottled())));
         if (run.trigger() != null) {
             updates.add(Updates.set(FIELD_TRIGGER, run.trigger().name()));
         }
@@ -424,7 +952,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     @Override
     public Optional<IngestionRun> activeRun(String sourceId) {
         return translating("read the active run", () -> {
-            Document found = runs.find(Filters.and(
+            // The primary, as runningClaim reads it: a run decides on this answer whether
+            // it still owns its source before deleting vectors, and a lagging secondary
+            // would still show a superseded run as RUNNING.
+            Document found = runs.withReadPreference(ReadPreference.primary()).find(Filters.and(
                     Filters.eq(FIELD_SOURCE_ID, sourceId),
                     Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first();
             return Optional.ofNullable(found).map(MongoIngestionStateStore::toRun);
@@ -466,8 +997,357 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                             Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                                     Filters.in(FIELD_FENCING_RUN_ID, reaped)),
                             Updates.unset(FIELD_FENCING_RUN_ID)));
+            // The dead runs' claims go back to pending now, rather than once their
+            // leases pass: the crash costs the run its slice, not the documents.
+            translating("release a reaped run's claims",
+                    () -> documents.updateMany(
+                            Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                    Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                    Filters.in(FIELD_CLAIMED_BY, reaped)),
+                            Updates.combine(Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                                    Updates.unset(FIELD_CLAIMED_BY), Updates.unset(FIELD_CLAIM_UNTIL))));
         }
         return reaped.size();
+    }
+
+    // === the work table (IngestionWorkQueue) ===
+
+    @Override
+    public List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
+                                            Instant now) {
+        if (requests.size() > MAX_ENQUEUE_BATCH) {
+            throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
+        }
+        for (WorkRequest request : requests) {
+            if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
+                throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH
+                        + " characters");
+            }
+        }
+        if (requests.isEmpty()) {
+            return List.of();
+        }
+        return translating("queue documents", () -> {
+            // One read of the page's rows decides each document; one unordered bulk
+            // write applies it. The decision is safe to take outside the write: only the
+            // run that owns the source queues for it, and every write still carries the
+            // fence and the equal-work condition in its own filter.
+            Map<String, Document> existing = new HashMap<>();
+            List<String> ids = requests.stream().map(WorkRequest::documentId).distinct().toList();
+            for (Document row : documents.find(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Filters.in(FIELD_DOCUMENT_ID, ids)))) {
+                existing.put(row.getString(FIELD_DOCUMENT_ID), row);
+            }
+            EnqueueOutcome[] outcomes = new EnqueueOutcome[requests.size()];
+            List<WriteModel<Document>> writes = new ArrayList<>();
+            List<Integer> writeIndex = new ArrayList<>();
+            Set<String> inserting = new HashSet<>();
+            for (int i = 0; i < requests.size(); i++) {
+                WorkRequest request = requests.get(i);
+                String documentId = request.documentId();
+                Document row = existing.get(documentId);
+                if (row == null) {
+                    if (!inserting.add(documentId)) {
+                        // Listed twice on one page: the first insert queued it.
+                        outcomes[i] = EnqueueOutcome.ALREADY_QUEUED;
+                        continue;
+                    }
+                    writes.add(new InsertOneModel<>(newWorkRow(sourceId, runId, request, now)));
+                    outcomes[i] = EnqueueOutcome.QUEUED;
+                } else if (!runId.equals(row.getString(FIELD_FENCING_RUN_ID))) {
+                    fenced("queue a document", sourceId, documentId, runId);
+                    outcomes[i] = EnqueueOutcome.FENCED;
+                    continue;
+                } else if (isEqualWork(row, request.versionToken())) {
+                    writes.add(new UpdateOneModel<>(ownedDocument(sourceId, documentId, runId),
+                            Updates.set(FIELD_LAST_RUN_ID, runId)));
+                    outcomes[i] = EnqueueOutcome.ALREADY_QUEUED;
+                } else {
+                    writes.add(new UpdateOneModel<>(
+                            Filters.and(ownedDocument(sourceId, documentId, runId),
+                                    Filters.nor(equalWork(request.versionToken()))),
+                            rearm(runId, request, now)));
+                    outcomes[i] = EnqueueOutcome.QUEUED;
+                }
+                writeIndex.add(i);
+            }
+            if (!writes.isEmpty()) {
+                try {
+                    documents.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+                } catch (MongoBulkWriteException e) {
+                    for (BulkWriteError error : e.getWriteErrors()) {
+                        if (error.getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                            throw e;
+                        }
+                        // Inserted meanwhile by another run, which owns it.
+                        outcomes[writeIndex.get(error.getIndex())] = EnqueueOutcome.FENCED;
+                    }
+                }
+            }
+            return List.of(outcomes);
+        });
+    }
+
+    /**
+     * Equal work: the same token (two nulls included), pending, claimed or poisoned
+     * — or done for a document never ingested (a file with no text), which
+     * re-queueing would only download again.
+     */
+    private static Bson equalWork(String versionToken) {
+        return Filters.and(
+                Filters.or(
+                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                WorkState.POISON.name()),
+                        Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.DONE.name()),
+                                Filters.eq(FIELD_LAST_INGESTED_AT, null))),
+                Filters.eq(FIELD_WORK_TOKEN, versionToken));
+    }
+
+    /** {@link #equalWork}, judged on a row already read. */
+    private static boolean isEqualWork(Document row, String versionToken) {
+        WorkState state = WorkState.parse(row.getString(FIELD_WORK_STATE));
+        boolean pending = state == WorkState.PENDING || state == WorkState.CLAIMED || state == WorkState.POISON;
+        boolean doneNeverIngested = state == WorkState.DONE && row.get(FIELD_LAST_INGESTED_AT) == null;
+        return (pending || doneNeverIngested) && Objects.equals(row.getString(FIELD_WORK_TOKEN), versionToken);
+    }
+
+    private static Bson rearm(String runId, WorkRequest request, Instant now) {
+        return Updates.combine(
+                Updates.set(FIELD_LAST_RUN_ID, runId),
+                Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                Updates.inc(FIELD_WORK_VERSION, 1L),
+                Updates.set(FIELD_WORK_TOKEN, request.versionToken()),
+                Updates.set(FIELD_WORK_PAYLOAD, request.payload()),
+                Updates.set(FIELD_NOT_BEFORE, Date.from(now)),
+                Updates.set(FIELD_ATTEMPTS, 0),
+                Updates.unset(FIELD_LAST_ERROR),
+                Updates.unset(FIELD_CLAIMED_BY),
+                Updates.unset(FIELD_CLAIM_UNTIL));
+    }
+
+    /**
+     * A document this source never held: a row with no vectors (tombstoned, no
+     * content hash), owned by this run, with its work.
+     */
+    private static Document newWorkRow(String sourceId, String runId, WorkRequest request, Instant now) {
+        return new Document(FIELD_SOURCE_ID, sourceId)
+                .append(FIELD_DOCUMENT_ID, request.documentId())
+                .append(FIELD_LAST_RUN_ID, runId)
+                .append(FIELD_MISSED_RUNS, 0)
+                .append(FIELD_TOMBSTONED, true)
+                .append(FIELD_FENCING_RUN_ID, runId)
+                .append(FIELD_WORK_STATE, WorkState.PENDING.name())
+                .append(FIELD_WORK_VERSION, 1L)
+                .append(FIELD_WORK_TOKEN, request.versionToken())
+                .append(FIELD_WORK_PAYLOAD, request.payload())
+                .append(FIELD_NOT_BEFORE, Date.from(now))
+                .append(FIELD_ATTEMPTS, 0);
+    }
+
+    @Override
+    public List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now, Instant claimUntil) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        Date at = Date.from(now);
+        // One findOneAndUpdate per row: each moves exactly one row out of the
+        // filter's match set atomically, so two claimers on two nodes never come back
+        // with the same row. Fenced on the claimer, like every document write.
+        Bson due = Filters.and(
+                Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Filters.eq(FIELD_FENCING_RUN_ID, claimer),
+                Filters.or(
+                        Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                                Filters.lte(FIELD_NOT_BEFORE, at)),
+                        Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                Filters.or(Filters.lte(FIELD_CLAIM_UNTIL, at),
+                                        Filters.ne(FIELD_CLAIMED_BY, claimer)))));
+        Bson claim = Updates.combine(
+                Updates.set(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                Updates.set(FIELD_CLAIMED_BY, claimer),
+                Updates.set(FIELD_CLAIM_UNTIL, Date.from(claimUntil)));
+        var options = new FindOneAndUpdateOptions()
+                .sort(Sorts.ascending(FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID))
+                .returnDocument(ReturnDocument.AFTER);
+        return translating("claim queued documents", () -> {
+            List<WorkClaim> claims = new ArrayList<>();
+            Document claimed;
+            while (claims.size() < limit && (claimed = documents.findOneAndUpdate(due, claim, options)) != null) {
+                claims.add(new WorkClaim(claimed.getString(FIELD_DOCUMENT_ID), longOrZero(claimed, FIELD_WORK_VERSION),
+                        claimed.getString(FIELD_WORK_TOKEN), claimed.getString(FIELD_WORK_PAYLOAD),
+                        intOrZero(claimed, FIELD_ATTEMPTS)));
+            }
+            return claims;
+        });
+    }
+
+    /** The condition every claimed-row update carries. */
+    private static Bson held(String sourceId, String documentId, String claimer, long workVersion) {
+        return Filters.and(byDocument(sourceId, documentId),
+                Filters.eq(FIELD_CLAIMED_BY, claimer),
+                Filters.eq(FIELD_WORK_VERSION, workVersion),
+                Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()));
+    }
+
+    @Override
+    public boolean completeWork(String sourceId, String documentId, String claimer, long workVersion) {
+        return translating("complete a queued document", () -> documents.updateOne(
+                held(sourceId, documentId, claimer, workVersion),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_WORK_PAYLOAD)))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
+                             Instant notBefore) {
+        return translating("defer a queued document", () -> documents.updateOne(
+                held(sourceId, documentId, claimer, workVersion),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Updates.set(FIELD_NOT_BEFORE, Date.from(notBefore)),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public FailOutcome failWork(String sourceId, String documentId, String claimer, long workVersion, String error,
+                                Instant notBefore, int maxAttempts) {
+        int cap = Math.max(1, maxAttempts);
+        // A pipeline update, so the attempt count after this failure decides the
+        // state in the same atomic write.
+        Document attemptsAfter = new Document("$add",
+                List.of(new Document("$ifNull", List.of("$" + FIELD_ATTEMPTS, 0)), 1));
+        Document poisoned = new Document("$gte", List.of(attemptsAfter, cap));
+        List<Bson> update = List.of(
+                new Document("$set", new Document(FIELD_WORK_STATE,
+                        new Document("$cond", List.of(poisoned, WorkState.POISON.name(), WorkState.PENDING.name())))
+                        .append(FIELD_NOT_BEFORE, new Document("$cond", Arrays.asList(poisoned, null, Date.from(notBefore))))
+                        .append(FIELD_ATTEMPTS, attemptsAfter)
+                        // $literal: an error text starting with "$" must not be read as a
+                        // field path by the pipeline update.
+                        .append(FIELD_LAST_ERROR, new Document("$literal", truncate(error)))),
+                new Document("$unset", List.of(FIELD_CLAIMED_BY, FIELD_CLAIM_UNTIL)));
+        return translating("record a failed attempt", () -> {
+            Document after = documents.findOneAndUpdate(held(sourceId, documentId, claimer, workVersion), update,
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+            if (after == null) {
+                return FailOutcome.NOT_CLAIMED;
+            }
+            return WorkState.POISON.name().equals(after.getString(FIELD_WORK_STATE))
+                    ? FailOutcome.POISONED
+                    : FailOutcome.RETRY;
+        });
+    }
+
+    @Override
+    public int releaseClaims(String sourceId, String claimer) {
+        return translating("release claimed documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                        Filters.eq(FIELD_CLAIMED_BY, claimer)),
+                Updates.combine(Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Updates.unset(FIELD_CLAIMED_BY), Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount());
+    }
+
+    @Override
+    public int cancelUnlistedWork(String sourceId, String runId) {
+        return translating("withdraw the work of unlisted documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                        Filters.ne(FIELD_LAST_RUN_ID, runId)),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount());
+    }
+
+    @Override
+    public WorkCounts workCounts(String sourceId, Instant now) {
+        Date at = Date.from(now);
+        Document pending = new Document("$eq", List.of("$" + FIELD_WORK_STATE, WorkState.PENDING.name()));
+        Document claimed = new Document("$eq", List.of("$" + FIELD_WORK_STATE, WorkState.CLAIMED.name()));
+        Document due = new Document("$lte", List.of("$" + FIELD_NOT_BEFORE, at));
+        Document lapsed = new Document("$lte", List.of("$" + FIELD_CLAIM_UNTIL, at));
+        Document waiting = new Document("$and", List.of(pending, new Document("$gt", List.of("$" + FIELD_NOT_BEFORE,
+                at))));
+        Document group = new Document("_id", null)
+                .append("queued", countIf(new Document("$or", List.of(
+                        new Document("$and", List.of(pending, due)),
+                        new Document("$and", List.of(claimed, lapsed))))))
+                .append("waiting", countIf(waiting))
+                .append("inFlight", countIf(new Document("$and", List.of(claimed,
+                        new Document("$gt", List.of("$" + FIELD_CLAIM_UNTIL, at))))))
+                .append("done", countIf(new Document("$eq", List.of("$" + FIELD_WORK_STATE, WorkState.DONE.name()))))
+                .append("failed", countIf(new Document("$eq", List.of("$" + FIELD_WORK_STATE,
+                        WorkState.POISON.name()))))
+                .append("next", new Document("$min", new Document("$cond",
+                        Arrays.asList(waiting, "$" + FIELD_NOT_BEFORE, null))));
+        // One pass over the source's rows with work, served by the claim's index.
+        List<Bson> pipeline = List.of(
+                new Document("$match", new Document(FIELD_SOURCE_ID, sourceId)
+                        .append(FIELD_WORK_STATE, new Document("$exists", true))),
+                new Document("$group", group));
+        return translating("count queued documents", () -> {
+            Document result = documents.aggregate(pipeline).first();
+            if (result == null) {
+                return WorkCounts.NONE;
+            }
+            return new WorkCounts(longOrZero(result, "queued"), longOrZero(result, "waiting"),
+                    longOrZero(result, "inFlight"), longOrZero(result, "done"), longOrZero(result, "failed"),
+                    toInstant(result.getDate("next")));
+        });
+    }
+
+    private static Document countIf(Document condition) {
+        return new Document("$sum", new Document("$cond", List.of(condition, 1L, 0L)));
+    }
+
+    private static void dropIndexQuietly(MongoCollection<Document> collection, String name) {
+        try {
+            collection.dropIndex(name);
+        } catch (MongoException e) {
+            // Absent, which is the usual case.
+        }
+    }
+
+    @Override
+    public int retryFailedWork(String sourceId, Instant now) {
+        return translating("re-arm failed documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.POISON.name())),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.set(FIELD_NOT_BEFORE, Date.from(now))))
+                .getModifiedCount());
+    }
+
+    private static String truncate(String error) {
+        if (error == null) {
+            return null;
+        }
+        return error.length() <= MAX_WORK_ERROR_LENGTH ? error : error.substring(0, MAX_WORK_ERROR_LENGTH);
+    }
+
+    private static long longOrZero(Document document, String field) {
+        Object value = document.get(field);
+        return value instanceof Number number ? number.longValue() : 0L;
     }
 
     /**
@@ -576,7 +1456,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 toInstant(document.getDate(FIELD_LAST_INGESTED_AT)),
                 document.getString(FIELD_LAST_RUN_ID),
                 document.get(FIELD_MISSED_RUNS) == null ? 0 : document.getInteger(FIELD_MISSED_RUNS),
-                Boolean.TRUE.equals(document.getBoolean(FIELD_TOMBSTONED)));
+                Boolean.TRUE.equals(document.getBoolean(FIELD_TOMBSTONED)),
+                document.getString(FIELD_CITATION_HASH));
     }
 
     private static IngestionRun toRun(Document document) {
@@ -596,7 +1477,9 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 document.getString(FIELD_ERROR),
                 intOrZero(document, FIELD_DOCS_SKIPPED),
                 document.getString(FIELD_STOP_REASON),
-                IngestionRun.Trigger.parse(document.getString(FIELD_TRIGGER)));
+                IngestionRun.Trigger.parse(document.getString(FIELD_TRIGGER)),
+                intOrZero(document, FIELD_DOCS_THROTTLED),
+                toInstant(document.getDate(FIELD_RESUME_AFTER)));
     }
 
     private static int intOrZero(Document document, String field) {

@@ -12,6 +12,7 @@ import {
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { ProviderSelect } from "@eddi/app-kit/components/shared/provider-select";
+import { NumberInput } from "@eddi/app-kit/components/editors/number-input";
 import { type CascadeStep } from "@eddi/app-kit/components/editors/llm/types";
 import type { CascadeIssue } from "./cascade-validation";
 import { CascadeIssues } from "./cascade-issues";
@@ -169,18 +170,16 @@ export function CascadeStepCard({
           <label className="mb-0.5 block text-[10px] text-muted-foreground">
             {t("llmEditor.cascadeConfidence", "Min. Confidence (0–1)")}
           </label>
-          <input
-            type="text"
+          {/* NumberInput keeps the text being typed. A field controlled by the
+              parsed number lost the dot ("0." parses to 0), so "0.7" became 7. */}
+          <NumberInput
             inputMode="decimal"
-            pattern="[0-9]*(\.[0-9]+)?"
-            value={step.confidenceThreshold ?? ""}
-            onChange={(e) => {
-              const v = e.target.value;
-              onChange({
-                confidenceThreshold:
-                  v === "" ? null : isNaN(parseFloat(v)) ? null : parseFloat(v),
-              });
-            }}
+            step="any"
+            min={0}
+            max={1}
+            value={step.confidenceThreshold ?? undefined}
+            onChange={(v) => onChange({ confidenceThreshold: v ?? null })}
+            data-testid="cascade-step-confidence"
             readOnly={readOnly}
             placeholder={t("llmEditor.cascadeConfidencePlaceholder", "empty = always accept")}
             className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"

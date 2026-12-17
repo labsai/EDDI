@@ -17,7 +17,8 @@
       "unparsedJudgment": "解析できなかった判定",
       "minorityReport": "少数意見",
       "finalAnswer": "最終回答",
-      "phase": "フェーズ"
+      "phase": "フェーズ",
+      "roundResult": "ラウンドの結果"
     }
   },
   "Workforce": {
@@ -187,7 +188,8 @@
       "toolsAllBuiltIn": "すべての組み込みツール",
       "toolsMemory": "メモリ",
       "toolsShowMore": "さらに {{hidden}} 件表示",
-      "toolsShowFewer": "表示を減らす"
+      "toolsShowFewer": "表示を減らす",
+      "noPromptStep": "このエージェントの最初のワークフローには LLM ステップがないため、ここで編集できるシステムプロンプトはありません。"
     },
     "settings": {
       "hitlApprovalPointsNote": "これらの設定は承認の挙動を制御します。ディスカッションのどの時点で承認が必要かは、Manager でフェーズごとに設定します。",

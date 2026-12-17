@@ -339,6 +339,20 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "source": "https://developers.openai.com/api/docs/guides/flex-processing"
         },
         {
+          "key": "api",
+          "type": "enum",
+          "group": "connection",
+          "label": "API",
+          "description": "auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise.",
+          "enum": [
+            "auto",
+            "chat-completions",
+            "responses"
+          ],
+          "default": "auto",
+          "source": "https://developers.openai.com/api/docs/guides/function-calling"
+        },
+        {
           "key": "store",
           "type": "boolean",
           "group": "advanced",

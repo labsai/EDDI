@@ -41,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -64,6 +65,9 @@ class McpConversationToolsReservedContextTest {
         var triggerStore = mock(IRestAgentTriggerStore.class);
         var userConversationStore = mock(IUserConversationStore.class);
         when(userConversationStore.createOrAdopt(any())).thenCallRealMethod();
+        // The claim path's primary read defaults to readUserConversation, so the
+        // stubs of that read decide it too.
+        doCallRealMethod().when(userConversationStore).readUserConversationFromPrimary(any(), any());
         lenient().when(jsonSerialization.serialize(any())).thenReturn("{}");
         var identity = mock(SecurityIdentity.class);
         lenient().when(identity.isAnonymous()).thenReturn(true);

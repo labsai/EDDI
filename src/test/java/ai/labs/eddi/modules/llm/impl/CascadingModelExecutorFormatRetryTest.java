@@ -87,8 +87,8 @@ class CascadingModelExecutorFormatRetryTest {
     }
 
     private void models(FaultInjectingChatModel first, FaultInjectingChatModel second) throws Exception {
-        when(registry.getOrCreate(eq("openai"), anyMap())).thenReturn(first);
-        when(registry.getOrCreate(eq("anthropic"), anyMap())).thenReturn(second);
+        when(registry.getOrCreate(eq("openai"), anyMap(), any())).thenReturn(first);
+        when(registry.getOrCreate(eq("anthropic"), anyMap(), any())).thenReturn(second);
     }
 
     private static CascadeStep step(String type, Consumer<CascadeStep> tweak) {
@@ -334,6 +334,44 @@ class CascadingModelExecutorFormatRetryTest {
         assertEquals(0, result.stepUsed());
         assertEquals(VALID, result.response());
         assertTrue(second.callCount() >= 1);
+    }
+
+    @Test
+    @DisplayName("an earlier usable answer scored 0.0 (judge unavailable) still beats an unusable last step")
+    void earlierUsableAnswerAtZeroConfidenceWinsOverUnusableLastStep() throws Exception {
+        // judge_model with no judge configured scores every answer 0.0, so step 0's
+        // usable answer escalates on its threshold with the same rank (0.0) as the
+        // unusable reply of the last step.
+        var first = FaultInjectingChatModel.script(Step.text(VALID));
+        var second = FaultInjectingChatModel.script(Step.text(PROSE)).repeatLast();
+        models(first, second);
+        var cascade = cascade(step("openai", s -> s.setConfidenceThreshold(0.5)), plain("anthropic"));
+        cascade.setEvaluationStrategy("judge_model");
+
+        var result = run(cascade, task(invalidJsonRetry()));
+
+        assertEquals(0, result.stepUsed());
+        assertEquals(VALID, result.response());
+        assertEquals("accepted_as_best", stepTrace(result, 0, "status"));
+        assertEquals("superseded_by_best", stepTrace(result, 1, "status"));
+    }
+
+    @Test
+    @DisplayName("a usable answer scored 0.0 displaces an earlier unusable one, and beats an unusable last step")
+    void usableAnswerAtZeroConfidenceDisplacesEarlierUnusableOne() throws Exception {
+        var first = FaultInjectingChatModel.script(Step.text(PROSE)).repeatLast();
+        var second = FaultInjectingChatModel.script(Step.text(VALID));
+        var third = FaultInjectingChatModel.script(Step.text(PROSE)).repeatLast();
+        models(first, second);
+        when(registry.getOrCreate(eq("gemini"), anyMap(), any())).thenReturn(third);
+        var cascade = cascade(plain("openai"), step("anthropic", s -> s.setConfidenceThreshold(0.5)), plain("gemini"));
+        cascade.setEvaluationStrategy("judge_model");
+
+        var result = run(cascade, task(invalidJsonRetry()));
+
+        assertEquals(1, result.stepUsed());
+        assertEquals(VALID, result.response());
+        assertEquals("accepted_as_best", stepTrace(result, 1, "status"));
     }
 
     @Test

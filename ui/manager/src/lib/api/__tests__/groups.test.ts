@@ -326,7 +326,133 @@ describe("deleteGroupWithMembers — failures are reported, and a permanent dele
     expect(err).toBeInstanceOf(groups.GroupMembersDeleteError);
     expect(err.groupDeleted).toBe(true);
     expect(err.failedAgentIds).toEqual(["agent-a"]);
+    // A plain refusal is not an open-conversations one: nothing to ask about.
+    expect(err.withOpenConversations).toEqual([]);
     expect(calls()[0]).toBe("/groupstore/groups/grp1?version=3&permanent=false");
+  });
+});
+
+/**
+ * A deployed member with active conversations is refused with 409
+ * AGENT_HAS_OPEN_CONVERSATIONS (#1492). The delete never ends conversations by
+ * itself: it reports those members apart, and only the resume — run after the
+ * user confirmed — sends `endAllActiveConversations=true`, for those members only.
+ */
+describe("deleteGroupWithMembers — members with active conversations", () => {
+  const config = {
+    name: "G",
+    description: "",
+    members: [
+      { agentId: "agent-a", memberType: "AGENT" as const, displayName: "Ana", speakingOrder: null, role: null },
+      { agentId: "agent-b", memberType: "AGENT" as const, displayName: "Ben", speakingOrder: null, role: null },
+      { agentId: "agent-c", memberType: "AGENT" as const, displayName: "Cy", speakingOrder: null, role: null },
+    ],
+    moderatorAgentId: null,
+    style: "ROUND_TABLE" as const,
+    maxRounds: 1,
+    phases: null,
+    protocol: null,
+  };
+
+  /** The body ResourceInUseGuard.requireNoOpenConversations sends, field for field. */
+  function openConversations409(agentId: string, count: number) {
+    return Object.assign(new Error("2 active conversation(s) are open on this deployed agent and it was not deleted."), {
+      status: 409,
+      body: {
+        error: "2 active conversation(s) are open on this deployed agent and it was not deleted.",
+        code: "AGENT_HAS_OPEN_CONVERSATIONS",
+        resource: { type: "agent", id: agentId },
+        openConversations: { "1": count },
+        openConversationsCount: count,
+        override: "endAllActiveConversations=true",
+      },
+    });
+  }
+
+  /** agent-b has open conversations (refused unless the flag is sent); agent-c optionally fails with 403. */
+  async function setup(opts: { failC?: boolean } = {}) {
+    const { api } = await import("@eddi/app-kit/lib/api-client");
+    const groups = await import("@eddi/app-kit/lib/api/groups");
+    vi.mocked(api.get).mockReset().mockImplementation(async (path: string) =>
+      path.includes("groupstore/groups/") ? 3 : 7,
+    );
+    vi.mocked(api.delete)
+      .mockReset()
+      .mockImplementation(async (path: string) => {
+        if (path.includes("agentstore/agents/agent-b") && !path.includes("endAllActiveConversations=true")) {
+          throw openConversations409("agent-b", 2);
+        }
+        if (opts.failC && path.includes("agentstore/agents/agent-c")) {
+          throw Object.assign(new Error("forbidden"), { status: 403 });
+        }
+        return undefined;
+      });
+    const calls = () => vi.mocked(api.delete).mock.calls.map(([path]) => path as string);
+    return { groups, calls };
+  }
+
+  it("soft: reports the member apart, with its count and name, and sends no flag", async () => {
+    const { groups, calls } = await setup();
+    const err = await groups.deleteGroupWithMembers("grp1", 3, config as never).catch((e) => e);
+    expect(err).toBeInstanceOf(groups.GroupMembersDeleteError);
+    expect(err.groupDeleted).toBe(true);
+    expect(err.failedAgentIds).toEqual(["agent-b"]);
+    expect(err.withOpenConversations).toEqual([{ agentId: "agent-b", openConversations: 2 }]);
+    expect(err.memberNames["agent-b"]).toBe("Ben");
+    expect(calls().some((p) => p.includes("endAllActiveConversations"))).toBe(false);
+  });
+
+  it("a 409 without that code (a stale version) is an ordinary failure", async () => {
+    const { api } = await import("@eddi/app-kit/lib/api-client");
+    const groups = await import("@eddi/app-kit/lib/api/groups");
+    vi.mocked(api.get).mockReset().mockImplementation(async () => 3);
+    vi.mocked(api.delete)
+      .mockReset()
+      .mockImplementation(async (path: string) => {
+        if (path.includes("agentstore/agents/agent-a")) {
+          throw Object.assign(new Error("stale"), { status: 409, body: { error: "stale version" } });
+        }
+        return undefined;
+      });
+    const err = await groups.deleteGroupWithMembers("grp1", 3, config as never).catch((e) => e);
+    expect(err.failedAgentIds).toEqual(["agent-a"]);
+    expect(err.withOpenConversations).toEqual([]);
+  });
+
+  it("soft resume: retries only the members still there, flag only for the confirmed one, never the group again", async () => {
+    const { groups, calls } = await setup({ failC: true });
+    const first = await groups.deleteGroupWithMembers("grp1", 3, config as never).catch((e) => e);
+    expect(first.failedAgentIds).toEqual(["agent-b", "agent-c"]);
+    const before = calls().length;
+
+    const second = await groups
+      .resumeGroupDeleteEndingConversations("grp1", 3, config as never, first)
+      .catch((e) => e);
+
+    const retried = calls().slice(before);
+    expect(retried).toHaveLength(2);
+    expect(retried.find((p) => p.includes("agent-b"))).toContain("endAllActiveConversations=true");
+    expect(retried.find((p) => p.includes("agent-c"))).not.toContain("endAllActiveConversations");
+    expect(retried.some((p) => p.includes("groupstore/groups/"))).toBe(false);
+    // agent-c's own failure is still reported; agent-b is gone.
+    expect(second).toBeInstanceOf(groups.GroupMembersDeleteError);
+    expect(second.failedAgentIds).toEqual(["agent-c"]);
+    expect(second.withOpenConversations).toEqual([]);
+  });
+
+  it("permanent: keeps the group, and the resume purges it last once the confirmed member is gone", async () => {
+    const { groups, calls } = await setup();
+    const first = await groups.deleteGroupWithMembers("grp1", 3, config as never, true).catch((e) => e);
+    expect(first.groupDeleted).toBe(false);
+    expect(calls().some((p) => p.includes("groupstore/groups/"))).toBe(false);
+    const before = calls().length;
+
+    await groups.resumeGroupDeleteEndingConversations("grp1", 3, config as never, first);
+
+    const retried = calls().slice(before);
+    const flagged = retried.filter((p) => p.includes("endAllActiveConversations=true"));
+    expect(flagged).toEqual([expect.stringContaining("agentstore/agents/agent-b")]);
+    expect(retried[retried.length - 1]).toBe("/groupstore/groups/grp1?version=3&permanent=true");
   });
 });
 

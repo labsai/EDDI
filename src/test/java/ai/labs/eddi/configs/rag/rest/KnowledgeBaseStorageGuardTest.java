@@ -56,6 +56,11 @@ class KnowledgeBaseStorageGuardTest {
         descriptorStore = mock(IDocumentDescriptorStore.class);
         accessGuard = mock(ResourceAccessGuard.class);
         when(descriptorStore.readDescriptors(eq("ai.labs.rag"), isNull(), anyInt(), anyInt(), anyBoolean())).thenReturn(List.of());
+        // The collision scan reads each knowledge base's current version from the
+        // store, not from its descriptor.
+        IResourceStore.IResourceId otherCurrent = mock(IResourceStore.IResourceId.class);
+        when(otherCurrent.getVersion()).thenReturn(2);
+        when(ragStore.getCurrentResourceId(OTHER)).thenReturn(otherCurrent);
         guard = new KnowledgeBaseStorageGuard(ragStore, descriptorStore, accessGuard);
     }
 

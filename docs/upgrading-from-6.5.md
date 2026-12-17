@@ -233,6 +233,19 @@ every new field is optional and absent on existing documents. What an existing d
 - **The cascade judge sees the request.** With `modelCascade.strategy: judge_model`, the judge now
   receives the last 8,000 characters of the user message along with the answer, so its scores (and
   thus escalation rates) can shift.
+- **Imports and syncs are counted.** A node runs at most four agent imports, import previews and
+  syncs at once (`eddi.backup.max-concurrent-operations`); one more gets `429` with `Retry-After`.
+  One sync reads at most 256 MiB from its source in all, less on a heap under 8 GiB — one
+  thirty-second of the maximum heap, 64 MiB at 2 GiB (`eddi.backup.sync.max-total-response-bytes`;
+  set it to keep a fixed budget) — and for at most ten minutes (`eddi.backup.sync.max-duration`).
+- **The tool-result cache is bounded by size.** It holds at most 64 Mi characters
+  (`eddi.tools.cache.max-total-chars`), and a result over 262,144 characters
+  (`eddi.tools.cache.max-entry-chars`) is not cached, so such a call runs again instead of being
+  answered from the cache.
+- **The retrieved-context envelope carries an id.** Its header and closing line read
+  `[retrieved context <id> — …]` and `[end of retrieved context <id>]`, with a fresh random id per
+  block. Only the model sees it; anything that matched the old fixed closing line in a captured
+  prompt must match the prefix instead.
 
 ### Several controls fail closed
 
@@ -260,7 +273,9 @@ Applies only if you run more than one node.
 - **Signing is opt-in.** Set `eddi.cluster.signing.key` to sign every RPC, reply and event
   (`Eddi-Sig`, HMAC-SHA256); `eddi.cluster.signing.required=true` refuses unsigned messages and
   refuses to start without a key. Without a key only a WARN is logged. During a rolling upgrade
-  keep `required=false` until every node carries the key.
+  keep `required=false` until every node carries the key. With a key, a node never forgets a nonce
+  before its message expires; one that already remembers `eddi.cluster.signing.max-remembered-nonces`
+  (500,000) refuses further signed messages instead (`reason="nonce_capacity"`).
 - **Webhook de-duplication fails closed** (`503`) while NATS is unreachable, under
   `eddi.cluster.degraded.nonces=reject` (the default).
 - **Duplicate node ids are detected.** A twin stops announcing, and the new `cluster-node-identity`
@@ -427,3 +442,122 @@ DNS lookups made by this check now give up after `eddi.security.ssrf-protection.
 count as "does not resolve", so with protection on a call to a host whose name server answers slower than that is
 refused instead of waiting for the operating system's resolver. Raise the property if your resolver is that slow.
 See [security.md](security.md#ssrf-protection--urlvalidationutils) and [httpcalls.md](httpcalls.md).
+
+### Email: `maxRepliesPerThreadPerHour` counts the mail thread
+
+In email conversation mode, `maxRepliesPerThreadPerHour` used to count the replies of one *conversation*. A thread
+with several allowed senders has one conversation per sender, so it could get that many times the cap. It now counts
+the replies of the mail *thread* (its first `References` id, else `In-Reply-To`, else the mail itself) across all of
+its conversations, and a conversation's own count still applies as well. The cap can only get stricter: a busy
+thread with several participants may now get fewer replies per hour than before. Replies written before the upgrade
+carry no thread key and do not count, so the first hour after the upgrade allows at most one extra round. Nothing to
+migrate: PostgreSQL adds the `thread_key` column on first use and then builds its index `CONCURRENTLY` in the
+background, so a large ledger keeps taking writes (until it is built, the thread count runs without it); MongoDB adds
+the index. See
+[Email Integration](email-integration.md#delivery-retries-limits).
+
+Everything else of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
+before), and the new per-target `mentions`, `addresses` and `allowedSenders` do nothing until set. The Manager
+preselects `actWhen: addressed` for **new** email integrations only.
+
+### Behavior rules with `tagMatches` or a reference-less `dependency`
+
+Two condition configs are now refused when you save a ruleset: a `deploymentContext` condition with a
+non-blank `tagMatches`, and a `dependency` condition without a `reference`. Neither could ever match.
+Rulesets that already carry one are **not** refused: they still deploy, import, sync and duplicate,
+and each such condition logs a WARN naming the ruleset and the rule. The condition evaluates as it
+did before, so it never matches, and a rule that negates it keeps firing on every turn.
+
+What you will see: the WARN at deploy, and a 400 naming the rule the next time you save that
+ruleset. Repair the two conditions differently:
+
+- **`deploymentContext` with `tagMatches`:** remove the `tagMatches` field. This changes what the
+  rule does when it was negated. A negated `tagMatches` was always true, so the rule fired in every
+  environment; after removing the field, a remaining `when` (for example `"production"`) is
+  evaluated for real, so the negation now fails in that environment: the rule stops firing in
+  production and keeps firing everywhere else. To keep it unconditional, remove the condition
+  together with its negation, or replace it with one that is always true.
+- **`dependency` without `reference`:** there is no field to remove. Add the `reference` naming the
+  rule it depends on, or replace or remove the condition after checking what the rule was meant to
+  do.
+
+See [behavior-rules.md](behavior-rules.md#deployment-context).
+
+### Helm chart 3.0.0: TLS on an authenticated Ingress, SSRF protection on by default
+
+Chart 3.0.0 is a major version because an unchanged values file can break in three ways: the first two
+when it sets `eddi.oidc.enabled` or `ingress.enabled`, the third whatever it sets. It takes the place of
+2.15.0, which was never released. The
+Kustomize `production` overlay turns the same SSRF protection on (`EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
+in `eddi-config`); compose installs keep it off.
+
+- **The render fails** when `ingress.enabled` and `eddi.oidc.enabled` are both on and `ingress.tls` is
+  empty, because bearer tokens, secret values and vault master keys would cross that Ingress in cleartext.
+  If TLS is terminated elsewhere (controller annotations such as an ALB certificate ARN or a GKE managed
+  certificate, a load balancer or a service mesh in front), set `ingress.allowPlainHttp=true`.
+- **Calls to private addresses are refused at runtime.** `eddi.security.ssrfProtection.enabled` is empty by
+  default and then follows the install: on when `eddi.oidc.enabled` or `ingress.enabled` is true. The
+  upgrade succeeds, and the first call to an agent-configured target on a private address fails: an
+  httpcall, an LLM base URL (an in-cluster model server such as `http://ollama.ai.svc:11434`), an
+  embedding endpoint, a vector-store host (the chart's PostgreSQL used for pgvector) or an OpenAPI spec
+  location. List each such `host:port` in `eddi.security.ssrfProtection.allowedHosts` (keep the default
+  `127.0.0.1:7070` and `localhost:7070` entries), or set `eddi.security.ssrfProtection.enabled=false` to
+  keep the previous behaviour. MCP server and A2A peer URLs honour the list only on images newer than
+  6.7.1. On 6.7.1 and older, the chart's default `appVersion` among them, an in-cluster MCP server or A2A
+  peer stays refused whatever the list says, so such an install needs `enabled=false` (or a public address
+  for that server).
+- **A pre-escaped credential stops working, on any image.** The chart now escapes `postgres.username` and
+  `postgres.password` for the properties file EDDI reads (the `eddi.propertyValue` helper); before, they
+  were written raw. A value written pre-escaped for the raw file (a backslash written `\\`, or `$${`) is
+  escaped a second time, so EDDI's database logins fail from the chart upgrade on. Write the plain value
+  before you upgrade the chart. Only a `$$` workaround depends on the image: images up to 6.7.1 still read
+  it as `$`, images after 6.7.1 read it as written, so write it plain when the install moves to such an
+  image. On images up to 6.7.1, an external NATS credential (`nats.externalUsername` /
+  `nats.externalPassword`) holding a backslash together with `${` read back correctly before and no longer
+  does; on those images, avoid that combination.
+
+If you write `postgres-secrets.properties` or `application-secrets.properties` yourself
+(`postgres.existingSecret`, the Kustomize `eddi-secrets` Secret), a `$${` written for a literal `${` is read
+differently on images after 6.7.1: their SmallRye Config expands only a value holding `${` and then takes a
+backslash as its escape character, so in such a value write each `$` as `\\$` and each backslash as `\\\\`
+in the file, as `eddi.propertyValue` does. A value without `${` is not expanded, but the file is still read as
+Java properties, so a backslash in it is still an escape character: write `ab\\cd` in the file to keep the
+password `ab\cd`.
+
+See [kubernetes.md](kubernetes.md) and [security.md](security.md#ssrf-protection--urlvalidationutils).
+
+### OAuth connection grants are bound to the client credential that obtained them
+
+A stored OAuth token is now handed out only while the connection's client secret (or private key) is the one it
+was obtained with; a grant stored before the upgrade carries no such binding and is renewed once on its next use.
+Two steps may need doing **before** a replica of this release serves traffic:
+
+- **PostgreSQL with a database role that may not run DDL.** The grant store adds a column to `connection_grants`
+  on first use, which such a role cannot do, and the store then refuses a table without it: every grant read and
+  write of the new replicas fails, and every connection call with them. Have the schema owner run
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+  ```
+
+  first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+- **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
+  under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
+  access token is still valid. The queries that list them, and the rest of the cutover, are in
+  [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
+
+The production image now sets `GC_TIME_RATIO=12`, `GC_MIN_HEAP_FREE_RATIO=40` and `GC_MAX_HEAP_FREE_RATIO=70` next to
+`GC_CONTAINER_OPTIONS=-XX:+UseG1GC`; the base image's entrypoint used to pass 4, 10 and 20. A deployment that overrides
+only **one** of the two heap-free ratios can now fail to start: `GC_MAX_HEAP_FREE_RATIO` set alone below 40 used to be
+paired with 10 and is now paired with 40, and the JVM stops with
+
+```
+MinHeapFreeRatio (40) must be less than or equal to MaxHeapFreeRatio (30)
+Error: Could not create the Java Virtual Machine.
+```
+
+With the `Recreate` strategy the old pod is already gone when that happens. Set both variables, with the minimum not
+above the maximum. `GC_TIME_RATIO` alone is safe. See [Garbage collector](kubernetes.md#garbage-collector).

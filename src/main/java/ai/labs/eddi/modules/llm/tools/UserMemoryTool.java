@@ -58,6 +58,8 @@ public class UserMemoryTool {
     private static final String TURN_DISCARDED_REFUSAL = "⚠️ This turn has been cancelled; nothing was stored or changed.";
     private static final String RESERVED_KEY_REFUSAL = "⚠️ Keys starting with '%s' are reserved for GDPR bookkeeping and cannot be "
             + "written or forgotten by an agent.";
+    private static final String ENGINE_KEY_REFUSAL = "⚠️ Keys starting with '%s' are the conversation's own engine properties and "
+            + "cannot be stored as memories. Choose another key.";
 
     private final IUserMemoryStore store;
     private final String userId;
@@ -81,6 +83,14 @@ public class UserMemoryTool {
      * that lifts the marker for property writes never sees this one.
      */
     private final Consumer<String> keyWritten;
+
+    /**
+     * The origin taint of the conversation this tool serves
+     * ({@code TurnOrigin#ofConversation}), {@code null} when no mail started it.
+     * Every fact it writes carries it, and an untainted conversation is shown no
+     * tainted entry.
+     */
+    private final String origin;
 
     public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
             AgentConfiguration.UserMemoryConfig config) {
@@ -143,6 +153,19 @@ public class UserMemoryTool {
     public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
             AgentConfiguration.UserMemoryConfig config, BooleanSupplier turnDiscarded, TurnCounter writesThisTurn,
             Consumer<String> keyWritten, boolean peerVerification) {
+        this(store, userId, agentId, conversationId, groupIds, config, turnDiscarded, writesThisTurn, keyWritten, peerVerification, null);
+    }
+
+    /**
+     * @param origin
+     *            the origin taint of the conversation
+     *            ({@code TurnOrigin#ofConversation}, computed on the turn's
+     *            thread), {@code null} when no mail started it
+     */
+    public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
+            AgentConfiguration.UserMemoryConfig config, BooleanSupplier turnDiscarded, TurnCounter writesThisTurn,
+            Consumer<String> keyWritten, boolean peerVerification, String origin) {
+        this.origin = origin == null || origin.isBlank() ? null : origin;
         this.peerVerification = peerVerification;
         this.keyWritten = keyWritten != null ? keyWritten : key -> {
         };
@@ -180,6 +203,12 @@ public class UserMemoryTool {
         if (IUserMemoryStore.isReservedKey(key.trim())) {
             return RESERVED_KEY_REFUSAL.formatted(IUserMemoryStore.RESERVED_KEY_PREFIX);
         }
+        // The engine's own conversation properties (the rolling summary and its step
+        // marker): a memory under such a key would replace them in every conversation
+        // of this user (A6).
+        if (IUserMemoryStore.isEngineKey(key)) {
+            return ENGINE_KEY_REFUSAL.formatted(IUserMemoryStore.ENGINE_KEY_PREFIX);
+        }
 
         // Guardrail: value length
         if (value != null && value.length() > guardrails.getMaxValueLength()) {
@@ -211,6 +240,17 @@ public class UserMemoryTool {
                     allowedVisibilities().stream().map(Enum::name).collect(Collectors.joining(", ")));
         }
 
+        // A group entry is found through the reader's group ids. Written outside any
+        // group it has none, and no reader ever matches it: not as a property, not in
+        // recallMemories, not even for the agent that wrote it. So it is stored as
+        // self, the one scope that keeps it reachable without widening it - the rule
+        // a longTerm property follows (ConversationGroups.persistedVisibility). After
+        // the check above on purpose: what must be permitted is the scope that was
+        // asked for, and narrowing never needs a permission.
+        if (vis == Visibility.group && groupIds.isEmpty()) {
+            vis = Visibility.self;
+        }
+
         if (turnDiscarded.getAsBoolean()) {
             return TURN_DISCARDED_REFUSAL;
         }
@@ -231,7 +271,10 @@ public class UserMemoryTool {
             if (existing != null && existing.assessment() == UserMemoryEntry.Assessment.ACCEPTED && Objects.equals(existing.value(), value)
                     && Objects.equals(existing.category(), normalizedCategory)
                     && existing.visibility() == vis
-                    && (vis != Visibility.group || Set.copyOf(existing.groupIds()).equals(Set.copyOf(groupIds)))) {
+                    && (vis != Visibility.group || Set.copyOf(existing.groupIds()).equals(Set.copyOf(groupIds)))
+                    // An untainted conversation re-stating a value a mail-started one wrote
+                    // confirms it: that write clears the taint (UserMemoryEntry#origin).
+                    && !(existing.isTainted() && origin == null)) {
                 return "✅ Already remembered (unchanged): %s = %s [%s, %s]".formatted(trimmedKey, value, normalizedCategory, vis);
             }
 
@@ -275,7 +318,7 @@ public class UserMemoryTool {
             }
 
             UserMemoryEntry entry = UserMemoryEntry.fromToolCall(userId, agentId, conversationId, groupIds, trimmedKey, value, normalizedCategory,
-                    vis);
+                    vis).withOrigin(origin);
             // Checked again right before the write: the reads above take time, and a
             // GDPR erasure that started meanwhile has already signalled this turn.
             if (turnDiscarded.getAsBoolean()) {
@@ -351,9 +394,19 @@ public class UserMemoryTool {
         try {
             // An agent that requires peer verification is shown no memory another agent
             // wrote; the store leaves those out before the recall limit.
-            List<UserMemoryEntry> entries = peerVerification
-                    ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries())
-                    : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries());
+            // An untainted conversation is shown no tainted entry; the store leaves those
+            // out before the recall limit as well.
+            List<UserMemoryEntry> entries;
+            if (origin != null) {
+                entries = peerVerification
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries(),
+                                true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries(), true);
+            } else {
+                entries = peerVerification
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries())
+                        : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries());
+            }
 
             if (entries.isEmpty()) {
                 return "No memories found for this user.";
@@ -663,6 +716,11 @@ public class UserMemoryTool {
      */
     private boolean isVisibleToThisAgent(UserMemoryEntry entry) {
         if (entry == null || !readableUnderPeerVerification(entry)) {
+            return false;
+        }
+        // What a mail-started conversation wrote is not shown to one no mail started —
+        // not by search, and not as a key to forget either.
+        if (origin == null && entry.isTainted()) {
             return false;
         }
         if (agentId != null && agentId.equals(entry.sourceAgentId())) {

@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.cluster;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -33,6 +34,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 /**
@@ -83,7 +86,6 @@ public class ClusterMessageSigner {
     private static final String SCHEME = "v1";
     private static final String DOMAIN = "eddi-cluster-msg-v1";
     private static final int NONCE_BYTES = 16;
-    private static final long MAX_REMEMBERED_NONCES = 200_000L;
     /**
      * A sealed value is a user-id hash; anything larger is a caller bug, not data
      * to seal.
@@ -94,7 +96,13 @@ public class ClusterMessageSigner {
      * Why a message was refused; the tag of {@code eddi.cluster.signing.rejected}.
      */
     public enum Rejection {
-        UNSIGNED, MALFORMED, UNKNOWN_KEY, BAD_SIGNATURE, EXPIRED, REPLAYED
+        UNSIGNED, MALFORMED, UNKNOWN_KEY, BAD_SIGNATURE, EXPIRED, REPLAYED,
+        /**
+         * Valid and fresh, but this node already remembers
+         * {@code eddi.cluster.signing.max-remembered-nonces} unexpired nonces and could
+         * not remember this one, so it could not refuse a replay of it.
+         */
+        NONCE_CAPACITY
     }
 
     /**
@@ -131,13 +139,40 @@ public class ClusterMessageSigner {
     private final SecureRandom random = new SecureRandom();
     private final Set<String> warnedUnsigned = ConcurrentHashMap.newKeySet();
     private final Set<String> warnedRejections = ConcurrentHashMap.newKeySet();
-    private final Cache<String, Boolean> seenNonces;
+    /** Nonce of every accepted message, until that message's own expiry. */
+    private final Cache<String, Long> seenNonces;
+    private final long maxRememberedNonces;
+    /**
+     * Nonces events may not take, kept for RPCs: an event's nonce is remembered for
+     * the whole event retention (about an hour), an RPC's for its 60-second window,
+     * so without a reserve a steady stream of cache-evict events could fill the
+     * cache and leave an admin-drain or GDPR-stop RPC refused for capacity.
+     */
+    private final long rpcReserve;
+    /** The share of the nonce capacity kept for RPCs: one tenth. */
+    static final int RPC_RESERVE_DIVISOR = 10;
     private LongSupplier clock = System::currentTimeMillis;
+    /**
+     * The latest time {@link #verifierNow} has read; see there. Starts below any
+     * real reading.
+     */
+    private final AtomicLong verifiedUpTo = new AtomicLong(Long.MIN_VALUE);
+    /**
+     * When this process began verifying, on {@link #clock}. The nonces of the
+     * messages a previous run of this node accepted are gone with its memory, so a
+     * message signed before this process started could be such a message, replayed.
+     * A starting node subscribes to events from now on and loads its state from the
+     * database, so it needs none of them: anything signed more than
+     * {@link #maxAge()} (the RPC window, which also absorbs clock skew between
+     * nodes) before this time is refused as expired, whatever its own window.
+     */
+    private volatile long startedAt;
 
     @Inject
     public ClusterMessageSigner(ClusterSigningConfig config, MeterRegistry meterRegistry) {
         this.config = config;
         this.meterRegistry = meterRegistry;
+        this.startedAt = clock.getAsLong();
         Optional<String> key = config.key();
         if (key.isPresent() && key.get().length() < ClusterSigningConfig.MIN_KEY_LENGTH) {
             throw new IllegalStateException("eddi.cluster.signing.key is shorter than " + ClusterSigningConfig.MIN_KEY_LENGTH
@@ -165,9 +200,34 @@ public class ClusterMessageSigner {
                 }
             }
         }
-        Duration window = config.maxAge() == null ? Duration.ofSeconds(60) : config.maxAge();
-        this.seenNonces = Caffeine.newBuilder().maximumSize(MAX_REMEMBERED_NONCES)
-                .expireAfterWrite(window.multipliedBy(2).plusHours(2)).build();
+        this.maxRememberedNonces = config.maxRememberedNonces() > 0
+                ? config.maxRememberedNonces()
+                : ClusterSigningConfig.DEFAULT_MAX_REMEMBERED_NONCES;
+        this.rpcReserve = maxRememberedNonces / RPC_RESERVE_DIVISOR;
+        // No maximumSize: a size bound EVICTS, and an evicted nonce whose message is
+        // still inside its window can be replayed. Each nonce is kept exactly until
+        // its own message expires (ts + window, on the verifier's clock) and no
+        // longer, and a full cache refuses new messages instead (see verify).
+        this.seenNonces = Caffeine.newBuilder()
+                .ticker(() -> TimeUnit.MILLISECONDS.toNanos(verifierNow()))
+                .expireAfter(new Expiry<String, Long>() {
+                    @Override
+                    public long expireAfterCreate(String nonce, Long expiresAt, long currentTime) {
+                        // From the ticker reading Caffeine adds this to, not a second
+                        // clock read: a later read shortened the retention by the gap.
+                        return TimeUnit.MILLISECONDS.toNanos(Math.max(1, expiresAt - TimeUnit.NANOSECONDS.toMillis(currentTime)));
+                    }
+
+                    @Override
+                    public long expireAfterUpdate(String nonce, Long expiresAt, long currentTime, long currentDuration) {
+                        return currentDuration;
+                    }
+
+                    @Override
+                    public long expireAfterRead(String nonce, Long expiresAt, long currentTime, long currentDuration) {
+                        return currentDuration;
+                    }
+                }).build();
         if (config.required() || !verificationKeys.isEmpty()) {
             // Only a node that can refuse anything gets the zero series.
             for (String kind : VERIFIED_KINDS) {
@@ -190,7 +250,43 @@ public class ClusterMessageSigner {
     /** For tests: the clock signatures are stamped and checked with. */
     public ClusterMessageSigner withClock(LongSupplier clock) {
         this.clock = clock;
+        verifiedUpTo.set(Long.MIN_VALUE);
+        startedAt = clock.getAsLong();
         return this;
+    }
+
+    /**
+     * The clock that freshness and nonce expiry are judged by: the wall clock, but
+     * never earlier than it has already read.
+     * <p>
+     * A nonce is forgotten once its message is no longer fresh. On the plain wall
+     * clock that was only true until the clock stepped back (an NTP correction, a
+     * VM resumed from a snapshot): the forgotten message was fresh again, its nonce
+     * was no longer remembered, and a captured copy was accepted a second time.
+     * Judged on a clock that does not go back, a message that has expired stays
+     * expired, so forgetting its nonce is safe whatever the wall clock does later.
+     * <p>
+     * The cost: a node whose clock ran ahead and is then corrected back by more
+     * than the window refuses its peers' messages as expired until its wall clock
+     * catches up with the latest reading, or it restarts. A step back smaller than
+     * the window costs nothing. Signing keeps the wall clock, so the messages this
+     * node sends are not affected.
+     */
+    private long verifierNow() {
+        return verifiedUpTo.accumulateAndGet(clock.getAsLong(), Math::max);
+    }
+
+    /** See {@link #startedAt}. */
+    private boolean signedBeforeThisProcess(long ts) {
+        Duration tolerance = config.maxAge() != null ? config.maxAge() : Duration.ofSeconds(60);
+        return ts < startedAt - tolerance.toMillis();
+    }
+
+    /**
+     * For tests: removes the nonces whose messages have expired now, not lazily.
+     */
+    void forgetExpiredNonces() {
+        seenNonces.cleanUp();
     }
 
     /** Logs the mode once at boot (cluster mode only). */
@@ -307,14 +403,51 @@ public class ClusterMessageSigner {
         if (!MessageDigest.isEqual(expected, provided)) {
             return rejected(kind, Rejection.BAD_SIGNATURE);
         }
-        long now = clock.getAsLong();
+        long now = verifierNow();
         if (Math.abs(now - ts) > window.toMillis()) {
             return rejected(kind, Rejection.EXPIRED);
         }
-        if (rememberNonce && seenNonces.asMap().putIfAbsent(kind + ":" + fields.get("n"), Boolean.TRUE) != null) {
-            return rejected(kind, Rejection.REPLAYED);
+        if (rememberNonce) {
+            if (signedBeforeThisProcess(ts)) {
+                // Its nonce, if a previous run of this node saw it, died with that run.
+                return rejected(kind, Rejection.EXPIRED);
+            }
+            String nonceKey = kind + ":" + fields.get("n");
+            if (seenNonces.getIfPresent(nonceKey) != null) {
+                return rejected(kind, Rejection.REPLAYED);
+            }
+            if (!hasRoomForNonce(kind)) {
+                // Fail closed: accepting a message whose nonce cannot be remembered
+                // is accepting its replay too.
+                return rejected(kind, Rejection.NONCE_CAPACITY);
+            }
+            // Kept through the last millisecond the freshness check above still passes.
+            if (seenNonces.asMap().putIfAbsent(nonceKey, ts + window.toMillis() + 1) != null) {
+                return rejected(kind, Rejection.REPLAYED);
+            }
+            // Checked again: a thread paused after the first check could find the
+            // earlier copy's nonce already expired, and record this stale one.
+            if (Math.abs(verifierNow() - ts) > window.toMillis()) {
+                return rejected(kind, Rejection.EXPIRED);
+            }
         }
         return Verdict.accept(fields.get("n"));
+    }
+
+    /**
+     * Whether another nonce may be remembered. Expired nonces are swept first, so
+     * only nonces whose messages could still be replayed count. Checked before the
+     * insert, so concurrent verifications may overshoot the bound by at most the
+     * number of verifying threads. An event may fill the cache only up to the
+     * capacity less {@link #rpcReserve}; RPCs and their replies may use all of it.
+     */
+    private boolean hasRoomForNonce(String kind) {
+        long limit = "event".equals(kind) ? maxRememberedNonces - rpcReserve : maxRememberedNonces;
+        if (seenNonces.estimatedSize() < limit) {
+            return true;
+        }
+        seenNonces.cleanUp();
+        return seenNonces.estimatedSize() < limit;
     }
 
     private Counter rejectionCounter(String kind, Rejection why) {

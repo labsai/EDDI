@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.model.SecretReference;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Service Provider Interface for secrets management. Implementations handle the
@@ -237,6 +238,58 @@ public interface ISecretProvider {
     SecretMetadata getMetadata(SecretReference reference) throws SecretNotFoundException, SecretProviderException;
 
     /**
+     * Resolve a secret together with the metadata of the very stored record its
+     * value was decrypted from: one read of the record, so the plaintext, its
+     * checksum, its agent grant and its {@code allowedHosts} are one state of the
+     * secret, whatever writes land around the call.
+     * <p>
+     * {@link #getMetadata} and {@link #resolve} are two reads. Between them a write
+     * can replace the value, and one that replaces it and then puts the old one
+     * back leaves the metadata on both sides equal while the value read in between
+     * is the other one, so a caller that compares checksums around a
+     * {@code resolve} can still pair a value with a revision it does not belong to
+     * (#1179). A caller that stores something derived from the value under the
+     * revision's fingerprint (an OAuth token minted with a client secret) needs the
+     * pair this answers.
+     * <p>
+     * {@code beforeDecrypt} is given that record's metadata before anything is
+     * decrypted, so a caller that refuses the revision (its grant does not admit
+     * the asker, its {@code allowedHosts} leaves the destination out) has nothing
+     * decrypted for it. Whatever it throws propagates unchanged.
+     * <p>
+     * The default cannot give that guarantee and refuses rather than fall back to
+     * the two reads; the vault provider implements it.
+     *
+     * @param reference
+     *            the secret reference to resolve
+     * @param beforeDecrypt
+     *            run on the record's metadata before it is decrypted; throws to
+     *            refuse it. {@code null} checks nothing
+     * @return the plaintext and the metadata of the record it came from, never
+     *         {@code null}
+     * @throws SecretNotFoundException
+     *             if the secret does not exist
+     * @throws SecretProviderException
+     *             if resolution fails, or the provider cannot read the two together
+     */
+    default ResolvedSecret resolveWithMetadata(SecretReference reference, Consumer<SecretMetadata> beforeDecrypt)
+            throws SecretNotFoundException, SecretProviderException {
+        throw new SecretProviderException(getClass().getSimpleName() + " cannot read a secret's value together with its metadata");
+    }
+
+    /**
+     * A plaintext and the metadata of the stored record it was decrypted from; see
+     * {@link #resolveWithMetadata}. {@code toString} never shows the plaintext.
+     */
+    record ResolvedSecret(String plaintext, SecretMetadata metadata) {
+
+        @Override
+        public String toString() {
+            return "ResolvedSecret[plaintext=<REDACTED>, metadata=" + metadata + "]";
+        }
+    }
+
+    /**
      * List all secret keys for a given tenant.
      *
      * @param tenantId
@@ -246,6 +299,21 @@ public interface ISecretProvider {
      *             if the operation fails
      */
     List<SecretMetadata> listKeys(String tenantId) throws SecretProviderException;
+
+    /**
+     * Every tenant this provider holds secrets for — at least the default tenant.
+     * <p>
+     * For sweeps that must reach every grant, such as removing a permanently
+     * deleted agent from them ({@link VaultGrantService#revokeDeletedAgent}). The
+     * default answers the default tenant only, which is all a provider without
+     * tenant bookkeeping can promise.
+     *
+     * @throws SecretProviderException
+     *             if the tenants cannot be read
+     */
+    default List<String> listTenants() throws SecretProviderException {
+        return List.of(SecretReference.DEFAULT_TENANT);
+    }
 
     /**
      * Whether {@code storedChecksum} — as returned in {@link SecretMetadata} — is

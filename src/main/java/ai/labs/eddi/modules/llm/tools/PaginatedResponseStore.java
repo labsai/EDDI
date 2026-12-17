@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.caching.IWeighedValue;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -151,7 +152,16 @@ public class PaginatedResponseStore {
 
     // === Records ===
 
-    record PaginatedResponse(String toolName, List<String> pages, int totalCharacters) {
+    record PaginatedResponse(String toolName, List<String> pages, int totalCharacters) implements IWeighedValue {
+
+        /**
+         * The cache is bounded by the characters it holds (see
+         * {@code CacheFactory.maximumWeightFor}).
+         */
+        @Override
+        public int weight() {
+            return totalCharacters;
+        }
     }
 
     /**

@@ -107,6 +107,26 @@ public interface IRestRagIngestion {
                            @QueryParam("version") Integer version);
 
     @GET
+    @Path("/{id}/sources/{sourceId}/drive/folders")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "200", description = "One level of folders: {folders: [{id, name}], nextPageToken}.")
+    @APIResponse(responseCode = "400", description = "Not a Google Drive source, a malformed parentId or pageToken, "
+            + "or a folder of another drive.")
+    @APIResponse(responseCode = "404", description = "No such knowledge base, source or folder.")
+    @APIResponse(responseCode = "422", description = "The source's connection cannot read the drive or folder.")
+    @Operation(summary = "List one level of a Google Drive source's folders",
+               description = "Read-only, for the folder picker: the subfolders of one folder of the source's Shared "
+                       + "Drive (parentId=root for the top level), at most 200 per page, through the saved source's "
+                       + "own connection. Folders only — never a file or any file's content. Needs EDIT on the "
+                       + "knowledge base, like running the source.")
+    Response listDriveFolders(@PathParam("id") String ragConfigId,
+                              @PathParam("sourceId") String sourceId,
+                              @Parameter(name = "version", required = true, example = "1")
+                              @QueryParam("version") Integer version,
+                              @QueryParam("parentId") String parentId,
+                              @QueryParam("pageToken") String pageToken);
+
+    @GET
     @Path("/{id}/sources/{sourceId}/runs")
     @Produces(MediaType.APPLICATION_JSON)
     @APIResponse(responseCode = "200", description = "Run history, newest first.")
@@ -118,6 +138,31 @@ public interface IRestRagIngestion {
                             @QueryParam("version") Integer version,
                             @QueryParam("limit")
                             @DefaultValue("20") Integer limit);
+
+    @GET
+    @Path("/{id}/sources/{sourceId}/work")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "200", description = "Counts of the source's work table by state.")
+    @Operation(summary = "Ingestion work queue progress",
+               description = "What the source's work table holds now: documents queued to be fetched and embedded, "
+                       + "deferred (waiting for a throttle, a backoff or a budget), in flight, done and failed for "
+                       + "good, and when the next deferred document is due.")
+    Response readSourceWork(@PathParam("id") String ragConfigId,
+                            @PathParam("sourceId") String sourceId,
+                            @Parameter(name = "version", required = true, example = "1")
+                            @QueryParam("version") Integer version);
+
+    @POST
+    @Path("/{id}/sources/{sourceId}/retry-failed")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "200", description = "How many failed documents were queued again.")
+    @Operation(summary = "Retry failed documents",
+               description = "Queues every document of this source that failed too often to be retried "
+                       + "automatically, and wakes the source's drain.")
+    Response retryFailedDocuments(@PathParam("id") String ragConfigId,
+                                  @PathParam("sourceId") String sourceId,
+                                  @Parameter(name = "version", required = true, example = "1")
+                                  @QueryParam("version") Integer version);
 
     // --- Uploaded files (sources of type "upload") ---
 
@@ -337,4 +382,35 @@ public interface IRestRagIngestion {
                          @PathParam("sourceId") String sourceId,
                          @Parameter(name = "version", required = true, example = "1")
                          @QueryParam("version") Integer version);
+
+    @GET
+    @Path("/{id}/vector-space")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "200", description = "The embedding space the vector store holds, the one this knowledge base "
+            + "is configured for, and whether they match.")
+    @Operation(summary = "Read the vector space",
+               description = "Which embedding model (provider, model, vector size) the vectors in this knowledge base's external "
+                       + "vector store were made with, and the one the configuration now names. When they differ, searching and "
+                       + "ingesting are refused until the knowledge base is re-embedded. In-memory knowledge bases are not tracked "
+                       + "(a changed embedding configuration replaces their store).")
+    Response readVectorSpace(@PathParam("id") String ragConfigId,
+                             @Parameter(name = "version", required = true, example = "1")
+                             @QueryParam("version") Integer version);
+
+    @POST
+    @Path("/{id}/reembed")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "202", description = "The vectors were removed and a run of every enabled source was started; "
+            + "follow each run with GET /{id}/sources/{sourceId}/runs.")
+    @APIResponse(responseCode = "403", description = "A source names a connection the caller may not use; nothing was changed.")
+    @APIResponse(responseCode = "409", description = "A run is in flight for one of the sources; nothing was changed.")
+    @Operation(summary = "Re-embed a knowledge base",
+               description = "Removes every vector of this knowledge base from its vector store, records the embedding model it is "
+                       + "configured for as the one the store now holds, forgets the ingestion state of every source and starts a "
+                       + "run of each enabled source, which embeds everything again. Documents sent through POST /ingest are "
+                       + "not kept by EDDI: they are removed with the vectors and listed as not re-embedded — send them again. "
+                       + "Needed after the embedding model, provider or vector size of a knowledge base changed.")
+    Response reembed(@PathParam("id") String ragConfigId,
+                     @Parameter(name = "version", required = true, example = "1")
+                     @QueryParam("version") Integer version);
 }

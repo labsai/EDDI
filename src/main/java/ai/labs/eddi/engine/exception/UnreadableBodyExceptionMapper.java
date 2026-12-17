@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.exception;
 
+import ai.labs.eddi.engine.org.OrgNeutral;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Context;
@@ -11,6 +12,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import tools.jackson.core.JacksonException;
 
 /**
  * Gives an unreadable JSON request body a message.
@@ -28,6 +30,7 @@ import jakarta.ws.rs.ext.Provider;
  * mapper.
  */
 @Provider
+@OrgNeutral("maps an exception to an HTTP response; reads no org data")
 public class UnreadableBodyExceptionMapper implements ExceptionMapper<WebApplicationException> {
     @Context
     UriInfo uriInfo;
@@ -35,9 +38,16 @@ public class UnreadableBodyExceptionMapper implements ExceptionMapper<WebApplica
     @Override
     public Response toResponse(WebApplicationException exception) {
         Response original = exception.getResponse();
-        if (original != null && original.getStatus() == Response.Status.BAD_REQUEST.getStatusCode()
-                && !original.hasEntity() && exception.getCause() instanceof JsonProcessingException cause) {
-            return ErrorResponses.badRequest(JsonBodyErrors.describe(cause), uriInfo);
+        if (original != null && original.getStatus() == Response.Status.BAD_REQUEST.getStatusCode() && !original.hasEntity()) {
+            // Since Quarkus 4 the REST reader is Jackson 3, so the cause is a
+            // tools.jackson exception; the Jackson 2 branch stays for EDDI's own
+            // readers, which are still Jackson 2.
+            if (exception.getCause() instanceof JacksonException cause) {
+                return ErrorResponses.badRequest(Jackson3BodyErrors.describe(cause), uriInfo);
+            }
+            if (exception.getCause() instanceof JsonProcessingException cause) {
+                return ErrorResponses.badRequest(JsonBodyErrors.describe(cause), uriInfo);
+            }
         }
         return original;
     }

@@ -6,6 +6,8 @@ import { cn, hashColor, getInitials } from "@eddi/app-kit/lib/utils";
 import { Badge } from "@eddi/ui";
 import type { TranscriptEntry, TranscriptEntryType, DiscussionStyle, TaskDefinition } from "@eddi/app-kit/lib/api/groups";
 import { entryTypeInfo, hasEnvelopeData } from "@eddi/app-kit/lib/api/groups";
+import { entryTurnOutcome } from "@eddi/core/groups";
+import { turnOutcomeLabel } from "@eddi/conversation/team";
 import { truncateContent, safeFormatDate } from "@eddi/conversation/team";
 import { isStructuredBody, readEntryBody } from "@eddi/conversation/team";
 import { StructuredEntryBody } from "@eddi/conversation/team";
@@ -106,7 +108,12 @@ export function AgentResponseCard({ entry, isSpeaking, toolName, allowHtml, disc
   const { t } = useTranslation();
   const info = entryTypeInfo(entry.type);
   const isSynthesis = entry.type === "SYNTHESIS";
-  const isError = entry.type === "ERROR" || entry.type === "SKIPPED";
+  // How the turn ended decides before the type does: a turn that timed out in an
+  // OPINION phase is still `type: "OPINION"`, with no content and its reason in
+  // `errorReason`. Legacy entries (no outcome) read by type, as the backend does.
+  // A live placeholder still speaking has no outcome yet.
+  const turnOutcome = entryTurnOutcome(entry);
+  const isError = !isSpeaking && turnOutcome !== "ANSWERED";
   const isPlan = entry.type === "PLAN";
   const isVerification = entry.type === "VERIFICATION";
   const isTaskResult = entry.type === "TASK_RESULT";
@@ -240,6 +247,19 @@ export function AgentResponseCard({ entry, isSpeaking, toolName, allowHtml, disc
                 ? t("groups.usingTool", "using {{tool}}…", { tool: humanizeToolName(toolName) || toolName })
                 : t("groups.responding", "responding…")}
             </span>
+          </div>
+        ) : isError ? (
+          // Never the content: a turn that did not answer said nothing.
+          <div
+            className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground italic"
+            data-testid="transcript-unanswered-turn"
+            data-outcome={turnOutcome}
+          >
+            <span className="text-[10px] rounded-full bg-muted px-2 py-0.5 not-italic">
+              {turnOutcome === "SKIPPED" ? "⏭️ " : "⚠️ "}
+              {turnOutcomeLabel(t, turnOutcome)}
+            </span>
+            {entry.errorReason && <span className="text-xs">{entry.errorReason}</span>}
           </div>
         ) : isStructuredBody(body) ? (
           <StructuredEntryBody body={body} />

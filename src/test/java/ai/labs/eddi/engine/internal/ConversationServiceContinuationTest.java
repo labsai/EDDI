@@ -30,6 +30,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSn
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -40,6 +41,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -58,6 +60,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
@@ -177,19 +180,130 @@ class ConversationServiceContinuationTest {
         @Test
         @DisplayName("the next turn is armed only after the turn that asked for it was committed")
         void armedAfterTheCommit() throws Exception {
+            when(scheduleStore.createScheduleIfAbsent(any())).thenReturn(true);
             say(new InputData("start the job", new HashMap<>()));
             runQueuedTurns(1);
 
             InOrder order = inOrder(conversationMemoryStore, scheduleStore);
             order.verify(conversationMemoryStore).storeConversationMemorySnapshot(any());
-            order.verify(scheduleStore).createSchedule(any());
-            assertEquals(1, ((Number) stepValue(persistedSnapshot(), ConversationContinuations.STEP_NEXT)).intValue(),
+            order.verify(scheduleStore).createScheduleIfAbsent(any());
+            ConversationMemorySnapshot committed = persistedSnapshot();
+            assertEquals(1, ((Number) stepValue(committed, ConversationContinuations.STEP_NEXT)).intValue(),
                     "the committed step says which continuation it scheduled");
 
             ScheduleConfiguration armed = armedSchedule();
             assertEquals("go on", armed.getMessage());
             assertEquals(1, armed.getMetadata().get(ConversationContinuations.METADATA_NUMBER_KEY));
             assertEquals(USER_ID, armed.getUserId());
+
+            // The outbox record went into the same write as the step: what a crash
+            // right after the commit leaves for the recovery sweep.
+            PendingContinuation pending = committed.getPendingContinuation();
+            assertNotNull(pending, "the committed turn carries its outbox record");
+            assertEquals(1, pending.getNumber());
+            assertEquals("go on", pending.getInput());
+            assertEquals(ENV.toString(), pending.getEnvironment(), "recorded with the turn's environment");
+            // A null id on both sides would pass the comparisons below (legacy rows
+            // have none), so the record must carry the committed step's decision.
+            assertNotNull(pending.getDecisionId(), "the outbox record names its decision");
+            assertEquals(pending.getDecisionId(), stepValue(committed, ConversationContinuations.STEP_DECISION),
+                    "the record names the committed step's decision");
+            assertEquals(pending.getDecisionId(), armed.getMetadata().get(ConversationContinuations.METADATA_DECISION_KEY));
+            assertEquals(ConversationContinuations.scheduleId(CONVERSATION_ID, 1, pending.getDecisionId()), armed.getId());
+        }
+
+        @Test
+        @DisplayName("the turn holds its continuation commit lock while its decision is written, and not while it arms")
+        void commitLockHeldThroughTheWrite() throws Exception {
+            // What a cancel waits on before it withdraws: held through the write that
+            // stores the decision, released before the arm (and its long-term writes).
+            var heldDuringWrite = new AtomicReference<Boolean>();
+            var heldDuringArm = new AtomicReference<Boolean>();
+            doAnswer(inv -> {
+                heldDuringWrite.set(builtOver.getLast().continuationCommitLock().isHeldByCurrentThread());
+                return CONVERSATION_ID;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            doAnswer(inv -> {
+                heldDuringArm.set(builtOver.getLast().continuationCommitLock().isHeldByCurrentThread());
+                return true;
+            }).when(scheduleStore).createScheduleIfAbsent(any());
+
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertEquals(Boolean.TRUE, heldDuringWrite.get(), "held while the decision is written");
+            assertEquals(Boolean.FALSE, heldDuringArm.get(), "released before the arm");
+            assertFalse(builtOver.getLast().continuationCommitLock().isLocked(), "released when the turn is done");
+            assertNotNull(persistedSnapshot().getPendingContinuation());
+        }
+
+        @Test
+        @DisplayName("a commit that fails releases the continuation commit lock, so a cancel does not wait on it")
+        void commitLockReleasedWhenTheWriteFails() throws Exception {
+            doThrow(new ResourceStoreException("down")).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertFalse(builtOver.getLast().continuationCommitLock().isLocked());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
+        }
+
+        @Test
+        @DisplayName("an administrator in their own conversation: bookedByAdmin is recorded although the arm runs after the binding ended")
+        void adminBookingSurvivesTheCompletionCallback() throws Exception {
+            var callers = new CallerIdentityContext(null, null);
+            // The request thread's caller: captured by say(), bound around the pipeline
+            // run,
+            // and gone again by the time the completion callback arms the continuation.
+            callers.bind(new CallerIdentity(null, USER_ID, null, Map.of(), true));
+            try {
+                say(new InputData("start the job", new HashMap<>()));
+            } finally {
+                callers.clear();
+            }
+            runQueuedTurns(1);
+
+            assertEquals(Boolean.TRUE, armedSchedule().getMetadata().get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+        }
+
+        @Test
+        @DisplayName("an ordinary booking records bookedByAdmin false")
+        void ordinaryBookingRecordsFalse() throws Exception {
+            var callers = new CallerIdentityContext(null, null);
+            callers.bind(new CallerIdentity(null, USER_ID, null, Map.of(), false));
+            try {
+                say(new InputData("start the job", new HashMap<>()));
+            } finally {
+                callers.clear();
+            }
+            runQueuedTurns(1);
+
+            assertEquals(Boolean.FALSE, armedSchedule().getMetadata().get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+        }
+
+        @Test
+        @DisplayName("a turn with no caller in a person's conversation (e.g. a schedule fire) books an ordinary, re-checked chain")
+        void noCallerInAPersonsConversationRecordsFalse() throws Exception {
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertEquals(Boolean.FALSE, armedSchedule().getMetadata().get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+            assertNull(stepValue(persistedSnapshot(), ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+        }
+
+        @Test
+        @DisplayName("a turn no person drove in a channel user's conversation books a chain without the marker")
+        void noPersonBookingRecordsNoMarker() throws Exception {
+            var channelOwned = snapshot(1);
+            channelOwned.setUserId("slack:T1:U2");
+            doReturn(channelOwned).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertFalse(armedSchedule().getMetadata().containsKey(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+            // Persisted with the turn, so a turn that pauses keeps it across the resume.
+            assertEquals(Boolean.TRUE, stepValue(persistedSnapshot(), ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
         }
 
         @Test
@@ -200,7 +314,7 @@ class ConversationServiceContinuationTest {
             say(new InputData("start the job", new HashMap<>()));
             runQueuedTurns(1);
 
-            verify(scheduleStore, never()).createSchedule(any());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
             assertEquals(ConversationContinuations.REASON_DISABLED, stepValue(persistedSnapshot(), ConversationContinuations.STEP_REFUSED));
         }
 
@@ -213,7 +327,7 @@ class ConversationServiceContinuationTest {
             say(new InputData("start the job", new HashMap<>()));
             runQueuedTurns(1);
 
-            verify(scheduleStore, never()).createSchedule(any());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
         }
 
         @Test
@@ -224,7 +338,7 @@ class ConversationServiceContinuationTest {
             say(new InputData("start the job", new HashMap<>()));
             runQueuedTurns(1);
 
-            verify(scheduleStore, never()).createSchedule(any());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
         }
 
         @Test
@@ -235,7 +349,7 @@ class ConversationServiceContinuationTest {
             say(new InputData("start the job", new HashMap<>()));
             runQueuedTurns(1);
 
-            verify(scheduleStore, never()).createSchedule(any());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
         }
 
         @Test
@@ -272,7 +386,7 @@ class ConversationServiceContinuationTest {
             runQueuedTurns(1);
 
             assertTrue(ConversationContinuations.ranIn(persistedSnapshot(), 3));
-            verify(scheduleStore, never()).createSchedule(any());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
             assertEquals(ConversationContinuations.REASON_LIMIT, stepValue(persistedSnapshot(), ConversationContinuations.STEP_REFUSED));
         }
 
@@ -346,6 +460,26 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
+        @DisplayName("a delivery that loads the conversation after the first one committed is refused on its first build")
+        void firstBuildRefusesANumberThatRan() throws Exception {
+            conversationService.turnIdempotency = null;
+            say(continuationInput(1));
+            runQueuedTurns(1);
+            ConversationMemorySnapshot committed = persistedSnapshot();
+
+            // The second delivery's fire checked the conversation before that commit, but
+            // its turn loads the committed document: no rebuild, so the first build checks.
+            doReturn(committed).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            ConversationResponseHandler duplicate = mock(ConversationResponseHandler.class);
+            assertThrows(TurnIdempotencyService.TurnAlreadyRecordedException.class,
+                    () -> conversationService.say(CONVERSATION_ID, false, true, List.of(), continuationInput(1), false, duplicate));
+
+            verify(conversation, times(1)).say(anyString(), any());
+            verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+            verify(duplicate, never()).onComplete(any());
+        }
+
+        @Test
         @DisplayName("the lease check holds on the continuation marker alone, with the Idempotency-Key feature off")
         void leaseCheckWithoutIdempotencyKeys() throws Exception {
             conversationService.turnIdempotency = null;
@@ -405,7 +539,7 @@ class ConversationServiceContinuationTest {
 
     private ScheduleConfiguration armedSchedule() throws Exception {
         ArgumentCaptor<ScheduleConfiguration> captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
-        verify(scheduleStore).createSchedule(captor.capture());
+        verify(scheduleStore).createScheduleIfAbsent(captor.capture());
         return captor.getValue();
     }
 

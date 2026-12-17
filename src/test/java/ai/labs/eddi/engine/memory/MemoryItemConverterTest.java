@@ -178,6 +178,38 @@ class MemoryItemConverterTest {
             assertFalse(result.containsKey("userInfo"));
         }
 
+        /**
+         * The engine writes its ids over a client's userInfo / conversationInfo copy
+         * only when it has them. Without one, the client's value must not render in its
+         * place.
+         */
+        @Test
+        @DisplayName("a client's userInfo / conversationInfo never supplies an id the engine does not have")
+        void clientCannotSupplyEngineIds() {
+            var memory = new ConversationMemory("agent-1", 1);
+            var userInfo = new Context();
+            userInfo.setType(Context.ContextType.object);
+            userInfo.setValue(Map.of("userId", "forged-user", "name", "Alice"));
+            memory.getCurrentStep().storeData(new Data<>("context:userInfo", userInfo));
+            var conversationInfo = new Context();
+            conversationInfo.setType(Context.ContextType.object);
+            conversationInfo.setValue(Map.of("conversationId", "forged-conv", "agentId", "forged-agent", "agentVersion", "99", "channel", "web"));
+            memory.getCurrentStep().storeData(new Data<>("context:conversationInfo", conversationInfo));
+
+            Map<String, Object> result = converter.convert(memory);
+
+            @SuppressWarnings("unchecked")
+            var renderedUser = (Map<String, Object>) result.get("userInfo");
+            assertFalse(renderedUser.containsKey("userId"), renderedUser.toString());
+            assertEquals("Alice", renderedUser.get("name"));
+            @SuppressWarnings("unchecked")
+            var renderedConversation = (Map<String, Object>) result.get("conversationInfo");
+            assertFalse(renderedConversation.containsKey("conversationId"), renderedConversation.toString());
+            assertEquals("agent-1", renderedConversation.get("agentId"));
+            assertEquals("1", renderedConversation.get("agentVersion"));
+            assertEquals("web", renderedConversation.get("channel"));
+        }
+
         @Test
         @DisplayName("conversationInfo merges multiple fields into same map")
         void conversationInfoMergesFields() {

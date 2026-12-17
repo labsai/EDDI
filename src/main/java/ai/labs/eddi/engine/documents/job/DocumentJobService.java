@@ -1,0 +1,384 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.time.Clock;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Requests, cancels and reports {@link DocumentJob}s, and guards every write a
+ * runner makes to one.
+ * <p>
+ * <b>Requests</b> are idempotent: the same work (owner, root, stages, config
+ * hash) returns the job that exists, whatever its state, except that a FAILED
+ * or CANCELLED job is put back in the queue. A new job is refused — with the
+ * limit named — when the user's or the deployment's queue is full, when the
+ * user's processing is restricted, or when the root does not exist.
+ * <p>
+ * <b>Every write a runner makes</b> ({@link #heartbeat}, {@link #finish}) first
+ * re-checks that the root still exists and that the user the job acts as is not
+ * restricted (GDPR Art. 18); if either fails the job is CANCELLED and the
+ * runner told to stop. An erased user's jobs are cancelled and deleted by
+ * {@link DocumentJobGdprParticipant}, so a runner's next write finds nothing to
+ * write to. When the check itself cannot be made (the attachment store or the
+ * restriction flag unreadable), nothing is cancelled: the write is withheld and
+ * the job is left to the sweeper's staleness rule.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class DocumentJobService {
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentJobService.class);
+
+    /** The longest root reference a job accepts (the column width). */
+    static final int MAX_REF_LENGTH = 255;
+    /** The most jobs {@link #statusOfRoot} returns. */
+    static final int MAX_STATUS = 50;
+
+    /** Why a request was refused. */
+    public enum Refusal {
+        /** The request was malformed (no owner, root, stage or config hash). */
+        INVALID,
+        /** The user's processing is restricted (GDPR Art. 18). */
+        PROCESSING_RESTRICTED,
+        /** The root does not exist, or its owner cannot read it. */
+        ROOT_NOT_FOUND,
+        /** {@code eddi.documents.processing.max-queued-per-user} reached. */
+        QUEUED_PER_USER,
+        /** {@code eddi.documents.processing.max-queued} reached. */
+        QUEUED_DEPLOYMENT,
+        /**
+         * The job store, the attachment store or the restriction flag could not be
+         * read.
+         */
+        UNAVAILABLE
+    }
+
+    /** What the sweeper and a runner may do with a job now. */
+    public enum Allowance {
+        ALLOWED,
+        /** The root is gone (deleted, or a library document removed): cancel. */
+        ROOT_GONE,
+        /** The user the job acts as is restricted: cancel. */
+        RESTRICTED,
+        /** Could not tell: leave the job alone and write nothing. */
+        UNKNOWN
+    }
+
+    /**
+     * A request for background work on one root.
+     *
+     * @param ownerScope
+     *            the scope of the root's owner
+     * @param ownerKey
+     *            the root's owner key
+     * @param rootRef
+     *            the root
+     * @param stages
+     *            the stages to run
+     * @param configHash
+     *            a hash of the configuration the outputs depend on
+     * @param actingAs
+     *            the owner snapshot the job acts as
+     * @param requestedBy
+     *            the user asking, if any
+     */
+    public record Request(OwnerScope ownerScope, String ownerKey, String rootRef, Collection<Stage> stages, String configHash,
+            ActingAs actingAs, String requestedBy) {
+    }
+
+    /**
+     * The answer to {@link #request}.
+     *
+     * @param job
+     *            the job (new, existing or re-queued); null when refused
+     * @param refusal
+     *            why not; null when accepted
+     * @param message
+     *            one sentence naming the limit; null when accepted
+     */
+    public record RequestResult(DocumentJob job, Refusal refusal, String message) {
+
+        public boolean accepted() {
+            return job != null;
+        }
+
+        static RequestResult refused(Refusal refusal, String message) {
+            return new RequestResult(null, refusal, message);
+        }
+    }
+
+    private final IDocumentJobStore store;
+    private final Instance<IAttachmentStore> attachmentStore;
+    private final GdprComplianceService gdpr;
+    private final Supplier<DocumentJobLimits> limits;
+    private final DocumentJobMetrics metrics;
+    private final DocumentJobSweeperSchedule schedule;
+    private final Clock clock;
+
+    @Inject
+    public DocumentJobService(IDocumentJobStore store, Instance<IAttachmentStore> attachmentStore, GdprComplianceService gdpr,
+            DocumentSettings settings, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule) {
+        this(store, attachmentStore, gdpr, settings::jobLimits, metrics, schedule, Clock.systemUTC());
+    }
+
+    /** Explicit limits and clock (tests). */
+    public DocumentJobService(IDocumentJobStore store, Instance<IAttachmentStore> attachmentStore, GdprComplianceService gdpr,
+            Supplier<DocumentJobLimits> limits, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule, Clock clock) {
+        this.store = store;
+        this.attachmentStore = attachmentStore;
+        this.gdpr = gdpr;
+        this.limits = limits;
+        this.metrics = metrics;
+        this.schedule = schedule;
+        this.clock = clock;
+    }
+
+    /** The limits in force now. */
+    DocumentJobLimits limits() {
+        return limits.get();
+    }
+
+    /**
+     * Requests background work on a root. Never throws: a failure is a refusal.
+     */
+    public RequestResult request(Request request) {
+        String invalid = invalid(request);
+        if (invalid != null) {
+            return refuse(Refusal.INVALID, invalid);
+        }
+        if (schedule != null) {
+            schedule.ensureThrottled();
+        }
+        ActingAs actingAs = request.actingAs() == null ? ActingAs.NOBODY : request.actingAs();
+        try {
+            Allowance restricted = restriction(actingAs.userId());
+            if (restricted == Allowance.RESTRICTED) {
+                return refuse(Refusal.PROCESSING_RESTRICTED,
+                        "Document processing was not started: processing of this user's data is restricted (GDPR Art. 18).");
+            }
+            if (restricted == Allowance.UNKNOWN) {
+                return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the processing restriction could not be checked.");
+            }
+            Optional<DocumentJob> existing = store.findByKey(request.ownerKey(), request.rootRef(), request.stages(), request.configHash());
+            if (existing.isPresent() && !reopenable(existing.get())) {
+                return new RequestResult(existing.get(), null, null);
+            }
+            Allowance root = rootAllowance(request.ownerScope(), request.ownerKey(), request.rootRef());
+            if (root == Allowance.ROOT_GONE) {
+                return refuse(Refusal.ROOT_NOT_FOUND, "Document processing was not started: the document does not exist.");
+            }
+            if (root == Allowance.UNKNOWN) {
+                return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the document could not be looked up.");
+            }
+            RequestResult full = queueFull(actingAs.userId());
+            if (full != null) {
+                return full;
+            }
+            if (existing.isPresent()) {
+                Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant());
+                // Lost a race with another request that re-opened it first: that one is the
+                // job.
+                return new RequestResult(reopened.or(() -> store.read(existing.get().id())).orElse(existing.get()), null, null);
+            }
+            DocumentJob job = DocumentJob.queued(request.ownerScope(), request.ownerKey(), request.rootRef(), request.stages(),
+                    request.configHash(), actingAs, request.requestedBy(), clock.instant());
+            return new RequestResult(store.create(job), null, null);
+        } catch (DocumentJobStoreException e) {
+            LOGGER.warnf("A document job request failed: %s", sanitize(e.getMessage()));
+            return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the job store is unavailable.");
+        }
+    }
+
+    private static boolean reopenable(DocumentJob job) {
+        return job.state() == State.FAILED || job.state() == State.CANCELLED;
+    }
+
+    private RequestResult queueFull(String userId) {
+        DocumentJobLimits current = limits.get();
+        if (userId != null && store.countForUser(userId, State.QUEUED) >= current.maxQueuedPerUser()) {
+            return refuse(Refusal.QUEUED_PER_USER,
+                    "Document processing was not started: this user already has " + current.maxQueuedPerUser()
+                            + " document job(s) waiting (eddi.documents.processing.max-queued-per-user). "
+                            + "The document can still be read page by page.");
+        }
+        if (store.count(State.QUEUED) >= current.maxQueued()) {
+            return refuse(Refusal.QUEUED_DEPLOYMENT,
+                    "Document processing was not started: " + current.maxQueued()
+                            + " document jobs are already waiting on this deployment (eddi.documents.processing.max-queued). "
+                            + "The document can still be read page by page.");
+        }
+        return null;
+    }
+
+    private static String invalid(Request request) {
+        if (request == null) {
+            return "Document processing was not started: no request.";
+        }
+        if (request.ownerScope() == null || blank(request.ownerKey())) {
+            return "Document processing was not started: the document's owner is unknown.";
+        }
+        if (blank(request.rootRef()) || request.rootRef().length() > MAX_REF_LENGTH) {
+            return "Document processing was not started: no valid document reference.";
+        }
+        if (DocumentJob.canonical(request.stages()).isEmpty()) {
+            return "Document processing was not started: no stage was requested.";
+        }
+        if (blank(request.configHash()) || request.configHash().length() > DocumentJob.MAX_CONFIG_HASH_LENGTH) {
+            return "Document processing was not started: no valid configuration hash.";
+        }
+        return null;
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private RequestResult refuse(Refusal refusal, String message) {
+        if (metrics != null) {
+            metrics.refused(refusal);
+        }
+        return RequestResult.refused(refusal, message);
+    }
+
+    /** Cancels a queued or running job; the runner stops at its next heartbeat. */
+    public boolean cancel(String jobId) {
+        return jobId != null && store.cancel(jobId, DocumentJob.REASON_CANCELLED);
+    }
+
+    /** A job by id. */
+    public Optional<DocumentJob> status(String jobId) {
+        return jobId == null ? Optional.empty() : store.read(jobId);
+    }
+
+    /**
+     * The jobs of a root, newest first. The caller has checked that it may read the
+     * root.
+     */
+    public List<DocumentJob> statusOfRoot(String rootRef) {
+        return rootRef == null ? List.of() : store.findByRoot(rootRef, MAX_STATUS);
+    }
+
+    // --------------------------------------------------------- guarded writes
+
+    /**
+     * Whether a job may still run: its root exists and the user it acts as is not
+     * restricted.
+     */
+    public Allowance allowance(DocumentJob job) {
+        Allowance restricted = restriction(job.actingAs().userId());
+        if (restricted != Allowance.ALLOWED) {
+            return restricted;
+        }
+        return rootAllowance(job.ownerScope(), job.ownerKey(), job.rootRef());
+    }
+
+    /**
+     * Cancels a job the {@link #allowance} check refused, with the reason that
+     * matches; does nothing for {@link Allowance#ALLOWED} or
+     * {@link Allowance#UNKNOWN}.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelFor(DocumentJob job, Allowance allowance) {
+        return switch (allowance) {
+            case ROOT_GONE -> store.cancel(job.id(), DocumentJob.REASON_ROOT_DELETED);
+            case RESTRICTED -> store.cancel(job.id(), DocumentJob.REASON_PROCESSING_RESTRICTED);
+            default -> false;
+        };
+    }
+
+    /**
+     * A runner's heartbeat for a job it claimed ({@code claimed} as returned by the
+     * claim): re-checks the job may still run, then records the progress.
+     *
+     * @return false when the runner must stop and write nothing more
+     */
+    public boolean heartbeat(DocumentJob claimed, String instanceId, Progress progress) {
+        if (!stillAllowed(claimed)) {
+            return false;
+        }
+        return store.heartbeat(claimed.id(), instanceId, claimed.claims(), progress, clock.instant());
+    }
+
+    /**
+     * Ends a job the runner claimed. Re-checks first, like {@link #heartbeat}.
+     *
+     * @return false when the job was not finished by this call
+     */
+    public boolean finish(DocumentJob claimed, String instanceId, State terminal, Progress progress, String reason) {
+        if (!stillAllowed(claimed)) {
+            return false;
+        }
+        return store.finish(claimed.id(), instanceId, claimed.claims(), terminal, progress, reason);
+    }
+
+    private boolean stillAllowed(DocumentJob job) {
+        Allowance allowance = allowance(job);
+        if (allowance == Allowance.ALLOWED) {
+            return true;
+        }
+        if (cancelFor(job, allowance)) {
+            LOGGER.infof("Cancelled document job %s: %s", sanitize(job.id()), allowance);
+        }
+        return false;
+    }
+
+    private Allowance restriction(String userId) {
+        if (userId == null || gdpr == null) {
+            return Allowance.ALLOWED;
+        }
+        try {
+            return gdpr.isProcessingRestricted(userId) ? Allowance.RESTRICTED : Allowance.ALLOWED;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the processing restriction for a document job; it waits: %s", sanitize(e.getMessage()));
+            return Allowance.UNKNOWN;
+        }
+    }
+
+    /**
+     * Whether the root exists for its owner. A conversation-owned root is looked up
+     * as its owning conversation; a library root by its owner key (a soft-removed
+     * library document counts as gone). A derived blob is not a root.
+     */
+    private Allowance rootAllowance(OwnerScope scope, String ownerKey, String rootRef) {
+        try {
+            IAttachmentStore attachments = attachmentStore.get();
+            if (scope == null || scope == OwnerScope.CONVERSATION) {
+                // A derived ref answers with its root: a job works on roots only.
+                return rootRef.equals(attachments.rootOf(rootRef, ownerKey)) ? Allowance.ALLOWED : Allowance.ROOT_GONE;
+            }
+            Optional<LibraryEntry> entry = attachments.getLibraryEntry(ownerKey, rootRef);
+            return entry.isPresent() && !entry.get().removed() ? Allowance.ALLOWED : Allowance.ROOT_GONE;
+        } catch (AttachmentNotFoundException e) {
+            return Allowance.ROOT_GONE;
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not look up the document of a document job; it waits: %s", sanitize(e.getMessage()));
+            return Allowance.UNKNOWN;
+        }
+    }
+}
