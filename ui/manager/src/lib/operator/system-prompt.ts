@@ -1990,7 +1990,8 @@ your tool schemas do not cover it, not as a routine first step:
   Reply review (emailControl.replyReview): docs "email-integration".
   In the Manager, all of this is one place: an email integration's Mail
   control tab (open the integration from the Channels page, then that tab), with a section each for
-  the sender lists, the sender roles, each target's approval gate, send-out and
+  a policy summary (who may do what by mail: read GET
+  /channelstore/channels/{id}/email-policy), the sender lists, the sender roles, each target's approval gate, send-out and
   the gate settings (requireAuthentication, maxTurnsPerSenderPerDay,
   dailyCostBudgetUsd, ownerNotifyAddresses, threadParticipants,
   maxRepliesPerThreadPerHour), and for approvers a link to the approvals page.

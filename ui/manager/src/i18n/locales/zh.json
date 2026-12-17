@@ -6427,6 +6427,81 @@
       "body": "执行前等待审批的邮件轮次以及向第三方的外发，都在审批页面决定，这是所有审批的唯一队列。",
       "open": "打开审批页面"
     },
+    "policy": {
+      "title": "策略摘要",
+      "description": "用通俗的话说明谁能通过邮件做什么 — 源自已保存的配置。",
+      "storedOnly": "描述已保存的版本 {{version}}；尚未应用的修改不包括在内。",
+      "loading": "正在读取策略…",
+      "error": "无法读取策略摘要。",
+      "retry": "重试",
+      "group": {
+        "senders": "谁可以发信",
+        "roles": "发件人角色",
+        "targets": "目标",
+        "replies": "回复",
+        "sendOut": "发送给第三方"
+      },
+      "subject": {
+        "role": "角色 {{role}}",
+        "default": "其他已认证的发件人（角色 default）",
+        "anonymous": "未认证的发件人（角色 anonymous）"
+      },
+      "listEmpty": "无",
+      "statement": {
+        "senders": {
+          "open": "任何发件人都可以发信：允许列表为空。",
+          "allowlistHeld": "只有允许列表中的发件人能到达智能体；未知发件人的邮件会被保留待审核。",
+          "allowlistDropped": "只有允许列表中的发件人能到达智能体；未知发件人的邮件会被丢弃。",
+          "blocklist": "阻止列表中发件人的邮件总是被丢弃。",
+          "unauthenticatedHeld": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被保留待审核。",
+          "unauthenticatedDropped": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被丢弃。",
+          "unauthenticatedRuns": "无法认证发件人的邮件仍会运行，以角色 anonymous 且不带记忆。",
+          "unauthenticatedRunsWithTools": "无法认证发件人的邮件仍会运行，匿名且不带记忆，可使用其智能体的所有工具。"
+        },
+        "roles": {
+          "none": "没有发件人角色：每个通过的发件人都能用智能体自己的工具到达所有目标。",
+          "unrestricted": "{{subject}} 可以到达所有目标，使用智能体自己的工具。",
+          "reachAll": "{{subject}} 可以到达所有目标。",
+          "reachNone": "{{subject}} 无法到达任何目标。",
+          "reachOnly": "{{subject}} 只能到达 {{targets}}。",
+          "noTools": "{{subject}} 不能使用任何工具。",
+          "toolsOnly": "{{subject}} 只能使用这些工具：{{tools}}。",
+          "cap": "{{subject}}：每个发件人每日邮件上限 {{n}}。",
+          "approvalMixed": "{{subject}}：操作是否需要审批取决于目标（见目标）。",
+          "approvalNone": "{{subject}}：智能体无需询问即可行动（仅适用其自身的工具审批）。",
+          "approvalActions": "{{subject}}：其操作需要审批。",
+          "approvalFirstContact": "{{subject}}：发件人的第一封邮件等待审批，且其操作需要审批。",
+          "approvalEveryTurn": "{{subject}}：每封邮件在智能体运行前都等待审批。",
+          "sendOut": "{{subject}} 可以请发送智能体给第三方发邮件。"
+        },
+        "targets": {
+          "group": "{{target}} 是一个群组：群组轮次从不运行需要审批的工具。",
+          "approvalNone": "{{target}}：智能体行动时邮件闸门不会询问。",
+          "approvalActions": "{{target}}：除只读工具外，每个操作都等待审批。",
+          "approvalFirstContact": "{{target}}：发件人的第一封邮件等待审批；除只读工具外，每个操作都等待审批。",
+          "approvalEveryTurn": "{{target}}：每封邮件在智能体运行前都等待审批；除只读工具外，每个操作都等待审批。",
+          "readOnlyTools": "{{target}}：无需询问即可运行的只读工具：{{tools}}。",
+          "allowedSenders": "{{target}} 只接受它自己列出的发件人。",
+          "sendOut": "{{target}} 是发送目标。"
+        },
+        "replies": {
+          "none": "触发模式：EDDI 从不回复发件人。",
+          "reviewNever": "回复无需审核即发出。",
+          "reviewAlways": "每条回复在发送前都等待审核。",
+          "reviewFirstContact": "对发件人第一封邮件的回复在发送前等待审核。",
+          "reviewExternal": "发往内部域之外地址的回复在发送前等待审核。"
+        },
+        "sendOut": {
+          "off": "不会向第三方发送邮件。",
+          "unreachable": "已开启发送给第三方，但没有角色可以请求它或没有发送目标，因此不会发送任何内容。",
+          "on": "发送智能体只能在 {{roles}} 请求时给收件人列表中的地址发邮件；每次发往内部域之外的发送都由人审批。",
+          "internalEvery": "每次内部发送也需审批。",
+          "internalNever": "内部发送无需审批。",
+          "internalNew": "首次发往某个内部地址的发送需审批。",
+          "cap": "每日发送上限：{{n}}。"
+        }
+      }
+    },
     "stale": "这是版本 {{version}}；当前版本是 {{current}}。有些部分显示当前版本，有些显示此版本。",
     "openCurrent": "打开当前版本",
     "accessLoading": "正在检查您可以对此集成执行的操作…",

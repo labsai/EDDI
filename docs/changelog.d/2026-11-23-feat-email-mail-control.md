@@ -74,7 +74,8 @@ roles themselves changed meanwhile, so another administrator's change is still a
 
 ### Not done
 
-- The plain-words policy summary and its `read_email_policy` tool (plan §11).
+- The plain-words policy summary and its `read_email_policy` tool (plan §11): built on top of this branch, see
+  `2026-12-17-email-policy-summary.md`.
 - Held mail, the mail log, S/MIME and the sending-health check, reply review, thread audience: not sections of the tab yet.
 - The waiting section cannot filter the approvals queue by integration: `GET /agents/pending-approvals` has no such
   parameter on this base. And since the channel store admits `eddi-admin` and `eddi-editor` only, an approver-only

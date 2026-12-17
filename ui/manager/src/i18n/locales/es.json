@@ -6482,6 +6482,81 @@
       "body": "Los turnos de correo que esperan aprobación antes de actuar y los envíos a terceros se deciden en la página de aprobaciones, la única cola para todas las aprobaciones.",
       "open": "Abrir la página de aprobaciones"
     },
+    "policy": {
+      "title": "Política en palabras sencillas",
+      "description": "Quién puede hacer qué por correo, en palabras sencillas — derivado de la configuración guardada.",
+      "storedOnly": "Describe la versión guardada {{version}}; los cambios aún no aplicados no se incluyen.",
+      "loading": "Leyendo la política…",
+      "error": "No se pudo leer el resumen de la política.",
+      "retry": "Reintentar",
+      "group": {
+        "senders": "Quién puede escribir",
+        "roles": "Roles de remitente",
+        "targets": "Destinos",
+        "replies": "Respuestas",
+        "sendOut": "Envío a terceros"
+      },
+      "subject": {
+        "role": "El rol {{role}}",
+        "default": "Otros remitentes autenticados (rol default)",
+        "anonymous": "Remitentes no autenticados (rol anonymous)"
+      },
+      "listEmpty": "nada",
+      "statement": {
+        "senders": {
+          "open": "Cualquier remitente puede escribir: la lista de permitidos está vacía.",
+          "allowlistHeld": "Solo los remitentes de la lista de permitidos llegan a un agente; el correo de remitentes desconocidos se retiene para revisión.",
+          "allowlistDropped": "Solo los remitentes de la lista de permitidos llegan a un agente; el correo de remitentes desconocidos se descarta.",
+          "blocklist": "El correo de remitentes de la lista de bloqueo siempre se descarta.",
+          "unauthenticatedHeld": "El correo cuyo remitente no puede autenticarse (DKIM con alineación DMARC) se retiene para revisión.",
+          "unauthenticatedDropped": "El correo cuyo remitente no puede autenticarse (DKIM con alineación DMARC) se descarta.",
+          "unauthenticatedRuns": "El correo cuyo remitente no puede autenticarse se procesa igualmente, como rol anonymous y sin memoria.",
+          "unauthenticatedRunsWithTools": "El correo cuyo remitente no puede autenticarse se procesa igualmente, de forma anónima y sin memoria, con todas las herramientas de su agente."
+        },
+        "roles": {
+          "none": "No hay roles de remitente: todo remitente admitido llega a todos los destinos con las herramientas propias del agente.",
+          "unrestricted": "{{subject}} puede llegar a todos los destinos, con las herramientas propias del agente.",
+          "reachAll": "{{subject}} puede llegar a todos los destinos.",
+          "reachNone": "{{subject}} no puede llegar a ningún destino.",
+          "reachOnly": "{{subject}} solo puede llegar a {{targets}}.",
+          "noTools": "{{subject}} no puede usar herramientas.",
+          "toolsOnly": "{{subject}} solo puede usar estas herramientas: {{tools}}.",
+          "cap": "{{subject}}: límite diario de correos por remitente {{n}}.",
+          "approvalMixed": "{{subject}}: si las acciones necesitan aprobación depende del destino (ver los destinos).",
+          "approvalNone": "{{subject}}: el agente actúa sin preguntar (solo rigen sus propias aprobaciones de herramientas).",
+          "approvalActions": "{{subject}}: sus acciones necesitan aprobación.",
+          "approvalFirstContact": "{{subject}}: el primer correo de un remitente espera aprobación, y sus acciones necesitan aprobación.",
+          "approvalEveryTurn": "{{subject}}: cada correo espera aprobación antes de que el agente se ejecute.",
+          "sendOut": "{{subject}} puede pedir a un agente de envío que escriba a un tercero."
+        },
+        "targets": {
+          "group": "{{target}} es un grupo: un turno de grupo nunca ejecuta una herramienta que necesite aprobación.",
+          "approvalNone": "{{target}}: el agente actúa sin que la barrera de correo pregunte.",
+          "approvalActions": "{{target}}: cada acción espera aprobación, salvo las herramientas de solo lectura.",
+          "approvalFirstContact": "{{target}}: el primer correo de un remitente espera aprobación; cada acción espera, salvo las herramientas de solo lectura.",
+          "approvalEveryTurn": "{{target}}: cada correo espera aprobación antes de que el agente se ejecute; cada acción espera, salvo las herramientas de solo lectura.",
+          "readOnlyTools": "{{target}}: herramientas de solo lectura que se ejecutan sin preguntar: {{tools}}.",
+          "allowedSenders": "{{target}} solo acepta los remitentes que él mismo lista.",
+          "sendOut": "{{target}} es un destino de envío."
+        },
+        "replies": {
+          "none": "Modo disparador: EDDI nunca responde al remitente.",
+          "reviewNever": "Las respuestas salen sin revisión.",
+          "reviewAlways": "Cada respuesta espera revisión antes de enviarse.",
+          "reviewFirstContact": "La respuesta al primer correo de un remitente espera revisión antes de enviarse.",
+          "reviewExternal": "Una respuesta a una dirección fuera de los dominios internos espera revisión antes de enviarse."
+        },
+        "sendOut": {
+          "off": "Ningún correo sale hacia terceros.",
+          "unreachable": "El envío a terceros está activado, pero ningún rol puede pedirlo o ningún destino es de envío, así que no se envía nada.",
+          "on": "Los agentes de envío solo pueden escribir a direcciones de la lista de destinatarios, a petición de {{roles}}; cada envío fuera de los dominios internos lo aprueba una persona.",
+          "internalEvery": "Cada envío interno también se aprueba.",
+          "internalNever": "Los envíos internos no necesitan aprobación.",
+          "internalNew": "El primer envío a una dirección interna se aprueba.",
+          "cap": "Límite diario de envíos: {{n}}."
+        }
+      }
+    },
     "stale": "Esta es la versión {{version}}; la actual es {{current}}. Algunas secciones muestran la versión actual y otras esta.",
     "openCurrent": "Abrir la versión actual",
     "accessLoading": "Comprobando qué puede hacer con esta integración…",

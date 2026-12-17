@@ -480,6 +480,63 @@ export function updateEmailSendOut(id: string, change: EmailSendOutChange): Prom
   return api.put<EmailSendOutChangeResult>(`/channelstore/channels/${seg(id)}/email-send-out`, change);
 }
 
+/**
+ * One sentence of an email integration's policy summary. `code` is stable and
+ * names an i18n key (`mailControl.policy.statement.<code>`); `params` are the
+ * names it mentions (role, target, tool names — never translated) or a number
+ * `n`; `text` is the English sentence, the fallback.
+ */
+export interface EmailPolicyStatement {
+  code: string;
+  params: Record<string, string | number | string[]>;
+  text: string;
+}
+
+/** A target's approval gate as the runtime reads it; `approvalPolicy` is absent for a GROUP target. */
+export interface EmailPolicyTarget {
+  name: string;
+  type?: "AGENT" | "GROUP";
+  approvalPolicy?: "none" | "actions" | "firstContact" | "everyTurn";
+  readOnlyTools: string[];
+  allowedSenders: string[];
+  sendOutTarget: boolean;
+  defaultTarget: boolean;
+}
+
+/** `GET /channelstore/channels/{id}/email-policy`: derived from one version, never stored. */
+export interface EmailPolicyView {
+  version: number;
+  mode: "trigger" | "conversation" | null;
+  emailControl: Record<string, unknown> | null;
+  effective: {
+    requireAuthentication: boolean;
+    senderAllowlist: string[];
+    senderBlocklist: string[];
+    notAllowlisted: "review" | "drop";
+    unauthenticated: "review" | "drop" | "anonymous";
+    rolesActive: boolean;
+    replyReview: string;
+    sendOut: {
+      enabled: boolean;
+      outboundRecipients: string[];
+      approveInternal: string;
+      maxPerDay: number;
+      copyRequester: boolean;
+      allowReplies: boolean;
+      replyWindow: string;
+      internalDomains: string[];
+      reachable: boolean;
+    };
+  };
+  targets: EmailPolicyTarget[];
+  summary: { text: string; statements: EmailPolicyStatement[] };
+}
+
+/** The policy of an email integration's current version, in plain words. */
+export function getEmailPolicy(id: string): Promise<EmailPolicyView> {
+  return api.get<EmailPolicyView>(`/channelstore/channels/${seg(id)}/email-policy`);
+}
+
 /** An email integration's sender roles, as of one version. */
 export interface EmailSenderRoles {
   version: number;

@@ -48,7 +48,7 @@ class McpToolAuditCoverageTest {
             // administration
             "get_deployment_status", "list_workflows", "read_workflow", "read_resource", "list_agent_resources", "list_agent_triggers",
             "list_schedules", "read_schedule", "list_channel_integrations", "read_channel_integration", "list_email_senders", "list_email_roles",
-            "list_email_send_out",
+            "list_email_send_out", "read_email_policy",
             "list_held_email",
             // groups
             "describe_discussion_styles", "list_groups", "read_group", "read_group_conversation", "list_group_conversations", "list_team_backlog",

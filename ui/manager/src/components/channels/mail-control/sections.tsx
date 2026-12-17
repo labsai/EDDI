@@ -20,16 +20,26 @@
  * 3. Add the section to the parity table in `docs/email-integration.md`, its
  *    strings to all 11 locales, and a test in `__tests__/mail-control-tab.test.tsx`.
  */
-import { Clock, Mail, Send, ShieldCheck, UserCog, Users } from "lucide-react";
+import { Clock, FileText, Mail, Send, ShieldCheck, UserCog, Users } from "lucide-react";
 import { EmailSenderRolesEditor } from "@/components/channels/email-sender-roles";
 import { EmailSendOutEditor } from "@/components/channels/email-send-out";
 import { SenderListsSection } from "./sender-lists-section";
 import { ApprovalPolicySection } from "./approval-policy-section";
 import { GateSettingsSection } from "./gate-settings-section";
 import { WaitingSection } from "./waiting-section";
+import { PolicySummarySection } from "./policy-summary-section";
 import type { MailControlSection } from "./types";
 
 export const MAIL_CONTROL_SECTIONS: readonly MailControlSection[] = [
+  {
+    id: "policy",
+    title: ["mailControl.policy.title", "Policy summary"],
+    description: ["mailControl.policy.description", "Who can do what by mail, in plain words — derived from the stored configuration."],
+    icon: FileText,
+    rest: { read: "GET /channelstore/channels/{id}/email-policy" },
+    mcp: { read: ["read_email_policy"] },
+    Component: PolicySummarySection,
+  },
   {
     id: "senders",
     title: ["mailControl.senders.title", "Sender lists"],

@@ -6482,6 +6482,81 @@
       "body": "Les tours de courrier qui attendent une approbation avant d’agir, et les envois à des tiers, sont décidés sur la page des approbations, la file unique de toutes les approbations.",
       "open": "Ouvrir la page des approbations"
     },
+    "policy": {
+      "title": "Règles en clair",
+      "description": "Qui peut faire quoi par e-mail, en termes simples — déduit de la configuration enregistrée.",
+      "storedOnly": "Décrit la version enregistrée {{version}} ; les modifications non appliquées n'y figurent pas.",
+      "loading": "Lecture des règles…",
+      "error": "Le résumé des règles n'a pas pu être lu.",
+      "retry": "Réessayer",
+      "group": {
+        "senders": "Qui peut écrire",
+        "roles": "Rôles des expéditeurs",
+        "targets": "Cibles",
+        "replies": "Réponses",
+        "sendOut": "Envoi à des tiers"
+      },
+      "subject": {
+        "role": "Le rôle {{role}}",
+        "default": "Les autres expéditeurs authentifiés (rôle default)",
+        "anonymous": "Les expéditeurs non authentifiés (rôle anonymous)"
+      },
+      "listEmpty": "rien",
+      "statement": {
+        "senders": {
+          "open": "Tout expéditeur peut écrire : la liste d'autorisation est vide.",
+          "allowlistHeld": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont retenus pour examen.",
+          "allowlistDropped": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont écartés.",
+          "blocklist": "Les e-mails des expéditeurs de la liste de blocage sont toujours écartés.",
+          "unauthenticatedHeld": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est retenu pour examen.",
+          "unauthenticatedDropped": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est écarté.",
+          "unauthenticatedRuns": "Un e-mail dont l'expéditeur ne peut être authentifié est quand même traité, sous le rôle anonymous et sans mémoire.",
+          "unauthenticatedRunsWithTools": "Un e-mail dont l'expéditeur ne peut être authentifié est quand même traité, anonymement et sans mémoire, avec tous les outils de son agent."
+        },
+        "roles": {
+          "none": "Il n'y a aucun rôle d'expéditeur : tout expéditeur admis atteint toutes les cibles avec les outils propres de l'agent.",
+          "unrestricted": "{{subject}} peut atteindre toutes les cibles, avec les outils propres de l'agent.",
+          "reachAll": "{{subject}} peut atteindre toutes les cibles.",
+          "reachNone": "{{subject}} ne peut atteindre aucune cible.",
+          "reachOnly": "{{subject}} peut atteindre uniquement {{targets}}.",
+          "noTools": "{{subject}} ne peut utiliser aucun outil.",
+          "toolsOnly": "{{subject}} ne peut utiliser que ces outils : {{tools}}.",
+          "cap": "{{subject}} : limite quotidienne d'e-mails par expéditeur {{n}}.",
+          "approvalMixed": "{{subject}} : l'approbation des actions dépend de la cible (voir les cibles).",
+          "approvalNone": "{{subject}} : l'agent agit sans demander (seules ses propres approbations d'outils s'appliquent).",
+          "approvalActions": "{{subject}} : ses actions doivent être approuvées.",
+          "approvalFirstContact": "{{subject}} : le premier e-mail d'un expéditeur attend une approbation, et ses actions doivent être approuvées.",
+          "approvalEveryTurn": "{{subject}} : chaque e-mail attend une approbation avant que l'agent ne s'exécute.",
+          "sendOut": "{{subject}} peut demander à un agent d'envoi d'écrire à un tiers."
+        },
+        "targets": {
+          "group": "{{target}} est un groupe : un tour de groupe n'exécute jamais d'outil nécessitant une approbation.",
+          "approvalNone": "{{target}} : l'agent agit sans que la barrière e-mail ne demande.",
+          "approvalActions": "{{target}} : chaque action attend une approbation, sauf les outils en lecture seule.",
+          "approvalFirstContact": "{{target}} : le premier e-mail d'un expéditeur attend une approbation ; chaque action attend, sauf les outils en lecture seule.",
+          "approvalEveryTurn": "{{target}} : chaque e-mail attend une approbation avant que l'agent ne s'exécute ; chaque action attend, sauf les outils en lecture seule.",
+          "readOnlyTools": "{{target}} : outils en lecture seule exécutés sans demander : {{tools}}.",
+          "allowedSenders": "{{target}} n'accepte que les expéditeurs qu'il liste lui-même.",
+          "sendOut": "{{target}} est une cible d'envoi."
+        },
+        "replies": {
+          "none": "Mode déclencheur : EDDI ne répond jamais à l'expéditeur.",
+          "reviewNever": "Les réponses partent sans relecture.",
+          "reviewAlways": "Chaque réponse attend une relecture avant d'être envoyée.",
+          "reviewFirstContact": "La réponse au premier e-mail d'un expéditeur attend une relecture avant d'être envoyée.",
+          "reviewExternal": "Une réponse à une adresse hors des domaines internes attend une relecture avant d'être envoyée."
+        },
+        "sendOut": {
+          "off": "Aucun e-mail ne part vers des tiers.",
+          "unreachable": "L'envoi à des tiers est activé, mais aucun rôle ne peut le demander ou aucune cible n'est une cible d'envoi : rien n'est envoyé.",
+          "on": "Les agents d'envoi ne peuvent écrire qu'aux adresses de la liste des destinataires, à la demande de {{roles}} ; chaque envoi hors des domaines internes est approuvé par une personne.",
+          "internalEvery": "Chaque envoi interne est aussi approuvé.",
+          "internalNever": "Les envois internes ne nécessitent aucune approbation.",
+          "internalNew": "Le premier envoi à une adresse interne est approuvé.",
+          "cap": "Limite quotidienne d'envois : {{n}}."
+        }
+      }
+    },
     "stale": "Ceci est la version {{version}} ; la version actuelle est {{current}}. Certaines sections affichent la version actuelle, d’autres celle-ci.",
     "openCurrent": "Ouvrir la version actuelle",
     "accessLoading": "Vérification de ce que vous pouvez faire avec cette intégration…",

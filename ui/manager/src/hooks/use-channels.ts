@@ -19,6 +19,7 @@ import {
   type HeldEmailDecision,
   type HeldEmailQueue,
   getEmailSendOut,
+  getEmailPolicy,
   updateEmailSendOut,
   type ChannelIntegrationConfiguration,
   type EmailSendOutChange,
@@ -193,6 +194,21 @@ export function useEmailRoles(id: string, enabled = true) {
   return useQuery({
     queryKey: [...CHANNELS_KEY, id, "email-roles"],
     queryFn: () => getEmailRoles(id),
+    enabled: !!id && enabled,
+  });
+}
+
+// ─── Email policy summary ────────────────────────────────────────
+
+/**
+ * The plain-words policy of an email integration. Keyed on the version the
+ * page shows, so a section that stores a new version also refreshes the
+ * summary (and the channel-store invalidation after every write covers the rest).
+ */
+export function useEmailPolicy(id: string, version: number | undefined, enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, id, "email-policy", version],
+    queryFn: () => getEmailPolicy(id),
     enabled: !!id && enabled,
   });
 }

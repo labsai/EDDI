@@ -6427,6 +6427,81 @@
       "body": "Mail-Durchläufe, die vor dem Handeln auf eine Freigabe warten, und Versände an Dritte werden auf der Freigabeseite entschieden, der einen Warteschlange für jede Freigabe.",
       "open": "Freigabeseite öffnen"
     },
+    "policy": {
+      "title": "Richtlinie in Worten",
+      "description": "Wer per Mail was tun kann, in einfachen Worten — abgeleitet aus der gespeicherten Konfiguration.",
+      "storedOnly": "Beschreibt die gespeicherte Version {{version}}; noch nicht übernommene Änderungen sind nicht enthalten.",
+      "loading": "Richtlinie wird gelesen…",
+      "error": "Die Zusammenfassung der Richtlinie konnte nicht gelesen werden.",
+      "retry": "Erneut versuchen",
+      "group": {
+        "senders": "Wer schreiben darf",
+        "roles": "Absenderrollen",
+        "targets": "Ziele",
+        "replies": "Antworten",
+        "sendOut": "Versand an Dritte"
+      },
+      "subject": {
+        "role": "Rolle {{role}}",
+        "default": "Andere authentifizierte Absender (Rolle default)",
+        "anonymous": "Nicht authentifizierte Absender (Rolle anonymous)"
+      },
+      "listEmpty": "nichts",
+      "statement": {
+        "senders": {
+          "open": "Jeder Absender darf schreiben: die Positivliste ist leer.",
+          "allowlistHeld": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird zur Prüfung zurückgehalten.",
+          "allowlistDropped": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird verworfen.",
+          "blocklist": "Mail von Absendern auf der Sperrliste wird immer verworfen.",
+          "unauthenticatedHeld": "Mail, deren Absender sich nicht authentifizieren lässt (DKIM mit DMARC-Ausrichtung), wird zur Prüfung zurückgehalten.",
+          "unauthenticatedDropped": "Mail, deren Absender sich nicht authentifizieren lässt (DKIM mit DMARC-Ausrichtung), wird verworfen.",
+          "unauthenticatedRuns": "Mail, deren Absender sich nicht authentifizieren lässt, läuft trotzdem, als Rolle anonymous und ohne Gedächtnis.",
+          "unauthenticatedRunsWithTools": "Mail, deren Absender sich nicht authentifizieren lässt, läuft trotzdem, anonym und ohne Gedächtnis, mit jedem Werkzeug ihres Agenten."
+        },
+        "roles": {
+          "none": "Es gibt keine Absenderrollen: jeder durchgelassene Absender erreicht jedes Ziel mit den eigenen Werkzeugen des Agenten.",
+          "unrestricted": "{{subject}} erreicht jedes Ziel, mit den eigenen Werkzeugen des Agenten.",
+          "reachAll": "{{subject}} erreicht jedes Ziel.",
+          "reachNone": "{{subject}} erreicht kein Ziel.",
+          "reachOnly": "{{subject}} erreicht nur {{targets}}.",
+          "noTools": "{{subject}} darf keine Werkzeuge nutzen.",
+          "toolsOnly": "{{subject}} darf nur diese Werkzeuge nutzen: {{tools}}.",
+          "cap": "{{subject}}: Tageslimit an Mails pro Absender {{n}}.",
+          "approvalMixed": "{{subject}}: ob Aktionen eine Freigabe brauchen, hängt vom Ziel ab (siehe Ziele).",
+          "approvalNone": "{{subject}}: der Agent handelt ohne Rückfrage (nur seine eigenen Werkzeugfreigaben gelten).",
+          "approvalActions": "{{subject}}: Aktionen brauchen eine Freigabe.",
+          "approvalFirstContact": "{{subject}}: die erste Mail eines Absenders wartet auf Freigabe, und Aktionen brauchen eine Freigabe.",
+          "approvalEveryTurn": "{{subject}}: jede Mail wartet auf Freigabe, bevor der Agent läuft.",
+          "sendOut": "{{subject}} darf einen Versand-Agenten bitten, Dritte anzuschreiben."
+        },
+        "targets": {
+          "group": "{{target}} ist eine Gruppe: ein Gruppenzug führt nie ein Werkzeug aus, das eine Freigabe braucht.",
+          "approvalNone": "{{target}}: der Agent handelt, ohne dass die E-Mail-Schranke fragt.",
+          "approvalActions": "{{target}}: jede Aktion wartet auf Freigabe, außer Nur-Lese-Werkzeugen.",
+          "approvalFirstContact": "{{target}}: die erste Mail eines Absenders wartet auf Freigabe; jede Aktion wartet, außer Nur-Lese-Werkzeugen.",
+          "approvalEveryTurn": "{{target}}: jede Mail wartet auf Freigabe, bevor der Agent läuft; jede Aktion wartet, außer Nur-Lese-Werkzeugen.",
+          "readOnlyTools": "{{target}}: Nur-Lese-Werkzeuge, die ohne Rückfrage laufen: {{tools}}.",
+          "allowedSenders": "{{target}} nimmt nur die Absender an, die es selbst auflistet.",
+          "sendOut": "{{target}} ist ein Versandziel."
+        },
+        "replies": {
+          "none": "Auslösermodus: EDDI antwortet dem Absender nie.",
+          "reviewNever": "Antworten gehen ohne Prüfung hinaus.",
+          "reviewAlways": "Jede Antwort wartet auf Prüfung, bevor sie gesendet wird.",
+          "reviewFirstContact": "Die Antwort auf die erste Mail eines Absenders wartet auf Prüfung, bevor sie gesendet wird.",
+          "reviewExternal": "Eine Antwort an eine Adresse außerhalb der internen Domains wartet auf Prüfung, bevor sie gesendet wird."
+        },
+        "sendOut": {
+          "off": "Keine Mail geht an Dritte.",
+          "unreachable": "Der Versand an Dritte ist an, aber keine Rolle darf ihn anfordern oder kein Ziel ist ein Versandziel, daher wird nichts gesendet.",
+          "on": "Versand-Agenten dürfen nur Adressen der Empfängerliste anschreiben, auf Bitte von {{roles}}; jeder Versand außerhalb der internen Domains wird von einer Person freigegeben.",
+          "internalEvery": "Auch jeder interne Versand wird freigegeben.",
+          "internalNever": "Interne Sendungen brauchen keine Freigabe.",
+          "internalNew": "Die erste Sendung an eine interne Adresse wird freigegeben.",
+          "cap": "Tageslimit für Sendungen: {{n}}."
+        }
+      }
+    },
     "stale": "Dies ist Version {{version}}; aktuell ist {{current}}. Einige Abschnitte zeigen die aktuelle Version, andere diese.",
     "openCurrent": "Aktuelle Version öffnen",
     "accessLoading": "Prüfe, was Sie mit dieser Integration tun dürfen…",

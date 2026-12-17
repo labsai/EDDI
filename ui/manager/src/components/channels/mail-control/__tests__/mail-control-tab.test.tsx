@@ -91,7 +91,7 @@ describe("MailControlTab — the extension point", () => {
       expect(section.mcp.read.length, section.id).toBeGreaterThan(0);
       if (section.rest.write) expect(section.mcp.write?.length ?? 0, section.id).toBeGreaterThan(0);
     }
-    expect(MAIL_CONTROL_SECTIONS.map((s) => s.id)).toEqual(["senders", "roles", "approval", "sendOut", "gate", "waiting"]);
+    expect(MAIL_CONTROL_SECTIONS.map((s) => s.id)).toEqual(["policy", "senders", "roles", "approval", "sendOut", "gate", "waiting"]);
   });
 });
 

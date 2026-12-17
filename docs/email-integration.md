@@ -1272,6 +1272,7 @@ Every control in the tab has an MCP equivalent:
 
 | Section | REST (read · write) | MCP (read · write) |
 |---|---|---|
+| Policy summary (read-only) | `GET /channelstore/channels/{id}/email-policy` | `read_email_policy` |
 | Sender lists | `GET` · `POST /channelstore/channels/{id}/email-senders` | `list_email_senders` · `update_email_senders` |
 | Sender roles | `GET` · `PUT /channelstore/channels/{id}/email-roles` | `list_email_roles` · `update_email_roles` |
 | Approval before acting (each AGENT target's `approvalPolicy`, `readOnlyTools`, `rejectedReply`, `sendOutTarget`) | `GET` · `PUT /channelstore/channels/{id}?version=N` | `read_channel_integration` · `update_channel_integration` |
@@ -1300,8 +1301,32 @@ holds `eddi-approver`).
 its REST endpoints and its MCP tools, reads and writes through its own endpoint with the version it read, offers
 controls only with edit access and applies nothing while the page is dirty. Held mail (the approvals page), the mail
 log, S/MIME and the sending-health check, reply review and the thread audience are not sections of the tab yet: they stay
-where they are today and move in as sections of their own. Not in this version: the plain-words policy summary and its
-`read_email_policy` tool.
+where they are today and move in as sections of their own.
+
+### Policy summary
+
+The tab opens with the integration's policy in plain words, for example: *Only senders on the allowlist reach an agent;
+mail from unknown senders is held for review. Role staff can reach every target. Role staff: their actions need
+approval. Role customer can reach only support. Role customer may use only these tools: kb_search.* It is derived
+from the **stored** version on every read — never stored itself, never written by a model, and never from edits not
+yet applied — through the same readers the gate uses, so it cannot describe a policy the gate does not enforce:
+
+| Part | What it says |
+|---|---|
+| Who may write | An empty allowlist admits every sender; otherwise mail from unknown senders is held or dropped (`onRefused.notAllowlisted`); the blocklist always drops; unauthenticated mail is held, dropped, or — with `requireAuthentication: false` — runs anonymously |
+| Sender roles | Per role, in order, then `default` and (only when unauthenticated mail runs) `anonymous`: the targets it reaches, its tool ceiling, its per-sender cap, the approval it meets and whether it may ask for a send-out. Approval is set per target, so a role whose targets differ is told it depends on the target |
+| Targets | Each AGENT target's `approvalPolicy` (unset reads as `none`), its `readOnlyTools` where the gate asks at all, its own `allowedSenders`, `sendOutTarget`; a GROUP target has no gate |
+| Replies | `replyReview` in conversation mode; trigger mode never replies |
+| Send-out | Off; on but unreachable (no role allows it, or no target sends out); or on, with who may ask, the internal approval and the daily cap |
+
+`GET /channelstore/channels/{id}/email-policy` (view access, read-only) and the MCP tool `read_email_policy` answer
+`{version, mode, emailControl, effective, targets, summary}`: the stored `emailControl`, the gate settings with their
+defaults applied (`effective`), each target's `approvalPolicy`, `readOnlyTools`, `allowedSenders` and
+`sendOutTarget`, and `summary` — `text` in English plus `statements`, each with a stable `code` (such as
+`roles.reachOnly`), its `params` (role, target and tool names, which are never translated, or a number `n`) and its
+English `text`. The Manager renders each `code` in the reader's language and falls back to `text` for a code it does
+not know; MCP clients and the operator read `text`. A conversation an email started may read it, as it may read the
+roles.
 
 ## Personal data
 

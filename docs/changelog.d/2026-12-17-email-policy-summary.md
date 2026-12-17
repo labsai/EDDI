@@ -1,0 +1,43 @@
+## ✨ feat(email): the policy summary in plain words and its `read_email_policy` tool (2026-12-17)
+
+**Repo:** EDDI (`feat/email-policy-summary`) — the last piece of phase C7 of the email channel v3 control plan (§11),
+built on top of `feat/email-mail-control`.
+
+### What changed and why
+
+- **One derivation, three readers.** [`EmailPolicySummary`](../../src/main/java/ai/labs/eddi/configs/channels/model/EmailPolicySummary.java)
+  turns one stored version of an email integration into a resolved view and a short summary: who may write (allowlist,
+  blocklist, held or dropped mail from unknown and unauthenticated senders), each sender role (reach, tool ceiling,
+  cap, the approval it meets, send-out), each target (`approvalPolicy`, `readOnlyTools`, `allowedSenders`,
+  `sendOutTarget`), reply review and send-out. It is a pure function of the stored document, read through the same
+  resolvers the gate uses (`EmailChannelSettings.from`, `ChannelTarget.effectiveApprovalPolicy`, `EmailSendOut.of`), so
+  the summary cannot describe a policy the runtime does not enforce. Nothing is stored and no model is involved.
+- **REST and MCP.** `GET /channelstore/channels/{id}/email-policy` (view access, like the roles and send-out reads) and
+  the MCP tool `read_email_policy` (author tier, read-only, not guarded against email-started turns, like
+  `list_email_roles`) answer `{version, mode, emailControl, effective, targets, summary}`. MCP tools: 137 → 138.
+- **Manager.** A read-only **Policy summary** section opens the Mail control tab (first in `MAIL_CONTROL_SECTIONS`),
+  grouped as who may write, roles, targets, replies and send-out, in all 11 locales. It reads the version the page
+  shows, so a sibling section's save refreshes it; it says it describes the stored version, not unapplied edits.
+- **Operator** (revision 130): `GET …/email-policy` on the allow-list, and the Mail control sentence in the prompt
+  names it. The `eddi-admin` skill tells an MCP client to answer "who can do what by mail" from `read_email_policy`.
+- **Docs:** [`email-integration.md`](../email-integration.md#policy-summary) (new section, parity table row),
+  [`mcp-server.md`](../mcp-server.md) (tool row, Author tier, count).
+
+### Design decisions
+
+- **Structured statements, not an English string.** Each statement carries a stable `code`
+  (`roles.reachOnly`), its `params` and its English `text`. The Manager renders the code through its locale files
+  (`mailControl.policy.statement.*`) and falls back to `text` for a code it does not know; MCP clients and the operator,
+  which have no locale files, read `text`. Names (roles, targets, tools) are data and never translated; lists stay
+  lists so the Manager joins them with `Intl.ListFormat`; no param is called `count`, so no plural rules apply.
+  A backend test scans the generator for every code and fails if `en.json` lacks one.
+- **Approval stays per target.** A role's approval is derived from the targets it reaches; when those differ, the
+  role's statement says it depends on the target rather than collapsing to one answer.
+- **Stated where the docs are easy to misread:** `default` without a policy is unrestricted; `anonymous` appears only
+  when unauthenticated mail runs, and never gets tools once roles are active; "unknown senders are held" only with a
+  non-empty allowlist; send-out on but with no role or no send-out target is "on but unreachable".
+
+### Not done
+
+- The operator prompt lineage was not regenerated: it covers revision 129 already, which is what
+  `prompt-lineage.test.ts` requires for 130.
