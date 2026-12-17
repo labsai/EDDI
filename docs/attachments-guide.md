@@ -473,7 +473,7 @@ Every path that hands a stored file from one conversation to another follows one
 
 | Metric | Tag | Meaning |
 |---|---|---|
-| `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`) | Files shared |
+| `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`, `group_delegation`) | Files shared |
 | `eddi_attachment_share_refused_total` | `reason` (`not_found`, `ambiguous`, `part`, `part_invalid`, `mime_type`, `depth`, `files_per_share`, `shares_per_turn`, `target`, `grant_failed`, `unavailable`) | Share requests refused |
 
 Granting is idempotent on both stores (MongoDB adds to a set, PostgreSQL appends only when absent), so sharing the same file twice leaves one grant.

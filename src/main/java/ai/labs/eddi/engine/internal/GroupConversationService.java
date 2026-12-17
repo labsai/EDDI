@@ -629,6 +629,14 @@ public class GroupConversationService implements IGroupConversationService, User
         }
     }
 
+    /**
+     * {@code eddi.groups.max-depth}: the deepest a discussion may run. Read by
+     * {@code delegate_to_group}, which is offered only while one more level fits.
+     */
+    public int maxDepth() {
+        return maxDepth;
+    }
+
     @Override
     public GroupConversation discuss(String groupId, String question, String userId, int depth)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {

@@ -106,6 +106,31 @@ class AgentGroupStoreTest {
     }
 
     @Test
+    void allowedGroupTargets_tooManyOrBlank_isRejectedAtSaveTime_absentOrValidPasses() {
+        var c = config(DiscussionStyle.ROUND_TABLE, null, "mod");
+        c.setMembers(List.of(new GroupMember("a", "A", 1, null)));
+        var dynamic = new DynamicAgentConfig();
+        c.setDynamicAgents(dynamic);
+        assertTrue(AgentGroupStore.memberAndLimitProblems(c).isEmpty());
+
+        dynamic.setAllowedGroupTargets(List.of("0123456789abcdef01234567"));
+        assertTrue(AgentGroupStore.memberAndLimitProblems(c).isEmpty());
+
+        List<String> blank = new ArrayList<>();
+        blank.add("0123456789abcdef01234567");
+        blank.add(" ");
+        dynamic.setAllowedGroupTargets(blank);
+        assertTrue(String.join("; ", AgentGroupStore.memberAndLimitProblems(c)).contains("must not contain a blank group id"));
+
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i <= DynamicAgentConfig.MAX_ALLOWED_GROUP_TARGETS; i++) {
+            many.add("group-" + i);
+        }
+        dynamic.setAllowedGroupTargets(many);
+        assertTrue(String.join("; ", AgentGroupStore.memberAndLimitProblems(c)).contains("allowedGroupTargets must hold at most"));
+    }
+
+    @Test
     void maxTurnsAboveTheCeiling_isRejectedAtSaveTime() {
         var c = config(DiscussionStyle.ROUND_TABLE, null, "mod");
         c.setMembers(List.of(new GroupMember("a", "A", 1, null)));
