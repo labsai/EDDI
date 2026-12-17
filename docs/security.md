@@ -99,7 +99,7 @@ The Keycloak admin console is at `http://localhost:8180/admin` — bound to `127
 > `max-size` bounds memory. With the clean-up timer running it does not affect the revocation
 > window, and an entry is only added after its token was verified. Without
 > `clean-up-timer-interval` no sweep runs and entries leave only by eviction, so `max-size` would
-> then decide how long a stale entry survives (still bounded by token expiry). The shipped
+> then decide how long a stale entry survives (still bounded by token expiry, plus any `quarkus.oidc.token.lifespan-grace`). The shipped
 > configuration sets the interval; keep it set.
 
 > **Sizing the token cache.** When the cache is full, quarkus-oidc evicts

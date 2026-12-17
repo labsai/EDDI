@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.audit.rest.AdminActionSubject;
 import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,6 +21,10 @@ import jakarta.ws.rs.core.Response;
 public class RestGdprSubjectAdmin implements IRestGdprSubjectAdmin {
 
     private final RestGdprAdmin delegate;
+
+    /** Names the subject for the audit filter, which never reads the body. */
+    @Inject
+    AdminActionSubject auditSubject;
 
     @Inject
     public RestGdprSubjectAdmin(RestGdprAdmin delegate) {
@@ -51,9 +56,12 @@ public class RestGdprSubjectAdmin implements IRestGdprSubjectAdmin {
         return delegate.isProcessingRestricted(userId(request));
     }
 
-    private static String userId(GdprSubjectRequest request) {
+    private String userId(GdprSubjectRequest request) {
         if (request == null) {
             throw new BadRequestException("a body with a userId is required");
+        }
+        if (auditSubject != null) {
+            auditSubject.set(request.userId());
         }
         return request.userId();
     }

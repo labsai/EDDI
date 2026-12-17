@@ -25,8 +25,9 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
  * switch. These routes carry the id in a JSON body, which the path policy never
  * inspects, and do exactly what the path routes do: same role, same validation,
  * same status codes and result bodies, same audit record (the audit filter
- * records the method and path, never the body, so the subject is not written to
- * the ledger by it). They live under their own root,
+ * never reads the body, so the route states its subject through
+ * {@code AdminActionSubject} and the ledger records it pseudonymised, as it
+ * does a path route's {@code {userId}}). They live under their own root,
  * {@code /admin/gdpr-subject}, so no user id can collide with a route name.
  *
  * @since 6.5.0

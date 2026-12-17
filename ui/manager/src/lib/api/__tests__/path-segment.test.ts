@@ -88,13 +88,30 @@ describe("request paths built from ids", () => {
 
 describe("userIdNeedsBodyRoute", () => {
   it("sends ids the path check would 400 to the body-addressed routes", () => {
-    for (const id of ["DOMAIN\\user", "a\u0000b", "a;b", "100%", "a..b"]) {
+    for (const id of [
+      "DOMAIN\\user",
+      "a\u0000b",
+      "a;b",
+      "x;y",
+      "100%",
+      "a..b",
+      "a/./b",
+      "./user",
+      "user/.",
+      ".",
+      "..",
+      "a/b",
+      "a/../b",
+      "Sales Support",
+      "jürgen",
+      "",
+    ]) {
       expect(userIdNeedsBodyRoute(id), id).toBe(true);
     }
   });
 
-  it("keeps ordinary ids, emails and names on the path routes", () => {
-    for (const id of ["user-1", "jane.doe@example.com", "Sales Support", "a/b", "anonymous-1f"]) {
+  it("keeps plain ids and emails on the path routes", () => {
+    for (const id of ["user-1", "jane.doe@example.com", "a.b", ".hidden", "anonymous-1f", "u_1+tag@x.io"]) {
       expect(userIdNeedsBodyRoute(id), id).toBe(false);
     }
   });

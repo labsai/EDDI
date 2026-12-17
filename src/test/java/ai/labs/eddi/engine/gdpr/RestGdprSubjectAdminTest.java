@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.audit.rest.AdminActionSubject;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.POST;
@@ -36,6 +37,14 @@ class RestGdprSubjectAdminTest {
     void setUp() {
         service = mock(GdprComplianceService.class);
         rest = new RestGdprSubjectAdmin(new RestGdprAdmin(service));
+        rest.auditSubject = new AdminActionSubject();
+    }
+
+    @Test
+    void statesTheSubjectToTheAuditFilter() {
+        rest.isProcessingRestricted(new GdprSubjectRequest(BACKSLASH_ID));
+
+        assertEquals(BACKSLASH_ID, rest.auditSubject.get());
     }
 
     @Test

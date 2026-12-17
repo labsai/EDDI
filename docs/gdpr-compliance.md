@@ -973,7 +973,8 @@ is no setting to turn that off. A stored user id such as an AD-style
 the `{userId}` routes above. Every operation has a twin that takes the id in a
 JSON **body**, which the path check never inspects. Same role (`eddi-admin`),
 same validation, same `200`/`207` statuses and result bodies, same audit-ledger
-record (the ledger records the method and path, never the body):
+record (method, path, actor and outcome, with the subject pseudonymised in the
+path's place; never the body or the raw id):
 
 | Operation | Path route | Body route (`{"userId": "DOMAIN\\user"}`) |
 |---|---|---|
