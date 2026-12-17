@@ -54,8 +54,8 @@ public class ReadAttachmentTool {
     private final Set<String> withheldRefs;
     private final Supplier<ConversationListing> listing;
     /**
-     * {@code eddi.attachments.max-size-bytes}: a file larger than this cannot be
-     * loaded, and is answered with its card instead.
+     * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
+     * with its card instead of being loaded.
      */
     private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
     /** Whether the agent has the document tools, which the card then names. */
@@ -162,8 +162,11 @@ public class ReadAttachmentTool {
                     + "Call listAttachments to see what is available.";
         }
         String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
-        if (match.sizeBytes() > memoryGuardBytes) {
-            // Too large to load: the card, without reading a byte of the file.
+        boolean pdf = mime.startsWith("application/pdf");
+        if (pdf && match.sizeBytes() > memoryGuardBytes) {
+            // A PDF too large to load: the card, without reading a byte of the file — the
+            // same answer the forwarder gives it. Other files keep the streamed read up
+            // to MAX_READ_BYTES below.
             return largeCard(match, mime);
         }
         try {
@@ -195,8 +198,14 @@ public class ReadAttachmentTool {
             }
             return "Content of '" + display(match) + "' (" + match.mimeType() + "):\n" + text;
         } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
-            // The store's own guard, when its limit is lower than the one this tool knew.
-            return largeCard(match, mime);
+            // Too large to read whole after all: above this tool's own read cap
+            // (MAX_READ_BYTES), as the store measures it. A PDF gets its card; any other
+            // file the refusal below.
+            if (pdf) {
+                return largeCard(match, mime);
+            }
+            LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();

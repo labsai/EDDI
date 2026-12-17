@@ -11,6 +11,8 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -63,12 +65,43 @@ class ReadAttachmentToolLargeTest {
     }
 
     @Test
-    void theStoresOwnGuardIsAnsweredTheSameWay() throws Exception {
+    void theStoresOwnSizeAboveTheReadCapIsAnsweredTheSameWay() throws Exception {
+        // The listing said 1000 bytes; the store measures more than the tool reads.
         when(store.listAccessible(CONV)).thenReturn(List.of(new Attachment(REF, "big.pdf", "application/pdf", 1000, CONV)));
-        when(store.load(REF, CONV)).thenThrow(new AttachmentTooLargeForMemoryException(1000, 500));
+        when(store.load(REF, CONV)).thenThrow(new AttachmentTooLargeForMemoryException(ReadAttachmentTool.MAX_READ_BYTES + 1, 500));
 
         String answer = tool().readAttachment("big.pdf", 0);
 
         assertTrue(answer.contains("too large to be read in this conversation"), answer);
+        verify(store, never()).open(eq(REF), any());
+    }
+
+    @Test
+    void aTextFileAboveTheGuardIsStillReadThroughTheStream() throws Exception {
+        // Only a PDF is carded: any other file keeps the streamed read up to the
+        // tool's own cap.
+        when(store.listAccessible(CONV)).thenReturn(List.of(new Attachment(REF, "notes.txt", "text/plain", GUARD + 1, CONV)));
+        when(store.load(REF, CONV)).thenThrow(new AttachmentTooLargeForMemoryException(GUARD + 1, GUARD));
+        when(store.open(REF, CONV)).thenReturn(new ByteArrayInputStream("hello world".getBytes(StandardCharsets.UTF_8)));
+
+        String answer = tool().withLargeDocuments(GUARD, true).readAttachment("notes.txt", 0);
+
+        assertTrue(answer.contains("hello world"), answer);
+    }
+
+    @Test
+    void aFileUnderTheGuardButAboveTheReadCapIsAnsweredWithTheCardUnread() throws Exception {
+        // An operator guard above the tool's 32 MB read cap: the file passes the guard,
+        // and the read cap answers with the card before a byte is loaded.
+        long size = ReadAttachmentTool.MAX_READ_BYTES + 1;
+        Attachment big = new Attachment(REF, "big.pdf", "application/pdf", size, CONV);
+        when(store.listAccessible(CONV)).thenReturn(List.of(big));
+        when(store.getMetadata(REF, CONV)).thenReturn(big);
+
+        String answer = tool().withLargeDocuments(2 * size, true).readAttachment("big.pdf", 0);
+
+        assertTrue(answer.startsWith("[Document card: big.pdf"), answer);
+        verify(store, never()).load(eq(REF), any());
+        verify(store, never()).open(eq(REF), any());
     }
 }

@@ -337,6 +337,30 @@ class AttachmentForwarderCardTest {
         }
     }
 
+    @Nested
+    class Withheld {
+
+        @Test
+        void aFileAGuardrailWithheldGetsNoCardNoOutlineAndNoJob() throws Exception {
+            when(store.pageCount(REF, CONV)).thenReturn(1200);
+            attach(pdf(300 * MB));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            attach(pdf(300 * MB));
+            List<ChatMessage> messages = question();
+
+            forward(messages, documents("ON_DEMAND", true, null), true);
+
+            assertEquals(1, contents(messages).size(), "only the question");
+            verify(jobs, never()).request(any());
+            verify(sink, never()).onAttachmentProgress(any(), any(), anyInt(), anyInt());
+            IData<List<?>> errors = memory.getCurrentStep().getLatestData(MemoryKeys.ATTACHMENT_ERRORS.key());
+            assertTrue(errors != null && errors.getResult().stream().anyMatch(e -> String.valueOf(e).contains("withheld")),
+                    String.valueOf(errors));
+            assertFileNeverRead();
+        }
+    }
+
     // --- helpers ---
 
     private static DocumentJob job(State state, int pagesDone) {

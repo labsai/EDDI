@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.rest;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -147,6 +149,38 @@ class RestAttachmentStructureTest {
 
         assertEquals(404, response.getStatus());
         assertEquals(Map.of("error", "Attachment not found", "code", "ATTACHMENT_NOT_FOUND"), response.getEntity());
+        verify(jobs, never()).statusOfRoot(any());
+    }
+
+    @Test
+    void aConversationTheStoreDeniesGetsTheSame404() throws Exception {
+        doThrow(new AttachmentAccessDeniedException("denied")).when(store).rootOf(ROOT, STRANGER_CONV);
+
+        Response response = call(STRANGER_CONV);
+
+        assertEquals(404, response.getStatus());
+        assertEquals(Map.of("error", "Attachment not found", "code", "ATTACHMENT_NOT_FOUND"), response.getEntity());
+        verify(jobs, never()).statusOfRoot(any());
+    }
+
+    @Test
+    void noRootForTheConversationIsA404() throws Exception {
+        doReturn(null).when(store).rootOf(ROOT, STRANGER_CONV);
+        // Were the missing root ignored, the metadata would answer: the 404 must come
+        // first.
+        doReturn(new Attachment(ROOT, "big.pdf", "application/pdf", 300L << 20, OWNER_CONV)).when(store).getMetadata(any(), eq(STRANGER_CONV));
+
+        assertEquals(404, call(STRANGER_CONV).getStatus());
+        verify(jobs, never()).statusOfRoot(any());
+    }
+
+    @Test
+    void noMetadataForTheConversationIsA404() throws Exception {
+        doReturn(ROOT).when(store).rootOf(ROOT, STRANGER_CONV);
+        doReturn(null).when(store).getMetadata(ROOT, STRANGER_CONV);
+        when(store.pageCount(ROOT, STRANGER_CONV)).thenReturn(1200);
+
+        assertEquals(404, call(STRANGER_CONV).getStatus());
         verify(jobs, never()).statusOfRoot(any());
     }
 

@@ -1,6 +1,6 @@
 ## feat(documents): card-only forwarding and status surfaces (2026-12-07)
 
-**Repo:** EDDI (`feat/doc-card-forwarding`, into `integration/pdf-documents-wave6`). Work package WP-4.4a of the PDF documents plan; depends on WP-4.3b (the job runner) and WP-2a.6 (the document tools).
+**Repo:** EDDI (`feat/doc-card-forwarding`, PR into `feat/doc-job-runner-v2` (#1685) until that merges, then `main`). Work package WP-4.4a of the PDF documents plan; depends on WP-4.3b (the job runner) and WP-2a.6 (the document tools).
 
 ### What changed and why
 
@@ -12,7 +12,7 @@ A document too large to send whole now reaches a model as a **card**, and nothin
 - **Status**: step data `attachments:processing` (`MemoryKeys.ATTACHMENTS_PROCESSING`, non-public), the SSE event `attachment_progress` (`ConversationEventSink.onAttachmentProgress`, passed through `IConversationService`'s handler, both `ConversationService` wrappers, `TextObservingEventSink` and written by `RestAgentEngineStreaming`), and `GET /conversations/{conversationId}/attachments/{storageRef}/structure` behind the same `ConversationAccessGuard` call as its siblings. The endpoint asks the store (`rootOf`/`getMetadata` with the conversation) before the job store, answers `404` to a non-reader with the missing-file body, never extracts, and returns an explicit DTO with no storage, job, owner or node reference.
 - **`large.onReady`**: a later turn looks up a document whose newest row was `queued`/`running`; when it finished and `onReady` is `NOTE`, the model gets one line, once. A conversation without such a row never reaches the job store.
 - **`DocumentProcessing`** (`engine/documents/job`): the one requester and status reader the card, the tools and the endpoint share. A request goes to the root's owner (`ownerOf`), with stages `OUTLINE`+`STRUCTURE` and `configHash = structure-v1:window-pages=<n>` (never an agent's split). It returns an existing job in whatever state instead of requesting, because `DocumentJobService.request` re-opens FAILED/CANCELLED jobs: a tool asking on every call would re-run a failing document forever. A library root is not requested ("not available in this version").
-- **Document tools**: `describeDocument` on a large document shows the stored structure plus its state, or requests the job and says so in one sentence; `readDocumentUnit` reads a page range from the job's `TEXT_PART`s (`DocumentParts.text`) and answers pages not read yet with the state. `readAttachment` answers a blob above the memory guard with the card (named tools only when the task has them), without loading it.
+- **Document tools**: `describeDocument` on a large document shows the stored structure plus its state, or requests the job and says so in one sentence; `readDocumentUnit` reads a page range from the job's `TEXT_PART`s (`DocumentParts.text`) and answers pages not read yet with the state. `readAttachment` answers a PDF above the memory guard with the card (named tools only when the task has them), without loading it; a PDF the store measures above the tool's 32 MB read cap gets the card too. Other files keep the streamed read up to that cap that WP-4.1b gave the tool, and its refusal above it.
 - **Config**: `LIVE_KEYS` += `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady=NONE`, `large.onReady=NOTE` (`CONTINUE` refused at save). `DocumentBounds`: `eddi.documents.large.threshold-pages` (80) and `.threshold-bytes` (10485760) bound the designer values, and an agent that sets none gets the operator value — raised or lowered — without a clamp warning.
 - **Job runner read deadline** (follow-up from #1614): `DocumentJobRunner` built its `PdfWindowReader.Options` with the three-argument `of`, so each read had a turn's 10-minute whole-read deadline. It now passes `DocumentJobRunLimits.maxJobDuration()` (`eddi.documents.processing.max-job-minutes`); tested with a non-default limit.
 
@@ -21,6 +21,8 @@ A document too large to send whole now reaches a model as a **card**, and nothin
 - **Unset thresholds take the operator's value.** The bound property doubles as the default, so raising it to 200 raises it for every agent that sets nothing, and lowering it does not log a clamp warning for a value nobody wrote.
 - **Over-threshold but loadable documents** are described from stored structure or by requesting the job, as the design asks (no large document is processed inside a turn); their unit text is still read in the turn when no job has stored it, since that read is bounded by `max-chars`.
 - **`attachments:processing` rows carry the root's `storageRef`**, which `attachments` already names, so a later turn can look the job up; the REST response carries none.
+- **A file an input guardrail withheld gets no card.** The card carries outline titles (text from the document) and may start processing, so the forwarder checks the withheld set once a card is decided, as the part and `AUTO_EXPAND` paths do, and sends the withheld note instead.
+- **`readDocumentUnit` shows text blocks only** from the stored parts, which now hold ordered `Block`s (WP-2b.3); figures are not in a text result, as the tool says.
 
 ### Open / next
 

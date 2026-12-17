@@ -421,6 +421,14 @@ public class AttachmentForwarder {
             return null;
         }
         String name = safeName(att.getFileName());
+        // A file an input guardrail withheld gets no card either: a card carries its
+        // outline (text from the document) and may start its processing. Asked only
+        // once a card is decided, so a turn without one reads nothing more.
+        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
+        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+            errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
+            return List.of();
+        }
         DocumentCard card = DocumentCard.of(name, att.getMimeType(), att.getSizeBytes()).tools(tools);
         String reason = att.getSizeBytes() > guard
                 ? "it is larger than the " + guard + " bytes a file may have to be loaded (eddi.attachments.max-size-bytes)"
