@@ -67,3 +67,18 @@ export function seg(value: string | number): string {
   if (problem) throw new InvalidPathSegmentError(problem);
   return encodeURIComponent(String(value));
 }
+
+/**
+ * Whether a user id cannot travel as a URL path segment.
+ *
+ * Quarkus 4.0.2.1 answers 400 to a path that, after percent-decoding (also
+ * twice), holds a backslash, a NUL or a `.`/`..` segment, or combines `%2F` with
+ * a matrix parameter, and no setting turns that off. A stored id such as an
+ * AD-style `DOMAIN\user` therefore needs the body- or principal-addressed routes
+ * (`/admin/gdpr-subject/*`, `/usermemorystore/self/*`). `%` is included because
+ * an id that already contains one is double-encoded by `nameSeg`.
+ */
+export function userIdNeedsBodyRoute(userId: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /[\\\u0000;%]/.test(userId) || userId.includes("..");
+}

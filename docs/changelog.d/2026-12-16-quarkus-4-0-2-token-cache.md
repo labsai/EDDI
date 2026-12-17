@@ -85,3 +85,17 @@ Not reachable, so the driver is not overridden. Once GitHub's advisory database 
 - [`security.md`](../security.md): the canonical-path rule.
 - Follow-up: `GET /v1/models/{id}` with an agent name containing `/`, `%`, `;` or `\` (percent-encoded by OpenAI SDKs) is now left to OIDC and gets its `401`; documented in [`open-webui-integration.md`](../open-webui-integration.md) and [`security.md`](../security.md) (use the canonical id) and pinned in the IT, together with a row showing that a valid OIDC token without the adapter key still gets the adapter's `invalid_api_key`.
 - Review follow-up: the revocation bound now names `quarkus.oidc.token.lifespan-grace`, which Quarkus adds to a JWT's expiry (`OidcProvider`, allowed clock skew) and which EDDI leaves unset, in `application.properties`, `security.md`, `upgrading-from-6.4.md` and `multi-org-security.md`.
+
+## fix(gdpr, memory): ids a path cannot carry get body- and principal-addressed routes (2026-12-17)
+
+**Repo:** EDDI (`chore/quarkus-4.0.2-token-cache`)
+
+### What changed and why
+
+Quarkus 4.0.2.1's ambiguous-path check ([#59370](https://github.com/quarkusio/quarkus/pull/59370)) is hard-coded in `HttpSecurityRecorder` (read from the 4.0.2.1 sources): there is no property that admits `%5C` while still refusing `%2F` plus matrix parameters, so no narrow switch exists, and one broad switch would not be acceptable next to the permit-mode canonical-path rule. A stored user id with a backslash (an AD-style `DOMAIN\user`) could therefore no longer reach the GDPR erase, export and restriction routes or Workforce's own-memory list and forget-all, because those carry the id in the path. Four review findings, one cause.
+
+- `POST /admin/gdpr-subject/{erase,export,restrict,unrestrict,restriction}` with `{"userId": ...}` in the body (`IRestGdprSubjectAdmin`, `RestGdprSubjectAdmin`): same `eddi-admin` role, delegating to the path routes' own implementation, so validation, `200`/`207` and logging cannot drift. A separate root keeps any user id from colliding with a route name; the audit filter records method and path, never the body.
+- `GET` and `DELETE /usermemorystore/self/memories` (`IRestOwnUserMemory`, `RestOwnUserMemory`): bound to the authenticated principal, no id in the URL, delegating to the `{userId}` routes with the caller's own id (so the ownership check is the existing one). Anonymous callers get `401`.
+- Manager's GDPR API and Workforce's memory page use the new routes only for an id that cannot be a path segment (`userIdNeedsBodyRoute`: backslash, NUL, `;`, `%`, `..`); every other id keeps the path routes. The MCP export's large-bundle message names the body route. The old routes are unchanged.
+- The Manager's per-user memory admin page (`GET /usermemorystore/memories/{userId}` for an administrator reading someone else's memories) is not covered: an administrator has the MCP `list_user_memories` tool and the body-addressed export for such an id.
+- Tests: `RestGdprSubjectAdminTest`, `RestOwnUserMemoryTest`, UI API and hook tests. `openapi-operations.json` lists the seven new operations. Docs: `docs/gdpr-compliance.md`, `docs/user-memory.md`.

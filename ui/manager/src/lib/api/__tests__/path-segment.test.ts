@@ -84,3 +84,17 @@ describe("request paths built from ids", () => {
     vi.doUnmock("@eddi/app-kit/lib/api-client");
   });
 });
+
+describe("userIdNeedsBodyRoute", () => {
+  it("sends ids the path check would 400 to the body-addressed routes", () => {
+    for (const id of ["DOMAIN\\user", "a\u0000b", "a;b", "100%", "a..b"]) {
+      expect(userIdNeedsBodyRoute(id), id).toBe(true);
+    }
+  });
+
+  it("keeps ordinary ids, emails and names on the path routes", () => {
+    for (const id of ["user-1", "jane.doe@example.com", "Sales Support", "a/b", "anonymous-1f"]) {
+      expect(userIdNeedsBodyRoute(id), id).toBe(false);
+    }
+  });
+});

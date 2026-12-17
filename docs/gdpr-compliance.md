@@ -951,6 +951,36 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
   -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
 ```
 
+### User ids that cannot be put in a URL path
+
+Since Quarkus 4.0.2.1 the HTTP layer answers `400` to a path that, after
+percent-decoding (also twice), holds a backslash, a NUL or a `.`/`..` segment, or
+that combines `%2F` with a matrix parameter, before any EDDI code runs, and there
+is no setting to turn that off. A stored user id such as an AD-style
+`DOMAIN\user` (`%5C`) therefore cannot be erased, exported or restricted through
+the `{userId}` routes above. Every operation has a twin that takes the id in a
+JSON **body**, which the path check never inspects. Same role (`eddi-admin`),
+same validation, same `200`/`207` statuses and result bodies, same audit-ledger
+record (the ledger records the method and path, never the body):
+
+| Operation | Path route | Body route (`{"userId": "DOMAIN\\user"}`) |
+|---|---|---|
+| Erase (Art. 17) | `DELETE /admin/gdpr/{userId}` | `POST /admin/gdpr-subject/erase` |
+| Export (Art. 15/20) | `GET /admin/gdpr/{userId}/export` | `POST /admin/gdpr-subject/export` (a read: it changes nothing) |
+| Restrict (Art. 18) | `POST /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restrict` |
+| Lift the restriction | `DELETE /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/unrestrict` |
+| Restriction status | `GET /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restriction` |
+
+```bash
+curl -X POST https://your-eddi-instance/admin/gdpr-subject/erase \
+  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"userId": "DOMAIN\\user"}'
+```
+
+The Manager's GDPR page and the MCP large-export fallback message use the body
+routes automatically for such an id. The MCP tools already take the id as an
+argument and are unaffected.
+
 **What happens when restricted:**
 - New conversation creation is blocked → returns **403 Forbidden**
 - Message processing (`say`) is blocked → returns **403 Forbidden**
