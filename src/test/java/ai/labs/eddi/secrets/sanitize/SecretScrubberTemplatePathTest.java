@@ -233,4 +233,46 @@ class SecretScrubberTemplatePathTest {
             assertTrue(scrubbed.contains(SecretScrubber.REDACTED), scrubbed);
         }
     }
+
+    @Nested
+    @DisplayName("export-only exemptions")
+    class ExportOnly {
+
+        /** Letters-only segments under the length floor, random as a whole. */
+        private static final String SHORT_SEGMENT_CREDENTIAL = "/kQzWmXpLvB/rTnHjDsYcF/wGbNqZxMt";
+
+        @Test
+        @DisplayName("containsCredential (migration, change notes) judges a relative path whole")
+        void containsCredentialIsStrict() throws Exception {
+            String json = "{\"request\": {\"path\": \"" + SHORT_SEGMENT_CREDENTIAL + "\"}}";
+
+            // The export keeps a path whose segments are each under the floor ...
+            assertUnchanged(json);
+            // ... but the callers that keep a value out of storage never take that
+            // exemption.
+            assertTrue(scrubber.containsCredential(json));
+            assertTrue(scrubber.containsCredential("{\"value\": \"" + SHORT_SEGMENT_CREDENTIAL + "\"}"));
+        }
+
+        @Test
+        @DisplayName("containsCredential takes none of the export formatting exemptions")
+        void containsCredentialTakesNoExemptions() {
+            assertTrue(scrubber.containsCredential("{\"valuePath\": \"properties.trackingObj\"}"));
+            assertTrue(scrubber.containsCredential("{\"authType\": \"OAUTH2_AUTHORIZATION_CODE\"}"));
+            assertTrue(scrubber.containsCredential("{\"id\": \"googleWorkspaceAssistant\"}"));
+        }
+
+        @Test
+        @DisplayName("an authType in a custom query parameter is judged, the connection field is not")
+        void authTypeScopedToConnectionField() throws Exception {
+            assertUnchanged("{\"authType\": \"OAUTH2_AUTHORIZATION_CODE\"}");
+
+            String call = "{\"request\": {\"queryParams\": {\"authType\": \"" + HIGH_ENTROPY + "\"}}}";
+            String scrubbed = scrubber.scrubJson(call);
+            assertFalse(scrubbed.contains(HIGH_ENTROPY), scrubbed);
+
+            String embedded = "{\"request\": {\"queryParams\": \"{\\\"authType\\\": \\\"" + HIGH_ENTROPY + "\\\"}\"}}";
+            assertFalse(scrubber.scrubJson(embedded).contains(HIGH_ENTROPY));
+        }
+    }
 }

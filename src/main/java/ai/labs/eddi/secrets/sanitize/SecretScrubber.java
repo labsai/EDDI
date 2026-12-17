@@ -149,7 +149,8 @@ public class SecretScrubber {
     /**
      * Fields whose value is a schema-fixed identifier — a discriminator, a name, or
      * a memory path — and therefore never a credential. Exempt from the entropy
-     * heuristic; see {@link #isStructuralFieldName(String)} for why.
+     * heuristic; see {@link #isStructuralFieldName(String, String, boolean)} for
+     * why.
      */
     private static final Set<String> STRUCTURAL_FIELD_NAMES = Set.of("type", "subtype", "name", "action", "actions", "expressions",
             "fromobjectpath", "toobjectpath", "behaviorrulename", "scope", "uri", "occurrence",
@@ -160,10 +161,16 @@ public class SecretScrubber {
             "modelname", "model", "modelid", "deploymentname", "embeddingmodel", "embeddingmodelname",
             // titleGeneration.llmModel on an agent: "claude-haiku-4-5-20251001" scores over
             // it too.
-            "llmmodel",
-            // A connection's authType enum ("OAUTH2_AUTHORIZATION_CODE") scores over it as
-            // well. An "id" is exempt only conditionally — see WORD_IDENTIFIER.
-            "authtype");
+            "llmmodel");
+
+    /**
+     * A connection's {@code authType} enum ("OAUTH2_AUTHORIZATION_CODE") scores
+     * over the entropy threshold as well. Exempt only as a member of the document
+     * itself, never in strict mode — see
+     * {@link #isStructuralFieldName(String, String, boolean)}. An {@code id} is
+     * exempt only conditionally — see {@link #WORD_IDENTIFIER}.
+     */
+    private static final String AUTH_TYPE_FIELD = "authtype";
 
     /**
      * A value made of letters joined by {@code _}, {@code -} or {@code .}, with no
@@ -315,9 +322,33 @@ public class SecretScrubber {
 
     private final ObjectMapper objectMapper;
 
+    /**
+     * Whether the export-only formatting exemptions are off: the template-path,
+     * JSON-member-name, relative-path, word-identifier-id and {@code authType}
+     * exemptions exist so an exported config round-trips, and they admit values a
+     * detector would otherwise hold back. A strict scrubber judges every value as
+     * the entropy heuristic alone does. It backs {@link #containsCredential}, whose
+     * callers (the legacy-properties migration, the change-note policy) keep a
+     * value out of storage and must not inherit an export convenience.
+     */
+    private final boolean strict;
+
+    /**
+     * The strict twin that answers {@link #containsCredential}; this one if strict.
+     */
+    private final SecretScrubber strictView;
+
     @Inject
     public SecretScrubber(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.strict = false;
+        this.strictView = new SecretScrubber(objectMapper, true);
+    }
+
+    private SecretScrubber(ObjectMapper objectMapper, boolean strict) {
+        this.objectMapper = objectMapper;
+        this.strict = strict;
+        this.strictView = this;
     }
 
     /**
@@ -358,7 +389,8 @@ public class SecretScrubber {
     /**
      * Whether scrubbing {@code json} would redact anything — that is, whether it
      * holds a value this class treats as a credential, judged by exactly the rules
-     * {@link #scrubJson(String)} applies. Nothing is changed.
+     * {@link #scrubJson(String)} applies, except the export-only formatting
+     * exemptions (see {@link #strict}), which it never takes. Nothing is changed.
      *
      * <p>
      * For callers that must keep a credential out of somewhere rather than mask it
@@ -370,6 +402,10 @@ public class SecretScrubber {
     public boolean containsCredential(String json) {
         if (json == null || json.isBlank()) {
             return false;
+        }
+        if (!strict) {
+            // Not the export view: see #strict.
+            return strictView.containsCredential(json);
         }
         try {
             JsonNode original = objectMapper.readTree(json);
@@ -511,7 +547,7 @@ public class SecretScrubber {
                 return structured;
             }
         }
-        String decided = scrubSingleValue(fieldName, parentFieldName, textValue);
+        String decided = scrubSingleValue(fieldName, parentFieldName, textValue, embedded);
         // A structural name only exempts the value from the entropy check (inside
         // scrubSingleValue): a provider key pasted into "model" or "llmModel" still
         // gets the shape rules below, or it would leave in the export as it is.
@@ -816,7 +852,7 @@ public class SecretScrubber {
      * The original whole-value decision: references, credential names, URLs and the
      * entropy heuristic.
      */
-    private String scrubSingleValue(String fieldName, String parentFieldName, String textValue) {
+    private String scrubSingleValue(String fieldName, String parentFieldName, String textValue, boolean embedded) {
         // A vault reference is a pointer to a secret, not a secret, and is left
         // legible so an operator can still see WHICH key the config used. A
         // connection reference is the same kind of pointer one level up — the
@@ -921,7 +957,8 @@ public class SecretScrubber {
 
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
-        if (!isStructuralFieldName(fieldName) && !isWordIdentifierId(fieldName, textValue) && isSecretLikeToken(textValue)) {
+        if (!isStructuralFieldName(fieldName, parentFieldName, embedded) && !isWordIdentifierId(fieldName, textValue)
+                && isSecretLikeToken(textValue)) {
             return REDACTED;
         }
 
@@ -1135,8 +1172,18 @@ public class SecretScrubber {
      * (check 1) still runs first, so a field actually called {@code token} or
      * {@code apiKey} is redacted regardless of what this returns.
      */
-    private static boolean isStructuralFieldName(String fieldName) {
-        return fieldName != null && STRUCTURAL_FIELD_NAMES.contains(normalizeFieldName(fieldName));
+    private boolean isStructuralFieldName(String fieldName, String parentFieldName, boolean embedded) {
+        if (fieldName == null) {
+            return false;
+        }
+        String name = normalizeFieldName(fieldName);
+        if (AUTH_TYPE_FIELD.equals(name)) {
+            // The connection enum is a member of the connection document itself. An
+            // authType nested anywhere else — an httpcall's custom query parameter, a
+            // header, a map inside a string — is caller-defined data and is judged.
+            return !strict && parentFieldName == null && !embedded;
+        }
+        return STRUCTURAL_FIELD_NAMES.contains(name);
     }
 
     /**
@@ -1144,8 +1191,8 @@ public class SecretScrubber {
      * {@code "googleWorkspaceAssistant"} scores over the entropy threshold and was
      * exported as a placeholder.
      */
-    private static boolean isWordIdentifierId(String fieldName, String value) {
-        return fieldName != null && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
+    private boolean isWordIdentifierId(String fieldName, String value) {
+        return !strict && fieldName != null && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
     }
 
     /**
@@ -1170,11 +1217,11 @@ public class SecretScrubber {
      * Field names are judged separately, by the caller — see
      * {@link #isReferenceScaffolding(String)}.
      */
-    private static boolean containsSecretMaterial(String remainder) {
+    private boolean containsSecretMaterial(String remainder) {
         if (remainder == null || remainder.isBlank()) {
             return false;
         }
-        String literals = JSON_MEMBER_NAME.matcher(remainder).replaceAll(" ");
+        String literals = strict ? remainder : JSON_MEMBER_NAME.matcher(remainder).replaceAll(" ");
         if (literals.isBlank()) {
             return false;
         }
@@ -1190,8 +1237,14 @@ public class SecretScrubber {
      * The entropy heuristic for one token: long enough, key-shaped, random enough —
      * and not a path into the template data model ({@link #TEMPLATE_DATA_PATH}).
      */
-    private static boolean isSecretLikeToken(String token) {
-        if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches() || TEMPLATE_DATA_PATH.matcher(token).matches()) {
+    private boolean isSecretLikeToken(String token) {
+        if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches()) {
+            return false;
+        }
+        if (strict) {
+            return shannonEntropy(token) > ENTROPY_THRESHOLD;
+        }
+        if (TEMPLATE_DATA_PATH.matcher(token).matches()) {
             return false;
         }
         if (RELATIVE_URL_PATH.matcher(token).matches() && !hasRandomLookingSegment(token)) {
