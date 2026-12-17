@@ -173,7 +173,7 @@ leak.
     "privateKey": "${vault:graph-app-key}",
     "certificateThumbprint": "AB:CD:…",
     "certificateThumbprintHeader": "x5t#S256",
-    "clientAssertionAlgorithm": "RS256",
+    "clientAssertionAlgorithm": "PS256",
     "scopes": ["https://graph.microsoft.com/.default"]
   },
   "baseUrlAllowlist": ["https://graph.microsoft.com"]
@@ -212,16 +212,28 @@ header and no `client_secret` are sent.
   always `RS256`). Microsoft Entra's
   [certificate-credentials page](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials)
   (updated 2026-12-05) names `PS256` with PSS padding for the client assertion, while its
-  client-credentials page still shows an `RS256` sample; choose `PS256` if a tenant
-  answers an `RS256` assertion with an error naming the algorithm. Both are RSA, so
-  neither is post-quantum safe; no identity provider we know of accepts an ML-DSA
-  assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
+  client-credentials page still shows an `RS256` sample. A new Entra connection made from
+  the Manager's template therefore starts on `PS256`; an existing one keeps `RS256` until
+  someone changes it. If a tenant refuses one algorithm with an error naming it, switch to
+  the other. Both are RSA, so neither is post-quantum safe; no identity provider we know
+  of accepts an ML-DSA assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
   has the threat model.
+* **The key size.** Any RSA key of at least 2048 bits signs; below 3072 bits EDDI logs a
+  WARN once per connection. To refuse shorter keys, set
+  `eddi.connections.jwt.min-rsa-bits=3072` ([Configuration Reference](configuration-reference.md)).
+  It applies to every signed assertion, Google service-account keys included, and Google
+  issues those as RSA-2048, so raise it only where none is in use. For a certificate you
+  generate yourself, choose the size when you create it
+  (`openssl req -x509 -newkey rsa:3072 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=eddi"`;
+  OpenSSL 3 writes `key.pem` as the unencrypted PKCS#8 the vault expects). Entra's
+  certificate-credentials page states no key size, so check that your tenant accepts it.
 
 The Manager's **New connection** dialog offers both shapes as templates
 ("Google service account (JSON key)", "Microsoft Entra app with a certificate"). They
 are JSON files under `ui/manager/src/lib/connection-presets/`, not code — a template
-only pre-fills the form, and the document it produces is validated like any other.
+only pre-fills the form, and the document it produces is validated like any other. The
+Entra template sets `clientAssertionAlgorithm` to `PS256` and the thumbprint header to
+`x5t#S256`.
 
 ### An S/MIME signing certificate
 
