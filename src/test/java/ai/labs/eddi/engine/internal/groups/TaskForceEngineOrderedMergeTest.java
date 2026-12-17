@@ -170,7 +170,7 @@ class TaskForceEngineOrderedMergeTest {
 
     private static TranscriptEntry skipped(GroupMember member) {
         return new TranscriptEntry(member.agentId(), member.displayName(), null, 1, "Execution", TranscriptEntryType.SKIPPED, Instant.now(),
-                "Agent is not deployed", null);
+                MemberTurnExecutor.REASON_NOT_DEPLOYED, null);
     }
 
     private static String summaryOf(List<AttachmentSelector> parts) {
@@ -262,7 +262,7 @@ class TaskForceEngineOrderedMergeTest {
             assertEquals(TranscriptEntryType.SYNTHESIS, answer.type());
             assertTrue(answer.answered());
             assertEquals("[u1 'Chapter 1', p.1–4]\nSummary of pages 1-4\n\n"
-                    + "[u2 'Chapter 2', p.5–8: not summarized — Agent is not deployed]\n\n"
+                    + "[u2 'Chapter 2', p.5–8: not summarized — Agent not deployed]\n\n"
                     + "[u3 'Chapter 3', p.9–12]\nSummary of pages 9-12", answer.content());
             verify(memberTurnExecutor, never()).executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any());
             verify(memberTurnExecutor, never()).executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
@@ -308,7 +308,7 @@ class TaskForceEngineOrderedMergeTest {
             assertEquals(TaskStatus.FAILED, taskOf(gc, "u1").status());
             assertEquals(TaskStatus.COMPLETED, taskOf(gc, "u3").status(), "NOTE_GAP: onAgentFailure=ABORT does not stop the chapters");
             String prompt = ChapterResults.synthesisInput("p", synthesisPhase(null), "q", gc, config, null, MODERATOR);
-            assertTrue(prompt.contains("[u1 'Chapter 1', p.1–4: not summarized — Agent is not deployed]"), prompt);
+            assertTrue(prompt.contains("[u1 'Chapter 1', p.1–4: not summarized — Agent not deployed]"), prompt);
             assertTrue(prompt.contains("1 not summarized"), prompt);
         }
 
@@ -322,7 +322,7 @@ class TaskForceEngineOrderedMergeTest {
             TaskItem first = taskOf(gc, "u1");
             assertEquals(TaskStatus.FAILED, first.status());
             assertEquals("a", first.assignedAgentId());
-            assertEquals("Agent is not deployed", gc.getTaskList().chapterOf(first.id()).gapReason());
+            assertEquals("Agent not deployed", gc.getTaskList().chapterOf(first.id()).gapReason());
         }
 
         @Test

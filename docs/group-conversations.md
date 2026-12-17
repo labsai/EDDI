@@ -1431,7 +1431,7 @@ pages, with a chapter that has no result named in place:
 [u3 'Market', p.12–19]
 …the member's summary…
 
-[u7 'Risks', p.80–91: not summarized — Agent is not deployed]
+[u7 'Risks', p.80–91: not summarized — Agent not deployed]
 ```
 
 - **`MODERATOR_SYNTHESIS`** (default): the moderator is given the question and the chapters in that order,
@@ -1444,7 +1444,7 @@ pages, with a chapter that has no result named in place:
 - **`CONCATENATE`**: the chapters in that order, under their headings, are the discussion's answer, recorded
   as a `SYNTHESIS` entry of the engine. No model is called — neither a synthesizer nor a dissent round.
 
-The reason of a gap is always the engine's own words (`Agent is not deployed`, `the member's turn failed`,
+The reason of a gap is always the engine's own words (`Agent not deployed`, `the member's turn failed`,
 `its result was not accepted in verification`, `it did not run before the turn or cost budget ran out`, …),
 never provider or exception text.
 
