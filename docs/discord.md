@@ -289,14 +289,18 @@ The command is a guild command with one required string option, `message` (up to
 | Approving someone else's pause | Only `hitlApproverUserIds` decide; the card id, the conversation and the current pause are checked against the record the integration wrote when it posted the card; the integration is the channel's, never named by the button |
 | Prompt injection | Discord text is untrusted user input, as with every channel |
 
-An imported integration (or one written straight to the store) skips the save-time proof, so its
-public key is not trusted on that basis. At intake the proof is run for it instead — once per hour
-per binding, and a failure is remembered for thirty seconds — and a binding whose key is not proven
-to be the application's verifies nothing: signed interactions, approval clicks and events for it are
-refused with 401 (`eddi_discord_requests_refused_total{reason="key_not_proven"}`) until the proof
-passes, or an administrator saves the integration, which runs it. An unreachable Discord API or
-connection counts as not proven. The proof also checks the channel and servers, so a binding the
-bot can no longer see stops answering until it is fixed.
+A save runs the application proof and stores a `keyProof` on the integration (a digest of the
+proven configuration and a timestamp, written by the server and never taken from the request). Intake
+accepts a binding whose stored proof still digests its current configuration, with no call to Discord,
+so a saved binding answers straight after a restart; changing the key, application, connection,
+channel or allowed servers invalidates the proof until the next save. An integration with no stored
+proof (restored from a backup, migrated, or written straight to the store) is refused at once, and a
+background proof starts for it (one per binding, a few at a time; a failure is remembered for thirty
+seconds): its next interaction after the proof passes is answered, and an administrator's save makes
+it permanent. A binding whose key is not proven verifies nothing: signed interactions, approval clicks
+and events for it get 401 (`eddi_discord_requests_refused_total{reason="key_not_proven"}`). An
+unreachable Discord API or connection counts as not proven. The proof also checks the channel and
+servers, so a binding the bot cannot see stops answering after its next save or background proof.
 
 If imported integrations carry different public keys for
 the same application, requests are verified against the distinct keys — the three most common, so a

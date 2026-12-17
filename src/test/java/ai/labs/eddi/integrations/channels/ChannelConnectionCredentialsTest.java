@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -115,25 +116,98 @@ class ChannelConnectionCredentialsTest {
             return config;
         }
 
-        @Test
-        @DisplayName("a binding that never passed a save proves itself at intake, once, and is refused when the proof fails")
-        void importedBindingIsProvenOrRefused() {
-            proofResult = List.of("not the application's key");
-            assertFalse(withProof.applicationProven(fake, binding()));
-            assertFalse(withProof.applicationProven(fake, binding()));
-            assertEquals(1, proofRuns, "a refusal is remembered, not re-proven per request");
-            proofResult = List.of();
-            var other = binding();
-            other.setPlatformConfig(Map.of("connection", "bot", "appId", "app-1", "channelId", "C2"));
-            assertTrue(withProof.applicationProven(fake, other));
+        private ChannelConnectionCredentials restarted() {
+            Instance<ChannelApplicationProof> proofs = mock(Instance.class);
+            ChannelApplicationProof proof = new ChannelApplicationProof() {
+                @Override
+                public String channelType() {
+                    return "fakechat";
+                }
+
+                @Override
+                public List<String> prove(Map<String, String> platformConfig, Function<URI, ResolvedCredential> credential) {
+                    proofRuns++;
+                    awaitGate();
+                    return proofResult;
+                }
+            };
+            when(proofs.iterator()).thenAnswer(call -> List.of(proof).iterator());
+            return new ChannelConnectionCredentials(instance, new ChannelTypeRegistry(List.of(new FakeChatChannelType()), meters),
+                    connectionStore, accessGuard, proofs);
+        }
+
+        private volatile CountDownLatch gate;
+
+        private void awaitGate() {
+            var latch = gate;
+            if (latch != null) {
+                try {
+                    latch.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        private void awaitProven(ChannelConnectionCredentials subject, ChannelIntegrationConfiguration binding) throws Exception {
+            for (int i = 0; i < 200 && !subject.applicationProven(fake, binding); i++) {
+                Thread.sleep(10);
+            }
         }
 
         @Test
-        @DisplayName("a binding that passed a save is trusted at intake without a second proof")
-        void savedBindingIsNotReProven() {
+        @DisplayName("a saved binding is accepted after a restart with no live call at all")
+        void savedBindingSurvivesARestart() {
             assertEquals(List.of(), withProof.validateForSave(fake, binding().getPlatformConfig()));
-            assertEquals(1, proofRuns);
-            assertTrue(withProof.applicationProven(fake, binding()));
+            var stored = binding();
+            stored.setKeyProof(withProof.proofOfSave(fake, stored.getPlatformConfig()).orElseThrow());
+            int runsBefore = proofRuns;
+
+            var afterRestart = restarted();
+            assertTrue(afterRestart.applicationProven(fake, stored));
+            assertEquals(runsBefore, proofRuns, "the stored proof needs no call to the remote API");
+        }
+
+        @Test
+        @DisplayName("a stored proof stops counting when the proven configuration changes (a key change, say)")
+        void aChangedKeyInvalidatesTheStoredProof() {
+            assertEquals(List.of(), withProof.validateForSave(fake, binding().getPlatformConfig()));
+            var stored = binding();
+            stored.setKeyProof(withProof.proofOfSave(fake, stored.getPlatformConfig()).orElseThrow());
+            var changed = binding();
+            changed.setPlatformConfig(Map.of("connection", "bot", "appId", "app-1", "channelId", "C1", "publicKey", "other"));
+            changed.setKeyProof(stored.getKeyProof());
+            proofResult = List.of("not the application's key");
+            assertFalse(restarted().applicationProven(fake, changed));
+        }
+
+        @Test
+        @DisplayName("an unproven binding is refused at once, without waiting for the proof, and answers once the background proof passes")
+        void backgroundProofAcceptsLater() throws Exception {
+            gate = new CountDownLatch(1);
+            var subject = restarted();
+            var imported = binding();
+            assertFalse(subject.applicationProven(fake, imported), "refused while the proof is still blocked");
+            assertFalse(subject.applicationProven(fake, imported));
+            gate.countDown();
+            awaitProven(subject, imported);
+            assertTrue(subject.applicationProven(fake, imported));
+            assertEquals(1, proofRuns, "deduplicated: one proof for the binding");
+        }
+
+        @Test
+        @DisplayName("a failed background proof is remembered briefly and the binding stays refused")
+        void backgroundProofFailureStaysRefused() throws Exception {
+            proofResult = List.of("not the application's key");
+            var subject = restarted();
+            var imported = binding();
+            assertFalse(subject.applicationProven(fake, imported));
+            for (int i = 0; i < 200 && proofRuns == 0; i++) {
+                Thread.sleep(10);
+            }
+            Thread.sleep(50);
+            assertFalse(subject.applicationProven(fake, imported));
+            assertFalse(subject.applicationProven(fake, imported));
             assertEquals(1, proofRuns);
         }
 

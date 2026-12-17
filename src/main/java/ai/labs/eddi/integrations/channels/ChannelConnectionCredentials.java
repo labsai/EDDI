@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.channels;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelKeyProof;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.connections.ConnectionException;
@@ -12,6 +13,7 @@ import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -20,11 +22,17 @@ import jakarta.ws.rs.ForbiddenException;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -86,7 +94,15 @@ public class ChannelConnectionCredentials {
      * per request.
      */
     static final long UNPROVEN_TTL_MILLIS = 30L * 1000;
+    /**
+     * How long a proof made in the background (a binding with no stored proof) is
+     * trusted.
+     */
+    static final long BACKGROUND_PROVEN_TTL_MILLIS = 24L * 60 * 60 * 1000;
+    static final int MAX_BACKGROUND_PROOFS = 8;
     private static final int PROOF_CACHE_MAX = 1000;
+
+    private final Set<String> inFlightProofs = ConcurrentHashMap.newKeySet();
 
     private record ProofOutcome(boolean proven, long expiresAtMillis) {
     }
@@ -228,16 +244,25 @@ public class ChannelConnectionCredentials {
     }
 
     /**
-     * Whether the binding's application proof holds <em>now</em>, for an inbound
-     * adapter that is about to trust the binding's public key. Save validation is
-     * skipped by an import or a direct store write, so a binding that never passed
-     * it proves itself here, once per {@link #PROVEN_TTL_MILLIS} (a refusal is
-     * remembered for {@link #UNPROVEN_TTL_MILLIS}). Fails closed: an unavailable
-     * connection, an unreachable API or a mismatch all answer {@code false}. A type
-     * with no registered proof answers {@code true}.
+     * Whether the binding's application proof holds, for an inbound adapter about
+     * to trust the binding's public key. <b>Never calls the remote API on the
+     * caller's thread</b>: the request it serves has seconds to answer.
+     * <ol>
+     * <li>A proof this process made (a passed save, or an earlier background proof)
+     * is trusted for {@link #PROVEN_TTL_MILLIS}.</li>
+     * <li>The proof a save stored on the integration ({@link ChannelKeyProof}) is
+     * trusted for as long as it digests the binding's current configuration, so a
+     * saved binding is accepted after a restart without any call.</li>
+     * <li>Otherwise (a restore, a migration, a direct store write) the answer is
+     * {@code false} now and a background proof is started: deduplicated per
+     * binding, at most {@link #MAX_BACKGROUND_PROOFS} at once, and a failure is
+     * remembered for {@link #UNPROVEN_TTL_MILLIS}. When it passes, the next call
+     * answers {@code true}.</li>
+     * </ol>
+     * Fails closed. A type with no registered proof answers {@code true}.
      */
     public boolean applicationProven(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
-        if (descriptor == null || integration == null || integration.getPlatformConfig() == null) {
+        if (descriptor == null || integration == null) {
             return false;
         }
         Map<String, String> platformConfig = integration.getPlatformConfig();
@@ -245,26 +270,58 @@ public class ChannelConnectionCredentials {
             return true;
         }
         String cacheKey = proofKey(descriptor, platformConfig);
-        long now = System.currentTimeMillis();
         ProofOutcome cached = proofOutcomes.get(cacheKey);
+        long now = System.currentTimeMillis();
         if (cached != null && cached.expiresAtMillis() > now) {
             return cached.proven();
         }
+        ChannelKeyProof stored = integration.getKeyProof();
+        if (stored != null && stored.getBinding() != null && stored.getBinding().equals(bindingDigest(cacheKey))) {
+            return true;
+        }
+        startBackgroundProof(descriptor, integration, cacheKey);
+        return false;
+    }
+
+    /**
+     * The record to store on an integration whose save just passed its application
+     * proof, or empty when this save proved nothing (the type has no proof).
+     */
+    public Optional<ChannelKeyProof> proofOfSave(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig) {
+        ProofOutcome outcome = proofOutcomes.get(proofKey(descriptor, platformConfig));
+        if (outcome == null || !outcome.proven() || outcome.expiresAtMillis() <= System.currentTimeMillis()) {
+            return Optional.empty();
+        }
+        return Optional.of(new ChannelKeyProof(bindingDigest(proofKey(descriptor, platformConfig)), Instant.now()));
+    }
+
+    private void startBackgroundProof(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration, String cacheKey) {
+        Map<String, String> platformConfig = integration.getPlatformConfig();
         String reference = connectionReference(platformConfig);
         if (reference == null || connectionResolver == null || !connectionResolver.isResolvable()) {
             rememberProof(descriptor, platformConfig, false, UNPROVEN_TTL_MILLIS);
-            return false;
+            return;
         }
-        boolean proven;
+        if (inFlightProofs.size() >= MAX_BACKGROUND_PROOFS || !inFlightProofs.add(cacheKey)) {
+            return;
+        }
+        String name = integration.getName();
         try {
-            proven = proveApplication(descriptor, platformConfig, connectionResolver.get(), reference).isEmpty();
+            Thread.startVirtualThread(OrgPropagation.wrap(() -> {
+                boolean proven = false;
+                try {
+                    proven = proveApplication(descriptor, platformConfig, connectionResolver.get(), reference).isEmpty();
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("The %s application proof for '%s' could not run: %s", descriptor.id(), sanitize(name), e.getMessage());
+                } finally {
+                    rememberProof(descriptor, platformConfig, proven, proven ? BACKGROUND_PROVEN_TTL_MILLIS : UNPROVEN_TTL_MILLIS);
+                    inFlightProofs.remove(cacheKey);
+                }
+            }));
         } catch (RuntimeException e) {
-            LOGGER.warnf("The %s application proof for '%s' could not run: %s", descriptor.id(), sanitize(integration.getName()),
-                    e.getMessage());
-            proven = false;
+            inFlightProofs.remove(cacheKey);
+            throw e;
         }
-        rememberProof(descriptor, platformConfig, proven, proven ? PROVEN_TTL_MILLIS : UNPROVEN_TTL_MILLIS);
-        return proven;
     }
 
     private boolean hasProof(ChannelTypeDescriptor descriptor) {
@@ -287,7 +344,15 @@ public class ChannelConnectionCredentials {
     }
 
     private static String proofKey(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig) {
-        return descriptor.id() + "|" + new TreeMap<>(platformConfig);
+        return descriptor.id() + "|" + new TreeMap<>(platformConfig == null ? Map.of() : platformConfig);
+    }
+
+    private static String bindingDigest(String proofKey) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proofKey.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
