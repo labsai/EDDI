@@ -1430,7 +1430,27 @@ jobs:
         # runner (13.5 min of pure test time). Three forks share the classes between
         # them; tests that touch <working dir>/tmp are serialised across forks by
         # @SharedWorkingDirTmp (see the surefire.forkCount property in pom.xml).
-        run: ./mvnw clean test -DskipUi=true -B -Dsurefire.forkCount=3
+        # -DargLine=-XX:MaxRAMPercentage=18: a JVM's default maximum heap is a
+        # quarter of the machine, so each of the three forks was allowed 4 GB of a
+        # 16 GB runner that also hosts Maven, the Docker daemon and the
+        # Testcontainers databases. 18% each is about 2.9 GB, 8.6 GB for the three.
+        # JaCoCo prepends its agent to this property and surefire's argLine
+        # (@{argLine} in pom.xml) keeps it, so coverage is unaffected.
+        # The `RUNNER-MON` lines are a sampler: "The runner has received a shutdown
+        # signal" killed this step on 2026-12-17, 10-16 minutes in, at a different
+        # test each time (five attempts, four PRs and a merge-group run), with no
+        # OutOfMemoryError, "forked VM terminated" or "No space left" before it. The
+        # runner agent itself was taken down, which is what a hosted runner out of
+        # memory looks like, but nothing in the log said so. A step that is killed
+        # leaves no later step to print anything, so the samples go to this step's own
+        # output: the last RUNNER-MON line before a kill is the runner's state.
+        # mem_avail and swap are in MB, disk_avail in GB, rss_top in MB.
+        run: |
+          (while true; do
+            echo "RUNNER-MON $(date -u +%H:%M:%S) mem_avail=$(free -m | awk '/^Mem:/{print $7}') swap_used=$(free -m | awk '/^Swap:/{print $3}') disk_avail=$(df -BG --output=avail / | tail -1 | tr -dc 0-9) rss_top=$(ps -eo rss=,comm= --sort=-rss | head -4 | awk '{printf "%s:%d ", $2, $1/1024}')"
+            sleep 10
+          done) &
+          ./mvnw clean test -DskipUi=true -B -Dsurefire.forkCount=3 -DargLine=-XX:MaxRAMPercentage=18
 
       # Coverage Gate restores this instead of running the unit tests again: the
       # merged 90/80 coverage gate needs their execution data, not a second run.
