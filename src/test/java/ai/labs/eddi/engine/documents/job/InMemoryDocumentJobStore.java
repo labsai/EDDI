@@ -140,6 +140,11 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return updateWhere(j -> j.id().equals(jobId) && active(j), j -> cancelled(j, reason)) > 0;
     }
 
+    @Override
+    public synchronized boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        return updateWhere(j -> j.id().equals(jobId) && held(j, instanceId, claim), j -> cancelled(j, reason)) > 0;
+    }
+
     private static boolean stale(DocumentJob j, Instant staleBefore) {
         return j.state() == State.RUNNING && j.heartbeatAt() != null && j.heartbeatAt().isBefore(staleBefore);
     }
@@ -211,6 +216,20 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         }
         days.put(day, now + count);
         return true;
+    }
+
+    @Override
+    public synchronized void refundPages(String userId, LocalDate day, int count) {
+        Map<LocalDate, Long> days = userId == null ? null : pages.get(userId);
+        if (days == null || day == null || count <= 0 || !days.containsKey(day)) {
+            return;
+        }
+        long left = days.get(day) - count;
+        if (left <= 0) {
+            days.remove(day);
+        } else {
+            days.put(day, left);
+        }
     }
 
     @Override

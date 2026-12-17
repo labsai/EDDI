@@ -705,7 +705,7 @@ Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-b
 
 #### Documents: background jobs
 
-Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart. They are capacities: a value below `1` reads as `1`.
+Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart, with one exception: `eddi.documents.processing.max-concurrent` sizes the runner's permits at startup, so *lowering* it applies at the next sweep (the sweeper claims no more than the value) but *raising* it above the value the instance started with needs a restart. They are capacities: a value below `1` reads as `1`.
 
 | Property | Default | Description |
 |---|---|---|

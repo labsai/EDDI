@@ -49,6 +49,7 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
+import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Filters.or;
 
@@ -247,6 +248,11 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        return updateOne(claimHeld(jobId, instanceId, claim), cancelled(reason));
+    }
+
+    @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_UPDATED, date(Instant.now())));
@@ -402,6 +408,21 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 return false;
             }
             throw new DocumentJobStoreException("Could not count a user's document pages", e);
+        }
+    }
+
+    @Override
+    public void refundPages(String userId, LocalDate day, int pages) {
+        if (userId == null || day == null || pages <= 0) {
+            return;
+        }
+        try {
+            Document key = pageKey(userId, day);
+            // No upsert: a row an erasure deleted stays deleted.
+            pageCounts.updateOne(eq(F_ID, key), Updates.inc(F_PAGES, -(long) pages));
+            pageCounts.deleteOne(and(eq(F_ID, key), lte(F_PAGES, 0L)));
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not take back a user's document page charge", e);
         }
     }
 

@@ -119,6 +119,17 @@ public interface IDocumentJobStore {
     boolean cancel(String jobId, String reason);
 
     /**
+     * Cancels a job only while the caller still holds the claim it got from
+     * {@link #claim}: {@code RUNNING}, same instance, same {@code claims} counter.
+     * A runner that lost its claim (the job was re-queued, claimed again or
+     * re-opened) must not cancel the successor's run, which {@link #cancel} by id
+     * alone would.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelClaimed(String jobId, String instanceId, int claim, String reason);
+
+    /**
      * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
      * than {@code staleBefore} and that has been claimed fewer than
      * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
@@ -218,6 +229,17 @@ public interface IDocumentJobStore {
      * @return whether the pages were counted
      */
     boolean chargePages(String userId, LocalDate day, int pages, long limit);
+
+    /**
+     * Takes back a charge that must not stand: {@code pages} off the user's count
+     * for {@code day}, the row deleted when it reaches zero. Never creates a row,
+     * so it cannot resurrect a count an erasure just deleted. A runner calls it
+     * when, after charging, it finds it no longer holds its claim (the user was
+     * erased or restricted, the job cancelled): the erasure deletes the user's jobs
+     * before the counts, so a charge that lands after the counts were deleted is
+     * always followed by a failed claim check, and is undone here.
+     */
+    void refundPages(String userId, LocalDate day, int pages);
 
     /** A user's page count for {@code day}; 0 when none. */
     long pagesCharged(String userId, LocalDate day);

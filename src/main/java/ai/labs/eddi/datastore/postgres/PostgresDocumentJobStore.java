@@ -302,6 +302,20 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        ensureSchema();
+        String sql = "UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, reason);
+            ps.setObject(2, now());
+            bindClaim(ps, 3, jobId, instanceId, claim);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not cancel a document job", e);
+        }
+    }
+
+    @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, updated_at = ? "
                 + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", now(), timestamp(staleBefore), maxAttempts);
@@ -475,6 +489,16 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not count a user's document pages", e);
         }
+    }
+
+    @Override
+    public void refundPages(String userId, LocalDate day, int pages) {
+        if (userId == null || day == null || pages <= 0) {
+            return;
+        }
+        // Plain UPDATE, never an insert: a row an erasure deleted stays deleted.
+        update("UPDATE document_job_pages SET pages = pages - ? WHERE user_id = ? AND day = ?", (long) pages, userId, day);
+        update("DELETE FROM document_job_pages WHERE user_id = ? AND day = ? AND pages <= 0", userId, day);
     }
 
     @Override

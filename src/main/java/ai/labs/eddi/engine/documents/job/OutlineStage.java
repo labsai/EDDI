@@ -90,6 +90,10 @@ public class OutlineStage implements DocumentJobStage {
             throw new Refused(e.getMessage());
         }
         withinLimit(outline, context);
+        if (!context.mayPublish()) {
+            // The run stopped (claim lost, owner changed): the runner writes nothing more.
+            throw new Postponed("the run no longer holds the document");
+        }
         try {
             store.storeDerived(DocumentParts.encodeOutline(outline), DocumentParts.MIME, DocumentParts.OUTLINE_FILE,
                     Derivation.of(root, Derivation.Kind.MANIFEST_PART, DocumentParts.OUTLINE_UNIT), conversation);

@@ -94,11 +94,17 @@ public class StructureStage implements DocumentJobStage {
             if (stored.isEmpty()) {
                 context.checkTime();
                 if (!context.chargePages(last - first + 1)) {
+                    if (context.stopped()) {
+                        return context.progress();
+                    }
                     throw new Postponed("its user has read the " + context.runLimits().maxPagesPerUserPerDay()
                             + " pages one user may have processed per day (eddi.documents.processing.max-pages-per-user-per-day); "
                             + "it continues tomorrow");
                 }
                 WindowPart window = fitting(read(context.pdf(), context, pages, first, last), context);
+                if (!context.mayPublish()) {
+                    return context.progress();
+                }
                 write(store, root, conversation, window);
                 stored = Optional.of(window);
             }

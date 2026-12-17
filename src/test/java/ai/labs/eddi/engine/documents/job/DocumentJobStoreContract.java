@@ -467,6 +467,38 @@ public interface DocumentJobStoreContract {
         assertEquals(0, store().pagesCharged(user, recent));
     }
 
+    @Test
+    @DisplayName("refundPages takes a charge back, deletes an empty count and never creates a row")
+    default void refundPagesNeverCreatesARow() {
+        String user = fresh("user-");
+        LocalDate day = LocalDate.of(2026, 12, 8);
+        store().refundPages(user, day, 10);
+        assertEquals(Map.of(), store().pageCountsOfUser(user), "nothing to refund: no row appears");
+
+        store().chargePages(user, day, 30, 100);
+        store().refundPages(user, day, 10);
+        assertEquals(20, store().pagesCharged(user, day));
+        store().refundPages(user, day, 20);
+        assertEquals(Map.of(), store().pageCountsOfUser(user), "a count back at zero is deleted");
+    }
+
+    @Test
+    @DisplayName("cancelClaimed cancels only for the holder of the current claim")
+    default void cancelClaimedNeedsTheClaim() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        DocumentJob first = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertFalse(store().cancelClaimed(job.id(), "node-b", first.claims(), "x"), "another instance");
+        assertFalse(store().cancelClaimed(job.id(), "node-a", first.claims() + 1, "x"), "another claim");
+        assertEquals(State.RUNNING, store().read(job.id()).orElseThrow().state());
+
+        store().requeueStale(Instant.now().plusSeconds(3600), 5);
+        DocumentJob second = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertFalse(store().cancelClaimed(job.id(), "node-a", first.claims(), "x"), "the stalled run's claim is not the current one");
+        assertEquals(State.RUNNING, store().read(job.id()).orElseThrow().state());
+        assertTrue(store().cancelClaimed(job.id(), "node-a", second.claims(), "x"));
+        assertEquals(State.CANCELLED, store().read(job.id()).orElseThrow().state());
+    }
+
     // ------------------------------------------------------------ helpers
 
     private static <T> List<T> race(int threads, Callable<T> task) throws Exception {

@@ -251,6 +251,62 @@ class DocumentJobRunnerTest {
         assertEquals(1, structure.count());
     }
 
+    @Test
+    @DisplayName("a charge that lands after the user's erasure is taken back: the count is not recreated and the run stops")
+    void chargeAfterErasureIsRefunded() throws Exception {
+        DocumentJob job = request(USER);
+        DocumentJob claimed = jobs.claim(job.id(), ME, clock.instant()).orElseThrow();
+        AtomicReference<Boolean> charged = new AtomicReference<>();
+        AtomicReference<Boolean> stopped = new AtomicReference<>();
+        DocumentJobStage erasedMidRun = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.OUTLINE;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                // The erasure completes between the run's last check and its charge.
+                jobs.deleteByUser(USER);
+                charged.set(context.chargePages(10));
+                stopped.set(context.stopped());
+                return context.progress();
+            }
+        };
+
+        runner.run(claimed, ME, java.util.Map.of(Stage.OUTLINE, erasedMidRun, Stage.STRUCTURE, erasedMidRun));
+
+        assertEquals(false, charged.get());
+        assertEquals(true, stopped.get(), "the run stops: it writes nothing more");
+        assertTrue(jobs.pageCountsOfUser(USER).isEmpty(), "the erased user's count was not brought back");
+    }
+
+    @Test
+    @DisplayName("a run whose root was promoted to a library publishes no further part")
+    void noPartsAfterPromotion() throws Exception {
+        DocumentJob job = request(USER);
+        DocumentJob claimed = jobs.claim(job.id(), ME, clock.instant()).orElseThrow();
+        AtomicReference<Boolean> may = new AtomicReference<>();
+        DocumentJobStage promoted = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.OUTLINE;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                jobs.rekeyOwner(ROOT, "library-user", OwnerScope.USER);
+                may.set(context.mayPublish());
+                return context.progress();
+            }
+        };
+
+        runner.run(claimed, ME, java.util.Map.of(Stage.OUTLINE, promoted, Stage.STRUCTURE, promoted));
+
+        assertEquals(false, may.get());
+        assertEquals(State.RUNNING, read(job).state(), "the run wrote no end state; the job is left to the sweeper");
+    }
+
     // ------------------------------------------------------------ recovery
 
     @Test

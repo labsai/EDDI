@@ -271,6 +271,11 @@ class DocumentJobRecoveryIT extends MongoTestBase {
         }
 
         @Override
+        public boolean mayPublish() {
+            return inner.mayPublish();
+        }
+
+        @Override
         public long maxPartBytes() {
             return inner.maxPartBytes();
         }
