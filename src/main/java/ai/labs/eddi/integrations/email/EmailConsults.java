@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Which other agents an email turn may consult (email v2 plan §10, decision D3:
@@ -62,6 +63,19 @@ public final class EmailConsults {
      */
     public static List<ChannelTarget> requested(ChannelIntegrationConfiguration integration, String runAgentId, RouteDecision route,
                                                 String sender, boolean authenticated) {
+        return requested(integration, runAgentId, route, sender, authenticated, target -> true);
+    }
+
+    /**
+     * As
+     * {@link #requested(ChannelIntegrationConfiguration, String, RouteDecision, String, boolean)},
+     * with a further {@code permitted} test (the sender's role) applied to each
+     * candidate <em>before</em> the one-per-agent selection. The test must not run
+     * afterwards: two targets of one agent may be named, and a first one the role
+     * may not reach must not take the agent's slot from a second one it may.
+     */
+    public static List<ChannelTarget> requested(ChannelIntegrationConfiguration integration, String runAgentId, RouteDecision route,
+                                                String sender, boolean authenticated, Predicate<ChannelTarget> permitted) {
         List<ChannelTarget> consults = new ArrayList<>();
         if (!authenticated || runAgentId == null || integration == null || integration.getTargets() == null || route == null) {
             return consults;
@@ -85,7 +99,7 @@ public final class EmailConsults {
             if (!consultable.contains(candidate.getName().toLowerCase(Locale.ROOT))) {
                 continue;
             }
-            if (!EmailInboundProcessor.mayReach(candidate, sender, true)) {
+            if (!EmailInboundProcessor.mayReach(candidate, sender, true) || !permitted.test(candidate)) {
                 continue;
             }
             if (agents.add(candidate.getTargetId())) {

@@ -445,7 +445,9 @@ class EmailChannelPiecesTest {
                     instanceOf(conversationService),
                     instanceOf(audit));
 
-            assertEquals(Set.of("email:int1:alice@x.com"), participant.emailUserIdsOf("alice@x.com"), "never the shared thread identity");
+            assertEquals(Set.of("email:int1:alice@x.com", EmailUserIdentity.consult("int1", "alice@x.com")),
+                    participant.emailUserIdsOf("alice@x.com"),
+                    "the sender's own and consulted-agent identities, never the shared thread identity");
             assertEquals(Map.of("conv-started", "int1", "conv-copied", "int1"), participant.threadConversationsOf("alice@x.com"));
 
             @SuppressWarnings("unchecked")

@@ -171,15 +171,8 @@ public final class EmailUserIdentity {
      * kind, or a consulted agent's.
      */
     public static boolean originatesFromEmail(String userId) {
-        return isEmailIdentity(userId) || isConsultIdentity(userId) || (userId != null && userId.startsWith(THREAD_PREFIX));
+        return isEmailIdentity(userId) || isConsultIdentity(userId);
     }
-
-    /**
-     * Prefix of the thread identity email v2 Phase 5 introduces
-     * ({@code email-thread:<integrationId>:<hash>}); reserved here already so no
-     * signed-in user can carry it and a turn of it counts as email-originated.
-     */
-    public static final String THREAD_PREFIX = "email-thread:";
 
     /**
      * The integration id of {@code email:<integrationId>[:<address>]} or

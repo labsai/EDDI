@@ -569,7 +569,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 // the ceiling rides into its conversation as delegationDepthMax.
                 ceiling = ceiling == null ? EMAIL_MAX_DELEGATION_DEPTH : Math.min(ceiling, EMAIL_MAX_DELEGATION_DEPTH);
             }
-            // A consulted agent runs memory-less and sends no reply, so a mail turn hands it
+            // A consulted agent runs memory-less and sends no reply, so a mail turn hands
+            // it
             // no files.
             AttachmentShareBinding shareBinding = scope != null ? null : shareBinding(memory, documents, maxContextTokens);
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,

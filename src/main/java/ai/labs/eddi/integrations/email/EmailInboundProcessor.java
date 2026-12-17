@@ -677,11 +677,14 @@ public class EmailInboundProcessor {
         String runAgentId = existingConversation != null
                 ? owner.agentId()
                 : target.getType() == ChannelTarget.TargetType.AGENT ? target.getTargetId() : null;
-        List<ChannelTarget> consults = EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated);
         // A role only narrows: a consulted agent runs its own tools and may be a target
         // the role may not reach, so a role with a tool ceiling or a target list
-        // consults only targets it may reach, and never under a ceiling.
-        consults = role.toolCeiling() != null ? new ArrayList<>() : consults.stream().filter(role::allowsTarget).toList();
+        // consults only targets it may reach, and never under a ceiling. The role is
+        // judged per candidate, before the one-per-agent selection, so a target it may
+        // not reach cannot take the slot of another target of the same agent.
+        List<ChannelTarget> consults = role.toolCeiling() != null
+                ? new ArrayList<>()
+                : EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated, role::allowsTarget);
         if (owner != null && owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())
                 && consults.stream().noneMatch(consult -> consult.getName().equalsIgnoreCase(target.getName()))) {
             routeData.put("redirectRefused", target.getName());
