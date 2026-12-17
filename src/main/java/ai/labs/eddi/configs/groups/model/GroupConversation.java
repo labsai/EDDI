@@ -674,10 +674,10 @@ public class GroupConversation {
      * loop's own running-discussion write, like the task list. It takes no schema
      * version, on the task-attachment reasoning: it fails soft. A pod that does not
      * know it re-saves the document without it; the files themselves stay in
-     * {@link #attachmentSelectors}, so the loss is that a member already started is
-     * not re-sent a file it can still list and read, and that the cap counts from
-     * zero again — never a file reaching someone it was not shared with.
-     * {@code null} or empty: nothing was shared.
+     * {@link #attachmentSelectors}, so members that start later still get them, and
+     * the loss is that members already started and not yet given a file never get
+     * it, and that the cap counts from zero again — never a file reaching someone
+     * it was not shared with. {@code null} or empty: nothing was shared.
      */
     private List<MemberShare> memberShares;
 
@@ -2152,12 +2152,6 @@ public class GroupConversation {
      * @param selector
      *            the file, or the part of it, that was shared — its {@code pages}
      *            are what members are sent
-     * @param fileName
-     *            the display name
-     * @param mimeType
-     *            the MIME type
-     * @param sizeBytes
-     *            the size of the stored blob
      * @param sharedByConversationId
      *            the member conversation that shared it
      * @param deliveredTo
@@ -2165,8 +2159,7 @@ public class GroupConversation {
      *            own is there from the start)
      * @since 6.7.0
      */
-    public record MemberShare(AttachmentSelector selector, String fileName, String mimeType, long sizeBytes, String sharedByConversationId,
-            List<String> deliveredTo) {
+    public record MemberShare(AttachmentSelector selector, String sharedByConversationId, List<String> deliveredTo) {
 
         public MemberShare {
             deliveredTo = deliveredTo == null ? List.of() : List.copyOf(deliveredTo);
@@ -2179,7 +2172,7 @@ public class GroupConversation {
             }
             List<String> more = new ArrayList<>(deliveredTo);
             more.add(memberConversationId);
-            return new MemberShare(selector, fileName, mimeType, sizeBytes, sharedByConversationId, more);
+            return new MemberShare(selector, sharedByConversationId, more);
         }
     }
 

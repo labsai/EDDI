@@ -788,10 +788,12 @@ public class MemberTurnExecutor {
         if (!taskAttachments.isEmpty()) {
             return groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
         } else if (firstMemberTurn) {
+            // The first turn is given every discussion file, the shared ones included:
+            // those shared so far are marked delivered (snapshot taken before the inject).
+            List<AttachmentSelector> sharedSoFar = GroupAttachmentBinder.memberShareSnapshot(gc);
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
-            // The first turn is given every discussion file, the shared ones included.
-            GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId);
-        } else {
+            GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId, sharedSoFar);
+        } else if (groupConversationService != null) {
             groupConversationService.deliverMemberShares(gc, memberConvId, context);
         }
         return 0;

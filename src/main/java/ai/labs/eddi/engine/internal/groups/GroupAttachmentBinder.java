@@ -493,7 +493,7 @@ public class GroupAttachmentBinder {
                                       String sharedByConversationId) {
         synchronized (gc) {
             List<MemberShare> shares = gc.getMemberShares() == null ? new ArrayList<>() : new ArrayList<>(gc.getMemberShares());
-            shares.add(new MemberShare(selector, fileName, mimeType, sizeBytes, sharedByConversationId,
+            shares.add(new MemberShare(selector, sharedByConversationId,
                     sharedByConversationId != null ? List.of(sharedByConversationId) : List.of()));
             gc.setMemberShares(shares);
 
@@ -512,17 +512,32 @@ public class GroupAttachmentBinder {
     }
 
     /**
-     * Marks every member share as delivered to {@code memberConvId}: called on a
-     * member's first turn, which is given all of the discussion's files
-     * ({@link #grantAndInjectAttachments(GroupConversation, String, Map)}), shared
-     * ones included.
+     * The files members have shared so far, for a member's first turn to mark as
+     * delivered once it has been given the discussion's files. Taken
+     * <em>before</em> those files are injected: a file is added to the shares and
+     * to the discussion's files in one step, so everything in this snapshot is in
+     * the files the turn then reads, and a share landing in between is left for the
+     * member's next turn instead of being marked without being sent.
      */
-    public static void markMemberSharesDelivered(GroupConversation gc, String memberConvId) {
+    public static List<AttachmentSelector> memberShareSnapshot(GroupConversation gc) {
         synchronized (gc) {
-            if (gc.getMemberShares() == null || gc.getMemberShares().isEmpty() || memberConvId == null) {
+            return gc.getMemberShares() == null ? List.of() : gc.getMemberShares().stream().map(MemberShare::selector).toList();
+        }
+    }
+
+    /**
+     * Marks the given member shares as delivered to {@code memberConvId}: called on
+     * a member's first turn, which is given all of the discussion's files
+     * ({@link #grantAndInjectAttachments(GroupConversation, String, Map)}), shared
+     * ones included, with the {@link #memberShareSnapshot} taken before them.
+     */
+    public static void markMemberSharesDelivered(GroupConversation gc, String memberConvId, List<AttachmentSelector> given) {
+        synchronized (gc) {
+            if (gc.getMemberShares() == null || gc.getMemberShares().isEmpty() || memberConvId == null || given == null
+                    || given.isEmpty()) {
                 return;
             }
-            gc.setMemberShares(gc.getMemberShares().stream().map(s -> s.deliveredTo(memberConvId)).toList());
+            gc.setMemberShares(gc.getMemberShares().stream().map(s -> given.contains(s.selector()) ? s.deliveredTo(memberConvId) : s).toList());
         }
     }
 

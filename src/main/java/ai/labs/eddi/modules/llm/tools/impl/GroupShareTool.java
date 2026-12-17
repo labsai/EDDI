@@ -77,6 +77,7 @@ public class GroupShareTool {
     static final String REFUSED_TEAM = "this is a team file, and the team membership of the people in this discussion cannot be verified";
     static final String REFUSED_UNKNOWN_OWNER = "the owner of this file cannot be determined, and the discussion includes a person";
     static final String REFUSED_ALREADY = "already shared with this discussion";
+    static final String REFUSED_VIEW = "a view extracted from a file cannot be shared with the group; share the file itself";
 
     private final IConversationMemory memory;
     private final AttachmentShareService service;
@@ -140,7 +141,9 @@ public class GroupShareTool {
 
         List<ConversationListing.Entry> allowed = new ArrayList<>();
         for (ConversationListing.Entry entry : resolution.resolved()) {
-            String refusal = humanRefusal(entry.rootRef(), source);
+            // A view (an extracted image or text stored as its own blob) is not a
+            // discussion file a member can be sent; a part of a root is.
+            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry.rootRef(), source);
             if (refusal != null) {
                 refused.add(new ShareResult.Refused(entry.displayName(), refusal));
             } else if (GroupAttachmentBinder.isDiscussionFile(gc, entry.selector())) {
@@ -189,6 +192,10 @@ public class GroupShareTool {
         return reply(outcome);
     }
 
+    private static boolean isView(ConversationListing.Entry entry) {
+        return entry.derived() && !entry.selector().storageRef().equals(entry.rootRef());
+    }
+
     /**
      * Why a file may not go to this discussion's people, or {@code null}. Without
      * HUMAN members there is nobody it could reach outside its owner.
@@ -224,7 +231,7 @@ public class GroupShareTool {
         StringBuilder sb = new StringBuilder();
         if (!outcome.shared().isEmpty()) {
             sb.append("Shared with the group: ").append(String.join(", ", outcome.shared().stream().map(ShareResult.Shared::fileName).toList()))
-                    .append(". The other members receive them on their next turn.\n");
+                    .append(". The other members receive them on their next turn that is not a task with its own file parts.\n");
         }
         if (!outcome.refused().isEmpty()) {
             sb.append("Not shared:\n");

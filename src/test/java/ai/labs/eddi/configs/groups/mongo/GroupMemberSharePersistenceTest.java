@@ -99,7 +99,7 @@ class GroupMemberSharePersistenceTest extends MongoTestBase {
     void memberShares(String backend, Supplier<GroupConversationStore> factory) throws Exception {
         GroupConversationStore store = factory.get();
         var part = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
-        var share = new MemberShare(part, "report.pdf", "application/pdf", 1_000L, "6560a1b2c3d4e5f6a7b8c901",
+        var share = new MemberShare(part, "6560a1b2c3d4e5f6a7b8c901",
                 List.of("6560a1b2c3d4e5f6a7b8c901", "6560a1b2c3d4e5f6a7b8c902"));
         var gc = new GroupConversation();
         gc.setGroupId("g-1");

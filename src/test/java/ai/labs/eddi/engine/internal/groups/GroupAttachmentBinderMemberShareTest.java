@@ -89,12 +89,41 @@ class GroupAttachmentBinderMemberShareTest {
     @DisplayName("a member's first turn takes every discussion file and counts as delivery")
     void firstTurnCounts() {
         share(REPORT, "report.pdf");
+        var sharedSoFar = GroupAttachmentBinder.memberShareSnapshot(gc);
         Map<String, Context> first = new LinkedHashMap<>();
         binder.grantAndInjectAttachments(gc, LATE, first);
-        GroupAttachmentBinder.markMemberSharesDelivered(gc, LATE);
+        // A share landing after the snapshot is not marked: it was not in the files
+        // read.
+        share(NOTES, "notes.txt");
+        GroupAttachmentBinder.markMemberSharesDelivered(gc, LATE, sharedSoFar);
 
         assertEquals(2, first.size(), "the discussion's own file and the shared one");
-        assertEquals(0, binder.deliverMemberShares(gc, LATE, new LinkedHashMap<>(), 5));
+        Map<String, Context> next = new LinkedHashMap<>();
+        assertEquals(1, binder.deliverMemberShares(gc, LATE, next, 5), "only the share that came after the first turn's files");
+        @SuppressWarnings("unchecked")
+        var value = (Map<String, Object>) next.get("attachment_0").getValue();
+        assertEquals(NOTES, value.get("storageRef"));
+    }
+
+    @Test
+    @DisplayName("a shared part travels as its pages, on a later turn and on a first turn alike")
+    void partTravelsAsPages() {
+        var part = new AttachmentSelector(REPORT, "4-7", "u2", "0123456789abcdef");
+        GroupAttachmentBinder.addMemberShare(gc, part, "report.pdf", "application/pdf", 1_000, SHARER);
+
+        Map<String, Context> later = new LinkedHashMap<>();
+        assertEquals(1, binder.deliverMemberShares(gc, OTHER, later, 5));
+        @SuppressWarnings("unchecked")
+        var value = (Map<String, Object>) later.get("attachment_0").getValue();
+        assertEquals("4-7", value.get("pages"));
+        assertEquals("u2", value.get("unit"));
+
+        Map<String, Context> first = new LinkedHashMap<>();
+        binder.grantAndInjectAttachments(gc, LATE, first);
+        @SuppressWarnings("unchecked")
+        var firstValue = (Map<String, Object>) first.get("attachment_1").getValue();
+        assertEquals(REPORT, firstValue.get("storageRef"));
+        assertEquals("4-7", firstValue.get("pages"));
     }
 
     @Test

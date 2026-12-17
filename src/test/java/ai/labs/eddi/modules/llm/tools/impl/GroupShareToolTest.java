@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.attachments.ShareReason;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -191,6 +192,12 @@ class GroupShareToolTest {
         registry.unregister(GC_ID);
         assertEquals(GroupShareTool.NOT_RUNNING, tool(List.of(AGENT_A), 20).shareWithGroup(List.of("report.pdf")));
         verify(store, never()).grantAccess(any(), any());
+    }
+
+    @Test
+    @DisplayName("never served from the result cache: a cached reply would share nothing")
+    void neverCached() {
+        assertTrue(ToolCacheService.isConversationBound(GroupShareTool.class));
     }
 
     @Test
