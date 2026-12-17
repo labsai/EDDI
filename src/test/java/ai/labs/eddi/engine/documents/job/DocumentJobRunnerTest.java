@@ -458,6 +458,23 @@ class DocumentJobRunnerTest {
     // ------------------------------------------------------------ limits
 
     @Test
+    @DisplayName("a window as large as an int can hold ends the job after the last page instead of wrapping the cursor")
+    void hugeWindowDoesNotWrap() throws Exception {
+        DocumentJobRunner huge = new DocumentJobRunner(service, jobs, () -> store, workDir, () -> runLimits, () -> Integer.MAX_VALUE,
+                () -> PdfWindowReader.DEFAULT_WINDOW_DEADLINE, () -> maxPartBytes, metrics, Runnable::run, 2, clock);
+        huge.workDirWait = Duration.ZERO;
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), huge, clock);
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob done = read(job);
+        assertEquals(State.READY, done.state(), done.reason());
+        assertEquals(1, done.progress().windowsDone());
+        assertEquals(35, done.progress().pagesDone());
+        assertEquals(1, windowReads());
+    }
+    @Test
     @DisplayName("max-pages: a longer document is refused before any window is read, with the limit named")
     void maxPages() throws Exception {
         runLimits = new DocumentJobRunLimits(20, 20_000, Duration.ofMinutes(120));
