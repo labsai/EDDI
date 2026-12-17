@@ -76,6 +76,18 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
         void erasure() throws Exception {
             DocumentCardStoreChecks.userMemoryErasureDeletesCards(store);
         }
+
+        @Test
+        @DisplayName("a card keeps a mail-started conversation's taint, and an untainted recall leaves it out")
+        void taint() throws Exception {
+            DocumentCardStoreChecks.taintedCardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("delete-all-memories, the properties delete and the retention sweep keep the cards")
+        void bulkDeletes() throws Exception {
+            DocumentCardStoreChecks.bulkDeletesKeepCards(store);
+        }
     }
 
     // ─── Unique identities (#892) ───────────────────────────────

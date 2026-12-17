@@ -636,7 +636,9 @@ schedule itself is not tainted, and the results such a run writes back taint the
 **Persistent memory carries it as well.** A `longTerm` property, a `rememberFact`, or a RETRO lesson a tainted
 conversation or discussion writes is stored with `origin: "email"` on the memory entry, in MongoDB and PostgreSQL
 alike, and a conversation no mail started is not shown it — not loaded as a property, not recalled, not quoted into
-another team's RETRO. An untainted write of the same key clears it. Details in
+another team's RETRO. An untainted write of the same key clears it. A document library's
+memory card saved or opened by a tainted conversation is tainted the same way, and an untainted open does not clear
+it. Details in
 [user memory](user-memory.md#data-model).
 
 **Going through EDDI's own API does not shed it.** Every HTTP request a tainted turn sends carries

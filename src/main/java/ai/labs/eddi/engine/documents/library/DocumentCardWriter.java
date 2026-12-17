@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,6 +55,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li><b>Visibility</b> follows the library scope: {@code self} (owned by the
  * agent the document was saved for) or {@code global}. User memory's
  * {@code group} visibility is not mirrored.</li>
+ * <li><b>Origin</b>: a card written from a mail-started conversation carries
+ * its taint ({@link UserMemoryEntry#origin}), like any memory that conversation
+ * writes, and a rewrite never clears it: its title may have been chosen by
+ * whoever sent the mail, so no untainted conversation recalls it.</li>
  * </ul>
  * Card writes never fail the library operation that causes them: a failure is
  * logged and the document stands. Removal goes by key, so a card that is
@@ -199,13 +204,26 @@ public class DocumentCardWriter {
     // remove
 
     /**
+     * {@link #write(String, LibraryEntry, String)} from an untainted conversation
+     * (a card that is tainted already stays tainted).
+     */
+    public boolean write(String userId, LibraryEntry entry) {
+        return write(userId, entry, null);
+    }
+
+    /**
      * Writes (or rewrites) the card of a document of {@code userId}'s library.
      * Rewriting moves the card to the front of the recall order, which is by last
      * write: the library rewrites it whenever the document is opened.
      *
+     * @param origin
+     *            the origin taint of the conversation that saves or opens the
+     *            document ({@code TurnOrigin#ofConversation}), {@code null} when no
+     *            mail started it. Combined with the taint the card already carries,
+     *            so an untainted open never clears it.
      * @return whether a card was written
      */
-    public boolean write(String userId, LibraryEntry entry) {
+    public boolean write(String userId, LibraryEntry entry, String origin) {
         IUserMemoryStore store = store();
         if (store == null || userId == null || userId.isBlank() || entry == null || entry.storageRef() == null || entry.ownerKey() == null) {
             return false;
@@ -219,13 +237,24 @@ public class DocumentCardWriter {
                 LOGGER.warnf("Not writing the memory card of a library document: %s", violation);
                 return false;
             }
-            store.upsert(card);
+            store.upsert(card.withOrigin(TurnOrigin.combine(TurnOrigin.normalise(origin), storedTaint(store, userId, card.key()))));
             return true;
         } catch (Exception e) {
             LOGGER.warnf("Could not write the memory card of a library document of user '%s': %s", sanitize(userId),
                     e.getClass().getSimpleName());
             return false;
         }
+    }
+
+    /** The taint a stored card under {@code key} carries, or {@code null}. */
+    private static String storedTaint(IUserMemoryStore store, String userId, String key) throws Exception {
+        String taint = null;
+        for (UserMemoryEntry stored : store.getEntriesByCategory(userId, UserMemoryWriteRules.DOCUMENT_CATEGORY)) {
+            if (key.equals(stored.key()) && stored.isTainted()) {
+                taint = TurnOrigin.combine(taint, stored.origin());
+            }
+        }
+        return taint;
     }
 
     /**
@@ -287,20 +316,36 @@ public class DocumentCardWriter {
     }
 
     /**
+     * {@link #recall(IUserMemoryStore, String, String, boolean, boolean, int)} for
+     * an untainted conversation: no tainted card.
+     */
+    public static List<Map<String, Object>> recall(IUserMemoryStore store, String userId, String agentId, boolean verifyingReader, int max)
+            throws Exception {
+        return recall(store, userId, agentId, verifyingReader, false, max);
+    }
+
+    /**
      * The cards {@code agentId} is shown at the start of a conversation, most
      * recently written (saved or opened) first, at most {@code max}: the user's
      * {@code global} cards and the {@code self} cards of this agent. A reader that
-     * requires peer verification is shown no card another agent wrote. Each card is
-     * reduced to {@link #VALUE_FIELDS}, strings and numbers only, so whatever a
-     * store holds, only card metadata reaches a template.
+     * requires peer verification is shown no card another agent wrote, and a
+     * conversation no mail started is shown no card a mail-started one wrote (the
+     * same rule the stores apply to a recall of memories). Each card is reduced to
+     * {@link #VALUE_FIELDS}, strings and numbers only, so whatever a store holds,
+     * only card metadata reaches a template.
+     *
+     * @param includeTainted
+     *            whether the conversation is tainted itself, and so may read
+     *            tainted cards
      */
-    public static List<Map<String, Object>> recall(IUserMemoryStore store, String userId, String agentId, boolean verifyingReader, int max)
+    public static List<Map<String, Object>> recall(IUserMemoryStore store, String userId, String agentId, boolean verifyingReader,
+                                                   boolean includeTainted, int max)
             throws Exception {
         if (store == null || userId == null || max <= 0) {
             return List.of();
         }
         List<UserMemoryEntry> cards = new ArrayList<>(store.getEntriesByCategory(userId, UserMemoryWriteRules.DOCUMENT_CATEGORY));
-        cards.removeIf(card -> !visibleTo(card, agentId, verifyingReader));
+        cards.removeIf(card -> !visibleTo(card, agentId, verifyingReader) || (!includeTainted && card.isTainted()));
         cards.sort(Comparator.comparing(UserMemoryEntry::updatedAt, Comparator.nullsLast(Comparator.<Instant>reverseOrder())));
         List<Map<String, Object>> recalled = new ArrayList<>();
         for (UserMemoryEntry card : cards) {

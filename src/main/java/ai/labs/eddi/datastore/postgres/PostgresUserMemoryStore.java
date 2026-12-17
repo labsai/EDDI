@@ -277,8 +277,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // GDPR bookkeeping keys are kept: only the admin unrestrict path and the
-        // erasure cascade may remove them.
-        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY;
+        // erasure cascade may remove them. So are a document library's memory cards,
+        // which go with their documents.
+        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY + NOT_A_DOCUMENT_CARD;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, userId);
             ps.executeUpdate();
@@ -992,8 +993,10 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     public long deleteOlderThan(int olderThanDays) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // Exclude GDPR system keys (e.g. _gdpr_processing_restricted) from retention
-        // cleanup
-        String sql = "DELETE FROM usermemories WHERE updated_at < CURRENT_TIMESTAMP - INTERVAL '1 day' * ? AND " + NOT_RESERVED_KEY;
+        // cleanup, and a document library's memory cards: a card goes with its
+        // document, which has a retention of its own.
+        String sql = "DELETE FROM usermemories WHERE updated_at < CURRENT_TIMESTAMP - INTERVAL '1 day' * ? AND " + NOT_RESERVED_KEY
+                + NOT_A_DOCUMENT_CARD;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, olderThanDays);
             return ps.executeUpdate();

@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -121,7 +122,8 @@ public class LibrarySaveTool {
         ConversationListing.Entry root = lookup.root();
         LibraryEntry saved;
         try {
-            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard);
+            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard,
+                    TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()));
         } catch (LibraryRefusal e) {
             return "Not saved: " + e.getMessage();
         }

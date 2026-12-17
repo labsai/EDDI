@@ -237,9 +237,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
         // Delete all global entries for this user — except the GDPR bookkeeping keys,
-        // which only the admin unrestrict path and the erasure cascade may remove.
+        // which only the admin unrestrict path and the erasure cascade may remove,
+        // and a document library's memory cards, which go with their documents.
         memoriesCollection.deleteMany(and(eq(FIELD_USER_ID, userId), eq(FIELD_VISIBILITY, Visibility.global.name()),
-                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX))));
+                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)), ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY)));
     }
 
     // === Structured entries ===
@@ -715,10 +716,11 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
     public long deleteOlderThan(int olderThanDays) throws IResourceStore.ResourceStoreException {
         Instant cutoff = Instant.now().minus(Duration.ofDays(olderThanDays));
         // Exclude GDPR system keys (e.g. _gdpr_processing_restricted) from retention
-        // cleanup
+        // cleanup, and a document library's memory cards: a card goes with its
+        // document, which has a retention of its own.
         Bson filter = and(
                 Filters.lt(FIELD_UPDATED_AT, cutoff.toString()),
-                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)));
+                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)), ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
         DeleteResult result = memoriesCollection.deleteMany(filter);
         return result.getDeletedCount();
     }

@@ -536,7 +536,7 @@ public class Conversation implements IConversation {
             // The library's cards are not among `visible` (the stores leave category
             // document out of a recall, so cards never take the places of memories):
             // they are loaded on their own, capped, into one property.
-            loadDocumentCards(memory, store, userId, agentId);
+            loadDocumentCards(memory, store, userId, agentId, tainted);
 
             // Everything just loaded came FROM the store — it is by definition already
             // persisted and must not be re-upserted at the end of this turn.
@@ -549,16 +549,17 @@ public class Conversation implements IConversation {
     /**
      * Loads the user's document library cards into {@link #KEY_DOCUMENT_LIBRARY}:
      * at most the largest {@code documents.library.maxCardsRecalled} of this
-     * agent's workflows, only for a user who may have a library. A failure costs
-     * the cards, never the conversation.
+     * agent's workflows, only for a user who may have a library. As for memories, a
+     * conversation no mail started is shown no card a mail-started one wrote. A
+     * failure costs the cards, never the conversation.
      */
-    private void loadDocumentCards(IConversationMemory memory, IUserMemoryStore store, String userId, String agentId) {
+    private void loadDocumentCards(IConversationMemory memory, IUserMemoryStore store, String userId, String agentId, boolean tainted) {
         int max = documentCardsRecalled();
         if (max <= 0 || !propertiesHandler.isLibraryUser()) {
             return;
         }
         try {
-            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, userId, agentId, memory.isPeerVerificationRequired(), max);
+            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, userId, agentId, memory.isPeerVerificationRequired(), tainted, max);
             if (cards.isEmpty()) {
                 return;
             }

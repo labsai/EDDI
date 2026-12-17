@@ -612,6 +612,9 @@ public interface IUserMemoryStore {
      * {@link #deleteAllForUser} let a restricted user lift their own Art. 18
      * restriction by clearing their memories, with no admin and no audit entry.
      * <p>
+     * A document library's memory cards are kept too: a card goes with its library
+     * document, and only the library (or the erasure cascade) removes it.
+     * <p>
      * Entry by entry rather than one filtered delete so the contract needs no new
      * query in every backend; a user's memories are bounded by
      * {@code maxEntriesPerUser}.
@@ -621,7 +624,8 @@ public interface IUserMemoryStore {
     default long deleteAllExceptReserved(String userId) throws IResourceStore.ResourceStoreException {
         long deleted = 0;
         for (UserMemoryEntry entry : getAllEntries(userId)) {
-            if (entry.id() != null && !isReservedKey(entry.key())) {
+            if (entry.id() != null && !isReservedKey(entry.key()) && !UserMemoryWriteRules.isDocumentCategory(entry.category())
+                    && !UserMemoryWriteRules.isDocumentCardKey(entry.key())) {
                 deleteEntry(entry.id());
                 deleted++;
             }

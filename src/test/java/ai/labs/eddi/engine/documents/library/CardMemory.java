@@ -42,6 +42,7 @@ final class CardMemory {
             when(store.getEntriesByCategory(anyString(), anyString())).thenAnswer(inv -> byCategory(inv.getArgument(0), inv.getArgument(1)));
             when(store.getAllEntries(anyString())).thenAnswer(inv -> rows.values().stream().filter(e -> e.userId().equals(inv.getArgument(0)))
                     .toList());
+            when(store.deleteAllExceptReserved(anyString())).thenCallRealMethod();
             doAnswer(inv -> {
                 rows.values().removeIf(e -> e.id().equals(inv.getArgument(0)));
                 return null;
@@ -61,7 +62,7 @@ final class CardMemory {
         String id = existing != null ? existing.id() : "mem-" + ids.incrementAndGet();
         rows.put(identity(entry), new UserMemoryEntry(id, entry.userId(), entry.key(), entry.value(), entry.category(), entry.visibility(),
                 entry.sourceAgentId(), entry.groupIds(), entry.sourceConversationId(), false, 0,
-                existing != null ? existing.createdAt() : now, now, entry.lastWriterAgentId()));
+                existing != null ? existing.createdAt() : now, now, entry.lastWriterAgentId()).withOrigin(entry.origin()));
         return id;
     }
 

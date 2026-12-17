@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -396,15 +397,20 @@ public class DocumentLibraryService {
      */
     public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName)
             throws LibraryRefusal {
-        return save(caller, rootRef, withheldRootRefs, scope, title, fileName, true);
+        return save(caller, rootRef, withheldRootRefs, scope, title, fileName, true, null);
     }
 
     /**
      * {@link #save(Caller, String, Set, Scope, String, String)}, saying whether the
      * document gets a memory card: the agent's {@code library.memoryCard}.
+     *
+     * @param origin
+     *            the origin taint of the saving conversation
+     *            ({@code TurnOrigin#ofConversation}), which the card carries;
+     *            {@code null} when no mail started it
      */
     public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName,
-                             boolean memoryCard)
+                             boolean memoryCard, String origin)
             throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
@@ -446,7 +452,7 @@ public class DocumentLibraryService {
         }
         meterRegistry.counter(METER_DOCUMENTS, "scope", effectiveScope.wire()).increment();
         if (memoryCard) {
-            writeCard(caller.user(), saved);
+            writeCard(caller.user(), saved, origin);
         }
         return saved;
     }
@@ -465,15 +471,20 @@ public class DocumentLibraryService {
      *            refused (I3b)
      */
     public LibraryEntry open(Caller caller, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
-        return open(caller, name, withheldRootRefs, true);
+        return open(caller, name, withheldRootRefs, true, null);
     }
 
     /**
      * {@link #open(Caller, String, Set)}, saying whether the document's memory card
      * is rewritten (which puts it first in the recall order): the agent's
      * {@code library.memoryCard}.
+     *
+     * @param origin
+     *            the origin taint of the opening conversation, added to the card's
+     *            own (never clearing it); {@code null} when no mail started it
      */
-    public LibraryEntry open(Caller caller, String name, Set<String> withheldRootRefs, boolean memoryCard) throws LibraryRefusal {
+    public LibraryEntry open(Caller caller, String name, Set<String> withheldRootRefs, boolean memoryCard, String origin)
+            throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
@@ -500,7 +511,7 @@ public class DocumentLibraryService {
             LOGGER.debugf("Could not record the opening of a library document: %s", e.getClass().getSimpleName());
         }
         if (memoryCard) {
-            writeCard(caller.user(), entry);
+            writeCard(caller.user(), entry, origin);
         }
         return entry;
     }
@@ -553,17 +564,19 @@ public class DocumentLibraryService {
             return false;
         }
         try {
-            store.getLibraryEntry(user.ownerKey(), storageRef).ifPresent(entry -> writeCard(user, entry));
+            // The library entry records no origin, so a card a mail-started turn wrote
+            // comes back untainted unless this request is tainted itself.
+            store.getLibraryEntry(user.ownerKey(), storageRef).ifPresent(entry -> writeCard(user, entry, TurnOrigin.current()));
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not read a restored library document to write its memory card: %s", e.getClass().getSimpleName());
         }
         return true;
     }
 
-    private void writeCard(LibraryUser user, LibraryEntry entry) {
+    private void writeCard(LibraryUser user, LibraryEntry entry, String origin) {
         DocumentCardWriter cards = cards();
         if (cards != null) {
-            cards.write(user.userId(), entry);
+            cards.write(user.userId(), entry, origin);
         }
     }
 

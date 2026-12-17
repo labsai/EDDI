@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -175,7 +176,8 @@ public class LibraryTools {
         opens.increment();
         LibraryEntry entry;
         try {
-            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard);
+            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard,
+                    TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()));
         } catch (LibraryRefusal e) {
             return e.getMessage();
         }

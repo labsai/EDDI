@@ -117,6 +117,60 @@ public final class DocumentCardStoreChecks {
     }
 
     /**
+     * A card written from a mail-started conversation keeps its taint through the
+     * store: an untainted rewrite (an open) does not clear it, an untainted
+     * conversation recalls no tainted card, a tainted one does.
+     */
+    public static void taintedCardRoundTrip(IUserMemoryStore store) throws Exception {
+        var writer = new DocumentCardWriter(store);
+        assertTrue(writer.write(USER, document(REPORT, "report", null), "email"));
+        tick();
+        assertTrue(writer.write(USER, document(MINUTES, "minutes", null)));
+        assertEquals("email", taintOf(store, "mine/report"));
+        assertEquals(null, taintOf(store, "mine/minutes"));
+
+        tick();
+        assertTrue(writer.write(USER, document(REPORT, "report", null))); // opened in an untainted conversation
+        assertEquals("email", taintOf(store, "mine/report"), "an untainted rewrite keeps the taint");
+        assertEquals(2, store.getEntriesByCategory(USER, "document").size());
+
+        assertEquals(List.of("mine/minutes"),
+                DocumentCardWriter.recall(store, USER, AGENT, false, false, 5).stream().map(c -> c.get("name")).toList());
+        assertEquals(List.of("mine/report", "mine/minutes"),
+                DocumentCardWriter.recall(store, USER, AGENT, false, true, 5).stream().map(c -> c.get("name")).toList());
+    }
+
+    private static String taintOf(IUserMemoryStore store, String name) throws Exception {
+        return store.getEntriesByCategory(USER, "document").stream().filter(c -> c.value() instanceof Map<?, ?> m && name.equals(m.get("name")))
+                .findFirst().orElseThrow().origin();
+    }
+
+    /**
+     * The bulk deletes that are memory housekeeping, not erasure — "delete all my
+     * memories", the flat properties delete and the retention sweep — leave the
+     * cards alone: a card goes with its library document.
+     */
+    public static void bulkDeletesKeepCards(IUserMemoryStore store) throws Exception {
+        Instant old = Instant.parse("2026-01-01T00:00:00Z");
+        var writer = new DocumentCardWriter(store);
+        assertTrue(writer.write(USER, document(REPORT, "report", AGENT)));
+        assertTrue(writer.write(USER, document(MINUTES, "minutes", null)));
+        store.upsert(new UserMemoryEntry(null, USER, "colour", "blue", "fact", Visibility.global, null, List.of(), null, false, 0, old, old));
+        store.upsert(new UserMemoryEntry(null, USER, "diet", "veg", "fact", Visibility.self, AGENT, List.of(), null, false, 0, old, old));
+
+        store.deleteProperties(USER);
+        assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "the flat properties delete keeps the cards");
+        assertEquals(3, store.countEntries(USER), "it deleted the global fact");
+
+        assertEquals(1, store.deleteAllExceptReserved(USER), "only the fact");
+        assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "delete-all-memories keeps the cards");
+
+        tick();
+        store.deleteOlderThan(0);
+        assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "the retention sweep keeps the cards");
+    }
+
+    /**
      * Erasure needs no participant of its own for cards: they are the user's
      * memories, and the user-memory erasure deletes them.
      */

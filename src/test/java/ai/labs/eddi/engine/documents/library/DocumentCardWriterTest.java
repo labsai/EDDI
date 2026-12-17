@@ -40,6 +40,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -211,6 +212,17 @@ class DocumentCardWriterTest {
         }
 
         @Test
+        @DisplayName("an untainted conversation recalls no card a mail-started one wrote; a tainted one recalls it")
+        void taint() throws Exception {
+            writer.write("alice", doc(1, null), "email");
+            writer.write("alice", doc(2, null));
+            assertEquals(List.of("mine/doc-2"),
+                    DocumentCardWriter.recall(memory.store, "alice", AGENT, false, 5).stream().map(c -> c.get("name")).toList());
+            assertEquals(List.of("mine/doc-2", "mine/doc-1"),
+                    DocumentCardWriter.recall(memory.store, "alice", AGENT, false, true, 5).stream().map(c -> c.get("name")).toList());
+        }
+
+        @Test
         @DisplayName("max 0 reads nothing")
         void zero() throws Exception {
             writer.write("alice", doc(1, null));
@@ -252,7 +264,7 @@ class DocumentCardWriterTest {
         @Test
         @DisplayName("library.memoryCard false: no card")
         void noCard() throws Exception {
-            service.save(caller(), REPORT, Set.of(), Scope.SELF, null, "annual-report.pdf", false);
+            service.save(caller(), REPORT, Set.of(), Scope.SELF, null, "annual-report.pdf", false, null);
             assertEquals(List.of(), memory.cards("alice"));
         }
 
@@ -266,6 +278,30 @@ class DocumentCardWriterTest {
             service.open(caller(), "mine/annual-report", Set.of());
 
             assertEquals("mine/annual-report", DocumentCardWriter.recall(memory.store, "alice", AGENT, false, 5).get(0).get("name"));
+        }
+
+        @Test
+        @DisplayName("a save from a mail-started conversation taints the card; an untainted open does not clear it")
+        void taintedSave() throws Exception {
+            service.save(caller(), REPORT, Set.of(), Scope.GLOBAL, "Annual report", "annual-report.pdf", true, "email");
+            assertEquals("email", memory.cards("alice").get(0).origin());
+
+            service.open(caller(), "mine/annual-report", Set.of(), true, null);
+
+            assertEquals(1, memory.cards("alice").size());
+            assertEquals("email", memory.cards("alice").get(0).origin(), "the rewrite kept the taint");
+            assertEquals(List.of(), DocumentCardWriter.recall(memory.store, "alice", AGENT, false, 5));
+        }
+
+        @Test
+        @DisplayName("an untainted save writes an untainted card; a tainted open taints it")
+        void taintedOpen() throws Exception {
+            service.save(caller(), REPORT, Set.of(), Scope.GLOBAL, "Annual report", "annual-report.pdf", true, null);
+            assertNull(memory.cards("alice").get(0).origin());
+
+            service.open(caller(), "mine/annual-report", Set.of(), true, "email");
+
+            assertEquals("email", memory.cards("alice").get(0).origin());
         }
 
         @Test

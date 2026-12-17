@@ -168,6 +168,26 @@ class ConversationDocumentCardRecallTest {
     }
 
     @Test
+    @DisplayName("a card a mail-started conversation wrote is shown to a tainted conversation only")
+    void taintedCard() throws Exception {
+        Instant t = Instant.parse("2026-12-01T10:00:00Z");
+        storedCards(card("clean", Visibility.global, null, t), card("mailed", Visibility.global, null, t.plusSeconds(60)).withOrigin("email"));
+
+        start(5);
+        assertEquals(List.of("mine/clean"), names());
+
+        memory = new ConversationMemory("aabbccddeeff112233445567", AGENT, 1, USER);
+        memory.setOrigin("email");
+        start(5);
+        assertEquals(List.of("mine/mailed", "mine/clean"), names());
+    }
+
+    private List<Object> names() {
+        return memory.getConversationProperties().get(Conversation.KEY_DOCUMENT_LIBRARY).getValueList().stream()
+                .map(card -> ((Map<?, ?>) card).get("name")).map(Object.class::cast).toList();
+    }
+
+    @Test
     @DisplayName("a failing card read costs the cards, not the conversation")
     void failureIsContained() throws Exception {
         when(store.getEntriesByCategory(USER, "document")).thenThrow(new IllegalStateException("down"));
@@ -183,6 +203,11 @@ class ConversationDocumentCardRecallTest {
         memory.getConversationProperties().put("color", new Property("color", "teal", Scope.longTerm));
 
         conversation.say("hello", new LinkedHashMap<>());
+        // The long-term write waits for the turn's commit (the step runner runs it once
+        // the turn is stored).
+        var afterCommit = memory.takeAfterCommit();
+        assertNotNull(afterCommit, "the write waits for the committer");
+        afterCommit.run();
 
         verify(store, never()).upsert(argThat((UserMemoryEntry e) -> e.key().startsWith("doc:")));
         verify(store).upsert(argThat((UserMemoryEntry e) -> e.key().equals("color")));

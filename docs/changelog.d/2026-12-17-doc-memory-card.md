@@ -1,6 +1,6 @@
-## feat(documents): memory cards for the personal library — document category, recall into {properties.document_library}, Dream skip (2026-12-07)
+## feat(documents): memory cards for the personal library — document category, recall into {properties.document_library}, Dream skip (2026-12-17)
 
-**Repo:** EDDI (`feat/doc-memory-card`, PR into `integration/pdf-documents-wave6`). Work package WP-5a.3 of the PDF documents plan; it builds on WP-5a.2 (`DocumentLibraryService`, the four library tools). Retention and the library's erasure participants (WP-5a.4), REST (WP-5a.5) and the Manager page with the phase-5a operator text (WP-5a.6) follow.
+**Repo:** EDDI (`feat/doc-memory-card`, PR into `main`). Work package WP-5a.3 of the PDF documents plan; it builds on WP-5a.2 (`DocumentLibraryService`, the four library tools). Retention and the library's erasure participants (WP-5a.4), REST (WP-5a.5) and the Manager page with the phase-5a operator text (WP-5a.6) follow.
 
 ### What changed and why
 
@@ -15,6 +15,8 @@ Every document saved to a user's personal library now gets a **memory card**: on
 - **How many:** `IExecutableWorkflow.documentCardsRecalled()`, resolved when a workflow is built (the `hasSecretPropertyInstructions` precedent): the largest effective `library.maxCardsRecalled` of its LLM tasks with `library.enabled` and `library.memoryCard` on. `Conversation` takes the largest across the agent's workflows.
 - **Config.** `library.memoryCard` (default `true`) and `library.maxCardsRecalled` (default 5) are live in `DocumentsConfigValidator.LIVE_KEYS`; `maxCardsRecalled` is bounded by the new operator property `eddi.documents.library.max-cards-recalled` (built-in 5) in `DocumentBounds`.
 - **Dream** skips cards in `scopeToOwningAgent` (no stale prune, no consolidation, also under `crossAgentMaintenance`) and skips a group whose consolidation names a `doc:` key.
+- **Origin taint (#1658).** A card written from a mail-started conversation carries its taint (`UserMemoryEntry#origin`), like any memory that conversation writes: the tools pass `TurnOrigin.ofConversation` into `save`/`open`, and the writer combines it with the taint the stored card already has, so an untainted open never clears it. Recall leaves tainted cards out for an untainted conversation — `getEntriesByCategory` bypasses the stores' origin clause, so `DocumentCardWriter.recall` applies it itself.
+- **Bulk deletes keep the cards.** "Delete all memories" (`deleteAllExceptReserved`, REST and MCP), the flat properties delete (`deleteProperties`) and the memory retention sweep (`deleteOlderThan`) leave category `document` alone in both stores: a card goes with its document. Only the library and the erasure cascade (`deleteAllForUser`) remove cards.
 - **Erasure:** no new participant. Cards are the user's memories; the existing user-memory erasure deletes them (asserted against both stores).
 - **Docs:** [`document-handover.md`](../document-handover.md) (Memory cards, with a prompt-snippet example), [`user-memory.md`](../user-memory.md) (Document library cards, write validation), [`configuration-reference.md`](../configuration-reference.md), `application.properties`.
 
@@ -31,4 +33,4 @@ Every document saved to a user's personal library now gets a **memory card**: on
 - WP-5a.5's REST restore should call `DocumentLibraryService.restore` (or `DocumentCardWriter.write`) so the card comes back; its remove goes through `DocumentLibraryService.remove`, which already deletes it.
 - WP-5a.6 (operator text): what `{properties.document_library}` holds, that `library.memoryCard` / `library.maxCardsRecalled` exist, that card keys `doc:…` cannot be edited or deleted through memory endpoints, and that a `/v1` shared-key (self-asserted) user gets no cards; `live-keys.ts` gets the two keys.
 - A card can only be removed when the store's `AttachmentRootDeleted` names the user (`ownerUserId`); a root stored without its uploader would leave its card until the user's memories are erased.
-- REST/MCP "delete all memories" (housekeeping) deletes cards with everything else; the documents stay.
+- `restore` writes the card from the library entry, which records no origin: a card a mail-started turn wrote comes back untainted after remove + restore, unless the restoring request is tainted. Recording the origin on the library entry is for the package that adds the REST restore (WP-5a.5).
