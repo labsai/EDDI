@@ -331,7 +331,7 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     hint: hintLine(
       t(
         "llmEditor.documents.imagesModeHint",
-        "Embedded images takes the pictures the PDF contains, each at its place in the text, and gives the agent extractDocumentImages. Without it no image is taken.",
+        "Embedded images takes the pictures the PDF contains, each at its place in the text; with Handling on, the agent also gets extractDocumentImages. Without it no image is taken.",
       ),
     ),
   };

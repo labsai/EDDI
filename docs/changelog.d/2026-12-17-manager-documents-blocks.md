@@ -41,10 +41,12 @@ backend, so a designer can turn on ordered blocks and embedded images without ed
   `minEdgePx: 0` (keep every image) is a meaningful value that differs from the default.
 - **The image numbers are not disabled while `images.mode` is unset**, because a deployment default may set the mode.
 - **The pending number default (`images.renderDpi`, 110) is kept apart** from the live defaults
-  (`DOCUMENTS_PENDING_DEFAULTS`). This keeps the rule that every live default belongs to a live key. WP-2b.4 moves it over
-  when it makes the key live.
+  (`DOCUMENTS_PENDING_DEFAULTS`), so the rule that every live default belongs to a live key still holds. The placeholder
+  reads both maps.
+- **WP-2b.4 needs only its one-line append.** The tests derive which of the hidden controls must show from
+  `isLiveDocumentsKey`, so appending the three keys to `live-keys.ts` turns them on without a red test.
 
 ### What's next
 
-WP-2b.4 appends `images.pageRender`, `images.renderDpi` and `tables.image` to `live-keys.ts` (their controls exist already)
-and moves the `renderDpi` default into `DOCUMENTS_BUILT_IN_DEFAULTS`.
+WP-2b.4 appends `images.pageRender`, `images.renderDpi` and `tables.image` to `live-keys.ts`; their controls, labels and
+the `renderDpi` placeholder (110) exist already.

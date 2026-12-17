@@ -1753,7 +1753,7 @@
       "imagesMode": "Bilder aus dem PDF",
       "imagesModeDefault": "Standard des Deployments (keine, wenn nicht gesetzt)",
       "imagesModeEmbedded": "Eingebettete Bilder",
-      "imagesModeHint": "Eingebettete Bilder übernimmt die Bilder, die das PDF enthält, jeweils an ihrer Stelle im Text, und gibt dem Agenten extractDocumentImages. Ohne diese Einstellung wird kein Bild übernommen.",
+      "imagesModeHint": "Eingebettete Bilder übernimmt die Bilder, die das PDF enthält, jeweils an ihrer Stelle im Text; ist die Verarbeitung aktiv, erhält der Agent zudem extractDocumentImages. Ohne diese Einstellung wird kein Bild übernommen.",
       "maxImagesPerUnit": "Max. Bilder pro Einheit",
       "maxEdgePx": "Längste Bildkante (px)",
       "minEdgePx": "Bilder kleiner als (px) auslassen",

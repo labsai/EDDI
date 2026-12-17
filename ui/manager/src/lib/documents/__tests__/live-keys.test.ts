@@ -34,10 +34,11 @@ describe("documents live keys", () => {
     }
   });
 
-  it("keeps a pending default only for a key that is not live yet", () => {
-    // Once WP-2b.4 makes one live, its default moves to DOCUMENTS_BUILT_IN_DEFAULTS.
+  it("keeps pending defaults apart from the live ones", () => {
+    // A key in both maps would have two placeholders; WP-2b.4 may leave
+    // images.renderDpi in the pending map when it makes the key live.
     for (const path of Object.keys(DOCUMENTS_PENDING_DEFAULTS)) {
-      expect(isLiveDocumentsKey(path), path).toBe(false);
+      expect(path in DOCUMENTS_BUILT_IN_DEFAULTS, path).toBe(false);
     }
   });
 
@@ -53,8 +54,8 @@ describe("documents live keys", () => {
     expect(isLiveDocumentsKey("structure", "ON_DEMAND")).toBe(true);
     expect(isLiveDocumentsKey("structure", "SOMETHING_LATER")).toBe(false);
     expect(isLiveDocumentsKey("split.strategy", "HEADINGS")).toBe(true);
-    expect(isLiveDocumentsKey("images.pageRender")).toBe(false);
-    expect(isLiveDocumentsKey("tables.image")).toBe(false);
+    expect(isLiveDocumentsKey("audio.extract")).toBe(false);
+    expect(isLiveDocumentsKey("tables.format")).toBe(false);
     expect(isLiveDocumentsKey("library.enabled")).toBe(false);
     expect(isLiveDocumentsKey("split")).toBe(false);
   });

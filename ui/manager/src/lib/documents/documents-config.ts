@@ -21,8 +21,8 @@ export const DOCUMENTS_BUILT_IN_DEFAULTS = {
 
 /**
  * Built-in defaults of number keys whose control the section already holds but
- * hides until the key is live (WP-2b.4 appends it to `live-keys.ts`; move the
- * entry into {@link DOCUMENTS_BUILT_IN_DEFAULTS} then).
+ * hides until the key is live (WP-2b.4 appends it to `live-keys.ts`). The
+ * placeholder reads both maps, so the entry may stay here once it is live.
  */
 export const DOCUMENTS_PENDING_DEFAULTS = {
   "images.renderDpi": 110,

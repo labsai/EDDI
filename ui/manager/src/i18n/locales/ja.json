@@ -1753,7 +1753,7 @@
       "imagesMode": "PDF からの画像",
       "imagesModeDefault": "デプロイメントの既定値(未設定ならなし)",
       "imagesModeEmbedded": "埋め込み画像",
-      "imagesModeHint": "埋め込み画像は、PDF に含まれる画像をそれぞれテキスト内の位置で取り込み、エージェントに extractDocumentImages を与えます。設定しない場合、画像は取り込まれません。",
+      "imagesModeHint": "埋め込み画像は、PDF に含まれる画像をそれぞれテキスト内の位置で取り込みます。処理が有効な場合、エージェントは extractDocumentImages も使えます。設定しない場合、画像は取り込まれません。",
       "maxImagesPerUnit": "ユニットあたりの最大画像数",
       "maxEdgePx": "画像の最長辺(px)",
       "minEdgePx": "これより小さい画像を除外(px)",

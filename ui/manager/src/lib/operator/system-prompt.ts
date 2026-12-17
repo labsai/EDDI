@@ -768,7 +768,8 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
 - \`unitForm\`: \`AUTO\` (a PDF of the pages for a model that reads PDFs, else
   text) or \`BLOCKS\` (always text and figures in reading order, same on every
   provider). \`images.mode: EMBEDDED\` (absent = no images; there is no OFF)
-  takes the PDF's figures into those blocks and adds extractDocumentImages;
+  takes the PDF's figures into those blocks and, with \`structure\` ON_DEMAND or
+  AUTO_EXPAND, adds the extractDocumentImages tool;
   \`images.maxPerUnit\`, \`maxEdgePx\`, \`minEdgePx\` tune it. A figure that is not
   sent becomes a bracketed placeholder with its page and caption (and, for a
   cap or an unreadable format, why); without vision only that is sent. Images extracted by extractDocumentImages become
@@ -781,7 +782,7 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   \`maxSharesPerTurn\` and \`maxDepth\` cap that. An unset key takes the
   deployment default \`eddi.documents.defaults.<path>\`.
 - A save refused with "… is not available in this version" names a key this
-  version does not ship yet (\`images.pageRender\`, \`tables.*\`, \`audio.*\`, …): remove
+  version does not ship yet (\`audio.*\`, \`embeddedFiles.*\`, …): remove
   it. "… above the operator bound of N (eddi.documents.…)": lower the number,
   or the administrator raises that property.
 - A tool call can carry a mandatory approval the agent designer cannot switch

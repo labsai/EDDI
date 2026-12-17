@@ -1825,7 +1825,7 @@
       "imagesMode": "الصور من ملف PDF",
       "imagesModeDefault": "الافتراضي للنشر (لا شيء ما لم يُضبط)",
       "imagesModeEmbedded": "الصور المضمّنة",
-      "imagesModeHint": "تأخذ «الصور المضمّنة» الصور التي يحتويها ملف PDF، كلٌّ في موضعه من النص، وتمنح الوكيل extractDocumentImages. بدونها لا تؤخذ أي صورة.",
+      "imagesModeHint": "تأخذ «الصور المضمّنة» الصور التي يحتويها ملف PDF، كلٌّ في موضعه من النص؛ وعند تفعيل المعالجة يحصل الوكيل أيضًا على extractDocumentImages. بدونها لا تؤخذ أي صورة.",
       "maxImagesPerUnit": "أقصى عدد للصور لكل وحدة",
       "maxEdgePx": "أطول حافة للصورة (px)",
       "minEdgePx": "تخطي الصور الأصغر من (px)",

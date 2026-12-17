@@ -1449,6 +1449,7 @@ describe("PDF documents", () => {
     expect(flat).toContain("`unitForm`: `AUTO`");
     expect(flat).toContain("`BLOCKS` (always text and figures in reading order");
     expect(flat).toContain("`images.mode: EMBEDDED` (absent = no images; there is no OFF)");
+    expect(flat).toContain("with `structure` ON_DEMAND or AUTO_EXPAND, adds the extractDocumentImages tool");
     expect(flat).toContain("becomes a bracketed placeholder with its page and caption");
     expect(flat).toContain("NOT visible to the model in that turn (the tool loop is text only)");
     // Page rendering is described only as conditional on this version accepting it.

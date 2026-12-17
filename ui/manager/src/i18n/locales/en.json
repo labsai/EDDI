@@ -1795,7 +1795,7 @@
       "imagesMode": "Images from the PDF",
       "imagesModeDefault": "Deployment default (none unless set)",
       "imagesModeEmbedded": "Embedded images",
-      "imagesModeHint": "Embedded images takes the pictures the PDF contains, each at its place in the text, and gives the agent extractDocumentImages. Without it no image is taken.",
+      "imagesModeHint": "Embedded images takes the pictures the PDF contains, each at its place in the text; with Handling on, the agent also gets extractDocumentImages. Without it no image is taken.",
       "maxImagesPerUnit": "Max images per unit",
       "maxEdgePx": "Longest image edge (px)",
       "minEdgePx": "Skip images smaller than (px)",

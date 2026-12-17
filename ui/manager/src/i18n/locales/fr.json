@@ -1771,7 +1771,7 @@
       "imagesMode": "Images du PDF",
       "imagesModeDefault": "Valeur par défaut du déploiement (aucune si non défini)",
       "imagesModeEmbedded": "Images intégrées",
-      "imagesModeHint": "Images intégrées reprend les images que contient le PDF, chacune à sa place dans le texte, et donne à l'agent extractDocumentImages. Sans cela, aucune image n'est prise.",
+      "imagesModeHint": "Images intégrées reprend les images que contient le PDF, chacune à sa place dans le texte ; si le traitement est activé, l'agent reçoit aussi extractDocumentImages. Sans cela, aucune image n'est prise.",
       "maxImagesPerUnit": "Images max. par unité",
       "maxEdgePx": "Plus grand côté de l'image (px)",
       "minEdgePx": "Ignorer les images plus petites que (px)",

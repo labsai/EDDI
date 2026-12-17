@@ -1771,7 +1771,7 @@
       "imagesMode": "Imágenes del PDF",
       "imagesModeDefault": "Valor predeterminado del despliegue (ninguna si no se define)",
       "imagesModeEmbedded": "Imágenes incrustadas",
-      "imagesModeHint": "Imágenes incrustadas toma las imágenes que contiene el PDF, cada una en su lugar del texto, y da al agente extractDocumentImages. Sin ello no se toma ninguna imagen.",
+      "imagesModeHint": "Imágenes incrustadas toma las imágenes que contiene el PDF, cada una en su lugar del texto; con el procesamiento activado, el agente recibe también extractDocumentImages. Sin ello no se toma ninguna imagen.",
       "maxImagesPerUnit": "Imágenes máx. por unidad",
       "maxEdgePx": "Lado más largo de la imagen (px)",
       "minEdgePx": "Omitir imágenes menores que (px)",

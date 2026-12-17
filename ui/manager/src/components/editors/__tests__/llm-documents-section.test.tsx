@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { LlmDocumentsSection } from "@/components/editors/llm-documents-section";
 import { EditorSaveErrorContext } from "@/components/editors/editor-save-error";
@@ -8,6 +8,7 @@ import { EditorValidityContext } from "@eddi/app-kit/components/editors/editor-v
 import { ConfigEditorLayout } from "@/components/editors/config-editor-layout";
 import { LlmEditor, type LlmConfig } from "@/components/editors/llm-editor";
 import type { LlmTask } from "@eddi/app-kit/components/editors/llm/types";
+import { isLiveDocumentsKey } from "@/lib/documents/live-keys";
 
 vi.mock("@monaco-editor/react", () => ({
   default: ({ value }: { value: string }) => <textarea data-testid="mock-monaco" value={value} readOnly />,
@@ -310,7 +311,7 @@ describe("LlmDocumentsSection — live keys only", () => {
     expect(values).toEqual(["", "EMBEDDED"]);
   });
 
-  it("renders the live image keys and none of page rendering or tables", async () => {
+  it("renders the live image keys, page rendering and tables only once live, and nothing else", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness initial={base} />);
     await open(user);
@@ -327,9 +328,19 @@ describe("LlmDocumentsSection — live keys only", () => {
         "documents-field-images.minEdgePx",
       ]),
     );
-    expect(testIds.some((id) => id?.includes("pageRender") || id?.includes("page-render"))).toBe(false);
-    expect(testIds.some((id) => id?.includes("renderDpi") || id?.includes("tables"))).toBe(false);
-    expect(testIds).toHaveLength(15);
+    // WP-2b.4 makes these live by appending to live-keys.ts; until then they are hidden.
+    const pending: Record<string, string> = {
+      "images.pageRender": "documents-images-page-render",
+      "images.renderDpi": "documents-field-images.renderDpi",
+      "tables.image": "documents-tables-image",
+    };
+    for (const [key, testId] of Object.entries(pending)) {
+      expect(testIds.includes(testId), key).toBe(isLiveDocumentsKey(key));
+    }
+    // Never a control for a key no package has made live.
+    expect(testIds.some((id) => /audio|library|embedded|large|derived|tables\.format/.test(id ?? ""))).toBe(false);
+    const livePending = Object.keys(pending).filter((k) => isLiveDocumentsKey(k)).length;
+    expect(testIds).toHaveLength(15 + livePending);
   });
 });
 
@@ -452,6 +463,10 @@ describe("LlmEditor — documents and byte-identical saves", () => {
     const before = JSON.stringify(stored, null, 2);
     const onChange = vi.fn();
     renderWithProviders(<LlmEditor data={structuredClone(stored)} onChange={onChange} />);
+    // Let effects and deferred work settle first, so a write after mount is caught.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     // Open everything the author could look at: nothing is written by looking.
     for (const toggle of screen.queryAllByTestId("documents-advanced-toggle")) {
       if (toggle.getAttribute("aria-expanded") !== "true") await user.click(toggle);

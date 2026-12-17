@@ -1753,7 +1753,7 @@
       "imagesMode": "PDF 中的图片",
       "imagesModeDefault": "部署默认值(未设置时为无)",
       "imagesModeEmbedded": "嵌入的图片",
-      "imagesModeHint": "嵌入的图片会提取 PDF 中包含的图片,每张都位于其在文本中的位置,并为智能体提供 extractDocumentImages。不设置则不提取任何图片。",
+      "imagesModeHint": "嵌入的图片会提取 PDF 中包含的图片,每张都位于其在文本中的位置;启用处理时,智能体还会获得 extractDocumentImages。不设置则不提取任何图片。",
       "maxImagesPerUnit": "每个单元的最大图片数",
       "maxEdgePx": "图片最长边(px)",
       "minEdgePx": "跳过小于此尺寸的图片(px)",
