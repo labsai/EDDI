@@ -93,7 +93,7 @@ The Keycloak admin console is at `http://localhost:8180/admin` — bound to `127
 > lives 3 to 8 minutes from insertion with the shipped values. A session logged out in Keycloak
 > therefore keeps working for 0 to 8 minutes after the logout, and never past its access token's
 > own expiry, which is verified on every request before the cache is read (5 minutes with
-> Keycloak's default tokens). A shorter `time-to-live` or `clean-up-timer-interval` shortens that
+> Keycloak's default tokens), plus any `quarkus.oidc.token.lifespan-grace`, which Quarkus accepts after expiry and EDDI does not set. A shorter `time-to-live` or `clean-up-timer-interval` shortens that
 > window at the price of more userinfo calls; a longer one lengthens it.
 >
 > `max-size` bounds memory. With the clean-up timer running it does not affect the revocation

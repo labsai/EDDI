@@ -17,12 +17,15 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * With OIDC on and the OpenAI-compatible adapter in {@code permit} mode,
@@ -41,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class OpenAiPermitModePathTraversalIT extends BaseIntegrationIT {
 
     private static final String PROTECTED = "/agentstore/agents/descriptors";
+    private static final Pattern STATUS_LINE = Pattern.compile("HTTP/1\\.[01] (\\d{3})");
 
     private static int rawStatus(String target, String authorization) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", RestAssured.port)) {
@@ -52,7 +56,13 @@ public class OpenAiPermitModePathTraversalIT extends BaseIntegrationIT {
             out.flush();
             InputStream in = socket.getInputStream();
             String statusLine = new String(in.readNBytes(12), StandardCharsets.ISO_8859_1);
-            return Integer.parseInt(statusLine.substring(9, 12));
+            // A cut connection or a non-HTTP answer must fail the test with the raw text,
+            // not with an unexplained parse exception.
+            Matcher status = STATUS_LINE.matcher(statusLine);
+            if (!status.matches()) {
+                fail(target + ": no HTTP status line in the response, got '" + statusLine + "'");
+            }
+            return Integer.parseInt(status.group(1));
         }
     }
 

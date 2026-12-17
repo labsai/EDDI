@@ -285,7 +285,7 @@ Keep authentication on, and change the Keycloak admin password first.
   lives 3 to 8 minutes from insertion with the shipped values. A session logged out in Keycloak
   therefore keeps working for 0 to 8 minutes after the logout, and never past its access token's
   own expiry, which is verified on every request before the cache is read (5 minutes with
-  Keycloak's default tokens). A shorter `time-to-live` or `clean-up-timer-interval` shortens that
+  Keycloak's default tokens), plus any `quarkus.oidc.token.lifespan-grace`, which Quarkus accepts after expiry and EDDI does not set. A shorter `time-to-live` or `clean-up-timer-interval` shortens that
   window at the price of more userinfo calls; a longer one lengthens it
   (`QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE`, `QUARKUS_OIDC_TOKEN_CACHE_CLEAN_UP_TIMER_INTERVAL`).
   Keep the clean-up interval set: without it no sweep runs. Sizing is in
