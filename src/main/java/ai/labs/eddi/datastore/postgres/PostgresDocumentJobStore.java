@@ -660,10 +660,12 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     private static OffsetDateTime timestamp(Instant instant) {
-        // PostgreSQL keeps microseconds; truncating here makes what is written, and
-        // what a
-        // compare such as cancelQueued binds, the same value the column reads back as.
-        return instant == null ? null : OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
+        // DocumentJob keeps its times at millisecond precision (as MongoDB stores
+        // them),
+        // so every time written here is truncated the same way: what the column holds
+        // then equals what a read returns, and an exact compare such as cancelQueued's
+        // matches the updatedAt the caller read.
+        return instant == null ? null : OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MILLIS), ZoneOffset.UTC);
     }
 
     private static OffsetDateTime now() {
