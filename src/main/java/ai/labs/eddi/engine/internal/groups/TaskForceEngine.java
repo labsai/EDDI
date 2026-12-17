@@ -651,7 +651,11 @@ public class TaskForceEngine {
                                     : null;
                             if (cacheKey != null && mayUseCachedResult(taskList, task)) {
                                 var cached = summaryCache.find(gc, task, cacheKey);
-                                Metrics.counter(cached.isPresent() ? METER_CHAPTER_CACHE_HIT : METER_CHAPTER_CACHE_MISS).increment();
+                                if (cached.isPresent()) {
+                                    Metrics.counter(METER_CHAPTER_CACHE_HIT).increment();
+                                } else {
+                                    Metrics.counter(METER_CHAPTER_CACHE_MISS).increment();
+                                }
                                 if (cached.isPresent()) {
                                     if (!completeFromCache(gc, task, chapter, member, cached.get(), cancellation,
                                             taskLevelHitl && phase.requiresApproval(), phaseIdx, phase)) {
