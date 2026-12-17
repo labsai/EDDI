@@ -566,6 +566,8 @@ public class TeamsActivityHandler {
                          String text) {
         String agentId = target.getTargetId();
         String intent = "channel:teams:" + appId + ":" + activity.chainConversationId() + ":" + agentId;
+        // The same single budget as an addressed turn (see converse).
+        long givesUpAt = clock.getAsLong() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
         String conversationId = null;
         OptionalDouble costBefore = OptionalDouble.empty();
         try {
@@ -574,13 +576,18 @@ public class TeamsActivityHandler {
             costBefore = conversationCost(conversationId);
             boolean answered;
             try {
-                answered = deliverQuietly(integration, activity, appId, agentId, conversationId, sendAndWait(conversationId, text));
+                answered = deliverQuietly(integration, activity, appId, agentId, conversationId,
+                        sendAndWait(conversationId, text, givesUpAt));
             } catch (IConversationService.ConversationEndedException e) {
+                if (clock.getAsLong() >= givesUpAt) {
+                    throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
+                }
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
                 conversationId = fresh.conversationId();
                 costBefore = OptionalDouble.of(0.0);
-                answered = deliverQuietly(integration, activity, appId, agentId, conversationId, sendAndWait(conversationId, text));
+                answered = deliverQuietly(integration, activity, appId, agentId, conversationId,
+                        sendAndWait(conversationId, text, givesUpAt));
             }
             // Only a reply chain is bound: a group chat has none, and binding the chat
             // would send every later mention there to the observer.

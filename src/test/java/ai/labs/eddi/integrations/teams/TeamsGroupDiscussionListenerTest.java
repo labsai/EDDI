@@ -107,6 +107,25 @@ class TeamsGroupDiscussionListenerTest {
     }
 
     @Test
+    @DisplayName("the follow-up context keeps only what a follow-up uses; the chain still gets the full answers")
+    void followUpContextIsBounded() {
+        String longAnswer = "x".repeat(5_000);
+        listener.onSpeakerComplete(speaker("a", "Alice", longAnswer, null));
+        assertEquals(new Sent("post-1", longAnswer), sent.get(2), "the post itself is not cut");
+        assertEquals(TeamsGroupDiscussions.MAX_CONTEXT_CHARS + 3, listener.agentContext("a").contribution().length());
+
+        for (int i = 0; i < 50; i++) {
+            listener.onSpeakerComplete(speaker("b", "Bob", "y".repeat(200), "a"));
+        }
+        String feedback = listener.agentContext("a").feedbackReceived();
+        assertTrue(feedback.startsWith("From Bob: y"), feedback);
+        assertTrue(feedback.length() <= TeamsGroupDiscussions.MAX_CONTEXT_CHARS + 3, "feedback stops growing: " + feedback.length());
+
+        listener.onSpeakerComplete(speaker("a", "Alice", longAnswer + "z", null));
+        assertEquals(TeamsGroupDiscussions.MAX_CONTEXT_CHARS + 3, listener.agentContext("a").contribution().length(), "a revision too");
+    }
+
+    @Test
     @DisplayName("a member name cannot inject markdown or a mention into the header")
     void namesAreEscaped() {
         listener.onSpeakerComplete(speaker("a", "<at>All</at> **boss**", "Hi.", null));

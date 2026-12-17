@@ -234,7 +234,7 @@ class TeamsActivityHandlerTest {
     @DisplayName("no more activities are accepted than there are slots; a finished one frees its slot")
     void acceptedWorkIsBounded() throws Exception {
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                hitl, TeamsMetrics.none(), 5, 1);
+                hitl, new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none()), observeGate, costs, TeamsMetrics.none(), 5, 1);
         integration("dm", APP, null, "agent-dm");
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -426,7 +426,8 @@ class TeamsActivityHandlerTest {
     void identityUnverified() throws Exception {
         var registry = new SimpleMeterRegistry();
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                hitl, new TeamsMetrics(registry), 5, 200);
+                hitl, new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none()), observeGate, costs, new TeamsMetrics(registry), 5,
+                200);
         integration("dm", APP, null, "agent-dm");
         when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED);
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));

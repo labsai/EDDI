@@ -74,7 +74,7 @@ class TeamsGroupDiscussionsTest {
         when(groupService.startAndDiscussAsync(anyString(), anyString(), anyString(), any()))
                 .thenThrow(new IGroupConversationService.GroupDiscussionException("no such group"));
         assertFalse(discussions.start(integration, APP, SERVICE_URL, CHANNEL, "r1", "group-1", "ship?", "teams:t:u"));
-        verify(connector).sendText(integration, SERVICE_URL, CHANNEL, "r1", TeamsGroupDiscussions.START_FAILED);
+        verify(connector).sendText(integration, SERVICE_URL, CHANNEL + ";messageid=r1", "r1", TeamsGroupDiscussions.START_FAILED);
     }
 
     @Test

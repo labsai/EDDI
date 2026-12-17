@@ -35,7 +35,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * The records are held in memory on the node that ran the discussion, as Slack
  * does: a follow-up that reaches another node, or arrives after a restart, is
- * routed as an ordinary message.
+ * routed as an ordinary message (an observer may answer it).
  *
  * @since 6.7.0
  */
@@ -102,7 +102,9 @@ public class TeamsGroupDiscussions {
         } catch (Exception e) {
             LOGGER.errorf(e, "[TEAMS] Could not start group discussion %s", sanitize(groupId));
             try {
-                connector.sendText(integration, serviceUrl, channelId, userRootId, START_FAILED);
+                // Into the user's reply chain, like every other notice of the discussion.
+                String conversation = userRootId == null ? channelId : channelId + ";messageid=" + userRootId;
+                connector.sendText(integration, serviceUrl, conversation, userRootId, START_FAILED);
             } catch (RuntimeException again) {
                 LOGGER.debugf("[TEAMS] The failure notice could not be posted either: %s", again.getMessage());
             }
@@ -134,7 +136,7 @@ public class TeamsGroupDiscussions {
         return text.toString();
     }
 
-    private static String cut(String text) {
+    static String cut(String text) {
         if (text == null) {
             return "";
         }

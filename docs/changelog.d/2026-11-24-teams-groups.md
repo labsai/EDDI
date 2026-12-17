@@ -84,6 +84,22 @@ posted the `_No response from agent._` placeholder.
   or card fails after an observer's answer was posted, the chain stays unbound. The follow-up's integration-name check
   has no test of its own: in one channel and app, only one integration owns the chain.
 
+### Rebased onto main and second review (2026-12-17)
+
+- Rebased onto T3 on main. An observer's turn now uses main's single deadline per activity (`sendAndWait(..., givesUpAt)`),
+  like an addressed turn, and gives up instead of replacing an ended conversation once it has run out.
+- The follow-up record keeps each member's contribution, question and feedback only as far as a follow-up uses them
+  (500 characters each); before, the full answers and an ever-growing feedback string were held for 24 hours.
+- A discussion that cannot start posts its notice into the user's reply chain (`<channel>;messageid=<root>`), not to the
+  bare channel.
+- Docs: a follow-up that lost its record (another node, a restart, 24 h) is an ordinary message, so an observer may
+  answer it; follow-ups have no observer caps.
+- Kept: a reply chain bound to an observer continues outside the observer's caps, as Slack's threads do. A reply there
+  is addressed to that agent, like a mention, and mentions have no caps either; changing it for Teams alone would make
+  the two adapters disagree.
+- Moved to the T1 follow-up on main: reference rows per reply chain are not deleted when the bot is removed (T1 already
+  stores channel references under `;messageid=`), fixed there together with the other reference clean-up.
+
 ### Next
 
 - Group approval cards in Teams (resume with a Teams listener).

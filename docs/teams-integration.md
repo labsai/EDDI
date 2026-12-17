@@ -191,7 +191,9 @@ Group chats and personal chats have no reply chains, so a discussion is refused 
 **Follow-ups.** A reply in a member's reply chain, with or without a mention, goes to that member, with the
 discussion's question, what it said and the feedback it received (each cut to 500 characters), and is answered in the
 chain. The member posts are remembered for 24 hours on the node that ran the discussion; a reply that reaches another
-node, or arrives after a restart, is routed as an ordinary message.
+node, or arrives after a restart, is routed as an ordinary message: unmentioned, it is ignored unless an observer's
+gate lets it answer. A follow-up runs under the same limits as any message in a reply chain bound to an agent: the
+request timeout, but no observer caps.
 
 **Approvals.** A discussion that pauses for approval posts a notice in the user's chain. Teams shows no card for a
 group pause yet: a reviewer decides in EDDI (Manager, REST or MCP), and the rest of the discussion is shown there, not in

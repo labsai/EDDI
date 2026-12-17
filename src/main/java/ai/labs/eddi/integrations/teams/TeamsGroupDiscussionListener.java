@@ -253,8 +253,9 @@ public class TeamsGroupDiscussionListener implements GroupDiscussionEventListene
     private void postFirstContribution(GroupConversationEventSink.SpeakerCompleteEvent event) {
         String name = nameOf(event.displayName(), event.agentId());
         String root = post(null, "🟢 **" + TeamsMarkdown.escape(name) + "**\n\n_" + TeamsMarkdown.escape(preview(event.response(), 150)) + "_");
-        agentContexts.put(event.agentId(),
-                new AgentContext(event.agentId(), name, event.response(), "", groupQuestion, groupConversationId));
+        // Kept only as far as a follow-up uses it: the record lives for a day.
+        agentContexts.put(event.agentId(), new AgentContext(event.agentId(), name, TeamsGroupDiscussions.cut(event.response()), "",
+                TeamsGroupDiscussions.cut(groupQuestion), groupConversationId));
         if (root == null) {
             // No post to hang it on: the answer goes into the user's chain.
             post(userRootId, "🟢 **" + TeamsMarkdown.escape(name) + "**\n\n" + event.response());
@@ -272,16 +273,25 @@ public class TeamsGroupDiscussionListener implements GroupDiscussionEventListene
         post(root != null ? root : userRootId,
                 "💬 **" + TeamsMarkdown.escape(name) + "** → **" + TeamsMarkdown.escape(target) + "**\n\n" + event.response());
         agentContexts.computeIfPresent(event.targetAgentId(), (id, ctx) -> new AgentContext(ctx.agentId(), ctx.displayName(),
-                ctx.contribution(), (ctx.feedbackReceived().isEmpty() ? "" : ctx.feedbackReceived() + "\n") + "From " + name + ": "
-                        + event.response(),
+                ctx.contribution(), feedbackSoFar(ctx.feedbackReceived(), name, event.response()),
                 ctx.groupQuestion(), ctx.groupConversationId()));
     }
 
     private void postRevision(GroupConversationEventSink.SpeakerCompleteEvent event) {
         String name = nameOf(event.displayName(), event.agentId());
         post(agentRootIds.get(event.agentId()), "🔄 **" + TeamsMarkdown.escape(name) + " (revised)**\n\n" + event.response());
-        agentContexts.computeIfPresent(event.agentId(), (id, ctx) -> new AgentContext(ctx.agentId(), ctx.displayName(), event.response(),
+        agentContexts.computeIfPresent(event.agentId(), (id, ctx) -> new AgentContext(ctx.agentId(), ctx.displayName(),
+                TeamsGroupDiscussions.cut(event.response()),
                 ctx.feedbackReceived(), ctx.groupQuestion(), ctx.groupConversationId()));
+    }
+
+    /**
+     * The feedback a member received, as far as a follow-up uses it: the first
+     * {@link TeamsGroupDiscussions#MAX_CONTEXT_CHARS} characters, so once that is
+     * full later feedback is not kept.
+     */
+    static String feedbackSoFar(String received, String from, String response) {
+        return TeamsGroupDiscussions.cut((received.isEmpty() ? "" : received + "\n") + "From " + from + ": " + response);
     }
 
     private void postSynthesis(String name, String response) {
