@@ -2812,6 +2812,51 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, 0, cutoff);
     }
 
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException {
+        BlobStreams.requireValidRange(offset, length);
+        if (ownerKey == null || storageRef == null) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        ensureSchema();
+        long size;
+        BlobLocator locator;
+        byte[] inline = null;
+        // The owner predicate is the authorization: a library root of this owner key,
+        // nothing else. An inline row's range is cut in the database.
+        String sql = "SELECT blob_backend, blob_key, size_bytes, CASE WHEN blob_key IS NULL THEN substring(data FROM ? FOR ?) END AS part "
+                + "FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            // An inline row is far below 2 GiB (bytea), so the int arithmetic is exact
+            // for every row that can be inline; a larger offset reads as past the end.
+            ps.setInt(1, (int) Math.min(offset, Integer.MAX_VALUE - 1L) + 1);
+            ps.setInt(2, (int) Math.min(length, Integer.MAX_VALUE));
+            ps.setString(3, storageRef);
+            ps.setString(4, ownerKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+                }
+                size = rs.getLong("size_bytes");
+                String key = rs.getString("blob_key");
+                locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
+                if (locator == null) {
+                    inline = rs.getBytes("part");
+                }
+            }
+        } catch (SQLException e) {
+            throw new AttachmentStoreException("Failed to read a library document", e);
+        }
+        if (locator == null) {
+            return new ByteArrayInputStream(inline != null && offset < size ? inline : new byte[0]);
+        }
+        try {
+            return openLocated(locator, offset, length);
+        } catch (IOException e) {
+            throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
+        }
+    }
+
     // ------------------------------------------------------- quota reservations
 
     @Override

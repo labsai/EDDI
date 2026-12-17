@@ -1,0 +1,617 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.library.rest;
+
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.utils.PageBounds;
+import io.quarkus.security.ForbiddenException;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
+import org.jboss.logging.Logger;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * {@code /documentlibrary} — the caller's personal document library over REST
+ * (WP-5a.5). See {@link IRestDocumentLibrary} for the contract.
+ * <p>
+ * <b>Identity</b> is the request's principal, through
+ * {@link LibraryIdentity#of}: verified when authorization is enforced,
+ * self-asserted otherwise. The owner key is always computed from it; no request
+ * field ever names an owner.
+ * <p>
+ * <b>What the service does and what this class does.</b> Saving goes through
+ * {@link DocumentLibraryService#save}, so the rules of the tools hold here too
+ * (withheld roots, quotas, title sanitizing, meters). Listing, reading,
+ * removing and restoring act on <em>every</em> document of the caller's
+ * library, across agents and including removed ones — something the service's
+ * agent-scoped {@link Caller} cannot express — so they use the store's
+ * owner-keyed methods directly, which authorize in the lookup itself.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+@OrgBound
+public class RestDocumentLibrary implements IRestDocumentLibrary {
+
+    private static final Logger LOGGER = Logger.getLogger(RestDocumentLibrary.class);
+
+    /**
+     * The Content-Security-Policy of every content response: nothing loads, and a
+     * browser that renders it anyway sandboxes it.
+     */
+    public static final String CONTENT_CSP = "default-src 'none'; sandbox";
+
+    /** Entries read per store call while scanning a library. */
+    static final int PAGE = 100;
+    /**
+     * Most entries one listing scans. A library holds 50 documents by default
+     * ({@code eddi.documents.library.max-per-user}).
+     */
+    static final int MAX_SCANNED = 2_000;
+    /** Longest file name put into a {@code Content-Disposition} header. */
+    static final int MAX_FILENAME_CHARS = 200;
+
+    private static final Map<String, String> NOT_FOUND_BODY = Map.of("error", "Not found", "code", "NOT_FOUND");
+    private static final Pattern RANGE = Pattern.compile("(?i)bytes=(\\d*)-(\\d*)");
+    private static final Pattern UNSAFE_ASCII_FILENAME = Pattern.compile("[^\\x20-\\x7E]|[\"\\\\]");
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
+
+    private final Instance<IAttachmentStore> attachmentStore;
+    private final DocumentLibraryService library;
+    private final ConversationAccessGuard guard;
+    private final IConversationMemoryStore memoryStore;
+    private final DocumentSettings settings;
+    private final Instance<DocumentJobService> jobs;
+
+    @Inject
+    public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
+            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs) {
+        this.attachmentStore = attachmentStore;
+        this.library = library;
+        this.guard = guard;
+        this.memoryStore = memoryStore;
+        this.settings = settings;
+        this.jobs = jobs;
+    }
+
+    // ------------------------------------------------------------------ list
+
+    @Override
+    public LibraryDocumentPage listDocuments(String scope, String query, Boolean includeRemoved, Integer offset, Integer limit) {
+        LibraryUser user = caller();
+        Scope scopeFilter = null;
+        if (scope != null && !scope.isBlank()) {
+            scopeFilter = parseScope(scope);
+        }
+        int from = offset == null || offset < 0 ? 0 : offset;
+        int size = limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, PageBounds.maxLimit());
+        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        IAttachmentStore store = requireStore();
+
+        List<LibraryEntry> matched = new ArrayList<>();
+        for (LibraryEntry entry : scan(store, user.ownerKey(), Boolean.TRUE.equals(includeRemoved))) {
+            if (scopeFilter != null && DocumentLibraryService.scopeOf(entry) != scopeFilter) {
+                continue;
+            }
+            if (!q.isEmpty() && !contains(entry.title(), q) && !contains(entry.slug(), q) && !contains(entry.filename(), q)
+                    && !contains(DocumentLibraryService.nameOf(entry).format(), q)) {
+                continue;
+            }
+            matched.add(entry);
+        }
+        List<LibraryDocumentView> items = new ArrayList<>();
+        for (int i = from; i < matched.size() && items.size() < size; i++) {
+            items.add(view(matched.get(i)));
+        }
+        return new LibraryDocumentPage(items, from, size, matched.size());
+    }
+
+    /**
+     * Every document of the library, page by page until a page comes back empty
+     * (the store may clamp a page below {@link #PAGE}), at most
+     * {@link #MAX_SCANNED}, most recently opened first.
+     */
+    private static List<LibraryEntry> scan(IAttachmentStore store, String ownerKey, boolean includeRemoved) {
+        Map<String, LibraryEntry> unique = new LinkedHashMap<>();
+        int read = 0;
+        try {
+            while (read < MAX_SCANNED) {
+                List<LibraryEntry> page = store.listByOwner(ownerKey, null, includeRemoved, read, Math.min(PAGE, MAX_SCANNED - read));
+                if (page == null || page.isEmpty()) {
+                    break;
+                }
+                for (LibraryEntry entry : page) {
+                    if (entry != null && entry.storageRef() != null && (includeRemoved || !entry.removed())) {
+                        unique.putIfAbsent(entry.storageRef(), entry);
+                    }
+                }
+                read += page.size();
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Listing a document library failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The document library could not be read right now.");
+        }
+        return List.copyOf(unique.values());
+    }
+
+    // ------------------------------------------------------------------ add
+
+    @Override
+    public Response addDocument(AddLibraryDocumentRequest request) {
+        LibraryUser user = caller();
+        if (request == null || isBlank(request.conversationId()) || isBlank(request.storageRef())) {
+            throw error(Response.Status.BAD_REQUEST, "MISSING_FIELD", "conversationId and storageRef are required.");
+        }
+        if (!isBlank(request.team())) {
+            throw teamNotAvailable();
+        }
+        Scope scope = chooseScope(request.scope());
+        String conversationId = request.conversationId().strip();
+        String storageRef = request.storageRef().strip();
+
+        requireOwnConversation(user, conversationId);
+        IAttachmentStore store = requireStore();
+        IConversationMemory memory = loadMemory(conversationId);
+        String agentId = memory.getAgentId();
+        if (isBlank(agentId)) {
+            throw notFound();
+        }
+
+        // Before the listing: a withheld root is not in it, and must answer 409, not
+        // 404.
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.refs().contains(storageRef)) {
+            library.countRefusal(Reason.WITHHELD);
+            throw error(Response.Status.CONFLICT, "WITHHELD",
+                    "This file was part of a message that was refused, so it cannot be saved to the library.");
+        }
+        if (withheld.unresolved()) {
+            // Not known to be clear of a refused turn: never moved on a guess.
+            library.countRefusal(Reason.UNAVAILABLE);
+            throw unavailable("Whether this file may be saved could not be checked right now. Try again.");
+        }
+        Attachment file = uploadOf(store, conversationId, storageRef);
+
+        LibraryEntry saved;
+        try {
+            saved = library.save(new Caller(user, agentId, conversationId), storageRef, withheld.refs(), scope, request.title(),
+                    file.filename());
+        } catch (LibraryRefusal refusal) {
+            throw refused(refusal);
+        }
+        return Response.created(URI.create("/documentlibrary/documents/" + saved.storageRef())).entity(view(saved))
+                .type(MediaType.APPLICATION_JSON_TYPE).build();
+    }
+
+    /**
+     * The scope a save asks for: the request's, else {@code self} when the
+     * deployment offers it, else {@code global}; always one the deployment offers.
+     */
+    private Scope chooseScope(String requested) {
+        List<String> allowed = settings.libraryAllowedScopes();
+        Scope scope;
+        if (isBlank(requested)) {
+            scope = allowed.contains(Scope.SELF.wire()) ? Scope.SELF : Scope.GLOBAL;
+        } else {
+            scope = parseScope(requested);
+        }
+        if (!allowed.contains(scope.wire())) {
+            library.countRefusal(Reason.SCOPE_NOT_OFFERED);
+            List<String> offered = allowed.stream().filter(s -> Scope.parse(s).isPresent()).toList();
+            throw error(Response.Status.BAD_REQUEST, "SCOPE_NOT_OFFERED", "This deployment does not offer the scope '" + scope.wire()
+                    + "'." + (offered.isEmpty() ? "" : " Offered: " + String.join(", ", offered) + "."));
+        }
+        return scope;
+    }
+
+    /**
+     * The conversation must be the caller's own. The guard also admits an
+     * administrator to every conversation, but a save moves the file into the
+     * <em>caller's</em> library, so only the owner may.
+     */
+    private void requireOwnConversation(LibraryUser user, String conversationId) {
+        String owner;
+        try {
+            owner = guard.requireExistingConversationOwner(conversationId);
+        } catch (WebApplicationException | ForbiddenException e) {
+            throw notFound();
+        }
+        if (owner == null || !owner.equals(user.userId())) {
+            throw notFound();
+        }
+    }
+
+    private IConversationMemory loadMemory(String conversationId) {
+        ConversationMemorySnapshot snapshot;
+        try {
+            snapshot = memoryStore.loadConversationMemorySnapshot(conversationId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw notFound();
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Loading conversation '%s' to save a file to a library failed: %s", sanitize(conversationId),
+                    e.getClass().getSimpleName());
+            throw unavailable("The conversation could not be read right now.");
+        }
+        if (snapshot == null) {
+            throw notFound();
+        }
+        return ConversationMemoryUtilities.convertConversationMemorySnapshot(snapshot);
+    }
+
+    /**
+     * The file, among those uploaded to the conversation itself (a derived view, a
+     * file shared to it and a library document are not listed there).
+     */
+    private static Attachment uploadOf(IAttachmentStore store, String conversationId, String storageRef) {
+        List<Attachment> uploads;
+        try {
+            uploads = store.listByConversation(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Listing the files of conversation '%s' failed: %s", sanitize(conversationId), e.getClass().getSimpleName());
+            throw unavailable("The conversation's files could not be read right now.");
+        }
+        if (uploads != null) {
+            for (Attachment upload : uploads) {
+                if (upload != null && storageRef.equals(upload.storageRef())) {
+                    return upload;
+                }
+            }
+        }
+        throw notFound();
+    }
+
+    private static WebApplicationException refused(LibraryRefusal refusal) {
+        return switch (refusal.reason()) {
+            // Not there, another conversation's, or saved already: one 404.
+            case NOT_FOUND, NOT_OWNED, AMBIGUOUS -> notFound();
+            case WITHHELD -> error(Response.Status.CONFLICT, "WITHHELD", refusal.getMessage());
+            case LIBRARY_FULL -> error(Response.Status.CONFLICT, "LIBRARY_FULL", refusal.getMessage());
+            case SCOPE_NOT_OFFERED -> error(Response.Status.BAD_REQUEST, "SCOPE_NOT_OFFERED", refusal.getMessage());
+            case TURN_LIMIT, UNAVAILABLE -> unavailable(refusal.getMessage());
+        };
+    }
+
+    // ------------------------------------------------------------------ one
+
+    @Override
+    public LibraryDocumentView readDocument(String ref) {
+        LibraryUser user = caller();
+        return view(entryOf(requireStore(), user, ref));
+    }
+
+    @Override
+    public LibraryDocumentView removeDocument(String ref) {
+        LibraryUser user = caller();
+        IAttachmentStore store = requireStore();
+        LibraryEntry entry = entryOf(store, user, ref);
+        if (!entry.removed()) {
+            try {
+                store.softRemove(user.ownerKey(), entry.storageRef(), Instant.now());
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Removing a library document failed: %s", e.getClass().getSimpleName());
+                throw unavailable("The document could not be removed right now.");
+            }
+            entry = entryOf(store, user, ref);
+        }
+        return view(entry);
+    }
+
+    @Override
+    public LibraryDocumentView restoreDocument(String ref) {
+        LibraryUser user = caller();
+        IAttachmentStore store = requireStore();
+        LibraryEntry entry = entryOf(store, user, ref);
+        if (entry.removed()) {
+            try {
+                store.restore(user.ownerKey(), entry.storageRef());
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Restoring a library document failed: %s", e.getClass().getSimpleName());
+                throw unavailable("The document could not be restored right now.");
+            }
+            entry = entryOf(store, user, ref);
+        }
+        return view(entry);
+    }
+
+    // ------------------------------------------------------------------ content
+
+    @Override
+    public Response downloadDocument(String ref, String range) {
+        LibraryUser user = caller();
+        IAttachmentStore store = requireStore();
+        LibraryEntry entry = entryOf(store, user, ref);
+        if (entry.removed()) {
+            throw notFound();
+        }
+        long size = Math.max(0, entry.sizeBytes());
+        String disposition = contentDisposition(entry.filename());
+        String ownerKey = user.ownerKey();
+        String storageRef = entry.storageRef();
+
+        ByteRange requested = ByteRange.parse(range, size);
+        if (requested == ByteRange.UNSATISFIABLE) {
+            return safe(Response.status(416), disposition).header("Content-Range", "bytes */" + size).build();
+        }
+        long offset = requested == null ? 0 : requested.first();
+        long length = requested == null ? size : requested.last() - requested.first() + 1;
+        // Opened when the body is written, so a response that is never sent leaves no
+        // stream open. The owner key is checked again by that read.
+        StreamingOutput body = out -> {
+            try (InputStream in = store.openLibraryRange(ownerKey, storageRef, offset, length)) {
+                in.transferTo(out);
+            } catch (IAttachmentStore.AttachmentStoreException e) {
+                throw new IOException("The library document could not be read", e);
+            }
+        };
+        Response.ResponseBuilder builder = requested == null
+                ? Response.ok(body)
+                : Response.status(206).entity(body).header("Content-Range",
+                        "bytes " + requested.first() + "-" + requested.last() + "/" + size);
+        return safe(builder, disposition).type(mediaTypeOf(entry.mimeType())).header("Content-Length", String.valueOf(length))
+                .header("Accept-Ranges", "bytes").build();
+    }
+
+    /** The headers every content response carries, whatever its status. */
+    private static Response.ResponseBuilder safe(Response.ResponseBuilder builder, String disposition) {
+        return builder.header("Content-Disposition", disposition).header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", CONTENT_CSP).header("Cache-Control", "private, no-store");
+    }
+
+    private static MediaType mediaTypeOf(String mimeType) {
+        if (mimeType != null && !mimeType.isBlank()) {
+            try {
+                return MediaType.valueOf(mimeType.strip());
+            } catch (IllegalArgumentException e) {
+                // A stored type that does not parse is served as plain bytes.
+            }
+        }
+        return MediaType.APPLICATION_OCTET_STREAM_TYPE;
+    }
+
+    /**
+     * A {@code Content-Disposition} that is always {@code attachment}: an ASCII
+     * {@code filename} with quotes, backslashes, control and non-ASCII characters
+     * replaced by {@code _}, and the name in full as an RFC 5987 {@code filename*}.
+     * Nothing in it can end the header.
+     */
+    static String contentDisposition(String filename) {
+        String name = filename == null ? "" : CONTROL.matcher(filename).replaceAll("_").strip();
+        if (name.length() > MAX_FILENAME_CHARS) {
+            int end = MAX_FILENAME_CHARS;
+            if (Character.isHighSurrogate(name.charAt(end - 1))) {
+                end--;
+            }
+            name = name.substring(0, end);
+        }
+        if (name.isEmpty()) {
+            name = "document";
+        }
+        String ascii = UNSAFE_ASCII_FILENAME.matcher(name).replaceAll("_");
+        return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + rfc5987(name);
+    }
+
+    private static String rfc5987(String value) {
+        StringBuilder encoded = new StringBuilder();
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            int c = b & 0xFF;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "!#$&+-.^_`|~".indexOf(c) >= 0) {
+                encoded.append((char) c);
+            } else {
+                encoded.append('%').append(String.format(Locale.ROOT, "%02X", c));
+            }
+        }
+        return encoded.toString();
+    }
+
+    /**
+     * One satisfiable byte range, inclusive, already clipped to the document.
+     */
+    record ByteRange(long first, long last) {
+
+        /** A range that starts at or past the end: answered with 416. */
+        static final ByteRange UNSATISFIABLE = new ByteRange(-1, -1);
+
+        /**
+         * The range a {@code Range} header asks for: {@code null} for the whole
+         * document (no header, several ranges, another unit, or anything malformed),
+         * {@link #UNSATISFIABLE} for one that starts past the end.
+         */
+        static ByteRange parse(String header, long size) {
+            if (header == null) {
+                return null;
+            }
+            Matcher m = RANGE.matcher(header.strip());
+            if (!m.matches()) {
+                return null;
+            }
+            String start = m.group(1);
+            String end = m.group(2);
+            if (start.isEmpty() && end.isEmpty()) {
+                return null;
+            }
+            if (start.isEmpty()) {
+                // A suffix: the last n bytes.
+                long n = parseOrMax(end);
+                if (n == 0 || size == 0) {
+                    return UNSATISFIABLE;
+                }
+                return new ByteRange(Math.max(0, size - n), size - 1);
+            }
+            long first = parseOrMax(start);
+            long last = end.isEmpty() ? Long.MAX_VALUE : parseOrMax(end);
+            if (last < first) {
+                // Not a valid range at all (RFC 9110 §14.1.1): the whole document.
+                return null;
+            }
+            if (first >= size) {
+                return UNSATISFIABLE;
+            }
+            return new ByteRange(first, Math.min(last, size - 1));
+        }
+
+        /** Digits as a number; too many of them read as "past any end". */
+        private static long parseOrMax(String digits) {
+            try {
+                return Long.parseLong(digits);
+            } catch (NumberFormatException e) {
+                return Long.MAX_VALUE;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /**
+     * The caller's library: the request's principal — verified when authorization
+     * is enforced, self-asserted otherwise (and then only with the operator's
+     * opt-in). Everything else is the one 404.
+     */
+    private LibraryUser caller() {
+        String principal = guard.callerActor(null);
+        Provenance provenance = guard.authorizationEnabled() ? Provenance.VERIFIED : Provenance.SELF_ASSERTED;
+        Optional<LibraryUser> user = LibraryIdentity.of(principal, provenance, settings.libraryAllowSelfAsserted());
+        return user.orElseThrow(RestDocumentLibrary::notFound);
+    }
+
+    private IAttachmentStore requireStore() {
+        IAttachmentStore store = attachmentStore.isResolvable() ? attachmentStore.get() : null;
+        if (store == null) {
+            // No store, no library: indistinguishable from any other caller without one.
+            throw notFound();
+        }
+        return store;
+    }
+
+    /** The caller's document {@code ref}, removed or not; else the one 404. */
+    private static LibraryEntry entryOf(IAttachmentStore store, LibraryUser user, String ref) {
+        if (isBlank(ref)) {
+            throw notFound();
+        }
+        Optional<LibraryEntry> entry;
+        try {
+            entry = store.getLibraryEntry(user.ownerKey(), ref.strip());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Reading a library document failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The document library could not be read right now.");
+        }
+        return entry.orElseThrow(RestDocumentLibrary::notFound);
+    }
+
+    private LibraryDocumentView view(LibraryEntry entry) {
+        return LibraryDocumentView.personal(entry, processingState(entry.storageRef()), expiresAt(entry));
+    }
+
+    /**
+     * The newest background job's state, lower-cased; {@code none} without a job;
+     * {@code null} (left out) when the job store could not be read.
+     */
+    private String processingState(String rootRef) {
+        if (jobs == null || !jobs.isResolvable()) {
+            return "none";
+        }
+        try {
+            List<DocumentJob> found = jobs.get().statusOfRoot(rootRef);
+            if (found == null || found.isEmpty() || found.get(0) == null || found.get(0).state() == null) {
+                return "none";
+            }
+            return found.get(0).state().name().toLowerCase(Locale.ROOT);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read the jobs of a library document: %s", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /**
+     * The last opening plus the document's own retention, else the deployment's;
+     * {@code null} for none.
+     */
+    private Instant expiresAt(LibraryEntry entry) {
+        int days = entry.retentionDays() != null ? entry.retentionDays() : settings.libraryLimits().defaultRetentionDays();
+        Instant from = entry.lastAccessedAt() != null ? entry.lastAccessedAt() : entry.savedAt();
+        if (days <= 0 || from == null) {
+            return null;
+        }
+        return from.plus(Duration.ofDays(days));
+    }
+
+    private Scope parseScope(String text) {
+        String t = text.strip().toLowerCase(Locale.ROOT);
+        if ("team".equals(t)) {
+            throw teamNotAvailable();
+        }
+        return Scope.parse(t)
+                .orElseThrow(() -> error(Response.Status.BAD_REQUEST, "UNKNOWN_SCOPE", "The scope must be 'self' or 'global'."));
+    }
+
+    private static WebApplicationException teamNotAvailable() {
+        return error(Response.Status.BAD_REQUEST, "TEAM_NOT_AVAILABLE", "Team libraries are not available in this version.");
+    }
+
+    /** The one 404: the same body whatever the reason. */
+    static WebApplicationException notFound() {
+        return new WebApplicationException(
+                Response.status(Response.Status.NOT_FOUND).entity(NOT_FOUND_BODY).type(MediaType.APPLICATION_JSON_TYPE).build());
+    }
+
+    private static WebApplicationException unavailable(String message) {
+        return error(Response.Status.SERVICE_UNAVAILABLE, "UNAVAILABLE", message);
+    }
+
+    private static WebApplicationException error(Response.Status status, String code, String message) {
+        return new WebApplicationException(
+                Response.status(status).entity(Map.of("error", message, "code", code)).type(MediaType.APPLICATION_JSON_TYPE).build());
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    private static boolean contains(String haystack, String lowerNeedle) {
+        return haystack != null && haystack.toLowerCase(Locale.ROOT).contains(lowerNeedle);
+    }
+}
