@@ -1988,16 +1988,22 @@ your tool schemas do not cover it, not as a routine first step:
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
   Reply review (emailControl.replyReview): docs "email-integration".
-  Send-out to third parties (emailControl.sendOut, emailControl.internalDomains;
-  an AGENT target with sendOutTarget true gets the sendMail tool for senders whose
-  role has sendOut true): read GET /channelstore/channels/{id}/email-send-out
-  ({version, sendOut, internalDomains}). sendMail mails only addresses on
+  In the Manager, all of this is one place: an email integration's Mail
+  control tab (open the integration from the Channels page, then that tab), with a section each for
+  the sender lists, the sender roles, each target's approval gate, send-out and
+  the gate settings (requireAuthentication, maxTurnsPerSenderPerDay,
+  dailyCostBudgetUsd, ownerNotifyAddresses, threadParticipants,
+  maxRepliesPerThreadPerHour), and for approvers a link to the approvals page.
+  Each section is applied on its own as a new version; the approval gate and
+  the gate settings go through the whole-integration PUT with ?version= (over
+  MCP: update_channel_integration). Point an admin there; you change none of it.
+  Send-out (emailControl.sendOut and internalDomains; an AGENT target with
+  sendOutTarget true gets sendMail for roles with sendOut true): read GET
+  /channelstore/channels/{id}/email-send-out. sendMail mails only
   sendOut.outboundRecipients; every send outside internalDomains waits for a
-  person to approve the exact recipient, subject and body; sendOut.maxPerDay
-  (default 20) caps the sends. A recipient's answer runs in its own tool-less
-  conversation held for approval. You cannot change these settings: an admin
-  does in the Manager or over MCP (update_email_send_out). Docs
-  "email-integration".
+  person to approve recipient, subject and body; maxPerDay (default 20) caps
+  it. A recipient's answer runs tool-less, held for approval. You cannot change
+  it (admins: Manager or update_email_send_out). Docs "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

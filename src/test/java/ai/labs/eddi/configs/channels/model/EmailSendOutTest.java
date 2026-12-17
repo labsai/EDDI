@@ -153,23 +153,4 @@ class EmailSendOutTest {
         assertEquals(false, merged.allowReplies(), "not back to true");
         assertEquals(List.of(), EmailSendOut.merge(stored, new SendOut(null, List.of(), null, null, null, null, null, null)).outboundRecipients());
     }
-
-    @Test
-    @DisplayName("roles: an approvalPolicy is accepted, normalised, and refused where it would reach a group")
-    void roleApprovalPolicy() {
-        var staff = new EmailControl(List.of(new SenderRole("staff", List.of("*@company.com"))),
-                Map.of("staff", new RolePolicy(null, null, "EVERY_TURN", null, null)));
-        assertEquals("everyTurn", EmailSenderRoles.validate(staff, TARGETS, 0).getRolePolicies().get("staff").approvalPolicy());
-
-        var unknown = new EmailControl(List.of(new SenderRole("staff", List.of("*@company.com"))),
-                Map.of("staff", new RolePolicy(null, null, "sometimes", null, null)));
-        assertThrows(IllegalArgumentException.class, () -> EmailSenderRoles.validate(unknown, TARGETS, 0));
-
-        List<ChannelTarget> withGroup = List.of(target("clerk", ChannelTarget.TargetType.AGENT, true),
-                target("panel", ChannelTarget.TargetType.GROUP, false));
-        assertThrows(IllegalArgumentException.class, () -> EmailSenderRoles.validate(staff, withGroup, 0), "'*' reaches the group");
-        var narrowed = new EmailControl(List.of(new SenderRole("staff", List.of("*@company.com"))),
-                Map.of("staff", new RolePolicy(List.of("clerk"), null, "actions", null, null)));
-        assertEquals("actions", EmailSenderRoles.validate(narrowed, withGroup, 0).getRolePolicies().get("staff").approvalPolicy());
-    }
 }

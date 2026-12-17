@@ -204,7 +204,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
                 r.idempotencyKey(), r.recipient(), to, r.attempts(), nextAttemptAt, r.claimToken(), r.providerId(), lastError, r.createdAt(), now,
                 expiresAt != null && expiresAt.isAfter(r.expiresAt()) ? expiresAt : r.expiresAt(), r.approvalState(),
                 contentHash != null ? contentHash : r.contentHash(), r.signed(), authVerdict != null ? authVerdict : r.authVerdict(), review,
-                to == State.HELD ? now : r.heldAt()));
+                to == State.HELD ? now : r.heldAt()).withRequester(r.requester()));
         return true;
     }
 
@@ -366,7 +366,8 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public synchronized long deleteByRecipient(String recipient) {
-        List<String> rowIds = rows.values().stream().filter(r -> recipient.equals(r.recipient())).map(LedgerEntry::id).toList();
+        List<String> rowIds = rows.values().stream().filter(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()))
+                .map(LedgerEntry::id).toList();
         recipients.values().removeIf(r -> recipient.equals(r.address()) || rowIds.contains(r.rowId()));
         int before = rows.size();
         rows.values().removeIf(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()));

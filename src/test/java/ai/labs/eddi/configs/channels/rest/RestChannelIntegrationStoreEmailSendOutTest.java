@@ -197,12 +197,12 @@ class RestChannelIntegrationStoreEmailSendOutTest {
     @DisplayName("the roles edit keeps the send-out settings")
     void rolesEditKeepsSendOut() throws Exception {
         sut.updateEmailRoles(ID, new EmailSenderRoles.UpdateRequest(3, List.of(new SenderRole("staff", List.of("*@contoso.com"))),
-                Map.of("staff", new RolePolicy(null, null, "actions", true, null)), "approve every action"));
+                Map.of("staff", new RolePolicy(null, null, "none", true, null)), "allow send-out"));
 
         var captor = ArgumentCaptor.forClass(ChannelIntegrationConfiguration.class);
         verify(channelStore).update(eq(ID), eq(3), captor.capture());
         assertEquals(List.of("jane@customer-a.com"), captor.getValue().getEmailControl().getSendOut().outboundRecipients());
-        assertEquals("actions", captor.getValue().getEmailControl().getRolePolicies().get("staff").approvalPolicy());
+        assertEquals(Boolean.TRUE, captor.getValue().getEmailControl().getRolePolicies().get("staff").sendOut());
     }
 
     @Test

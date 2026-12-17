@@ -1828,7 +1828,7 @@ public class McpAdminTools {
             + "agent may mail), approveExternal (always 'every'), approveInternal (every, new or never), maxPerDay, copyRequester, "
             + "allowReplies and replyWindow. Pass the version to update_email_send_out as expectedVersion.")
     public String listEmailSendOut(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_email_send_out"));
         if (integrationId == null || integrationId.isBlank())
             return errorJson("integrationId is required");
         try {
@@ -1844,6 +1844,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_email_send_out", description = "Change the send-out settings and internal domains of an email integration "
             + "without rewriting it; the sender roles are kept. A merge patch: a field you leave out keeps its current value, an "
             + "empty list [] clears it. sendOut is JSON, e.g. {\"outboundRecipients\": [\"*@customer.com\", \"jane@partner.com\"]} "
@@ -1861,7 +1862,7 @@ public class McpAdminTools {
                                      @ToolArg(description = "Comma-separated internal domains replacing the list (example.com, *.example.com); omitted keeps them, [] clears them",
                                               required = false) String internalDomains,
                                      @ToolArg(description = "Why, for the audit trail", required = false) String reason) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_email_send_out"));
         if (integrationId == null || integrationId.isBlank())
             return errorJson("integrationId is required");
         if (expectedVersion == null)

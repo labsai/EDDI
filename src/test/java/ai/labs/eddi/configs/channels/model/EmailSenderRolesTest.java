@@ -115,10 +115,10 @@ class EmailSenderRolesTest {
     }
 
     @Test
-    @DisplayName("approvalPolicy and sendOut are accepted now that the gate (C4) and send-out (C6) exist; nonsense is refused")
+    @DisplayName("sendOut is accepted now that send-out (C6) exists, approvalPolicy only as none (the gate is per target); nonsense is refused")
     void approvalPolicyAndSendOut() {
         var roles = List.of(new SenderRole("exec", List.of("cfo@company.com")));
-        EmailSenderRoles.validate(control(roles, Map.of("exec", new RolePolicy(List.of("support"), null, "actions", true, null))), TARGETS, 50);
+        EmailSenderRoles.validate(control(roles, Map.of("exec", new RolePolicy(List.of("support"), null, "none", true, null))), TARGETS, 50);
         EmailSenderRoles.validate(control(roles, Map.of("exec", new RolePolicy(null, null, "none", false, null))), TARGETS, 50);
         assertTrue(refusal(control(roles, Map.of("exec", new RolePolicy(null, null, "always", null, null)))).contains("approvalPolicy"));
         assertTrue(refusal(control(roles, Map.of("anonymous", new RolePolicy(null, null, null, true, null), "exec", policy(null, null, null))))
