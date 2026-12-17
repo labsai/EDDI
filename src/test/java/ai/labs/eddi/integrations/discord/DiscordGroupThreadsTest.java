@@ -622,7 +622,7 @@ class DiscordGroupThreadsTest {
             quick.run(THREAD, "g", USER, "q", posted::add);
             assertEquals(List.of(DiscordGroupThreads.TOOK_TOO_LONG.formatted(0)), posted);
             release.countDown();
-            for (int i = 0; i < 100 && posted.size() < 2; i++) {
+            for (int i = 0; i < 100 && (posted.size() < 2 || runs("failed") < 1); i++) {
                 Thread.sleep(20);
             }
             assertEquals(List.of(DiscordGroupThreads.TOOK_TOO_LONG.formatted(0), DiscordGroupThreadListener.FAILED_NOTICE), posted);
