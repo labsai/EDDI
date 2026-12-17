@@ -562,7 +562,7 @@ anyone else editing it. The sender lists therefore have their own endpoint, MCP 
 |---|---|---|
 | REST | `GET /channelstore/channels/{id}/email-senders` | `POST /channelstore/channels/{id}/email-senders` |
 | MCP | `list_email_senders(integrationId)` | `update_email_senders(integrationId, expectedVersion, addAllow, addBlock, removeAllow, removeBlock, reason, confirmOpen)` |
-| Manager | The integration's page: two lists of chips | Add, remove, a reason, then **Apply sender changes** |
+| Manager | The integration's [Mail control tab](#the-mail-control-tab): two lists of chips | Add, remove, a reason, then **Apply sender changes** |
 
 ```bash
 CHANNEL_ID="replace-with-integration-id"
@@ -1254,6 +1254,54 @@ replies, the starter "Mail clerk" configuration, send-out counts in the owner di
 for a send (a failed send is reported to the agent as not sent). The daily cap is reserved by writing the send's row
 first and counting it with the day's others: of two sends racing for the last slot at most one goes out.
 
+## The Mail control tab
+
+A saved email integration's page in the Manager has two tabs: **Settings** (the whole integration, saved with
+**Save**) and **Mail control**, one place for who may reach the agents and what they may do. Open the integration from
+the Channels page (its link names the current version), then the tab. Each section of the tab is fed by its own
+endpoint and applied on its own, as a new version of the integration, with the version it read: when someone else
+saved in between, the backend answers 409, the tab says so, reloads the current version and re-applies the fields you
+changed to it, ready to apply again; nothing of theirs is overwritten unseen. While the Settings view holds unsaved
+changes the tab applies nothing, so the next **Save** cannot write old values back, and while one section is being
+applied the others wait. An unapplied edit in one section survives another section's save and a switch to Settings;
+the Settings **Save** is refused while one is pending, and leaving the page with one asks first, as unsaved Settings do. On an older version of the page (a bookmark, the version history) the tab says so and offers the
+current one: the sender lists, roles and send-out always show the current version, the approval gate and the gate
+settings the page's.
+
+Every control in the tab has an MCP equivalent:
+
+| Section | REST (read · write) | MCP (read · write) |
+|---|---|---|
+| Sender lists | `GET` · `POST /channelstore/channels/{id}/email-senders` | `list_email_senders` · `update_email_senders` |
+| Sender roles | `GET` · `PUT /channelstore/channels/{id}/email-roles` | `list_email_roles` · `update_email_roles` |
+| Approval before acting (each AGENT target's `approvalPolicy`, `readOnlyTools`, `rejectedReply`, `sendOutTarget`) | `GET` · `PUT /channelstore/channels/{id}?version=N` | `read_channel_integration` · `update_channel_integration` |
+| Send-out to third parties | `GET` · `PUT /channelstore/channels/{id}/email-send-out` | `list_email_send_out` · `update_email_send_out` |
+| Gate settings (`requireAuthentication`, `maxTurnsPerSenderPerDay`, `dailyCostBudgetUsd`, `ownerNotifyAddresses`; in conversation mode `threadParticipants`, `maxRepliesPerThreadPerHour`) | `GET` · `PUT /channelstore/channels/{id}?version=N` | `read_channel_integration` · `update_channel_integration` |
+| Waiting for a human (approvers only) | `GET /agents/pending-approvals` | `list_pending_approvals` · `resume_conversation` |
+
+The approval gate and the gate settings have no targeted endpoint: the tab sends the stored integration with only that
+section's fields changed, and `?version=N` plays the part of `expectedVersion` (a stale version is a 409); unlike the
+targeted edits, their audit entry carries no reason. Both stay editable in the Settings view too (the approval fields
+in each target card, where a new target gets its policy before its first save; the gate keys in the platform
+configuration), saved there with the whole integration.
+The waiting section links to the approvals page, which stays the one queue; it lists every pending approval, not only
+this integration's.
+
+Access follows the integration: whoever may view it sees every section's values; only whoever may edit it (and every
+`eddi-admin`) is offered a control (the backend refuses the change anyway). Until the access is known the tab says it
+is checking; when it cannot be determined it says so and offers a retry. A non-admin who reads a redacted copy of an
+integration cannot save the approval gate or gate settings as a whole: the tab says so and names the two ways out. The
+waiting section is shown to `eddi-admin` and `eddi-approver`
+(the channel store admits `eddi-admin` and `eddi-editor` only, so in practice an administrator, or an editor who also
+holds `eddi-approver`).
+
+**Adding a section.** The tab renders the registry `MAIL_CONTROL_SECTIONS` in
+`ui/manager/src/components/channels/mail-control/sections.tsx`; the comment at its top is the recipe. A section names
+its REST endpoints and its MCP tools, reads and writes through its own endpoint with the version it read, offers
+controls only with edit access and applies nothing while the page is dirty. Held mail (the approvals page), the mail
+log, S/MIME and the sending-health check, reply review and the thread audience are not sections of the tab yet: they stay
+where they are today and move in as sections of their own. Not in this version: the plain-words policy summary and its
+`read_email_policy` tool.
 
 ## Personal data
 

@@ -6385,6 +6385,56 @@
     "apply": "Versand-Änderungen anwenden",
     "discard": "Verwerfen"
   },
+  "mailControl": {
+    "tabSettings": "Einstellungen",
+    "tabMailControl": "Mail-Steuerung",
+    "views": "Ansichten der Integration",
+    "pointer": "Absenderlisten, Rollen, Freigaben und Versand finden Sie im Tab Mail-Steuerung.",
+    "open": "Mail-Steuerung öffnen",
+    "viewOnly": "Sie können diese Integration ansehen, aber nicht ändern.",
+    "saveFirst": "Speichern oder verwerfen Sie zuerst die Änderungen in der Ansicht Einstellungen; jeder Abschnitt hier wird für sich angewendet.",
+    "saved": "Als Version {{version}} gespeichert.",
+    "conflict": "Jemand hat diese Integration inzwischen geändert. Sie wurde neu geladen, Ihre Änderungen blieben erhalten; prüfen Sie sie und wenden Sie sie erneut an.",
+    "discard": "Verwerfen",
+    "senders": {
+      "title": "Absenderlisten",
+      "description": "Wer den Agenten überhaupt auslösen darf. Jede Änderung ist eine neue Version, protokolliert mit ihrer Begründung."
+    },
+    "roles": {
+      "title": "Absenderrollen",
+      "description": "Es kommt darauf an, wer es sagt: was die Rolle jedes authentifizierten Absenders erreichen darf."
+    },
+    "approval": {
+      "title": "Freigabe vor dem Handeln",
+      "description": "Pro Agenten-Ziel: welche Mail-Durchläufe auf eine Person warten, bevor der Agent handelt.",
+      "apply": "Freigabe-Änderungen anwenden",
+      "noTargets": "Noch keine Ziele: Fügen Sie eines in der Ansicht Einstellungen hinzu.",
+      "unnamed": "Unbenanntes Ziel",
+      "groupTarget": "Ein Gruppenziel hat kein E-Mail-Freigabetor; es gelten die Freigaben seiner Mitglieder."
+    },
+    "sendOut": {
+      "title": "Versand an Dritte",
+      "description": "Die einzigen Adressen, an die ein Versand-Agent schreiben darf, und wie jeder Versand freigegeben wird."
+    },
+    "gate": {
+      "title": "Torregeln",
+      "description": "Absender-Authentifizierung, die Grenzen pro Absender und für Kosten sowie die Antwortbremse.",
+      "apply": "Torregeln anwenden"
+    },
+    "waiting": {
+      "title": "Wartet auf eine Person",
+      "description": "Angehaltene Mail-Durchläufe und Versände dieser Integration.",
+      "body": "Mail-Durchläufe, die vor dem Handeln auf eine Freigabe warten, und Versände an Dritte werden auf der Freigabeseite entschieden, der einen Warteschlange für jede Freigabe.",
+      "open": "Freigabeseite öffnen"
+    },
+    "stale": "Dies ist Version {{version}}; aktuell ist {{current}}. Einige Abschnitte zeigen die aktuelle Version, andere diese.",
+    "openCurrent": "Aktuelle Version öffnen",
+    "accessLoading": "Prüfe, was Sie mit dieser Integration tun dürfen…",
+    "accessUnknown": "Ihr Zugriff auf diese Integration konnte nicht ermittelt werden, daher wird nichts angezeigt.",
+    "redacted": "Diese Integration enthält ein Zugangsdatum, das Sie nicht sehen können, daher können Sie sie nicht als Ganzes speichern. Bitten Sie eine Administratorin oder einen Administrator, diese Änderung anzuwenden oder das Zugangsdatum durch einen Vault-Verweis zu ersetzen.",
+    "unapplied": "nicht angewendete Änderungen",
+    "unappliedBlocksSave": "Wenden Sie die Änderungen im Tab „Mail-Steuerung“ zuerst an oder verwerfen Sie sie: Das Speichern der Integration würde sie nicht übernehmen."
+  },
   "feedback": {
     "title": "Feedback",
     "subtitle": "Was Menschen über Ihre Agenten gesagt haben – und was noch einen Blick braucht.",

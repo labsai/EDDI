@@ -6440,6 +6440,56 @@
     "apply": "Aplicar los cambios de envío",
     "discard": "Descartar"
   },
+  "mailControl": {
+    "tabSettings": "Configuración",
+    "tabMailControl": "Control de correo",
+    "views": "Vistas de la integración",
+    "pointer": "Las listas de remitentes, los roles, las aprobaciones y el envío están en la pestaña Control de correo.",
+    "open": "Abrir Control de correo",
+    "viewOnly": "Puede ver esta integración, pero no cambiarla.",
+    "saveFirst": "Guarde o descarte primero los cambios de la vista Configuración; cada sección de aquí se aplica por separado.",
+    "saved": "Guardado como versión {{version}}.",
+    "conflict": "Alguien cambió esta integración mientras tanto. Se ha recargado conservando sus cambios; revíselos y vuelva a aplicarlos.",
+    "discard": "Descartar",
+    "senders": {
+      "title": "Listas de remitentes",
+      "description": "Quién puede hacer que el agente actúe. Cada cambio es una nueva versión, auditada con su motivo."
+    },
+    "roles": {
+      "title": "Roles de remitentes",
+      "description": "Importa quién lo dijo: a qué puede llegar el rol de cada remitente autenticado."
+    },
+    "approval": {
+      "title": "Aprobación antes de actuar",
+      "description": "Por destino de agente: qué turnos de correo esperan a una persona antes de que el agente actúe.",
+      "apply": "Aplicar cambios de aprobación",
+      "noTargets": "Aún no hay destinos: añada uno en la vista Configuración.",
+      "unnamed": "Destino sin nombre",
+      "groupTarget": "Un destino de grupo no tiene control de aprobación de correo; se aplican las aprobaciones de sus miembros."
+    },
+    "sendOut": {
+      "title": "Envío a terceros",
+      "description": "Las únicas direcciones a las que un agente de envío puede escribir, y cómo se aprueba cada envío."
+    },
+    "gate": {
+      "title": "Ajustes del filtro",
+      "description": "Autenticación de remitentes, los límites por remitente y de coste, y el freno de respuestas.",
+      "apply": "Aplicar ajustes del filtro"
+    },
+    "waiting": {
+      "title": "Esperando a una persona",
+      "description": "Turnos de correo en pausa y envíos de esta integración.",
+      "body": "Los turnos de correo que esperan aprobación antes de actuar y los envíos a terceros se deciden en la página de aprobaciones, la única cola para todas las aprobaciones.",
+      "open": "Abrir la página de aprobaciones"
+    },
+    "stale": "Esta es la versión {{version}}; la actual es {{current}}. Algunas secciones muestran la versión actual y otras esta.",
+    "openCurrent": "Abrir la versión actual",
+    "accessLoading": "Comprobando qué puede hacer con esta integración…",
+    "accessUnknown": "No se pudo determinar su acceso a esta integración, así que no se muestra nada.",
+    "redacted": "Esta integración contiene una credencial que usted no puede ver, así que no puede guardarla entera. Pida a un administrador que aplique este cambio o que sustituya la credencial por una referencia del almacén.",
+    "unapplied": "cambios sin aplicar",
+    "unappliedBlocksSave": "Aplique o descarte primero los cambios de la pestaña Control del correo: guardar la integración no los incluiría."
+  },
   "feedback": {
     "title": "Valoraciones",
     "subtitle": "Lo que la gente dijo de tus agentes y lo que aún hay que revisar.",

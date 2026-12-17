@@ -5,14 +5,28 @@ import { AlertTriangle } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
-import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useEmailRoles, useUpdateEmailRoles } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
 import type { EmailRolePolicy } from "@/lib/api/channels";
 import { parseRolesDocument, type RolesDocument } from "@/lib/email-roles";
+import { rebaseRecord } from "@/lib/rebase-draft";
 
 function toText(doc: RolesDocument): string {
   return JSON.stringify(doc, null, 2);
+}
+
+/**
+ * The edit `text` (made against `base`) re-applied to `stored`: the role list
+ * is one ordered value (first match wins), the policies are re-applied role by
+ * role. Text that does not parse is kept as typed.
+ */
+function rebaseRoles(text: string, base: RolesDocument, stored: RolesDocument): string {
+  const draft = parseRolesDocument(text);
+  if (!draft || JSON.stringify(base) === JSON.stringify(stored)) return text;
+  return toText({
+    senderRoles: JSON.stringify(draft.senderRoles) === JSON.stringify(base.senderRoles) ? stored.senderRoles : draft.senderRoles,
+    rolePolicies: rebaseRecord(draft.rolePolicies, base.rolePolicies, stored.rolePolicies),
+  });
 }
 
 /** Whether a policy gives a role something that rests on sender authentication. */
@@ -26,38 +40,48 @@ function isPowerful(policy: EmailRolePolicy | undefined): boolean {
  * reach. Applied on their own, as a new version, audited with the reason.
  * Disabled while the page holds unsaved changes, as the sender lists are.
  */
+/**
+ * The version an apply expects. A newer version that left the roles as the edit
+ * found them (another section's save) is the one to apply against; one that
+ * changed the roles is not: sending the version the edit started from gets the
+ * backend's 409, so another administrator's change is answered, never overwritten.
+ */
+function expectedVersionFor(edit: { base: RolesDocument; baseVersion: number } | null, stored: RolesDocument | null, latest: number): number {
+  if (!edit || !stored) return latest;
+  return toText(edit.base) === toText(stored) ? latest : edit.baseVersion;
+}
+
 export function EmailSenderRolesEditor({
   integrationId,
   canEdit = true,
   disabled = false,
   onChanged,
-  onUnappliedChange,
+  onDirtyChange,
 }: {
   integrationId: string;
   /** The caller may edit the integration; without it only the summary is shown. */
   canEdit?: boolean;
   disabled?: boolean;
   onChanged: (version: number) => void;
-  /** Tells the page whether the editor holds role edits not yet applied: a channel Save unmounts it and loses them. */
-  onUnappliedChange?: (unapplied: boolean) => void;
+  /** Whether the JSON holds an edit not applied yet. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
   const { data, isLoading, isError, error, refetch } = useEmailRoles(integrationId);
   const mutation = useUpdateEmailRoles();
-  const [text, setText] = useState<string | null>(null);
-  // The version the draft was started from. A refresh that loads a newer version must not
-  // move it: the draft would then be sent as if it had been made against that newer one,
-  // and another admin's change would be overwritten instead of answered with a 409.
-  const [baseVersion, setBaseVersion] = useState<number | null>(null);
+  // The edit and the stored roles it was made against, so a newer version
+  // (another section's save, the reload after a 409) gets the edit re-applied.
+  const [edit, setEdit] = useState<{ text: string; base: RolesDocument; baseVersion: number } | null>(null);
   const [reason, setReason] = useState("");
-  // An edit of the roles alone is unsaved work too: leaving or reloading must warn.
-  const unapplied = canEdit && text !== null && data !== undefined && text !== toText({ senderRoles: data.senderRoles, rolePolicies: data.rolePolicies });
-  useUnsavedChangesGuard(unapplied);
+  const storedDoc: RolesDocument | null = data ? { senderRoles: data.senderRoles, rolePolicies: data.rolePolicies } : null;
+  const text = edit && storedDoc ? rebaseRoles(edit.text, edit.base, storedDoc) : null;
+  const dirty = text !== null && storedDoc !== null && text !== toText(storedDoc);
   useEffect(() => {
-    onUnappliedChange?.(unapplied);
-    return () => onUnappliedChange?.(false);
-  }, [unapplied, onUnappliedChange]);
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  const setText = (value: string | null) =>
+    setEdit(value === null || !storedDoc || !data ? null : { text: value, base: storedDoc, baseVersion: edit?.baseVersion ?? data.version });
 
   if (isError && !data) {
     return (
@@ -73,7 +97,7 @@ export function EmailSenderRolesEditor({
     return <p className="text-xs text-muted-foreground">{t("emailRoles.loading", "Loading the sender roles…")}</p>;
   }
 
-  const stored: RolesDocument = { senderRoles: data.senderRoles, rolePolicies: data.rolePolicies };
+  const stored: RolesDocument = storedDoc ?? { senderRoles: data.senderRoles, rolePolicies: data.rolePolicies };
   const current = text ?? toText(stored);
   const parsed = parseRolesDocument(current);
   const editing = text !== null && text !== toText(stored);
@@ -92,10 +116,9 @@ export function EmailSenderRolesEditor({
     try {
       const result = await mutation.mutateAsync({
         id: integrationId,
-        change: { expectedVersion: baseVersion ?? data.version, ...parsed, reason: reason.trim() || undefined },
+        change: { expectedVersion: expectedVersionFor(edit, storedDoc, data.version), ...parsed, reason: reason.trim() || undefined },
       });
       setText(null);
-      setBaseVersion(null);
       setReason("");
       if (result.changed) {
         toast.success(t("emailRoles.saved", { version: result.version, defaultValue: "Sender roles saved as version {{version}}." }));
@@ -106,10 +129,14 @@ export function EmailSenderRolesEditor({
       }
     } catch (err) {
       if (isApiError(err) && err.status === 409) {
+        // The edit is kept and re-applied to the roles the reload brings.
         toast.error(t("emailRoles.conflict", "Someone changed this integration meanwhile. The roles were reloaded; check them and apply again."));
-        setText(null);
-        setBaseVersion(null);
-        await refetch();
+        // The reload is what the edit is now made against: the rebased text stays, the next apply is no longer refused.
+        const reloaded = (await refetch()).data;
+        if (reloaded) {
+          const doc: RolesDocument = { senderRoles: reloaded.senderRoles, rolePolicies: reloaded.rolePolicies };
+          setEdit((prev) => (prev ? { text: rebaseRoles(prev.text, prev.base, doc), base: doc, baseVersion: reloaded.version } : prev));
+        }
         return;
       }
       toast.error(getErrorMessage(err));
@@ -192,7 +219,6 @@ export function EmailSenderRolesEditor({
         disabled={disabled || mutation.isPending}
         spellCheck={false}
         onChange={(e) => {
-          if (text === null) setBaseVersion(data.version);
           setText(e.target.value);
         }}
       />
@@ -227,7 +253,7 @@ export function EmailSenderRolesEditor({
             <Button type="button" size="sm" data-testid="email-roles-apply" disabled={disabled || mutation.isPending || !parsed} onClick={apply}>
               {t("emailRoles.apply", "Apply role changes")}
             </Button>
-            <Button type="button" size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => { setText(null); setBaseVersion(null); }} data-testid="email-roles-discard">
+            <Button type="button" size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => setText(null)} data-testid="email-roles-discard">
               {t("emailRoles.discard", "Discard")}
             </Button>
           </div>

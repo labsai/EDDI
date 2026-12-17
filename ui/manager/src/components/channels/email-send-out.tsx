@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ShieldAlert } from "lucide-react";
@@ -7,6 +7,7 @@ import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { useEmailSendOut, useUpdateEmailSendOut } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
+import { rebaseRecord } from "@/lib/rebase-draft";
 import { draftOf, invalidMaxPerDay, settingsOf, splitEntries, type SendOutDraft as Draft } from "@/lib/email-send-out";
 
 /**
@@ -20,18 +21,30 @@ export function EmailSendOutEditor({
   canEdit = true,
   disabled = false,
   onChanged,
+  onDirtyChange,
 }: {
   integrationId: string;
   canEdit?: boolean;
   disabled?: boolean;
   onChanged: (version: number) => void;
+  /** Whether the form holds an edit not applied yet. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
   const { data, isLoading, isError, error, refetch } = useEmailSendOut(integrationId);
   const mutation = useUpdateEmailSendOut();
-  const [draft, setDraft] = useState<Draft | null>(null);
+  // The edit and the stored settings it was made against: a newer version (another
+  // section's save, the reload after a 409) gets the changed fields re-applied.
+  const [edit, setEdit] = useState<{ draft: Draft; base: Draft } | null>(null);
   const [reason, setReason] = useState("");
+  const storedDraft = data ? draftOf(data.sendOut, data.internalDomains ?? []) : null;
+  const draft = edit && storedDraft ? rebaseRecord(edit.draft, edit.base, storedDraft) : null;
+  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(storedDraft);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  const setDraft = (next: Draft | null) => setEdit(next === null || !storedDraft ? null : { draft: next, base: storedDraft });
 
   if (isError && !data) {
     return (
@@ -47,7 +60,7 @@ export function EmailSendOutEditor({
     return <p className="text-xs text-muted-foreground">{t("emailSendOut.loading", "Loading the send-out settings…")}</p>;
   }
 
-  const stored = draftOf(data.sendOut, data.internalDomains ?? []);
+  const stored = storedDraft ?? draftOf(data.sendOut, data.internalDomains ?? []);
   const current = draft ?? stored;
   const editing = draft !== null && JSON.stringify(draft) !== JSON.stringify(stored);
   const recipients = data.sendOut?.outboundRecipients ?? [];
@@ -77,8 +90,8 @@ export function EmailSendOutEditor({
       }
     } catch (err) {
       if (isApiError(err) && err.status === 409) {
+        // The edit is kept and re-applied to the settings the reload brings.
         toast.error(t("emailSendOut.conflict", "Someone changed this integration meanwhile. The settings were reloaded; check them and apply again."));
-        setDraft(null);
         await refetch();
         return;
       }
