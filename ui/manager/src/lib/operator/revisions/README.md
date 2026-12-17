@@ -35,13 +35,25 @@ no operator anything. Reverting a change is a change too, so it adds a note.
 
 ## What checks it
 
-- **The `Operator revision note` step of CI's `UI Manager Checks`** runs
-  `scripts/check-operator-revision.mjs` on pull requests. It
+- **The `Operator revision note` steps of CI's `UI Manager Checks`** run
+  `scripts/check-operator-revision.mjs` on pull requests and, with `--integrated`,
+  on every merge-queue entry and every push to `main` over the range that landed
+  (so a change that bypassed the PR path, or an integration that renders differently
+  from what each PR was checked against, is still caught). On a PR it
   renders `operatorProvisioningSource()` (`../provisioning-source.ts`) at the PR's
   base and at its head, and fails when they differ and no note was added, when a
   note was removed, or when `baseRevision` was edited. Run it yourself from `ui/manager` after committing:
   `node scripts/check-operator-revision.mjs` (Node 23 or later; compares your
   committed HEAD with its merge-base on `origin/main`).
+- **Prompt-lineage fragments.** If your change alters the default prompt text, run
+  `UPDATE_OPERATOR_LINEAGE=<your note's name, without .txt> npx vitest run
+  src/lib/operator/__tests__/prompt-lineage.test.ts` from `ui/manager`. It writes
+  `../prompt-lineage/<your note's name>.txt` with the lines of today's default that
+  no earlier file has, and rewrites (never appends to) that file on every run, so
+  wording you dropped between two runs does not stay. The name is the fragment's
+  provenance: the test and the check fail on a fragment with no note of the same
+  name, on a merged fragment that is edited or deleted, and (on a PR) on a hash that
+  is in no default the PR leaves.
 - **`operator-revision.test.ts`** checks the revision the Manager computes against
   the files here.
 - **`OperatorRevisionCheckTest`** checks that the Maven build listed the same files

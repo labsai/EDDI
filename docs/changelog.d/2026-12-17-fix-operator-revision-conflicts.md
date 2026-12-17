@@ -41,21 +41,39 @@ neither PR recorded.
   import, which vitest never loads but `vite build` would try to bundle.
 - Note and source listings use `git ls-tree -z`, so a non-ASCII file name is not
   quoted out of recognition.
-- The check also fails when `baseRevision` is edited, and runs on `pull_request` only:
-  rebase merges are enabled, so on a push to `main` `HEAD^1` is not the PR's base.
+- The check also fails when `baseRevision` is edited. On a pull request it compares
+  `HEAD^1` and `HEAD`. It also runs as `Operator revision note (integrated)` on every
+  merge-queue entry and every push to `main`, with the explicit range
+  (`merge_group.base_sha`..`head_sha`, or the push's `before`..`sha`; only the base
+  commit is fetched, shallow) and `--integrated`: so a change that reaches `main`
+  without a note, a note or fragment lost in a merge, or a path that bypassed the PR
+  step is caught at the integration boundary, without any stored value that could
+  conflict. (A range can hold several PRs; the check asks only that provisioning
+  changing in the range comes with a note in the range.)
 - **The lineage is a directory of fragments too.** `operator-prompt-lineage.json` became
   `ui/manager/src/lib/operator/prompt-lineage/history.txt` (one hash per line, no
   counters), and `prompt-lineage.ts` reads every `.txt` there. `prompt-lineage.test.ts`
   now requires every line of *today's* default to be on the list, in the same PR that
   writes them, instead of `throughRevision >= revision - 1`;
-  `UPDATE_OPERATOR_LINEAGE=1 npx vitest run …` writes the missing ones to a new file
-  named by date and content. A single sorted file was tried first: without
+  `UPDATE_OPERATOR_LINEAGE=<revision note name> npx vitest run …` writes the missing
+  ones to `prompt-lineage/<note name>.txt`. A single sorted file was tried first: without
   `merge=union` (a local merge driver GitHub's merge cannot be relied on to apply) two PRs adding 30 lines each
   conflicted in 27 of 40 simulated merges. The generator still re-renders history
   into `history.txt`, keeping what is there, and is needed only to repair the list.
 - E2E specs compute the revision from the files (`e2e/operator/operator-revision.ts`).
 - Docs: root `AGENTS.md` §4.6 item 6, `ui/manager/AGENTS.md` (Platform Operator),
   `docs/architecture.md`.
+
+**Lineage provenance.** A fragment is named after the revision note of the change that
+wrote it and says so in its header; the update command rewrites that one file (never
+appends), so wording dropped between two regenerations leaves the list. Otherwise it
+would stay, and the upgrade dialog would read an admin's own line equal to abandoned
+wording as a shipped older default and preselect "replace". Enforced twice:
+`prompt-lineage.test.ts` (every fragment has a note of the same name and header) and
+`check-operator-revision.mjs` (a fragment must be named after a note added in the same
+change, a merged fragment is never edited or deleted, and on a PR every hash of an added
+fragment must be a line of the default the PR leaves; skipped on the integrated range,
+where a later PR may have removed such a line).
 
 **Decisions.** Kept the integer rather than comparing a runtime fingerprint: stored
 `provisionedRevision` values, the backend's ordering (a rollback does not nag about a

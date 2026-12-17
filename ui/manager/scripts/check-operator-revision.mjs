@@ -14,14 +14,23 @@
  * git (the module loader the lineage generator uses), and the notes are counted
  * with `git ls-tree`. Committed state only — run it after committing.
  *
- * Run from ui/manager:  node scripts/check-operator-revision.mjs [base-ref] [head-ref]
+ * Prompt-lineage fragments get the same treatment (see the notes README): a fragment must be named after a note added in the same
+ * range, a merged fragment is never edited, and — on a pull request — every line
+ * hash of an added fragment must be a line of the default the PR leaves, so
+ * wording abandoned between two regenerations cannot stay on the list.
+ *
+ * Run from ui/manager:  node scripts/check-operator-revision.mjs [base-ref] [head-ref] [--integrated]
  *   base-ref defaults to the merge-base of HEAD and origin/main; head-ref to HEAD.
+ *   --integrated: the range is what a merge queue entry or a push to main added
+ *   (possibly several PRs); the per-PR fragment staleness test is skipped there,
+ *   because a later PR in the range may legitimately have removed a fragment's line.
  * Needs Node >= 23 (module.stripTypeScriptTypes) and history back to the base.
  */
 import { execFileSync } from "node:child_process";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { bodyHashes, parseLineage } from "./lib/lineage-hash.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const managerDir = path.resolve(here, "..");
@@ -35,11 +44,15 @@ const NOTES_DIR = `${OPERATOR_DIR}/revisions`;
 const BASE_FILE = `${OPERATOR_DIR}/operator-revision.json`;
 // The module the source lives in now, and where it lived before it was split out
 // (a base older than the split still renders, through the old module).
+const LINEAGE_DIR = `${OPERATOR_DIR}/prompt-lineage`;
+const PROMPT_MODULE = `${OPERATOR_DIR}/system-prompt.ts`;
 const SOURCE_MODULES = [`${OPERATOR_DIR}/provisioning-source.ts`, `${OPERATOR_DIR}/operator-revision.ts`];
 
-const headRef = process.argv[3] ?? "HEAD";
-const head = git("rev-parse", headRef);
-const base = process.argv[2] ? git("rev-parse", process.argv[2]) : git("merge-base", head, "origin/main");
+const args = process.argv.slice(2);
+const integrated = args.includes("--integrated");
+const refs = args.filter((arg) => !arg.startsWith("--"));
+const head = git("rev-parse", refs[1] ?? "HEAD");
+const base = refs[0] ? git("rev-parse", refs[0]) : git("merge-base", head, "origin/main");
 
 register(new URL("./lib/git-module-loader.mjs", import.meta.url), {
   parentURL: import.meta.url,
@@ -63,6 +76,23 @@ function safeNotesAt(sha) {
   } catch {
     return []; // the directory does not exist at this commit
   }
+}
+
+/** name -> blob id of every per-note lineage fragment (everything but history.txt). */
+function fragmentsAt(sha) {
+  let listing;
+  try {
+    listing = git("ls-tree", "-z", `${sha}:${LINEAGE_DIR}`);
+  } catch {
+    return new Map(); // the directory does not exist at this commit
+  }
+  const out = new Map();
+  for (const entry of listing.split("\0").filter(Boolean)) {
+    const [meta, name] = entry.split("\t");
+    const [, type, oid] = meta.split(" ");
+    if (type === "blob" && name.endsWith(".txt") && name !== "history.txt") out.set(name, oid);
+  }
+  return out;
 }
 
 function hasFile(sha, file) {
@@ -149,6 +179,55 @@ if (changed && added.length === 0) {
       `Add one file: ${NOTES_DIR}/YYYY-MM-DD-<slug>.txt, saying in a line what an operator gains by upgrading ` +
       `(see ${NOTES_DIR}/README.md). Do not edit operator-revision.json.`,
   );
+}
+
+// Lineage fragments: provenance. Each is the lines ONE change added to the default,
+// written by `UPDATE_OPERATOR_LINEAGE=<note> npx vitest run …`, named after that
+// change's revision note. Anything else is of unknown origin.
+const baseFragments = fragmentsAt(base);
+const headFragments = fragmentsAt(head);
+const addedNoteStems = added.map((name) => name.replace(/\.txt$/, ""));
+const fragmentProblems = [];
+for (const [name, oid] of headFragments) {
+  const known = baseFragments.get(name);
+  if (known === oid) continue;
+  if (known !== undefined) {
+    fragmentProblems.push(`${name} was edited after it was merged; a merged fragment is never changed (add a note and a new fragment).`);
+    continue;
+  }
+  const stem = name.replace(/\.txt$/, "");
+  if (!addedNoteStems.includes(stem)) {
+    fragmentProblems.push(`${name} is not named after a revision note added in this change (${NOTES_DIR}/${stem}.txt).`);
+  }
+}
+for (const name of baseFragments.keys()) {
+  if (!headFragments.has(name)) fragmentProblems.push(`${name} was removed; a merged fragment is never deleted.`);
+}
+const addedFragments = [...headFragments.keys()].filter((name) => !baseFragments.has(name));
+if (!integrated && addedFragments.length > 0 && !fragmentProblems.length) {
+  let defaults;
+  try {
+    const mod = await import(`gitsrc:///${head}/${PROMPT_MODULE}`);
+    defaults = new Set(["read_only", "read_write"].flatMap((scope) => [...bodyHashes(mod.defaultOperatorPromptBody(scope))]));
+  } catch (error) {
+    fragmentProblems.push(`cannot render the default prompt at ${head.slice(0, 10)} to check the fragments: ${String(error?.message ?? error).split("\n")[0]}`);
+  }
+  if (defaults) {
+    for (const name of addedFragments) {
+      const hashes = parseLineage(git("show", `${head}:${LINEAGE_DIR}/${name}`));
+      const stale = hashes.filter((hash) => !defaults.has(hash));
+      if (stale.length) {
+        fragmentProblems.push(
+          `${name} lists ${stale.length} line hash(es) that are in no default this change leaves (${stale.slice(0, 3).join(", ")}${stale.length > 3 ? ", …" : ""}): ` +
+            "wording abandoned between two regenerations. Rewrite it: UPDATE_OPERATOR_LINEAGE=<note name> npx vitest run src/lib/operator/__tests__/prompt-lineage.test.ts",
+        );
+      }
+    }
+  }
+}
+if (fragmentProblems.length) {
+  failed = true;
+  console.error(`Prompt-lineage fragments of unknown provenance:\n  ${fragmentProblems.join("\n  ")}`);
 }
 
 const summary =

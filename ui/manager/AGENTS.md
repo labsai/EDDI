@@ -446,9 +446,16 @@ what it finds. Off by default. Worth knowing before touching it:
   the format); never edit `operator-revision.json`. CI's `Operator revision note`
   step (`scripts/check-operator-revision.mjs`) renders the provisioning source at the
   PR's base and head and fails when it changed without a note, so concurrent
-  operator PRs no longer conflict on a shared number. A changed default prompt also
-  adds its own lines, as a new file in `src/lib/operator/prompt-lineage/`:
-  `prompt-lineage.test.ts` fails until it does and prints the command that writes it.
+  operator PRs no longer conflict on a shared number. The same check runs on every
+  merge-queue entry and every push to `main` over the range that landed
+  (`--integrated`), so a change that reaches `main` without a note is caught there
+  too. A changed default prompt also adds its own lines, as one file in
+  `src/lib/operator/prompt-lineage/` **named after that change's revision note**
+  (`UPDATE_OPERATOR_LINEAGE=<note name> npx vitest run …`, which rewrites the file
+  rather than appending): the name is the fragment's provenance, the test and the
+  check require it, and on a PR the check also rejects a line that is in no default
+  the PR leaves, so abandoned wording cannot stay on the list. `prompt-lineage.test.ts`
+  fails until the fragment exists and prints the command.
   **The prompt is a Qute template on the server**, and most of it is documentation
   that looks like expressions (`metric_total{reason}`, `/agents/{agentId}`,
   `{input}`). `buildOperatorSystemPrompt` escapes every brace (`qute-literal.ts`),

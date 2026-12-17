@@ -24,9 +24,11 @@ const LINEAGE_FILES: Record<string, string> = import.meta.glob("./prompt-lineage
  * the new default or in any default the Manager has shipped before
  * (`prompt-lineage/*.txt`: `history.txt` seeded by
  * `scripts/gen-operator-prompt-lineage.mjs` from every historical version of the
- * prompt, rendered, plus one file per PR that changed the default, which
- * `prompt-lineage.test.ts` requires — so every default that reaches `main` is on
- * it, and two such PRs never edit the same file).
+ * prompt, rendered, plus one file per PR that changed the default, named after that PR's revision
+ * note — its provenance, checked by `prompt-lineage.test.ts` and
+ * `scripts/check-operator-revision.mjs`, which also rejects lines in no default
+ * the PR leaves. `prompt-lineage.test.ts` requires the file, so every default
+ * that reaches `main` is on the list, and two such PRs never edit the same file).
  * Every other non-blank line, however short, is the admin's.
  *
  * Errors fall toward KEEPING the text: a hash collision or a line the generator

@@ -23,8 +23,8 @@
  * Run from ui/manager:  node scripts/gen-operator-prompt-lineage.mjs
  * Needs Node >= 23 (module.stripTypeScriptTypes) and the full git history.
  * When to run: rarely. A PR that changes the default only ADDS its own lines,
- * in a new file beside history.txt (prompt-lineage.test.ts fails until it does
- * and prints the command), which keeps the list complete going forward. Re-render history only to repair the
+ * in a new file beside history.txt, named after its revision note
+ * (prompt-lineage.test.ts fails until it does and prints the command), which keeps the list complete going forward. Re-render history only to repair the
  * list, e.g. after the render rules changed. It refuses to run on uncommitted
  * render inputs. Lines already in the file are kept: the list only grows.
  */
@@ -33,27 +33,13 @@ import { register } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { fnv1a, normalizeLine } from "./lib/lineage-hash.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const managerDir = path.resolve(here, "..");
 const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: managerDir, encoding: "utf8" }).trim();
 const PROMPT = "ui/manager/src/lib/operator/system-prompt.ts";
 const OUT = path.join(managerDir, "src/lib/operator/prompt-lineage/history.txt");
-
-/** 32-bit FNV-1a, hex — the same function prompt-lineage.ts applies at runtime. */
-function fnv1a(text) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-}
-
-/** Identical to `normalizeLine` in prompt-lineage.ts. */
-function normalizeLine(line) {
-  return line.replace(/\s+/g, " ").trim();
-}
 
 register(new URL("./lib/git-module-loader.mjs", import.meta.url), {
   parentURL: import.meta.url,

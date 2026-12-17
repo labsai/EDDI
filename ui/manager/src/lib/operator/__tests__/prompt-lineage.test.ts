@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import { classifyInstructions, lineHash, normalizeLine, parseLineage } from "../prompt-lineage";
@@ -77,15 +76,14 @@ describe("the generated shipped-default line list", () => {
     expect(classifyInstructions(body, defaultOperatorPromptBody("read_write")).lineage).toBe("edited");
   });
 
-  it("holds every line of today's default, so the next change leaves it behind as an older default", () => {
-    // The list must contain a default BEFORE that default is replaced: once a later
-    // change removes a line, an operator provisioned now would have its untouched
-    // text read as the admin's edits. Requiring today's lines in the same PR that
-    // writes them keeps the list complete without regenerating it from history, and
-    // without a counter every open operator PR would edit (the old throughRevision).
-    const dir = resolve(__dirname, "../prompt-lineage");
-    const files = readdirSync(dir).filter((name) => name.endsWith(".txt"));
-    const known = new Set(files.flatMap((name) => parseLineage(readFileSync(resolve(dir, name), "utf8"))));
+  const lineageDir = resolve(__dirname, "../prompt-lineage");
+  const notesDir = resolve(__dirname, "../revisions");
+  const fragmentNames = () => readdirSync(lineageDir).filter((n) => n.endsWith(".txt") && n !== "history.txt");
+  const hashesOf = (names: string[]) =>
+    new Set(names.flatMap((name) => parseLineage(readFileSync(resolve(lineageDir, name), "utf8"))));
+
+  /** Hashes of today's default lines (both scopes) that are not in `known`. */
+  const missingFrom = (known: Set<string>) => {
     const missing = new Set<string>();
     for (const scope of ["read_only", "read_write"] as const) {
       for (const line of defaultOperatorPromptBody(scope).replace(/\r\n/g, "\n").split("\n")) {
@@ -93,22 +91,60 @@ describe("the generated shipped-default line list", () => {
         if (normalized && !known.has(lineHash(normalized))) missing.add(lineHash(normalized));
       }
     }
-    if (missing.size > 0 && process.env.UPDATE_OPERATOR_LINEAGE) {
-      // A new file named by its content, never an edit to an existing one: two PRs
-      // that change the default each add their own file and cannot conflict.
-      const hashes = [...missing].sort();
-      const id = createHash("sha256").update(hashes.join("\n")).digest("hex").slice(0, 10);
-      const date = new Date().toISOString().slice(0, 10);
-      writeFileSync(
-        resolve(dir, `${date}-${id}.txt`),
-        `# Lines of the default operator instructions added on ${date}. Generated; see history.txt.\n${hashes.join("\n")}\n`,
-      );
+    return missing;
+  };
+
+  it("holds every line of today's default, so the next change leaves it behind as an older default", () => {
+    // The list must contain a default BEFORE that default is replaced: once a later
+    // change removes a line, an operator provisioned now would have its untouched
+    // text read as the admin's edits. Requiring today's lines in the same PR that
+    // writes them keeps the list complete without regenerating it from history, and
+    // without a counter every open operator PR would edit (the old throughRevision).
+    //
+    // UPDATE_OPERATOR_LINEAGE=<note name> writes the missing lines to
+    // prompt-lineage/<note name>.txt: the fragment is named after the revision note
+    // of the change that added them, which is its provenance, and it is REWRITTEN,
+    // never appended to, so wording abandoned between two runs does not stay on the
+    // list (the shipped-default list must hold only lines some default had).
+    const update = process.env.UPDATE_OPERATOR_LINEAGE;
+    if (update) {
+      const stem = update.replace(/\.txt$/, "");
+      const notes = readdirSync(notesDir).filter((n) => n.endsWith(".txt"));
+      if (!notes.includes(`${stem}.txt`)) {
+        throw new Error(
+          `UPDATE_OPERATOR_LINEAGE must name this change's revision note (a file in src/lib/operator/revisions/, without .txt); got "${update}". ` +
+            `Notes: ${notes.map((n) => n.replace(/\.txt$/, "")).join(", ")}`,
+        );
+      }
+      const own = `${stem}.txt`;
+      const others = hashesOf(fragmentNames().filter((n) => n !== own).concat("history.txt"));
+      const hashes = [...missingFrom(others)].sort();
+      if (hashes.length === 0) {
+        rmSync(resolve(lineageDir, own), { force: true });
+      } else {
+        writeFileSync(
+          resolve(lineageDir, own),
+          `# Lines of the default operator instructions that revision note ${stem} added. Generated; see history.txt.\n${hashes.join("\n")}\n`,
+        );
+      }
       return;
     }
     expect(
-      [...missing].sort(),
+      [...missingFrom(hashesOf(["history.txt", ...fragmentNames()]))].sort(),
       "Lines of the default operator instructions are missing from src/lib/operator/prompt-lineage/. From ui/manager " +
-        "run UPDATE_OPERATOR_LINEAGE=1 npx vitest run src/lib/operator/__tests__/prompt-lineage.test.ts and commit the new file.",
+        "run UPDATE_OPERATOR_LINEAGE=<your revision note's name, without .txt> npx vitest run src/lib/operator/__tests__/prompt-lineage.test.ts " +
+        "and commit the new file.",
     ).toEqual([]);
+  });
+
+  it("every fragment is named after the revision note that wrote it", () => {
+    // Provenance: a fragment with no note, or whose header names another, is of
+    // unknown origin, and wording of unknown origin must not read as shipped.
+    const notes = new Set(readdirSync(notesDir).filter((n) => n.endsWith(".txt")));
+    for (const name of fragmentNames()) {
+      expect(notes.has(name), `${name} has no revision note of the same name in revisions/`).toBe(true);
+      const header = readFileSync(resolve(lineageDir, name), "utf8").split(/\r?\n/)[0] ?? "";
+      expect(header, `${name} must say which note wrote it`).toContain(`revision note ${name.replace(/\.txt$/, "")} added`);
+    }
   });
 });
