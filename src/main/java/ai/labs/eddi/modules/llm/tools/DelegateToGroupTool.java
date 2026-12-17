@@ -44,13 +44,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code DynamicAgentToolsProvider}, bound to the calling conversation; it
  * never takes a conversation, user or file reference from the model (I1).
  * <p>
- * Guards, in order: dynamic agents enabled; the group on the governing policy's
- * {@code allowedGroupTargets} (an empty list refuses everything); not the group
- * whose discussion this turn belongs to; the bound user may use the group (the
- * same USE check {@code converseWithAgent} applies to agents); the group depth
- * ({@code eddi.groups.max-depth}); {@code maxDelegationsPerTask}. Only then are
- * files vetted and the discussion started. The discussion runs under its own
- * cost ceiling ({@code protocol.maxCostPerDiscussion}).
+ * Guards, in order: dynamic agents enabled and {@code allowDelegation} on; the
+ * group on the governing policy's {@code allowedGroupTargets} (an empty list
+ * refuses everything); not the group whose discussion this turn belongs to; the
+ * bound user may use the group (the same USE check {@code converseWithAgent}
+ * applies to agents); the group depth ({@code eddi.groups.max-depth});
+ * {@code maxDelegationsPerTask}. Only then are files vetted and the discussion
+ * started. The discussion runs under its own cost ceiling
+ * ({@code protocol.maxCostPerDiscussion}).
  * <p>
  * The discussion is synchronous. The tool waits at most its wait budget (the
  * policy's {@code delegationTimeoutSeconds}, cut to fit inside the tool's own
@@ -139,8 +140,8 @@ public class DelegateToGroupTool {
         String target = groupId.strip();
 
         // --- Guardrail: dynamic agents on at all ---
-        if (config == null || !config.isEnabled()) {
-            LOGGER.warnf("[DELEGATE-GROUP] Delegation to group '%s' refused: dynamic agents are off", sanitize(target));
+        if (config == null || !config.isEnabled() || !config.isAllowDelegation()) {
+            LOGGER.warnf("[DELEGATE-GROUP] Delegation to group '%s' refused: dynamic agents or delegation are off", sanitize(target));
             return "⚠️ Delegating to a group is not enabled for this agent.";
         }
 

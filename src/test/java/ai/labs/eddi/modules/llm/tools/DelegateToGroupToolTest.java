@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -265,6 +266,76 @@ class DelegateToGroupToolTest {
 
     private static SharePolicy policy(int maxFiles, int maxDepth, int currentDepth) {
         return new SharePolicy(maxFiles, 10, maxDepth, currentDepth, Set.of(), null);
+    }
+
+    /**
+     * A launcher whose start runs the real {@link GroupAttachmentBinder} with
+     * {@code trustedSource} as the source, as {@code discussNested} does.
+     */
+    private static GroupDiscussionLauncher binderLauncher(InMemoryAttachmentStore store, String trustedSource) {
+        var binder = new GroupAttachmentBinder(store, "default", new AttachmentShareService(store, null, null));
+        return new GroupDiscussionLauncher() {
+            @Override
+            public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
+                                                       GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                                       String sourceConversationId) {
+                return () -> {
+                    var gc = new GroupConversation();
+                    gc.setId(GC_ID);
+                    binder.materializeAttachments(gc, attachments, trustedSource);
+                    gc.setState(GroupConversationState.COMPLETED);
+                    gc.setSynthesizedAnswer("SYNTHESIS-TEXT");
+                    return gc;
+                };
+            }
+
+            @Override
+            public int maxDepth() {
+                return 3;
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("through the real binder: the vetted file is granted to the discussion, held by it, and recorded as delivered")
+    void realBinderTakesTheVettedFile() {
+        var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
+        var memory = memoryWithReport(store);
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
+        var t = new DelegateToGroupTool(binderLauncher(store, SOURCE), USER, SOURCE, config, 0, OWN_GROUP, null, TurnCounter.local(), binding,
+                5_000);
+
+        String result = t.delegate(GROUP, "x", List.of("report.pdf"));
+
+        assertTrue(store.isGranted(REPORT, GC_ID));
+        assertTrue(result.contains("📎 Handed to the group: report.pdf"), result);
+        assertFalse(result.contains("Not delivered"), result);
+        assertEquals(1, memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_SHARED).getResult().size());
+    }
+
+    @Test
+    @DisplayName("through the real binder: a reference the start's source cannot read is dropped, and the model is told it did not arrive")
+    void realBinderDropIsReported() {
+        var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
+        var memory = memoryWithReport(store);
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
+        var t = new DelegateToGroupTool(binderLauncher(store, "dddddddddddddddddddddddd"), USER, SOURCE, config, 0, OWN_GROUP, null,
+                TurnCounter.local(), binding, 5_000);
+
+        String result = t.delegate(GROUP, "x", List.of("report.pdf"));
+
+        assertFalse(store.isGranted(REPORT, GC_ID));
+        assertTrue(result.contains("Not delivered to the group: report.pdf"), result);
+        assertNull(memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_SHARED));
+    }
+
+    @Test
+    @DisplayName("allowDelegation off: refused")
+    void delegationOffRefuses() {
+        config.setAllowDelegation(false);
+
+        assertTrue(tool().delegateToGroup(GROUP, "x").startsWith("⚠️ Delegating to a group is not enabled"));
+        assertTrue(launcher.groups.isEmpty());
     }
 
     @Test

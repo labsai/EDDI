@@ -2504,7 +2504,7 @@ It is opt-in by absence. The tool is assembled only when **all** of these hold:
 - the agent's LLM task has `enableBuiltInTools: true` and its whitelist names
   `delegate_to_group` (or omits the whitelist — honoured only under a group policy,
   like the other dynamic-agent tools);
-- a group policy governs the turn, its `dynamicAgents.enabled` is `true`, and its
+- a group policy governs the turn, its `dynamicAgents.enabled` and `allowDelegation` are `true`, and its
   **`dynamicAgents.allowedGroupTargets`** names at least one group. `null` or an
   empty list means **no** group — unlike `allowedDelegationTargets`, absence never
   means "any";
@@ -2529,25 +2529,31 @@ A standalone conversation (no group policy) never gets the tool: it has no
 |---|---|---|
 | `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
 
-When the model calls it, the tool checks, in this order: dynamic agents enabled;
+When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
 the group is on `allowedGroupTargets`; it is not the group of the discussion the
 turn belongs to; the conversation's user may **use** the group (the same USE check
-`converseWithAgent` applies to the agent it consults, and REST applies to
-`POST /groups/{groupId}/conversations`); the new discussion, one level deeper than
+`converseWithAgent` applies to the agent it consults: the user's own groups, groups shared with them
+directly and published groups count, a share with one of their teams does not); the new discussion, one level deeper than
 the current one, fits `eddi.groups.max-depth`; and `maxDelegationsPerTask`, which
 `delegateToGroup` and `converseWithAgent` count together. A refusal is returned to
 the model as text and starts nothing.
 
 The discussion runs as the conversation's user, under the **group's own** cost
-ceiling (`protocol.maxCostPerDiscussion`); the calling conversation's ceiling is not
-handed down, and the discussion's spend is not charged back to it. The tool
+ceiling (`protocol.maxCostPerDiscussion`). Nothing of the calling discussion is handed
+down: not its remaining budget, not its turn limit, not its cancel (a GROUP member's
+nested discussion inherits all three), and the new discussion's spend is not charged
+back to it. The tool
 waits for the answer for up to `delegationTimeoutSeconds`, cut to end five seconds
 (at most half) before the task's tool execution timeout (`toolTimeoutsMs` /
 `defaultToolTimeoutMs`, two minutes by default) so it can still answer. When the
 discussion takes longer, the tool answers with its `groupConversationId` and status
-`IN_PROGRESS`, and the discussion keeps running. A discussion that paused for a
-person, failed, was rejected or cancelled is reported with its status, never as an
-answer.
+`IN_PROGRESS`, and the discussion keeps running; its answer is read later through the
+REST API or the MCP tools, as for any discussion — the agent has no tool to fetch it.
+A discussion that paused for a person, failed, was rejected or cancelled is reported
+with its status, never as an answer. The wait also runs inside the calling member's
+own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
+default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
+the tool can answer.
 
 **Files.** When the agent's [`documents.sharing.delegation`](langchain.md#handing-files-to-a-delegated-agent)
 is on and the conversation holds a stored file, the tool takes a third argument,
@@ -2561,4 +2567,6 @@ from the calling conversation, which it accepts only when that conversation can
 read them (as for a nested group), and every member is granted them. The result
 names what was handed on, what was refused and why, and anything the discussion did
 not take. Each delivered file is audited and counted under
-`eddi_attachment_shared_total{path="group_delegation"}`.
+`eddi_attachment_shared_total{path="group_delegation"}`. When the wait ends first,
+the files handed over are audited as delivered once the discussion has reported its
+id, without confirming each; if it has not reported one yet, they are not audited.

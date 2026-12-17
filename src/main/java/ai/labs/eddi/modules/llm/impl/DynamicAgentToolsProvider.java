@@ -668,10 +668,11 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      * <ul>
      * <li>the whitelist allows {@value #DELEGATE_TO_GROUP_SLUG} and a launcher is
      * wired;</li>
-     * <li>a group policy governs this turn, its {@code enabled} is on and its
-     * {@code allowedGroupTargets} names at least one group. A standalone
-     * conversation gets the permissive default, whose list is empty, so it never
-     * gets the tool: no configuration surface could have allowed it;</li>
+     * <li>a group policy governs this turn, its {@code enabled} and
+     * {@code allowDelegation} are on and its {@code allowedGroupTargets} names at
+     * least one group. A standalone conversation gets the permissive default, whose
+     * list is empty, so it never gets the tool: no configuration surface could have
+     * allowed it;</li>
      * <li>the depth of the discussion this turn belongs to is known
      * ({@code context:groupDepth}) and one more level still fits
      * {@code eddi.groups.max-depth} — the tool is offered inside a member turn only
@@ -685,7 +686,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                                         DynamicAgentConfig dynamicConfig) {
         GroupDiscussionLauncher launcher = groupLauncher;
         if (!allows(whitelist, whitelistOmitted, DELEGATE_TO_GROUP_SLUG) || launcher == null || !hasGroupPolicy(memory)
-                || !dynamicConfig.isEnabled() || !hasGroupTargets(dynamicConfig)) {
+                || !dynamicConfig.isEnabled() || !dynamicConfig.isAllowDelegation() || !hasGroupTargets(dynamicConfig)) {
             return;
         }
         Integer groupDepth = resolveGroupDepth(memory);

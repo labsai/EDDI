@@ -160,7 +160,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
     }
 
     @Test
-    @DisplayName("not whitelisted, no launcher, policy disabled, or depth unknown: absent")
+    @DisplayName("not whitelisted, no launcher, policy disabled, delegation off, or depth unknown: absent")
     void absentWithoutEachGate() {
         governedBy(policy(List.of(GROUP)), "0");
         assertTrue(assemble(provider(true), List.of("converse_with_agent"), null).stream().noneMatch(DelegateToGroupTool.class::isInstance));
@@ -170,6 +170,12 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         var disabled = policy(List.of(GROUP));
         disabled.setEnabled(false);
         governedBy(disabled, "0");
+        assertTrue(assemble(provider(true), WHITELIST, null).isEmpty());
+
+        memory = new ConversationMemory(CALLER, "agent-a", 1, "user-1");
+        var noDelegation = policy(List.of(GROUP));
+        noDelegation.setAllowDelegation(false);
+        governedBy(noDelegation, "0");
         assertTrue(assemble(provider(true), WHITELIST, null).isEmpty());
 
         memory = new ConversationMemory(CALLER, "agent-a", 1, "user-1");

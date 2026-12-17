@@ -31,18 +31,24 @@
 - **"Not offered inside a member turn unless nested groups are allowed there"** is read as depth headroom: the tool is
   assembled only when `context:groupDepth` is readable (exact-key read, current step then earlier steps) and one more
   level fits `eddi.groups.max-depth`. No separate nested-groups flag exists.
-- **Guards in order:** enabled → allow-list (exact match; empty refuses) → not the turn's own group → USE check on the
-  group as the bound user (the same `principalMayUse` predicate `converseWithAgent` uses) → depth →
+- **Guards in order:** enabled and `allowDelegation` (a group that switched delegation off gets neither delegation
+  tool) → allow-list (exact match; empty refuses) → not the turn's own group → USE check on the
+  group as the bound user (the same `principalMayUse` predicate `converseWithAgent` uses: own, directly shared and
+  published groups; a team share does not count) → depth →
   `maxDelegationsPerTask` (counted together with `converseWithAgent`) → files → start.
 - **Files: names only (I1).** Names are resolved against the conversation's own listing and vetted under the
   delegation share policy (withheld, `maxFilesPerShare`, `maxSharesPerTurn`, `maxDepth`, MIME, part resolution);
   only vetted references go to the start, whose binder checks again that the source can read them. The result
   compares what the discussion holds with what was handed and names anything it did not take.
 - **Cost:** the discussion's own `protocol.maxCostPerDiscussion`; the caller's ceiling is not handed down and the
-  spend is not charged back (plan: "cost ceiling is the group's own").
+  spend is not charged back (plan: "cost ceiling is the group's own"). Unlike a GROUP member's nested discussion,
+  the calling discussion's remaining budget, turn limit and cancel are not inherited either.
 - **Timeout:** the tool waits `delegationTimeoutSeconds`, cut to end before the task's tool execution timeout (5 s
   margin, at most half), then answers with the `groupConversationId` and `IN_PROGRESS`; the discussion keeps
-  running. Paused, failed, rejected and cancelled discussions are reported as statuses, never as answers.
+  running (no tool fetches the late answer; REST/MCP do). The wait runs inside the member's own turn, so
+  `delegationTimeoutSeconds` must stay below the calling group's `protocol.agentTimeoutSeconds` (180 s default) —
+  documented, not enforced. Paused, failed, rejected and cancelled discussions are reported as statuses, never as
+  answers.
 
 ### What's next
 
