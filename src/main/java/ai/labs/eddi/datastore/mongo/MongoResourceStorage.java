@@ -425,14 +425,22 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!ObjectId.isValid(id)) {
             return false;
         }
-        // One updateOne $set on the live row: no read, and no other field is rewritten.
-        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)), Updates.set(fieldName, value)).getMatchedCount() > 0;
+        // One pipeline updateOne on the live row: no read, no other field rewritten.
+        // Not
+        // $max: it orders by BSON type, so a stored date or string would never be
+        // raised.
+        String current = "$" + fieldName;
+        Document keepOrRaise = new Document("$cond", List.of(
+                new Document("$and", List.of(new Document("$isNumber", current), new Document("$gt", List.of(current, value)))),
+                current, value));
+        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)),
+                List.of(new Document("$set", new Document(fieldName, keepOrRaise)))).getMatchedCount() > 0;
     }
 
     @Override

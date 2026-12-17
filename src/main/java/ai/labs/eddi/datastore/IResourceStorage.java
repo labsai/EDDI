@@ -59,7 +59,7 @@ public interface IResourceStorage<T> {
     }
 
     /**
-     * Guards {@link #setNumberField}: the name becomes part of a MongoDB update
+     * Guards {@link #raiseNumberField}: the name becomes part of a MongoDB update
      * path and a PostgreSQL JSON path, so only plain top-level names are accepted.
      */
     static void requireTopLevelFieldName(String fieldName) {
@@ -330,9 +330,13 @@ public interface IResourceStorage<T> {
     }
 
     /**
-     * Sets one top-level numeric field of the <em>current</em> version of a
+     * Raises one top-level numeric field of the <em>current</em> version of a
      * resource in place, in a single write, leaving every other field and the
-     * version untouched. Nothing is read first and nothing is historized.
+     * version untouched: the stored value becomes {@code value} unless it already
+     * is a larger number (a value that is not a number is replaced). Nothing is
+     * read first and nothing is historized. Monotonic, so two writers that stamp
+     * the same resource out of order (a turn that moved to another node, a slow
+     * write) cannot move it backwards.
      * <p>
      * For bookkeeping fields such as a descriptor's {@code lastModifiedOn}, which
      * every conversation turn stamps: a read-modify-write costs three reads and a
@@ -346,20 +350,24 @@ public interface IResourceStorage<T> {
      * @param fieldName
      *            a top-level field name (letters, digits, underscore)
      * @return {@code false} when there is no current version of {@code id} (it was
-     *         deleted or never existed), so nothing was written
+     *         deleted or never existed), so nothing was written; {@code true} when
+     *         it exists, also when the stored value was already larger
      * @throws UnsupportedOperationException
      *             when the backend cannot do it; callers fall back to a full write
+     *             (for a descriptor stamp: a read-modify-write that keeps the
+     *             larger value too, but is not atomic; both shipped storages
+     *             implement this)
      */
-    default boolean setNumberField(String id, String fieldName, long value) {
+    default boolean raiseNumberField(String id, String fieldName, long value) {
         throw new UnsupportedOperationException(
-                "setNumberField is not implemented by " + getClass().getName());
+                "raiseNumberField is not implemented by " + getClass().getName());
     }
 
     /**
      * Sets top-level fields of the <em>current</em> version of a resource in place,
-     * in a single conditional write — like {@link #setNumberField}, nothing is read
-     * first, nothing is historized, and every other field and the version stay as
-     * they are.
+     * in a single conditional write — like {@link #raiseNumberField}, nothing is
+     * read first, nothing is historized, and every other field and the version stay
+     * as they are.
      * <p>
      * The condition makes it a compare-and-set: when {@code guardField} is not
      * null, the write happens only if the stored document's {@code guardField} is

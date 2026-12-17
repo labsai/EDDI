@@ -3286,11 +3286,43 @@
 ,"description":"TXT lookups of sender authentication by result; cached=true was answered from the cache. Sustained tempfail: TXT lookups are failing temporarily; an unreachable resolver (eddi.email.dns.servers) is one possible cause. budget_exhausted is a local limit, not a DNS failure: a message needed more DKIM key and DMARC record lookups than eddi.email.dns.max-lookups-per-message allows, and the lookups past it were not sent."
 }
 ,{
+"id":500
+,"type":"timeseries"
+,"title":"DKIM signatures by algorithm and key size"
+,"datasource":{"type":"prometheus","uid":"${datasource}"}
+,"gridPos":{"h":7,"w":24,"x":0,"y":60}
+,"targets":[
+{
+"datasource":{"type":"prometheus","uid":"${datasource}"}
+,"expr":"sum by (algorithm, key_bits) (rate(eddi_email_dkim_signatures_total{job=~\"$job\", outcome=\"pass\"}[$__rate_interval]))"
+,"legendFormat":"{{algorithm}} {{key_bits}}"
+,"refId":"A"
+}
+]
+,"fieldConfig":{
+"defaults":{
+"unit":"ops"
+,"color":{"mode":"palette-classic"}
+}
+,"overrides":[]
+}
+,"options":{
+"legend":{
+"displayMode":"list"
+,"placement":"bottom"
+,"showLegend":true
+,"calcs":[]
+}
+,"tooltip":{"mode":"multi","sort":"desc"}
+}
+,"description":"Passing DKIM signatures on inbound mail by the algorithm EDDI checked and the published key's size (bucketed; 256 is Ed25519). Shows how much mail with a cryptographically passing signature rests on ed25519-sha256 or on RSA keys of 1024-2047 bits, the classes docs/cryptography.md flags. Counted, never refused."
+}
+,{
 "id":280
 ,"type":"timeseries"
 ,"title":"Inbound email by outcome"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":0,"y":60}
+,"gridPos":{"h":7,"w":12,"x":0,"y":67}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3322,7 +3354,7 @@
 ,"type":"timeseries"
 ,"title":"Mailbox poll duration"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":12,"y":60}
+,"gridPos":{"h":7,"w":12,"x":12,"y":67}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3354,7 +3386,7 @@
 ,"type":"timeseries"
 ,"title":"Mailbox cursor resets"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":0,"y":67}
+,"gridPos":{"h":7,"w":12,"x":0,"y":74}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3386,7 +3418,7 @@
 ,"type":"timeseries"
 ,"title":"Stranded email turns resolved"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":12,"y":67}
+,"gridPos":{"h":7,"w":12,"x":12,"y":74}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3418,7 +3450,7 @@
 ,"type":"timeseries"
 ,"title":"Processed mail marking"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":0,"y":74}
+,"gridPos":{"h":7,"w":12,"x":0,"y":81}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3450,7 +3482,7 @@
 ,"type":"timeseries"
 ,"title":"Email replies by outcome"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":12,"y":74}
+,"gridPos":{"h":7,"w":12,"x":12,"y":81}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3482,7 +3514,7 @@
 ,"type":"timeseries"
 ,"title":"Email reply latency"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":0,"y":81}
+,"gridPos":{"h":7,"w":12,"x":0,"y":88}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3514,7 +3546,7 @@
 ,"type":"timeseries"
 ,"title":"Email suppressions added, S/MIME certificate days left"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"gridPos":{"h":7,"w":12,"x":12,"y":81}
+,"gridPos":{"h":7,"w":12,"x":12,"y":88}
 ,"targets":[
 {
 "datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -3561,7 +3593,7 @@
 ,"title":"Channel config refusals"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
 ,"description":"Saves refused (`eddi_channel_config_rejected_total`), undeclared `platformConfig` keys the router dropped from stored documents (`eddi_channel_config_keys_dropped_total`, once per document version and key) and sends whose connection could not be resolved (`eddi_channel_credential_refused_total`), by channel `type`. A dropped key means a document reached the store without save validation; a credential refusal means a connection changed after the integration was saved."
-,"gridPos":{"h":7,"w":24,"x":0,"y":88}
+,"gridPos":{"h":7,"w":24,"x":0,"y":95}
 ,"targets":[
 {
 "refId":"A"

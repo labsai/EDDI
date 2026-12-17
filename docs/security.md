@@ -78,16 +78,40 @@ The Keycloak admin console is at `http://localhost:8180/admin` — bound to `127
 | `quarkus.oidc.application-type` | Runtime       | `service`                           | Bearer-only mode (no login redirects)           |
 | `authorization.enabled`        | Runtime        | `${quarkus.oidc.tenant-enabled}`    | Fine-grained `@RolesAllowed` authorization      |
 | `quarkus.oidc.token.audience`  | Runtime        | `eddi-backend`                      | The `aud` an access token must carry            |
-| `quarkus.oidc.token-cache.max-size` | Runtime   | `1000`                              | Caches the per-request userinfo lookup (`0` disables) |
-| `quarkus.oidc.token-cache.time-to-live` | Runtime | `3M`                              | How long a cached entry stays valid |
+| `quarkus.oidc.token.signature-algorithm` | Runtime | *(unset: any asymmetric algorithm)* | The one algorithm a token may be signed with — see [Token Signature Algorithm](#token-signature-algorithm) |
+| `quarkus.oidc.token-cache.max-size` | Runtime   | `25000`                             | Caches the per-request userinfo lookup (`0` disables) |
+| `quarkus.oidc.token-cache.time-to-live` | Runtime | `3M`                              | Age after which the clean-up timer removes an entry |
 | `quarkus.oidc.token-cache.clean-up-timer-interval` | Runtime | `5M`                    | How often stale entries are swept |
 
 > **The token cache defers a revocation check, not a validation.** Signature, expiry and
 > audience are verified on every request, before the cache is consulted. What it caches is the
 > userinfo lookup — which doubles as the session-revocation check, since Keycloak refuses
-> userinfo for a logged-out session. So a session killed in Keycloak keeps working here for up
-> to `time-to-live` (3 minutes). Set `max-size=0` to disable the cache and pay a Keycloak
+> userinfo for a logged-out session. Set `max-size=0` to disable the cache and pay a Keycloak
 > round trip per request instead.
+>
+> **Revocation window:** a cached entry is not age-checked when it is read; every
+> `clean-up-timer-interval` the timer removes entries older than `time-to-live`, so an entry
+> lives 3 to 8 minutes from insertion with the shipped values. A session logged out in Keycloak
+> therefore keeps working for 0 to 8 minutes after the logout, and never past its access token's
+> own expiry, which is verified on every request before the cache is read (5 minutes with
+> Keycloak's default tokens), plus any `quarkus.oidc.token.lifespan-grace`, which Quarkus accepts after expiry and EDDI does not set. A shorter `time-to-live` or `clean-up-timer-interval` shortens that
+> window at the price of more userinfo calls; a longer one lengthens it.
+>
+> `max-size` bounds memory. With the clean-up timer running it does not affect the revocation
+> window, and an entry is only added after its token was verified. Without
+> `clean-up-timer-interval` no sweep runs and entries leave only by eviction, so `max-size` would
+> then decide how long a stale entry survives (still bounded by token expiry, plus any `quarkus.oidc.token.lifespan-grace`). The shipped
+> configuration sets the interval; keep it set.
+
+> **Sizing the token cache.** When the cache is full, quarkus-oidc evicts
+> the oldest entry, so a cache smaller than its working set falls back to one userinfo call per
+> request. The working set is every access token first seen within the entry lifetime above —
+> with Keycloak's default 5-minute access tokens, about two entries per concurrently active
+> user. The default of 25,000 covers roughly 12,000 active users. Each entry holds the access
+> token plus the userinfo response and its parsed form, an estimated 3–5 KB, so a full cache
+> takes about 75–125 MB of heap, and only while that many users are active. For more users,
+> raise `QUARKUS_OIDC_TOKEN_CACHE_MAX_SIZE` rather than lengthening `time-to-live`, which would
+> lengthen the revocation window.
 
 > **Audience validation.** Quarkus verifies `aud` on an *access* token only when
 > `quarkus.oidc.token.audience` is set. Without it EDDI accepts any token the realm
@@ -103,6 +127,41 @@ The Keycloak admin console is at `http://localhost:8180/admin` — bound to `127
 >
 > This also applies to the `/v1` adapter when it runs in `authenticated` mode, and to any
 > deployment pointed at its own identity provider rather than the shipped realm.
+
+### Token Signature Algorithm
+
+The identity provider chooses how its tokens are signed, and by default quarkus-oidc accepts any
+asymmetric algorithm the provider's published keys (its JWKS) support: RS256 to RS512, PS256 to
+PS512, ES256 to ES512 and EdDSA. A forged token needs no database access, only the network, so this
+is the signature an attacker who can break a weak key reaches first (see
+[Cryptography](cryptography.md)).
+
+`quarkus.oidc.token.signature-algorithm` (environment variable
+`QUARKUS_OIDC_TOKEN_SIGNATURE_ALGORITHM`) narrows that to **one** algorithm. Accepted values:
+`RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EDDSA`. Unset, the
+default, keeps today's behaviour. A token signed with any other algorithm answers `401`.
+
+- It is a single value, not a list. Rotating the realm from one algorithm to another means changing
+  it at the same moment, or leaving it unset during the rotation.
+- It does not constrain the **key size**. `RS256` accepts a 2048-bit realm key as readily as a
+  4096-bit one; the size is set where the key is generated.
+- Before setting it, make the provider sign with that algorithm. In Keycloak that is *Realm settings →
+  Tokens → Default signature algorithm*, plus a key of that type under *Realm settings → Keys*.
+  Otherwise every request answers `401`.
+
+**Recommended:** `ES384`, or `RS256` with a realm key of at least 3072 bits, rather than `ES256` or a
+2048-bit RSA key. EDDI does not warn at startup about a weak issuer key: the key set quarkus-oidc
+loads is internal to it, and fetching the JWKS a second time would run with different TLS and proxy
+settings than quarkus-oidc's own. Check it by hand instead — the key set is public:
+
+```bash
+# jwks_uri from the discovery document, then each key's type, curve and RSA size
+JWKS=$(curl -s "$QUARKUS_OIDC_AUTH_SERVER_URL/.well-known/openid-configuration" | jq -r .jwks_uri)
+curl -s "$JWKS" | jq '.keys[] | select(.use != "enc") | {kid, kty, alg, crv, rsa_bits: (if .n then ((.n | length) * 6) else null end)}'
+```
+
+`crv: "P-256"`, or `rsa_bits` near 2048, is the weak case. (`rsa_bits` is estimated from the length
+of the base64url modulus, so it can read a few bits high: 2048 shows as 2052, 4096 as 4098.)
 
 > **Important:** `quarkus.oidc.enabled` is a **build-time** property — it cannot be changed at container start. The OIDC extension must always be active in the binary. Use `quarkus.oidc.tenant-enabled` (runtime) to toggle auth on/off via environment variables.
 
@@ -359,6 +418,8 @@ A valid token from your realm is not, by itself, a reason to answer. Two layers 
 
 - **`quarkus.security.jaxrs.deny-unannotated-endpoints=true`.** A JAX-RS resource method with no security annotation — `@RolesAllowed`, `@PermitAll`, `@Authenticated` or `@DenyAll`, on the method, its class, or the resource interface — is refused to everyone. Every deliberately public endpoint says so with `@PermitAll`: the SPA shells (`/manage`, `/chat`, `/welcome`, `/workforce`), the OAuth callback `/connections/callback`, the Slack webhook (signature-verified in the handler) and A2A discovery. `EndpointSecurityAnnotationsTest` walks every compiled resource and fails the build on a method that says nothing, so the safe default cannot turn into an outage. Like every rule here it applies only while authorization is on.
 - **Roles on the surfaces that used to ask only for a token:** `/q/metrics` and the API description (table above), `GET /a2a/agents` (`eddi-admin`, `eddi-editor`, `eddi-user` — the tier the A2A JSON-RPC endpoint requires), the per-conversation `/conversationstore/conversations/**` operations (any EDDI role, on top of the owner check), and `/v1` in `authenticated` mode — see below.
+
+**`/v1` in permit mode only takes canonical paths.** With OIDC on and `eddi.openai-compat.http-policy=permit`, `OpenAiPermitModeAuthMechanism` gives `/v1` requests the anonymous identity so OIDC never sees the adapter's shared key; it verifies and grants nothing. It acts only on a path that is already canonical and lies under `/v1` both as the router reads it and fully normalized: a matrix parameter (`;`), an empty or dot segment, a backslash or NUL, or a percent-encoded slash, backslash, dot, semicolon, percent sign or NUL leaves the request to OIDC (fail closed: such a spelling may be routed outside `/v1`). One visible effect: `GET /v1/models/{id}` with an agent name containing `/`, `%`, `;` or `\`, which OpenAI SDKs send percent-encoded (`/v1/models/Sales%2FSupport`), gets OIDC's `401` instead of the adapter's answer; address the agent by its canonical id (see [Open WebUI integration](open-webui-integration.md)). That check is the mechanism's own: Quarkus 4.0.2.1 additionally answers `400` before authentication to paths that become a dot segment, backslash or NUL after decoding, or that combine `%2F` with a matrix parameter, but EDDI does not rely on it. `OpenAiPermitModePathTraversalIT` sends traversal spellings such as `/v1/..%2fagentstore/...` and `/v1/%2e%2e/agentstore/...` to a booted instance with OIDC on and checks that none reaches a protected resource without a token.
 
 **`/v1` in OIDC mode.** With `eddi.openai-compat.http-policy=authenticated`, `OpenAiAuthFilter` requires `eddi-admin`, `eddi-editor` or `eddi-user` — the roles `POST /agents/{id}/start` and A2A require — and answers `403` (`insufficient_permissions`) to any other token. The default `permit` mode is unchanged: its credential is the shared API key, and the caller is Open WebUI acting for its own users, who hold no EDDI identity.
 
@@ -1437,6 +1498,12 @@ if no TLS certificate is detected.
 Configure your reverse proxy to terminate TLS and forward traffic to EDDI
 on `localhost:7070`. This is the standard production pattern.
 
+**Offer hybrid post-quantum key exchange (`X25519MLKEM768`) and TLS 1.3 at the
+proxy.** It decides what every browser and API client gets, and traffic recorded
+today with a classical key exchange can be decrypted later. The proxy needs OpenSSL
+3.5 or later, or BoringSSL. How to set and verify it, and which certificates to
+present: [Cryptography → Operator guidance](cryptography.md#operator-guidance).
+
 **HSTS.** Once the public origin is https only, set
 `eddi.security.hsts.enabled=true` (`EDDI_SECURITY_HSTS_ENABLED`): every response then
 carries `Strict-Transport-Security: max-age=31536000` (`eddi.security.hsts.max-age`), so
@@ -1456,7 +1523,11 @@ quarkus.http.ssl-port=8443
 quarkus.http.insecure-requests=disabled
 ```
 
-For post-quantum key exchange (`X25519MLKEM768`) and what the JDK supports today, see [Cryptography → TLS key exchange](cryptography.md#tls-key-exchange).
+The groups the server offers are the JVM's defaults: with the production image's JDK a
+client that supports it negotiates `X25519MLKEM768`. A `jdk.tls.namedGroups` setting
+changes the list for the whole JVM, this server included. See
+[Cryptography → TLS key exchange](cryptography.md#tls-key-exchange) and
+[Operator guidance](cryptography.md#operator-guidance).
 
 ### Internal Traffic
 
@@ -1490,6 +1561,30 @@ For audited false positives, EDDI provides override files at the repository root
 - **`.gitleaksignore`** — Suppress specific Gitleaks fingerprints with justification
 
 Both files should be reviewed periodically to ensure suppressions remain valid.
+
+### Dependency Advisories Assessed and Not Overridden
+
+Advisories in a BOM-managed dependency that were analysed and found unreachable, so the
+version follows the Quarkus BOM. Record the reasoning here so it is not redone, and revisit
+it when the code path it depends on changes.
+
+- **MongoDB Java driver, JAVA-6267 / CVE-2026-141347** ("remote code execution via
+  unvalidated discriminator-driven class loading in POJO decoding", fixed in driver
+  [5.16.0](https://github.com/mongodb/mongo-java-driver/releases/tag/r5.16.0); the Quarkus
+  4.0.2.1 BOM pins 5.14.0; assessed 2026-12-16). The flaw is in
+  `org.bson.codecs.pojo.DiscriminatorLookup`, which loads and initialises the class a document's
+  `_t` names. It is only consulted for a POJO class model with discriminators enabled
+  (`@BsonDiscriminator`, `enableDiscriminator(true)` or a convention that enables it). Not
+  reachable in EDDI: the driver's default codec registry holds no `PojoCodecProvider`, EDDI's own
+  client (`PersistenceModule`) adds only value, document, iterable, map and Jackson codecs, `src/main`
+  has no `@BsonDiscriminator`, and the MongoDB Atlas RAG store (`langchain4j-mongodb-atlas`)
+  registers its two POJOs without discriminators — a probe against the 5.14.0 jars decoding a
+  `_t` that names a class with a static initialiser never ran it. The quarkus-mongodb-client
+  extension's own client is never injected. **Trivy will still flag `org.mongodb:bson` 5.14.0
+  once the advisory is in its database** (it was not on the assessment date). Then either take
+  a Quarkus release whose BOM moves the driver to 5.16.0 or later, or pin every `org.mongodb`
+  artifact, `bson-record-codec` included, to one 5.x version in `pom.xml`. Re-assess if EDDI
+  ever adds a `PojoCodecProvider` or a `@BsonDiscriminator`.
 
 ### Installer Downloads
 

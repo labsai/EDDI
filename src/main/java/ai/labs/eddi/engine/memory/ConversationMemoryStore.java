@@ -38,20 +38,27 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.BsonArray;
+import org.bson.BsonBinaryReader;
 import org.bson.BsonDocument;
 import org.bson.BsonDocumentReader;
 import org.bson.BsonDocumentWriter;
+import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNumber;
+import org.bson.BsonType;
 import org.bson.BsonValue;
+import org.bson.ByteBuf;
 import org.bson.Document;
 import org.bson.RawBsonDocument;
 import org.bson.codecs.BsonDocumentCodec;
 import org.bson.codecs.DecoderContext;
 import org.bson.codecs.EncoderContext;
 import org.bson.conversions.Bson;
+import org.bson.io.BasicOutputBuffer;
+import org.bson.io.BsonInput;
 import org.bson.types.ObjectId;
 import org.jboss.logging.Logger;
 
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -494,32 +501,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         // below: it is what the retry precondition compares against, and it is what a
         // conflict report must name.
         final long loadedRevision = snapshot.getRevision();
-        BsonDocument encoded = encodeWithTailOnly(snapshot, baseline);
-
-        List<Bson> operations = new ArrayList<>();
-        for (var field : encoded.entrySet()) {
-            if (!APPEND_HANDLED_KEYS.contains(field.getKey())) {
-                operations.add(Updates.set(field.getKey(), field.getValue()));
-            }
-        }
-        for (String key : ConversationMemorySnapshot.TOP_LEVEL_KEYS) {
-            if (!APPEND_HANDLED_KEYS.contains(key) && !encoded.containsKey(key)) {
-                operations.add(Updates.unset(key));
-            }
-        }
-        operations.add(Updates.pushEach(KEY_CONVERSATION_STEPS, List.copyOf(encoded.getArray(KEY_CONVERSATION_STEPS))));
-        operations.add(Updates.pushEach(KEY_CONVERSATION_OUTPUTS, List.copyOf(encoded.getArray(KEY_CONVERSATION_OUTPUTS))));
-        operations.add(Updates.inc(KEY_REVISION, 1L));
         final Long fenceToken = snapshot.getFenceToken();
-        if (fenceToken != null) {
-            // $max: the stored fence only ever grows, whichever fenced writer lands last.
-            operations.add(Updates.max(KEY_FENCE, fenceToken));
-        }
-        Bson update = Updates.combine(operations);
+        RawAppendUpdate append = rawAppendUpdate(encodeWithTailOnlyRaw(snapshot, baseline), fenceToken);
+        RawBsonDocument update = append.update();
         // What the append adds to whatever document it lands on, for the size re-check
-        // of a merged append (only computed when there is a limit and a retry).
+        // of a merged append.
         Long maxDocumentBytes = snapshot.getMaxDocumentBytes();
-        long tailBytes = -1;
+        long tailBytes = append.tailBytes();
 
         long attemptRevision = loadedRevision;
         for (int attempt = 1;; attempt++) {
@@ -573,10 +561,6 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 // retry lands the tail on the winner's longer document. Re-checked against
                 // the document as it stands at storedRevision, and the retry is bound to
                 // that revision: a further write in between misses and is checked again.
-                if (tailBytes < 0) {
-                    tailBytes = bsonSize(new BsonDocument(KEY_CONVERSATION_STEPS, encoded.getArray(KEY_CONVERSATION_STEPS))
-                            .append(KEY_CONVERSATION_OUTPUTS, encoded.getArray(KEY_CONVERSATION_OUTPUTS)));
-                }
                 long merged = storedSize.longValue() + tailBytes;
                 if (merged > maxDocumentBytes) {
                     throw new ConversationTooLargeException(conversationId, merged, maxDocumentBytes);
@@ -658,8 +642,31 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      * byte-for-byte what {@code replaceOne} would have written for the same fields
      * — but with the two arrays swapped for their new tails first, so the stored
      * history is neither re-serialized nor re-sent.
+     * <p>
+     * Encoded once, to BSON bytes: the Jackson codec produces bytes and pipes them
+     * into a {@code BsonBinaryWriter} as one copy, and {@link #rawAppendUpdate}
+     * cuts the update out of those bytes. The update used to be built from a
+     * {@link BsonDocument} tree of the same encoding, which the driver then walked
+     * and serialised a second time.
      */
-    private BsonDocument encodeWithTailOnly(ConversationMemorySnapshot snapshot, int baseline) {
+    RawBsonDocument encodeWithTailOnlyRaw(ConversationMemorySnapshot snapshot, int baseline) {
+        var steps = snapshot.getConversationSteps();
+        var outputs = snapshot.getConversationOutputs();
+        snapshot.setConversationSteps(new ArrayList<>(steps.subList(baseline, steps.size())));
+        snapshot.setConversationOutputs(new ArrayList<>(outputs.subList(baseline, outputs.size())));
+        try {
+            return new RawBsonDocument(snapshot, conversationCollectionObject.getCodecRegistry().get(ConversationMemorySnapshot.class));
+        } finally {
+            snapshot.setConversationSteps(steps);
+            snapshot.setConversationOutputs(outputs);
+        }
+    }
+
+    /**
+     * The tree encoding the append used before {@link #encodeWithTailOnlyRaw}: kept
+     * only so a test can prove both produce the same update.
+     */
+    BsonDocument encodeWithTailOnly(ConversationMemorySnapshot snapshot, int baseline) {
         var steps = snapshot.getConversationSteps();
         var outputs = snapshot.getConversationOutputs();
         snapshot.setConversationSteps(new ArrayList<>(steps.subList(baseline, steps.size())));
@@ -673,6 +680,206 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             snapshot.setConversationSteps(steps);
             snapshot.setConversationOutputs(outputs);
         }
+    }
+
+    /**
+     * The update the append used to build from {@link #encodeWithTailOnly}, and the
+     * tail size it computed from it: kept only for the comparison test.
+     */
+    static Bson treeAppendUpdate(BsonDocument encoded, Long fenceToken) {
+        List<Bson> operations = new ArrayList<>();
+        for (var field : encoded.entrySet()) {
+            if (!APPEND_HANDLED_KEYS.contains(field.getKey())) {
+                operations.add(Updates.set(field.getKey(), field.getValue()));
+            }
+        }
+        for (String key : ConversationMemorySnapshot.TOP_LEVEL_KEYS) {
+            if (!APPEND_HANDLED_KEYS.contains(key) && !encoded.containsKey(key)) {
+                operations.add(Updates.unset(key));
+            }
+        }
+        operations.add(Updates.pushEach(KEY_CONVERSATION_STEPS, List.copyOf(encoded.getArray(KEY_CONVERSATION_STEPS))));
+        operations.add(Updates.pushEach(KEY_CONVERSATION_OUTPUTS, List.copyOf(encoded.getArray(KEY_CONVERSATION_OUTPUTS))));
+        operations.add(Updates.inc(KEY_REVISION, 1L));
+        if (fenceToken != null) {
+            operations.add(Updates.max(KEY_FENCE, fenceToken));
+        }
+        return Updates.combine(operations);
+    }
+
+    /** See {@link #treeAppendUpdate}. */
+    static long treeTailBytes(BsonDocument encoded) {
+        return bsonSize(new BsonDocument(KEY_CONVERSATION_STEPS, encoded.getArray(KEY_CONVERSATION_STEPS))
+                .append(KEY_CONVERSATION_OUTPUTS, encoded.getArray(KEY_CONVERSATION_OUTPUTS)));
+    }
+
+    /**
+     * An append's update document, and the size the pushed tails add to the
+     * document they land on.
+     */
+    record RawAppendUpdate(RawBsonDocument update, long tailBytes) {
+    }
+
+    /**
+     * The append's update, cut out of the snapshot's encoded bytes:
+     * <ul>
+     * <li>{@code $set} — every top-level element except
+     * {@link #APPEND_HANDLED_KEYS}, copied verbatim (type, name and value bytes) in
+     * encoding order;</li>
+     * <li>{@code $unset} — every key of
+     * {@link ConversationMemorySnapshot#TOP_LEVEL_KEYS} the encoding left out, in
+     * that set's iteration order, valued {@code ""};</li>
+     * <li>{@code $push} — {@code {$each: tail}} for the step and output arrays,
+     * each array's bytes copied verbatim;</li>
+     * <li>{@code $inc} {@code _rev} by {@code 1L}, and {@code $max} of
+     * {@code _fence} when the write is fenced.</li>
+     * </ul>
+     * That is the field order, the operator order and the BSON types
+     * {@code Updates.combine} produced for the same operations
+     * ({@link #treeAppendUpdate}), so the server receives the same update and
+     * leaves the same document behind. Nested content is copied, never decoded.
+     */
+    static RawAppendUpdate rawAppendUpdate(RawBsonDocument encoded, Long fenceToken) {
+        ByteBuf source = encoded.getByteBuffer();
+        byte[] bytes = new byte[source.remaining()];
+        source.get(bytes);
+        int stepsStart = -1;
+        int stepsEnd = -1;
+        int outputsStart = -1;
+        int outputsEnd = -1;
+        // Element boundaries of the fields to $set: [start, end) pairs.
+        int[] setElements = new int[16];
+        int setCount = 0;
+        Set<String> present = new HashSet<>();
+        try (BsonBinaryReader reader = new BsonBinaryReader(ByteBuffer.wrap(bytes))) {
+            BsonInput input = reader.getBsonInput();
+            reader.readStartDocument();
+            while (true) {
+                int elementStart = input.getPosition();
+                BsonType type = reader.readBsonType();
+                if (type == BsonType.END_OF_DOCUMENT) {
+                    break;
+                }
+                String name = reader.readName();
+                int valueStart = input.getPosition();
+                reader.skipValue();
+                int end = input.getPosition();
+                if (!present.add(name)) {
+                    // A tree keeps the last of two equal keys; copied verbatim, both would
+                    // reach $set and the server would refuse the whole update.
+                    throw new IllegalStateException("The encoded snapshot carries the top-level key '" + name
+                            + "' twice; the append cannot $set it");
+                }
+                if (KEY_CONVERSATION_STEPS.equals(name)) {
+                    requireArray(type);
+                    stepsStart = valueStart;
+                    stepsEnd = end;
+                } else if (KEY_CONVERSATION_OUTPUTS.equals(name)) {
+                    requireArray(type);
+                    outputsStart = valueStart;
+                    outputsEnd = end;
+                } else if (!APPEND_HANDLED_KEYS.contains(name)) {
+                    if (setCount * 2 + 2 > setElements.length) {
+                        setElements = Arrays.copyOf(setElements, setElements.length * 2);
+                    }
+                    setElements[setCount * 2] = elementStart;
+                    setElements[setCount * 2 + 1] = end;
+                    setCount++;
+                }
+            }
+        }
+        if (stepsStart < 0 || outputsStart < 0) {
+            // What BsonDocument.getArray answered for an absent key.
+            throw new BsonInvalidOperationException("Document does not contain key "
+                    + (stepsStart < 0 ? KEY_CONVERSATION_STEPS : KEY_CONVERSATION_OUTPUTS));
+        }
+
+        BasicOutputBuffer out = new BasicOutputBuffer(bytes.length + 256);
+        int documentStart = out.getPosition();
+        out.writeInt32(0);
+        if (setCount > 0) {
+            int operatorStart = startOperator(out, "$set");
+            for (int i = 0; i < setCount; i++) {
+                out.writeBytes(bytes, setElements[i * 2], setElements[i * 2 + 1] - setElements[i * 2]);
+            }
+            endDocument(out, operatorStart);
+        }
+        int unsetStart = -1;
+        for (String key : ConversationMemorySnapshot.TOP_LEVEL_KEYS) {
+            if (!APPEND_HANDLED_KEYS.contains(key) && !present.contains(key)) {
+                if (unsetStart < 0) {
+                    unsetStart = startOperator(out, "$unset");
+                }
+                // Updates.unset(key) is {key: ""}.
+                out.writeByte(BsonType.STRING.getValue());
+                out.writeCString(key);
+                out.writeString("");
+            }
+        }
+        if (unsetStart >= 0) {
+            endDocument(out, unsetStart);
+        }
+        int pushStart = startOperator(out, "$push");
+        writeEach(out, KEY_CONVERSATION_STEPS, bytes, stepsStart, stepsEnd);
+        writeEach(out, KEY_CONVERSATION_OUTPUTS, bytes, outputsStart, outputsEnd);
+        endDocument(out, pushStart);
+        int incStart = startOperator(out, "$inc");
+        out.writeByte(BsonType.INT64.getValue());
+        out.writeCString(KEY_REVISION);
+        out.writeInt64(1L);
+        endDocument(out, incStart);
+        if (fenceToken != null) {
+            // $max: the stored fence only ever grows, whichever fenced writer lands last.
+            int maxStart = startOperator(out, "$max");
+            out.writeByte(BsonType.INT64.getValue());
+            out.writeCString(KEY_FENCE);
+            out.writeInt64(fenceToken);
+            endDocument(out, maxStart);
+        }
+        endDocument(out, documentStart);
+
+        // {conversationSteps: [...], conversationOutputs: [...]}: length prefix, two
+        // array elements (type byte, name, terminator, value), document terminator.
+        long tailBytes = 4L + 1 + KEY_CONVERSATION_STEPS.length() + 1 + (stepsEnd - stepsStart) + 1 + KEY_CONVERSATION_OUTPUTS.length() + 1
+                + (outputsEnd - outputsStart) + 1;
+        return new RawAppendUpdate(new RawBsonDocument(out.getInternalBuffer(), 0, out.getPosition()), tailBytes);
+    }
+
+    /**
+     * What {@code BsonValue.asArray()} answered for a value of another type (a
+     * {@code null} included): the step and output tails must be arrays, or the
+     * copied {@code $each} would be malformed.
+     */
+    private static void requireArray(BsonType type) {
+        if (type != BsonType.ARRAY) {
+            throw new BsonInvalidOperationException(String.format("Value expected to be of type %s is of unexpected type %s", BsonType.ARRAY, type));
+        }
+    }
+
+    /**
+     * Writes {@code name: {} } up to its open body; returns where its length goes.
+     */
+    private static int startOperator(BasicOutputBuffer out, String name) {
+        out.writeByte(BsonType.DOCUMENT.getValue());
+        out.writeCString(name);
+        int start = out.getPosition();
+        out.writeInt32(0);
+        return start;
+    }
+
+    /** Terminates the document whose length prefix sits at {@code start}. */
+    private static void endDocument(BasicOutputBuffer out, int start) {
+        out.writeByte(0);
+        out.writeInt32(start, out.getPosition() - start);
+    }
+
+    /** {@code name: {$each: <array>}} with the array's encoded bytes. */
+    private static void writeEach(BasicOutputBuffer out, String name, byte[] bytes, int arrayStart, int arrayEnd) {
+        int start = startOperator(out, name);
+        out.writeByte(BsonType.ARRAY.getValue());
+        out.writeCString("$each");
+        out.writeBytes(bytes, arrayStart, arrayEnd - arrayStart);
+        endDocument(out, start);
     }
 
     private static long longOrUnversioned(Object value) {
@@ -1158,6 +1365,22 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         var updateConversationStateField = new Document("$set", new Document(KEY_CONVERSATION_STATE, conversationState.name()));
 
         conversationCollectionDocument.updateOne(new Document(OBJECT_ID, new ObjectId(conversationId)), updateConversationStateField);
+    }
+
+    /**
+     * One {@code findOneAndUpdate} that returns the state from before the write.
+     */
+    @Override
+    public ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        if (!isStorableId(conversationId)) {
+            return null;
+        }
+        Document before = conversationCollectionDocument.findOneAndUpdate(new Document(OBJECT_ID, new ObjectId(conversationId)),
+                Updates.set(KEY_CONVERSATION_STATE, conversationState.name()), new FindOneAndUpdateOptions()
+                        .projection(new Document(KEY_CONVERSATION_STATE, 1).append(OBJECT_ID, 0)).returnDocument(ReturnDocument.BEFORE));
+        Object previous = before == null ? null : before.get(KEY_CONVERSATION_STATE);
+        // Already written: an unknown value must not fail the end after the fact.
+        return PreviousConversationState.parse(previous == null ? null : previous.toString(), conversationId, conversationState);
     }
 
     @Override

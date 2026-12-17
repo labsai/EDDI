@@ -280,11 +280,11 @@ class ConversationServiceHitlCoverageTest {
         @DisplayName("ending an AWAITING_HUMAN conversation → audit + bookmark clear + schedule delete")
         void endAwaitingHuman_auditsAndClears() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
 
             conversationService.endConversation(CONVERSATION_ID, "admin-1");
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(scheduleStore).deleteSchedulesByName(anyString());
             verify(auditLedgerService, atLeastOnce()).submit(any());
         }
@@ -292,22 +292,22 @@ class ConversationServiceHitlCoverageTest {
         @Test
         @DisplayName("ending an AWAITING_HUMAN conversation with clearHitlBookmark throwing → swallowed")
         void endAwaitingHuman_bookmarkThrows_swallowed() throws Exception {
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doThrow(new RuntimeException("boom")).when(conversationMemoryStore).clearHitlBookmark(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID, "admin-1");
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
         }
 
         @Test
         @DisplayName("ending a READY conversation → no HITL audit/bookmark, schedule still disarmed unconditionally")
         void endReady_noHitlBookkeeping() throws Exception {
-            doReturn(ConversationState.READY).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.READY).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
 
             conversationService.endConversation(CONVERSATION_ID); // default actor overload
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(scheduleStore).deleteSchedulesByName(anyString());
             verifyNoInteractions(auditLedgerService);
         }

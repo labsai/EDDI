@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.audit.AuditKeyring;
+import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -226,6 +227,54 @@ class PostgresAuditStoreUnitTest {
         when(resultSet.wasNull()).thenReturn(true);
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv-1"),
                 "an empty chain must not look like a chain whose position 0 is taken");
+    }
+
+    /**
+     * The seed read: NULL (no row) is NO_ENTRIES, so the ledger skips the count; -1
+     * (rows that predate the sequence column) stays UNSEQUENCED, so it does not.
+     */
+    @Test
+    void maxSequenceOrNoEntries_tellsNoRowsFromLegacyRows() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+
+        when(resultSet.getLong(1)).thenReturn(0L);
+        when(resultSet.wasNull()).thenReturn(true);
+        assertEquals(IAuditStore.NO_ENTRIES, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-1L);
+        when(resultSet.wasNull()).thenReturn(false);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(4L);
+        assertEquals(4L, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /**
+     * NO_ENTRIES comes from SQL NULL only, never from the value: a corrupt or
+     * hand-edited row holding -2 (the sentinel's own value) or -5 must still be
+     * counted, not read as "no rows" and re-seeded at 0.
+     */
+    @Test
+    void maxSequenceOrNoEntries_aStoredNegativeBelowMinusOneIsUnsequencedNotNoEntries() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.wasNull()).thenReturn(false);
+
+        when(resultSet.getLong(1)).thenReturn(-2L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-5L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /** No result row at all is a driver oddity, not "no rows": count them. */
+    @Test
+    void maxSequenceOrNoEntries_noResultRowIsUnsequenced() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
     }
 
     /**
