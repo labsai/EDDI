@@ -349,7 +349,8 @@ public class DocumentStructureService {
         DocumentUnit unit = unitFor(selector, root, conversationId, config, manifest);
         boolean withImages = images != null && images.mode() != null;
         if (!withImages) {
-            Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount());
+            Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount(),
+                    limits != null ? limits : ExtractionLimits.defaults());
             if (fromParts.isPresent()) {
                 return fromParts.get();
             }
@@ -384,8 +385,7 @@ public class DocumentStructureService {
      * the pages to read; empty otherwise. Never opens the PDF.
      */
     private static Optional<UnitBlocks> blocksFromParts(IAttachmentStore store, String root, String conversationId, DocumentUnit unit,
-                                                        int pageCount) {
-        ExtractionLimits limits = ExtractionLimits.defaults();
+                                                        int pageCount, ExtractionLimits limits) {
         int last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
         Optional<List<Block>> text = DocumentParts.text(store, root, conversationId, unit.firstPage(), last);
         if (text.isEmpty()) {

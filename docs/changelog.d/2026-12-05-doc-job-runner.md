@@ -40,3 +40,6 @@ A large document is processed by a background job, never inside a turn, and neve
 ### Next
 
 WP-4.4a requests jobs (card-only forwarding, `attachments:processing`, the structure endpoint, the SSE progress event) and reads their state through `DocumentJobService.statusOfRoot`.
+
+Review round (2026-12-17): `max-job-minutes` is capped at one year so an absurd value cannot overflow `Duration`; the parts-based read keeps the caller's extraction limits; the window cursor of the structure stage cannot wrap; resumed runs never lower persisted progress; a reused outline repairs a missing root page count; the outline read checks its deadline after hashing.
+

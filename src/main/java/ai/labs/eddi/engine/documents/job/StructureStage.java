@@ -82,13 +82,14 @@ public class StructureStage implements DocumentJobStage {
         OutlinePart outline = outlineStage.ensure(context);
         int pages = outline.pageCount();
         int windowPages = context.windowPages();
-        double cost = context.progress().costUsd();
+        Progress prior = context.progress();
+        double cost = prior.costUsd();
         List<String> failed = new ArrayList<>();
         int windowsDone = 0;
         int pagesDone = 0;
         boolean beat = false;
-        for (int first = 1; first <= pages; first += windowPages) {
-            int last = Math.min(pages, first + windowPages - 1);
+        for (int first = 1; first <= pages;) {
+            int last = (int) Math.min(pages, (long) first + windowPages - 1);
             String unit = DocumentParts.windowUnit(first, last);
             Optional<WindowPart> stored = stored(store, root, conversation, unit);
             if (stored.isEmpty()) {
@@ -113,10 +114,12 @@ public class StructureStage implements DocumentJobStage {
             }
             windowsDone++;
             pagesDone += last - first + 1;
-            if (!context.heartbeat(new Progress(windowsDone, failed, pagesDone, pages, cost))) {
+            if (!context.heartbeat(
+                    new Progress(Math.max(windowsDone, prior.windowsDone()), failed, Math.max(pagesDone, prior.pagesDone()), pages, cost))) {
                 return context.progress();
             }
             beat = true;
+            first = last + 1;
         }
         if (!beat) {
             context.heartbeat(new Progress(windowsDone, failed, pagesDone, pages, cost));

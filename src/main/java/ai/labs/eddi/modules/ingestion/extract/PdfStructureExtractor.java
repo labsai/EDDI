@@ -2101,7 +2101,9 @@ public class PdfStructureExtractor {
             }
             return new OutlineReader(document, pageNumbers, pageCount, window.deadline(), warnings).sections();
         });
-        return new OutlinePart(pageCount, sha256(pdf), sections, List.copyOf(warnings));
+        String hash = sha256(pdf);
+        reader.requireBeforeReadDeadline();
+        return new OutlinePart(pageCount, hash, sections, List.copyOf(warnings));
     }
 
     /**

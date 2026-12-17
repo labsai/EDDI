@@ -137,7 +137,8 @@ public class DocumentSettings {
      * Pages one window of a large PDF holds
      * ({@code eddi.documents.structure.window-pages}, default 50): the document is
      * opened afresh per window, and a crash loses at most one. Values below 1 fall
-     * back to the default. Explicit settings return the default.
+     * back to the default. Explicit settings with non-null bounds return the
+     * default; null bounds read the deployment configuration.
      */
     public int windowPages() {
         if (bounds != null) {
@@ -168,7 +169,8 @@ public class DocumentSettings {
      * How long one whole read of a large PDF may take, all its windows and passes
      * together ({@code eddi.documents.structure.read-deadline-seconds}, default
      * 600). A turn's read; a background job sets a longer one of its own. Values
-     * below 1 fall back to the default. Explicit settings return the default.
+     * below 1 fall back to the default. Explicit settings with non-null bounds
+     * return the default; null bounds read the deployment configuration.
      */
     public Duration readDeadline() {
         if (bounds != null) {
@@ -329,7 +331,8 @@ public class DocumentSettings {
     /**
      * {@link LibraryIdentity#ALLOW_SELF_ASSERTED}: whether a self-asserted user id
      * may have a library. Anything but {@code true} reads as {@code false};
-     * explicit settings return the default.
+     * Explicit settings with non-null bounds return the default; null bounds read
+     * the deployment configuration.
      */
     public boolean libraryAllowSelfAsserted() {
         if (bounds != null) {
@@ -342,7 +345,8 @@ public class DocumentSettings {
     /**
      * {@link #LIBRARY_ALLOWED_SCOPES}, lower-cased; an unset or blank property is
      * the default (all scopes), unknown names are kept and simply match nothing.
-     * Explicit settings return the default.
+     * Explicit settings with non-null bounds return the default; null bounds read
+     * the deployment configuration.
      */
     public List<String> libraryAllowedScopes() {
         if (bounds != null) {
@@ -472,6 +476,12 @@ public class DocumentSettings {
     // --- WP-4.3b: what one document job may do ---
 
     /**
+     * One year: a larger {@code max-job-minutes} reads as this, never overflows a
+     * {@link Duration}.
+     */
+    private static final long MAX_JOB_MINUTES_CEILING = 365L * 24 * 60;
+
+    /**
      * The limits on one running document job
      * ({@code eddi.documents.processing.max-pages},
      * {@code .max-pages-per-user-per-day}, {@code .max-job-minutes}). A CDI
@@ -490,8 +500,8 @@ public class DocumentSettings {
                     config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES, Integer.class).orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES),
                     config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES_PER_USER_PER_DAY, Long.class)
                             .orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES_PER_USER_PER_DAY),
-                    Duration.ofMinutes(config.getOptionalValue(DocumentJobRunLimits.MAX_JOB_MINUTES, Long.class)
-                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_JOB_MINUTES)));
+                    Duration.ofMinutes(Math.min(MAX_JOB_MINUTES_CEILING, config.getOptionalValue(DocumentJobRunLimits.MAX_JOB_MINUTES, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_JOB_MINUTES))));
         } catch (IllegalArgumentException notANumber) {
             return DocumentJobRunLimits.defaults();
         }
@@ -569,7 +579,8 @@ public class DocumentSettings {
     /**
      * {@link #ESTIMATE_TOKENS_PER_IMAGE}. A CDI instance reads the deployment's
      * configuration on every call; a negative value or one that is not a number
-     * falls back to the default. Explicit settings return the default.
+     * falls back to the default. Explicit settings with non-null bounds return the
+     * default; null bounds read the deployment configuration.
      */
     public int estimateTokensPerImage() {
         if (bounds != null) {
@@ -586,7 +597,8 @@ public class DocumentSettings {
     /**
      * {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN}. A CDI instance reads the
      * deployment's configuration on every call, and a value that is not a positive
-     * number falls back to the default; explicit settings return the default.
+     * number falls back to the default; explicit settings with non-null bounds
+     * return the default; null bounds read the deployment configuration.
      */
     public int toolsMaxImageExtractionsPerTurn() {
         if (bounds != null) {

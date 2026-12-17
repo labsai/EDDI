@@ -51,6 +51,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -274,7 +275,7 @@ class DocumentJobRunnerTest {
             }
         };
 
-        runner.run(claimed, ME, java.util.Map.of(Stage.OUTLINE, erasedMidRun, Stage.STRUCTURE, erasedMidRun));
+        runner.run(claimed, ME, Map.of(Stage.OUTLINE, erasedMidRun, Stage.STRUCTURE, erasedMidRun));
 
         assertEquals(false, charged.get());
         assertEquals(true, stopped.get(), "the run stops: it writes nothing more");
@@ -301,7 +302,7 @@ class DocumentJobRunnerTest {
             }
         };
 
-        runner.run(claimed, ME, java.util.Map.of(Stage.OUTLINE, promoted, Stage.STRUCTURE, promoted));
+        runner.run(claimed, ME, Map.of(Stage.OUTLINE, promoted, Stage.STRUCTURE, promoted));
 
         assertEquals(false, may.get());
         assertEquals(State.RUNNING, read(job).state(), "the run wrote no end state; the job is left to the sweeper");
