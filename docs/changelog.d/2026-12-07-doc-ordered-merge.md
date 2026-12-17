@@ -1,6 +1,6 @@
 ## feat(documents): ordered merge, unit failure policy, maxCostPerUnit, SUMMARY cache (2026-12-07)
 
-**Repo:** EDDI (`feat/doc-ordered-merge`, into `integration/pdf-documents-wave6`). Work package WP-3.3 of the PDF documents plan; it builds on WP-3.2 (`documentSplit`, the chapter task source).
+**Repo:** EDDI (`feat/doc-ordered-merge`, into `main`). Work package WP-3.3 of the PDF documents plan; it builds on WP-3.2 (`documentSplit`, the chapter task source).
 
 ### What changed and why
 
