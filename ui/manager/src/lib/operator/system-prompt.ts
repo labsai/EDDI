@@ -767,7 +767,7 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   units (those that fit, plus a note naming the rest), not as flat text.
 - \`unitForm\`: \`AUTO\` (a PDF of the pages for a model that reads PDFs, else
   text) or \`BLOCKS\` (always text and figures in reading order, same on every
-  provider). \`images.mode: EMBEDDED\` (absent = no images; there is no OFF)
+  provider). \`images.mode: EMBEDDED\` (absent = no images unless the deployment sets \`eddi.documents.defaults.images.mode\`; there is no OFF)
   takes the PDF's figures into those blocks and, with \`structure\` ON_DEMAND or
   AUTO_EXPAND, adds the extractDocumentImages tool;
   \`images.maxPerUnit\`, \`maxEdgePx\`, \`minEdgePx\` tune it. A figure that is not

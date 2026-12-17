@@ -15,6 +15,7 @@ backend, so a designer can turn on ordered blocks and embedded images without ed
   - A new **Form** select sets `unitForm`: deployment default, *Auto* or *Blocks*.
   - **Advanced → Images** holds `images.mode` (deployment default or *Embedded images*) and the three image numbers.
     Their built-in defaults (20, 1568, 48) are shown as placeholders.
+  - The hints and the handover guide say that figures are sent only when images are on, and that leaving images.mode at the deployment default inherits ddi.documents.defaults.images.mode (no images only when that is unset too).
   - A hint says that an image extracted with `extractDocumentImages` is not visible to the model in the same turn.
   - The controls for `images.pageRender`, `images.renderDpi` and `tables.image` are built but stay hidden until WP-2b.4
     appends those keys. A separate test turns them on through a mock, so they are tested before then.
