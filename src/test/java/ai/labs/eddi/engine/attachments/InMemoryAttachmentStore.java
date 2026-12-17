@@ -414,6 +414,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
         throw new UnsupportedOperationException();
     }

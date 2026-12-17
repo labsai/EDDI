@@ -1625,6 +1625,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
 | `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
+| `library.retentionDays` | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 

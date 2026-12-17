@@ -206,8 +206,9 @@ A document can outlive its conversation: the agent saves it to the user's **pers
 | `library.scopes` | `["self"]` | Where the agent may save: `self` (only this agent sees the document) and/or `global` (all of the user's agents), narrowed to the deployment's `eddi.documents.library.allowed-scopes`. A save without a scope uses `self` when it is offered, else `global`. `team` is reserved for the team library and refused at save |
 | `library.memoryCard` | `true` | Whether a document this agent saves gets a **memory card**, and whether this agent's conversations recall the cards — see [Memory cards](#memory-cards) |
 | `library.maxCardsRecalled` | `5` | Most cards recalled at the start of a conversation. At most `eddi.documents.library.max-cards-recalled` (5); `0` recalls none |
+| `library.retentionDays` | unset | Days after its last opening that a document this agent saves is kept. It can only **shorten** the deployment's `eddi.documents.library.retention-days` (365): a value at or above it keeps the deployment's. At most `eddi.documents.library.retention-days.max` (730). `0` keeps the documents until they are removed, and is refused at save unless the operator sets `eddi.documents.library.retention.allow-unlimited=true` — see [Retention and removal](#retention-and-removal) |
 
-`library.teams` and `library.retentionDays` are reserved for later versions and refused at save.
+`library.teams` is reserved for a later version and refused at save.
 
 ### Who has a library
 
@@ -235,6 +236,10 @@ Titles were written by a user or an agent, possibly in another conversation, so 
 **Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. See [Attachments → Library documents](attachments-guide.md#library-documents).
 
 Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
+
+### Retention and removal
+
+A library document is kept until its **retention** runs out: the deployment's `eddi.documents.library.retention-days` (365), or the shorter `library.retentionDays` of the agent that saved it, counted from the last time the document was opened — every `openLibraryDocument` starts the count again. `removeFromLibrary` only hides a document; it can be restored for `eddi.documents.library.removal-grace-days` (30) days, during which retention does not delete it, and is deleted for good after that. The hourly `document-library-reaper` system schedule does both ([Scheduling → Document library reaper](scheduling.md#document-library-reaper)). Deleting a document deletes its views, the grants on it, its memory card and its background jobs. When a user is erased, their whole library goes, and the export lists it as metadata ([GDPR](gdpr-compliance.md)).
 
 ### Memory cards
 
@@ -341,6 +346,9 @@ When the server refuses a save, for example with "… is not available in this v
 | `eddi.documents.library.tools.max-changes-per-turn` | `3` | Saves and removals per conversation turn |
 | `eddi.documents.library.tools.max-opens-per-turn` | `5` | Opens per conversation turn |
 | `eddi.documents.library.max-cards-recalled` | `5` | Bound on `library.maxCardsRecalled`: most memory cards recalled at the start of a conversation |
+| `eddi.documents.library.retention-days.max` | `730` | Bound on `library.retentionDays` |
+| `eddi.documents.library.retention.allow-unlimited` | `false` | Whether an agent may keep documents until they are removed (`library.retentionDays: 0`) |
+| `eddi.documents.library.removal-grace-days` | `30` | Days a removed document stays restorable before it is deleted |
 
 ## Background jobs for large documents
 
@@ -382,4 +390,4 @@ A job reads a file owned by a conversation, as that conversation. A library docu
 - **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument`, `readDocumentUnit` or one of the four library tools is not offered to the model while those tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
 - **The structure is computed once per file and split** and kept as a derived file of the PDF, owned by the PDF's owner and deleted with it ([Derived files](attachments-guide.md#derived-files)).
 - **A client that sends a unit without pages** (`attachment_0: {storageRef, unit: "u2"}`) gets it resolved at turn intake by the deployment's split (`eddi.documents.defaults.split.*`), not by the agent's own `split` block: the intake runs before any task is known. Clients that need a stable part send `pages`.
-- **Not yet:** structural table detection (tables as Markdown, CSV or JSON), the library's REST surface and Documents page, retention and the team library follow in later versions; until then, edit the JSON.
+- **Not yet:** structural table detection (tables as Markdown, CSV or JSON), the library's Documents page in the Manager, and the team library follow in later versions; until then, edit the JSON.

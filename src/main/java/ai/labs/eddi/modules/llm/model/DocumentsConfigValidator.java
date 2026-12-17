@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -17,6 +18,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -68,8 +70,11 @@ public final class DocumentsConfigValidator {
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
             // --- end WP-5a.2 ---
             // --- WP-5a.3: memory cards and their recall ---
-            "library.memoryCard", "library.maxCardsRecalled"
-    // --- end WP-5a.3 ---
+            "library.memoryCard", "library.maxCardsRecalled",
+            // --- end WP-5a.3 ---
+            // --- WP-5a.4: library retention (0 only with retention.allow-unlimited) ---
+            "library.retentionDays"
+    // --- end WP-5a.4 ---
     );
 
     /**
@@ -128,6 +133,16 @@ public final class DocumentsConfigValidator {
      */
     static void validate(DocumentsConfig config, String fieldPath, Set<String> liveKeys, DocumentBounds bounds,
                          Supplier<Function<Reference, RagConfiguration>> ragLookup) {
+        validate(config, fieldPath, liveKeys, bounds, ragLookup, LibraryRetention::unlimitedAllowed);
+    }
+
+    /**
+     * The whole contract, with everything supplied, including whether the operator
+     * allows unlimited library retention (read only when a designer sets
+     * {@code library.retentionDays} to {@code 0}).
+     */
+    static void validate(DocumentsConfig config, String fieldPath, Set<String> liveKeys, DocumentBounds bounds,
+                         Supplier<Function<Reference, RagConfiguration>> ragLookup, BooleanSupplier unlimitedRetentionAllowed) {
         if (config == null) {
             return;
         }
@@ -143,6 +158,22 @@ public final class DocumentsConfigValidator {
         }
         // --- WP-6.1: documents.index.rag must name an eligible document index ---
         checkIndexReference(config, fieldPath, ragLookup);
+        // --- WP-5a.4: retentionDays 0 keeps documents forever, only when allowed ---
+        checkUnlimitedRetention(config, fieldPath, unlimitedRetentionAllowed);
+    }
+
+    /**
+     * {@code library.retentionDays: 0} keeps a user's documents until they are
+     * removed — the one value that lengthens retention instead of shortening it, so
+     * the bound check (0 is below every bound) cannot catch it. Refused unless the
+     * operator sets {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}.
+     */
+    private static void checkUnlimitedRetention(DocumentsConfig config, String fieldPath, BooleanSupplier unlimitedRetentionAllowed) {
+        Integer days = config.getLibrary() == null ? null : config.getLibrary().getRetentionDays();
+        if (days != null && days == 0 && !unlimitedRetentionAllowed.getAsBoolean()) {
+            throw new IllegalArgumentException(fieldPath + ".library.retentionDays is 0 (keep until removed), which this deployment does "
+                    + "not allow (" + LibraryRetention.ALLOW_UNLIMITED_PROPERTY + " is not true); set a number of days");
+        }
     }
 
     /**

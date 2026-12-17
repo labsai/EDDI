@@ -14,6 +14,9 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
@@ -2123,6 +2126,31 @@ class GdprComplianceServiceTest {
                 return null;
             }).when(instance).forEach(any());
             service.participantInstances = instance;
+        }
+
+        @Test
+        @DisplayName("WP-5a.4: the library's two participants report separately, the pending count read after the delete, with a notice")
+        void libraryParticipantsThroughTheService() throws Exception {
+            IAttachmentStore library = mock(IAttachmentStore.class);
+            String ownerKey = LibraryIdentity.ownerKeyOf("alice");
+            AtomicBoolean deleted = new AtomicBoolean();
+            // Tombstones appear only once the documents' records are deleted: a
+            // pending count read before the delete would be 0.
+            when(library.deleteByOwner(ownerKey)).thenAnswer(inv -> {
+                deleted.set(true);
+                return 3L;
+            });
+            when(library.pendingTombstones(ownerKey)).thenAnswer(inv -> deleted.get() ? 2L : 0L);
+            // Registered in the wrong order: order() puts the pending report last.
+            register(new LibraryPendingDeletesGdprParticipant(library), new LibraryDocumentsGdprParticipant(library));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(3L, result.additionalDeleted().get("libraryDocuments"));
+            assertEquals(2L, result.additionalDeleted().get("libraryPendingBlobDeletes"));
+            assertTrue(result.notices().stream().anyMatch(n -> n.startsWith("libraryPendingBlobDeletes: ") && n.contains("retries")),
+                    result.notices().toString());
+            verify(library).deleteByOwner(ownerKey);
         }
 
         @Test

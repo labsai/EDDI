@@ -2799,7 +2799,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // Retention counts from the last access; a document without its own retention
         // has the deployment's, and zero (its own or the default) never runs out.
         int fallback = Math.max(0, libraryRetentionDays);
-        return entriesWhere(" AND COALESCE(retention_days, ?) > 0 "
+        // A soft-removed document is the purge's (removedBefore): its grace period
+        // keeps it restorable whatever its retention.
+        return entriesWhere(" AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
                 + "AND COALESCE(last_accessed_at, saved_at) + COALESCE(retention_days, ?) * INTERVAL '1 day' <= ?",
                 "COALESCE(last_accessed_at, saved_at), storage_ref", limit, 0, fallback, fallback, now);
     }
@@ -2863,6 +2865,33 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return openLocated(locator, offset, length);
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
+        }
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        if (ownerKey == null || storageRef == null) {
+            return List.of();
+        }
+        ensureSchema();
+        // One statement: the views of the root only if ownerKey owns it as a library
+        // document.
+        String sql = "SELECT COALESCE(v.kind, 'UNKNOWN') AS view_kind, COUNT(*), COALESCE(SUM(v.size_bytes), 0) FROM attachments v "
+                + "WHERE v.root_ref = (SELECT storage_ref FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT + ") "
+                + "GROUP BY view_kind ORDER BY view_kind";
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, storageRef);
+            ps.setString(2, ownerKey);
+            List<ViewSummary> views = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    views.add(new ViewSummary(rs.getString(1), rs.getLong(2), rs.getLong(3)));
+                }
+            }
+            return views;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read the views of a library document", e);
         }
     }
 

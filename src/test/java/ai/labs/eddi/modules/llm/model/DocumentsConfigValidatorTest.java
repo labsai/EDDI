@@ -187,7 +187,7 @@ class DocumentsConfigValidatorTest {
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.retentionDays")) {
+        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams")) {
             assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
         }
         assertDoesNotThrow(() -> DocumentsConfigValidator
@@ -196,9 +196,6 @@ class DocumentsConfigValidatorTest {
         var team = assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
         assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
-        var retention = assertThrows(IllegalArgumentException.class,
-                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":30}}"), PATH));
-        assertEquals(PATH + ".library.retentionDays is not available in this version", retention.getMessage());
         var promote = assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
         assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
@@ -213,6 +210,40 @@ class DocumentsConfigValidatorTest {
         var tooMany = assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"maxCardsRecalled\":6}}"), PATH));
         assertTrue(tooMany.getMessage().contains("library.maxCardsRecalled"), tooMany.getMessage());
+    }
+
+    @Test
+    @DisplayName("WP-5a.4 makes library.retentionDays live, bounded by retention-days.max (built-in 730)")
+    void retentionDaysIsLiveAndBounded() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.contains("library.retentionDays"));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":30}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":730}}"), PATH));
+        var tooLong = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":731}}"), PATH));
+        assertTrue(tooLong.getMessage().contains("library.retentionDays is 731, above the operator bound of 730"
+                + " (eddi.documents.library.retention-days.max)"), tooLong.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":-1}}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-5a.4: retentionDays 0 (keep until removed) is refused unless the operator allows unlimited retention")
+    void unlimitedRetentionNeedsTheOperator() throws Exception {
+        var unlimited = parse("{\"library\":{\"retentionDays\":0}}");
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(unlimited, PATH, DocumentsConfigValidator.LIVE_KEYS, DocumentBounds.current(),
+                        () -> ref -> null, () -> false));
+        assertEquals(PATH + ".library.retentionDays is 0 (keep until removed), which this deployment does not allow "
+                + "(eddi.documents.library.retention.allow-unlimited is not true); set a number of days", refused.getMessage());
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(unlimited, PATH, DocumentsConfigValidator.LIVE_KEYS,
+                DocumentBounds.current(), () -> ref -> null, () -> true));
+        assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(unlimited, PATH),
+                "the shipped default does not allow it");
+        assertDoesNotThrow(
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":1}}"), PATH, DocumentsConfigValidator.LIVE_KEYS,
+                        DocumentBounds.current(), () -> ref -> null, () -> {
+                            throw new AssertionError("read only for 0");
+                        }));
     }
 
     @Nested

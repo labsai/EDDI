@@ -762,7 +762,9 @@ public interface IAttachmentStore {
     /**
      * Library documents whose retention has run out by {@code now}: their own
      * {@code retentionDays} (or the deployment default when they have none) after
-     * their last access. A retention of zero never runs out. Oldest access first.
+     * their last access. A retention of zero never runs out. Oldest access first. A
+     * soft-removed document is never listed: it is purged by {@link #removedBefore}
+     * after its grace period, so it stays restorable for all of it.
      */
     List<LibraryEntry> expired(Instant now, int limit);
 
@@ -797,6 +799,28 @@ public interface IAttachmentStore {
      *             if {@code offset} or {@code length} is negative
      */
     InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException;
+
+    /**
+     * What is stored of one library document beside the file itself — its derived
+     * views, as one summary per kind, without any reference — for the user-data
+     * export (WP-5a.4). Works by owner key alone, like {@link #deleteByOwner}: no
+     * conversation is needed. A soft-removed document answers like any other.
+     *
+     * @return the kinds of its views, by kind name, with how many there are and
+     *         their bytes; empty when {@code ownerKey} has no such document (or it
+     *         has no views)
+     */
+    List<ViewSummary> libraryViews(String ownerKey, String storageRef);
+
+    /**
+     * The views of one kind of a library document ({@link #libraryViews}).
+     *
+     * @param kind
+     *            the {@link Derivation.Kind} name as stored ({@code UNKNOWN} when
+     *            it has none)
+     */
+    record ViewSummary(String kind, long count, long totalBytes) {
+    }
 
     /**
      * The owner of a lineage.

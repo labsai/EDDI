@@ -12,6 +12,10 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.testing.ChildJvm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -401,6 +405,37 @@ public interface StreamingAttachmentStoreContract {
         assertEquals(1, store().sweepTombstones(10));
         assertEquals(0, blobBackend().keyCount());
         assertEquals(0, store().pendingTombstones(null));
+    }
+
+    @Test
+    default void erasingALibraryWhoseBytesTheBackendCannotDeleteReportsThemPendingUnderTheLibrary() throws Exception {
+        // WP-5a.4: the tombstone carries the library's owner key, not the origin
+        // conversation's, so the erasure of the user finds it.
+        String user = "user-6aba70011a25f8c0e2b1";
+        String ownerKey = LibraryIdentity.ownerKeyOf(user);
+        Attachment stored = streamLarge(CONVERSATION, STREAM_USER, LARGE);
+        store().promote(stored.storageRef(), CONVERSATION, new OwnerRef(OwnerScope.USER, ownerKey, user),
+                new LibraryMeta("Large", "large", null, null));
+        blobBackend().failDeletes(true);
+
+        var documents = new LibraryDocumentsGdprParticipant(store());
+        var pending = new LibraryPendingDeletesGdprParticipant(store());
+        assertTrue(pending.order() > documents.order(), "reports after the delete it reports on");
+        assertEquals(1, documents.erase(user));
+
+        assertEquals(1, pending.erase(user), "pending, not deleted: the bytes are still in the backend");
+        assertEquals(1, store().pendingTombstones(ownerKey));
+        assertEquals(0, store().pendingTombstones(CONVERSATION), "not under the conversation it was uploaded to");
+        assertEquals(1, pending.notices(user, IGdprParticipant.Operation.ERASURE).size());
+        assertTrue(pending.notices(user, IGdprParticipant.Operation.EXPORT).isEmpty());
+        assertEquals(1, blobBackend().keyCount());
+
+        blobBackend().failDeletes(false);
+        makeTombstonesDue();
+        assertEquals(1, store().sweepTombstones(10), "the sweeper finishes later");
+        assertEquals(0, blobBackend().keyCount());
+        assertEquals(0, pending.erase(user));
+        assertTrue(pending.notices(user, IGdprParticipant.Operation.ERASURE).isEmpty());
     }
 
     @Test

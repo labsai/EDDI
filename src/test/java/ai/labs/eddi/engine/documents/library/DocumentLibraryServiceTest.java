@@ -205,6 +205,16 @@ class DocumentLibraryServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5a.4: the retention the agent's settings give is stored on the document")
+        void savesRetention() throws Exception {
+            LibraryEntry saved = service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf", true, null, 7);
+            assertEquals(7, saved.retentionDays());
+            assertEquals(7, store.getLibraryEntry(alice.ownerKey(), REPORT).orElseThrow().retentionDays());
+            LibraryEntry unlimited = service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "minutes.txt", true, null, 0);
+            assertEquals(0, unlimited.retentionDays());
+        }
+
+        @Test
         @DisplayName("global scope has no agent; a given title is kept and slugged, collisions get a suffix")
         void savesGlobalWithTitle() throws Exception {
             LibraryEntry first = service.save(caller(AGENT, CONV), REPORT, Set.of(), Scope.GLOBAL, "Board pack", "annual-report.pdf");

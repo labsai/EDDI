@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -246,7 +247,7 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 r.listValue("library.teams", lb.getTeams(), List.of()),
                 r.boolValue("library.memoryCard", lb.getMemoryCard(), true),
                 r.intValue("library.maxCardsRecalled", lb.getMaxCardsRecalled(), 5),
-                r.nullableIntValue("library.retentionDays", lb.getRetentionDays()));
+                r.libraryRetentionDays(lb.getRetentionDays()));
         var index = new Index(r.nullableString("index.rag", ix.getRag()));
         var summary = new Large.Summary(r.nullableString("large.summary.llm", sm.getLlm()),
                 r.intValue("large.summary.leafOutputTokens", sm.getLeafOutputTokens(), 300),
@@ -357,6 +358,32 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
             }
             return clampInt(path, v, 0);
         }
+
+        // --- WP-5a.4: library retention ---
+        /**
+         * {@code library.retentionDays}: bounded like any number, and {@code 0} (keep
+         * until removed) only while the operator allows unlimited retention — a stored
+         * agent carrying it after the operator withdrew the permission gets the
+         * deployment's retention, with a warning, and is never un-deployed.
+         */
+        Integer libraryRetentionDays(Integer designer) {
+            Integer days = nullableIntValue("library.retentionDays", designer);
+            if (days != null && days == 0 && !unlimitedRetentionAllowed()) {
+                warnings.add("documents.library.retentionDays is 0 (keep until removed), which this deployment does not allow ("
+                        + LibraryRetention.ALLOW_UNLIMITED_PROPERTY + "); the deployment's retention applies");
+                return null;
+            }
+            return days;
+        }
+
+        private boolean unlimitedRetentionAllowed() {
+            try {
+                return settings.libraryUnlimitedRetentionAllowed();
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+        // --- end WP-5a.4 ---
 
         /**
          * Byte counts stay integral: compared exactly against the bound, never through
