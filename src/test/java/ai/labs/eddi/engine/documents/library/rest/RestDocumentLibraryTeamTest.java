@@ -179,6 +179,23 @@ class RestDocumentLibraryTeamTest {
         }
 
         @Test
+        @DisplayName("a removed team document is the contributor's and the administrators' only: other members do not see it")
+        void removedIsHiddenFromOtherMembers() {
+            f.as("carol", "engineering");
+            f.rest.removeDocument(ENG_DOC, "engineering");
+            assertTrue(refs(f.rest.listDocuments(null, null, true, null, null, "engineering")).contains(ENG_DOC), "the contributor sees it");
+
+            f.as("dave", "engineering");
+            assertEquals(List.of(ENG_DOC_DAVE), refs(f.rest.listDocuments(null, null, true, null, null, "engineering")));
+            assertEquals(404, status(() -> f.rest.readDocument(ENG_DOC, "engineering")));
+
+            f.as("root");
+            f.admin = true;
+            assertNotNull(f.rest.readDocument(ENG_DOC, "engineering").removedAt());
+            assertTrue(refs(f.rest.listDocuments(null, null, true, null, null, "engineering")).contains(ENG_DOC));
+        }
+
+        @Test
         @DisplayName("the contributor moves a document to another team of theirs; the contributor stays")
         void move() {
             f.as("carol", "engineering", "sales");

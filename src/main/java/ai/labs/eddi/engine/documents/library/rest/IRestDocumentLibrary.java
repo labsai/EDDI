@@ -41,8 +41,9 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
  * <p>
  * <b>Whose:</b> always the authenticated caller's own, derived from the
  * principal; no path takes a user id, and an administrator sees only their own
- * library here. With authorization disabled there is no verified caller, and
- * every path answers 404 — unless the operator set
+ * personal library here (a team library is reached by naming the team). With
+ * authorization disabled there is no verified caller, and every path answers
+ * 404 — unless the operator set
  * {@code eddi.documents.library.allow-self-asserted=true} and the request still
  * carries a named principal.
  * <p>

@@ -615,6 +615,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             if (entry.scope() != OwnerScope.TEAM) {
                 continue;
             }
+            if (entry.removed() && !LibraryAccessCheck.allows(caller.levelFor(entry), AccessLevel.OWN)) {
+                // A removed document is its contributor's and the administrators'
+                // business: hidden from the other members.
+                continue;
+            }
             if (!q.isEmpty() && !contains(entry.title(), q) && !contains(entry.slug(), q) && !contains(entry.filename(), q)) {
                 continue;
             }
@@ -781,7 +786,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         LibraryEntry entry = found.filter(e -> e.scope() == OwnerScope.TEAM).orElseThrow(RestDocumentLibrary::notFound);
         try {
-            LibraryAccessCheck.require(caller.levelFor(entry), required);
+            AccessLevel held = caller.levelFor(entry);
+            // A removed document: only those who may restore it see it at all.
+            LibraryAccessCheck.require(held, entry.removed() ? AccessLevel.OWN : required);
         } catch (LibraryAccessCheck.NotVisible refused) {
             throw notFound();
         }

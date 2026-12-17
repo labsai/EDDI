@@ -6,9 +6,13 @@ package ai.labs.eddi.engine.documents.library.team;
 
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService.InvalidSettings;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -18,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 @DisplayName("TeamLibrarySettingsService — storing, effective values, and what enforcing code is told")
 class TeamLibrarySettingsServiceTest {
@@ -111,5 +116,23 @@ class TeamLibrarySettingsServiceTest {
         service.write(ENG, new TeamLibrarySettings(null, null, null, null, false, 1));
         assertEquals(1, service.maxConcurrentJobs(ENG.ownerKey(), 2));
         assertEquals(0, service.maxConcurrentJobs(ENG.ownerKey(), 0), "an operator who lowered it to 0 wins");
+    }
+
+    @ParameterizedTest(name = "workspaces={0}, authorization={1}, switch={2} → {3}")
+    @CsvSource({"true, true, true, true", "true, true, false, false", "true, true, , false", "false, true, true, false",
+            "true, false, true, false", "false, false, true, false"})
+    @DisplayName("the production switch: the property AND enforced workspaces (which need authorization)")
+    void productionSwitch(boolean workspaces, boolean authorization, String property, boolean expected) {
+        if (property != null) {
+            System.setProperty(TeamLibraryLimits.ENABLED, property);
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Instance<ITeamLibrarySettingsStore> none = mock(Instance.class);
+            var cdi = new TeamLibrarySettingsService(none, new WorkspaceSettings(workspaces, authorization, "groups", null, Optional.empty()));
+            assertEquals(expected, cdi.enabled());
+        } finally {
+            System.clearProperty(TeamLibraryLimits.ENABLED);
+        }
     }
 }

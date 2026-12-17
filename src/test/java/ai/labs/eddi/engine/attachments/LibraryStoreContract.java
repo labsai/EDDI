@@ -56,6 +56,9 @@ public interface LibraryStoreContract {
      */
     void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam);
 
+    /** Sets the team settings the store consults; {@code null} for none. */
+    void setTeamLibraryPolicy(TeamLibraryPolicy policy);
+
     /** Every {@link AttachmentRootDeleted} announced since the test started. */
     List<AttachmentRootDeleted> rootDeletions();
 
@@ -645,6 +648,36 @@ public interface LibraryStoreContract {
         assertEquals(LIB_USER, onward.contributedBy());
         assertTrue(store().getLibraryEntry(LIB_TEAM_KEY, root).isEmpty(), "gone from the first team");
         assertEquals(second, store().moveOwner(second, LIB_KEY, team).storageRef(), "the first team has room again");
+    }
+
+    @Test
+    default void aTeamsOwnSettingTightensItsQuotaInTheStore() throws Exception {
+        setTeamLibraryPolicy(new TeamLibraryPolicy() {
+            @Override
+            public LibraryStoreSupport.Limits libraryLimits(String teamOwnerKey, LibraryStoreSupport.Limits operator) {
+                return LIB_TEAM_KEY.equals(teamOwnerKey)
+                        ? new LibraryStoreSupport.Limits(1, operator.maxTotalBytesPerOwner(), operator.defaultRetentionDays(),
+                                operator.maxGrantsPerDocument())
+                        : operator;
+            }
+
+            @Override
+            public int maxConcurrentJobs(String teamOwnerKey, int operatorMax) {
+                return operatorMax;
+            }
+        });
+        String first = upload(ORIGIN, "first").storageRef();
+        promote(first, "first");
+        String second = upload(ORIGIN, "second").storageRef();
+        promote(second, "second");
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null);
+        store().moveOwner(first, LIB_KEY, team);
+
+        var full = assertThrows(AttachmentQuotaExceededException.class, () -> store().moveOwner(second, LIB_KEY, team),
+                "the team's own limit of one document, under the operator's 500");
+        assertEquals(AttachmentQuotaExceededException.SCOPE_LIBRARY, full.getScope());
+        assertEquals(LIB_OTHER_TEAM_KEY, store().moveOwner(second, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null)).ownerKey(),
+                "another team keeps the operator's limit");
     }
 
     private static List<String> refs(List<LibraryEntry> entries) {

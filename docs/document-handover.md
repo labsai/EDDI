@@ -212,7 +212,7 @@ Opening a library document and then sending it on — to a delegate, later to an
 
 ## The library over REST
 
-A user — or the Manager on their behalf — reaches the same personal library over REST, under `/documentlibrary`. Every path acts for the **authenticated caller** and their own library only: none takes a user id, and an administrator sees only their own library here. Roles: `eddi-admin`, `eddi-editor`, `eddi-user`, each listed (REST has no role hierarchy).
+A user — or the Manager on their behalf — reaches the same personal library over REST, under `/documentlibrary`. Every path acts for the **authenticated caller** and their own library only: none takes a user id, and an administrator sees only their own personal library here (team libraries, below, are the exception). Roles: `eddi-admin`, `eddi-editor`, `eddi-user`, each listed (REST has no role hierarchy).
 
 | Method and path | What it does |
 |---|---|

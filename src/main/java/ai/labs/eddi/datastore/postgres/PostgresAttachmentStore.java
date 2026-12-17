@@ -2026,6 +2026,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && from.userId() != null && maxTotalBytesPerUser > 0;
         boolean libraryQuota = media && library;
+        // Read before the transaction: a team's settings come from another store, on
+        // another connection, which must not be taken while this one holds locks.
+        LibraryStoreSupport.Limits libraryLimits = libraryQuota ? libraryLimits(scope, from.ownerKey()) : null;
         String[] stored = new String[1];
         Attachment result = inTransaction(conn, () -> {
             // Lock order: conversation → user → team → source, as every writer takes
@@ -2078,7 +2081,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(conn, scope, ownerKey)[1], 0, bytes.length, libraryLimits(scope, ownerKey));
+                LibraryStoreSupport.checkQuota(0, libraryUsage(conn, scope, ownerKey)[1], 0, bytes.length, libraryLimits);
             }
             if (!evict.isEmpty()) {
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachments WHERE root_ref = ? AND storage_ref = ANY(?)")) {
@@ -2503,6 +2506,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new IllegalArgumentException("A library document needs its title and slug");
         }
         ensureSchema();
+        // Before the transaction, for the reason storeDerivedOnce gives.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         String[] oldOwnerKey = new String[1];
         LibraryEntry entry;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
@@ -2534,7 +2539,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
                 long[] usage = libraryUsage(conn, newOwner.scope(), newOwner.ownerKey());
                 LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef),
-                        libraryLimits(newOwner.scope(), newOwner.ownerKey()));
+                        limits);
                 String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_title = ?, "
                         + "library_slug = ?, agent_scope = ?, contributed_by = ?, retention_days = ?, saved_at = NOW(), last_accessed_at = NOW(), "
@@ -2585,6 +2590,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new IllegalArgumentException("A document moves to another owner, not to its own");
         }
         ensureSchema();
+        // Before the transaction, for the reason storeDerivedOnce gives.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         LibraryEntry entry;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             entry = inTransaction(conn, () -> {
@@ -2606,7 +2613,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
                 long[] usage = libraryUsage(conn, newOwner.scope(), newOwner.ownerKey());
                 LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef),
-                        libraryLimits(newOwner.scope(), newOwner.ownerKey()));
+                        limits);
                 String slug = LibraryStoreSupport.uniqueSlug(wantedSlug, slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_slug = ?, "
                         + "saved_at = NOW() WHERE storage_ref = ?")) {
