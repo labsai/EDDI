@@ -6253,7 +6253,7 @@
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
     "targetConsultable": "Can consult",
-    "targetConsultableHint": "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and never mails anyone. The agent needs converse_with_agent in its built-in tools.",
+    "targetConsultableHint": "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and the email channel sends no reply from its conversation. The agent needs converse_with_agent in its built-in tools.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signs for your domain",

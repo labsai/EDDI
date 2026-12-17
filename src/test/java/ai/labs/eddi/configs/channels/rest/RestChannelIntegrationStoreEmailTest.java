@@ -548,6 +548,19 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("consultable: a target whose stored name has surrounding spaces is still named by its trimmed name")
+    void consultableSpacedName() {
+        var config = email(Map.of());
+        var intake = config.getTargets().get(0);
+        intake.setConsultable(List.of("Legal"));
+        config.setTargets(List.of(intake, second("Legal ")));
+
+        assertEquals(201, sut.createChannel(config).getStatus());
+
+        assertEquals(List.of("Legal "), intake.getConsultable());
+    }
+
+    @Test
     @DisplayName("consultable: a save warns when the integration's owner may not use a consulted agent, and not when it may")
     void consultOwnerWarning() {
         when(support.warnings(any())).thenReturn(List.of());

@@ -16,6 +16,8 @@
 
 - Thread-audience conversations (`replyAudience: thread`, `email-thread:` identity) consult the requested agents like any authenticated mail: `EmailUserIdentity.integrationIdOf` reads the integration from a thread id and `emailScope` gives it the requested-agents path (found in the merge review of main into this branch).
 
+- Review fixes: consult target names match after trimming on both sides; a consulted agent's `email-consult:` identity counts as email-origin in `TurnOrigin` (it was untainted unless the calling turn bound the taint); a consultation that cannot be ended after its answer retries once and logs a warning; the Manager hint no longer promises the consulted agent "never mails anyone".
+
 **Design decisions:**
 
 - The plan relied on `allowedDelegationTargets`, which a standalone agent cannot configure (it gets the permissive default). The per-turn `consultRequested` list is therefore the boundary for every `converse_with_agent` call a mail's turn makes, not only requested ones. **Upgrade note:** an email agent that delegated through `converse_with_agent` before now delegates only when a mail requests a consultation, and its delegate runs memory-less; an email agent that used `create_sub_agent`, `find_agents_by_capability` or `recruit_agent` no longer gets them on a mail's turn.

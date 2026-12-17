@@ -643,7 +643,10 @@ public class ConverseWithAgentTool {
                 if (paused) {
                     return refuseScopedPause(agentId, convId, hold);
                 }
-                endQuietly(convId, "consult_answered");
+                if (!endQuietly(convId, "consult_answered") && !endQuietly(convId, "consult_answered_retry")) {
+                    LOGGER.warnf("[CONVERSE] Consultation conversation '%s' of agent '%s' answered but could not be ended; "
+                            + "its answer is still returned", sanitize(convId), sanitize(agentId));
+                }
             }
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {

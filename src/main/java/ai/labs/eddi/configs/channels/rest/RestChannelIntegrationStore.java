@@ -1750,7 +1750,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             ChannelTarget other = entry == null
                     ? null
                     : targets.stream()
-                            .filter(candidate -> candidate.getName() != null && candidate.getName().equalsIgnoreCase(entry.trim()))
+                            .filter(candidate -> candidate.getName() != null && candidate.getName().trim().equalsIgnoreCase(entry.trim()))
                             .findFirst()
                             .orElse(null);
             if (other == null) {
@@ -1769,7 +1769,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is an observer; only an "
                         + "addressable target can be consulted.");
             }
-            if (!seen.add(other.getName().toLowerCase(Locale.ROOT))) {
+            if (!seen.add(other.getName().trim().toLowerCase(Locale.ROOT))) {
                 throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is listed twice.");
             }
             resolved.add(other.getName());

@@ -6308,7 +6308,7 @@
     "mailboxLinked": "Esta caixa está vinculada à conexão.",
     "mailboxNotLinked": "Esta caixa ainda não está vinculada à conexão, então não pode ser lida. Vincule-a em Conexões → Concessões de caixa de correio.",
     "targetConsultable": "Pode consultar",
-    "targetConsultableHint": "Nomes de outros destinos de agente. Quando um e-mail que este agente responde também nomeia um deles (@legal), o agente pode consultá-lo e responde ele próprio ao tópico. O agente consultado vê apenas a pergunta, nenhuma memória do remetente, e nunca envia e-mails. O agente precisa de converse_with_agent nas suas ferramentas integradas.",
+    "targetConsultableHint": "Nomes de outros destinos de agente. Quando um e-mail que este agente responde também nomeia um deles (@legal), o agente pode consultá-lo e responde ele próprio ao tópico. O agente consultado vê apenas a pergunta, nenhuma memória do remetente, e o canal de e-mail não envia resposta a partir da sua conversa. O agente precisa de converse_with_agent nas suas ferramentas integradas.",
     "selfTest": {
       "finding": {
         "dkimAligned": "O DKIM assina para o seu domínio",

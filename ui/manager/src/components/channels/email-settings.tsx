@@ -971,7 +971,7 @@ export function EmailTargetRules({
         <p className={hintClass}>
           {t(
             "emailChannel.targetConsultableHint",
-            "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and never mails anyone. The agent needs converse_with_agent in its built-in tools.",
+            "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and the email channel sends no reply from its conversation. The agent needs converse_with_agent in its built-in tools.",
           )}
         </p>
       </div>

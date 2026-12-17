@@ -6253,7 +6253,7 @@
     "mailboxLinked": "此邮箱已关联到该连接。",
     "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。",
     "targetConsultable": "可咨询",
-    "targetConsultableHint": "其他代理目标的名称。当此代理回复的邮件同时点名其中一个（@legal）时，代理可以向它咨询，并由自己回复该邮件线程。被咨询的代理只看到问题，看不到发件人的任何记忆，也从不给任何人发邮件。代理的内置工具中需要有 converse_with_agent。",
+    "targetConsultableHint": "其他代理目标的名称。当此代理回复的邮件同时点名其中一个（@legal）时，代理可以向它咨询，并由自己回复该邮件线程。被咨询的代理只看到问题，看不到发件人的任何记忆，且邮件渠道不会从其对话发送任何回复。代理的内置工具中需要有 converse_with_agent。",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM 以您的域名签名",

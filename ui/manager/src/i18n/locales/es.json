@@ -6308,7 +6308,7 @@
     "mailboxLinked": "Este buzón está vinculado a la conexión.",
     "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón.",
     "targetConsultable": "Puede consultar",
-    "targetConsultableHint": "Nombres de otros destinos de agente. Cuando un correo que responde este agente también nombra uno de ellos (@legal), el agente puede consultarlo y responde él mismo al hilo. El agente consultado solo ve la pregunta, ninguna memoria del remitente, y nunca envía correos. El agente necesita converse_with_agent en sus herramientas integradas.",
+    "targetConsultableHint": "Nombres de otros destinos de agente. Cuando un correo que responde este agente también nombra uno de ellos (@legal), el agente puede consultarlo y responde él mismo al hilo. El agente consultado solo ve la pregunta, ninguna memoria del remitente, y el canal de correo no envía ninguna respuesta desde su conversación. El agente necesita converse_with_agent en sus herramientas integradas.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM firma para su dominio",

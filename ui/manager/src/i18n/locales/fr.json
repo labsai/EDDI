@@ -6308,7 +6308,7 @@
     "mailboxLinked": "Cette boîte est associée à la connexion.",
     "mailboxNotLinked": "Cette boîte n’est pas encore associée à la connexion et ne peut donc pas être lue. Associez-la sous Connexions → Autorisations de boîtes aux lettres.",
     "targetConsultable": "Peut consulter",
-    "targetConsultableHint": "Noms d'autres cibles agent. Quand un e-mail auquel cet agent répond en nomme aussi une (@legal), l'agent peut la consulter et répond lui-même au fil. L'agent consulté ne voit que la question, aucune mémoire de l'expéditeur, et n'envoie jamais d'e-mail. L'agent a besoin de converse_with_agent dans ses outils intégrés.",
+    "targetConsultableHint": "Noms d'autres cibles agent. Quand un e-mail auquel cet agent répond en nomme aussi une (@legal), l'agent peut la consulter et répond lui-même au fil. L'agent consulté ne voit que la question, aucune mémoire de l'expéditeur, et le canal e-mail n'envoie aucune réponse depuis sa conversation. L'agent a besoin de converse_with_agent dans ses outils intégrés.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signe pour votre domaine",

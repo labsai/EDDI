@@ -6253,7 +6253,7 @@
     "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
     "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen.",
     "targetConsultable": "Darf konsultieren",
-    "targetConsultableHint": "Namen anderer Agenten-Ziele. Nennt eine Mail, die dieser Agent beantwortet, zusätzlich eines davon (@legal), darf der Agent es fragen und beantwortet den Thread selbst. Der konsultierte Agent sieht nur die Frage, kein Gedächtnis des Absenders, und schreibt niemandem eine Mail. Der Agent braucht converse_with_agent in seinen eingebauten Werkzeugen.",
+    "targetConsultableHint": "Namen anderer Agenten-Ziele. Nennt eine Mail, die dieser Agent beantwortet, zusätzlich eines davon (@legal), darf der Agent es fragen und beantwortet den Thread selbst. Der konsultierte Agent sieht nur die Frage, kein Gedächtnis des Absenders, und die E-Mail-Schnittstelle sendet aus seiner Konversation keine Antwort. Der Agent braucht converse_with_agent in seinen eingebauten Werkzeugen.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signiert für Ihre Domain",
