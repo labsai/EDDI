@@ -1224,7 +1224,7 @@ These tools are assembled from the conversation or the group rather than from th
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
 | `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
 
-An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument` and `readDocumentUnit`, which exist only with `documents.structure: ON_DEMAND` and a stored PDF in the conversation; see [Document Handover](document-handover.md).
+An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`); see [Document Handover](document-handover.md).
 
 ### Tool response limits
 
@@ -1580,7 +1580,7 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), and `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), and the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1622,10 +1622,20 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
+| `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
+| `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
-With `structure: ON_DEMAND`, and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+
+### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
+
+A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+
+### The personal library (`library.enabled`)
+
+With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
 
 ### Handing files to a delegated agent
 
@@ -1662,7 +1672,7 @@ A PDF can also be handed on in part: `book.pdf#u3` (a chapter) or `book.pdf#p4-9
 
 ### Images in a document's parts
 
-With `images.mode: "EMBEDDED"`, a part of a PDF read as ordered blocks — text and figures in reading order — carries the images the PDF embeds, each at its position on the page and with its caption. **Nothing reads a part as blocks yet in this version**: the blocks reach a model with the ordered-blocks form of a later release. The keys can be set now, and the images an agent takes are stored as described below.
+With `images.mode: "EMBEDDED"`, a part of a PDF read as ordered blocks — text and figures in reading order — carries the images the PDF embeds, each at its position on the page and with its caption. The blocks reach a model in the text-and-figures form ([How a part of a PDF reaches the model](#how-a-part-of-a-pdf-reaches-the-model-unitform-auto_expand)), and `extractDocumentImages` takes them as files.
 
 ```json
 "documents": {
@@ -1685,7 +1695,7 @@ What is left out, without decoding anything to decide it:
 
 A **caption** is the nearest line within half an inch below or above the image, overlapping it horizontally, that starts with `Figure`, `Fig.`, `Abb.`, `Abbildung`, `Table`, `Tabelle` or `Chart` — "Fig. 3", "Abb.2" and "Table 1:" count, "Figures show…" does not. It is text from the document: cleaned of control characters, cut to 300 characters, used as the image's alt text and never as instructions.
 
-**Where the images go.** Each image is stored once as a derived file of the PDF (kind `IMAGE`, see [Derived files](attachments-guide.md#derived-files)): it belongs to the PDF's owner, counts against the owner's storage quota and the PDF's limit on derived files, can be read by whoever can read the PDF, and is deleted with it. A later read of the same part finds the stored image instead of storing it again; two identical images share one file. JPEGs whose colours any viewer shows correctly are kept byte for byte; everything else is decoded within the [PDF image bounds](security.md#pdf-image-bounds) and re-encoded as PNG or JPEG.
+**Where the images go.** Each image is stored once as a derived file of the PDF (kind `IMAGE`, see [Derived files](attachments-guide.md#derived-files)): it belongs to the PDF's owner, counts against the owner's storage quota and the PDF's limit on derived files, can be read by whoever can read the PDF, and is deleted with it. A later read of the same part finds the stored image instead of storing it again; two identical images share one file. An image a part draws more than once is decoded and stored once, and every place it is drawn shows that one image. A part's images share one decode budget (128 MB) however the file is read; past it, the rest become placeholders. JPEGs whose colours any viewer shows correctly are kept byte for byte; everything else is decoded within the [PDF image bounds](security.md#pdf-image-bounds) and re-encoded as PNG or JPEG.
 
 **When an image cannot be taken**, a placeholder stands where it would have been — `[Image on page 14 (Figure 3: Revenue) not included: …]` — saying why: a format that is not read (JPEG 2000, or JBIG2 other than generic-region coding), an image over the pixel or decode limits, the part's `maxPerUnit`, the document's image limit, the PDF's limit on derived files, or the owner's quota. The last three — an image decoded but not stored — are also returned for the turn's `attachments:errors`. Every reason except `maxPerUnit` is counted in `eddi_document_refused_total{reason}` ([metrics](metrics.md#attachment-metrics)); a part over its own limit is a choice of the agent, not a refusal.
 

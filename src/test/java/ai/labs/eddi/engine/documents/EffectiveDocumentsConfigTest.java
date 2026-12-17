@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
@@ -167,11 +168,12 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"structure":"AUTO_EXPAND","unitForm":"BLOCKS","tables":{"maxInlineRows":1},"library":{"enabled":true,"scopes":["team"]},
+                    {"tables":{"maxInlineRows":1},"library":{"memoryCard":false,"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
-            assertEquals(9, e.clampWarnings().size(), e.clampWarnings().toString());
+            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3.
+            assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test
@@ -185,6 +187,26 @@ class EffectiveDocumentsConfigTest {
         }
 
         @Test
+        @DisplayName("WP-5a.2: library.enabled, promote and the scopes self and global resolve; team and the card keys do not")
+        void libraryKeys() throws Exception {
+            var e = EffectiveDocumentsConfig.resolve(parse("""
+                    {"library":{"enabled":true,"promote":"NEVER","scopes":["self","global"]}}
+                    """), DocumentSettings.none());
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.NEVER, List.of("self", "global"), List.of(), true, 5, null),
+                    e.library());
+            assertEquals(List.of(), e.clampWarnings());
+
+            var withTeam = EffectiveDocumentsConfig.resolve(parse("""
+                    {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
+                    """), DocumentSettings.none());
+            // A list with one element that is not live is ignored whole: the built-in
+            // ["self"].
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), true, 5, null),
+                    withTeam.library());
+            assertEquals(4, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
+        }
+
+        @Test
         @DisplayName("a value-level live entry admits only that value")
         void valueLevel() throws Exception {
             Set<String> live = Set.of("structure=ON_DEMAND");
@@ -193,6 +215,37 @@ class EffectiveDocumentsConfigTest {
             var e = EffectiveDocumentsConfig.resolve(parse("{\"structure\":\"AUTO_EXPAND\"}"), DocumentSettings.none(), live);
             assertEquals(Structure.OFF, e.structure());
             assertEquals(1, e.clampWarnings().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("withContextLimit (WP-2b.3): maxUnitTokens never above the task's maxContextTokens")
+    class ContextLimit {
+
+        @Test
+        @DisplayName("no cap, -1 or 0 leaves the split as configured")
+        void noCap() {
+            var e = EffectiveDocumentsConfig.defaults();
+            assertSame(e, e.withContextLimit(null));
+            assertSame(e, e.withContextLimit(-1));
+            assertSame(e, e.withContextLimit(0));
+        }
+
+        @Test
+        @DisplayName("a cap below maxUnitTokens clamps it, and minUnitTokens with it")
+        void clamps() {
+            var e = EffectiveDocumentsConfig.defaults().withContextLimit(4_000);
+            assertEquals(new Split(Split.Strategy.AUTO, 10, 4_000, 500, 60), e.split());
+            assertEquals(Structure.OFF, e.structure());
+            assertEquals(new Split(Split.Strategy.AUTO, 10, 300, 300, 60), EffectiveDocumentsConfig.defaults().withContextLimit(300).split());
+        }
+
+        @Test
+        @DisplayName("a cap at or above maxUnitTokens changes nothing")
+        void capAbove() {
+            var e = EffectiveDocumentsConfig.defaults();
+            assertSame(e, e.withContextLimit(12_000));
+            assertSame(e, e.withContextLimit(100_000));
         }
     }
 

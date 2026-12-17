@@ -535,6 +535,17 @@ final class DriveScope {
         return chain;
     }
 
+    /**
+     * Whether this run has read the folder and found it there and not in the trash
+     * — for a shortcut's target, when the shortcut was met. A target seen this way
+     * that later stops answering lost its access or was removed during the run, and
+     * which of the two is not known.
+     */
+    boolean sawUntrashed(String folderId) {
+        JsonNode node = metadata.get(folderId);
+        return node != null && !node.path("trashed").asBoolean(false);
+    }
+
     /** {@code files.get}, once per folder per run. */
     private JsonNode meta(String folderId) throws SourceException {
         JsonNode known = metadata.get(folderId);

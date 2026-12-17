@@ -62,6 +62,12 @@ public class UploadSourceConnector implements SourceConnector {
         return IngestionSource.TYPE_UPLOAD;
     }
 
+    /** A file's title and link come from its stored name. */
+    @Override
+    public boolean reportsCitationAtDiscovery() {
+        return true;
+    }
+
     @Override
     public DiscoveryResult discover(DiscoveryContext context) {
         String sourceKey = context.source().sourceKey();

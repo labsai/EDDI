@@ -1022,7 +1022,11 @@ vectors, `runId` and everything else untouched. Every source type gets this wher
 known: an upload source and a Drive stored file from the listing (so the file is not downloaded), a Google
 Doc and a crawled page whose `<title>` changed from the fetched content. On a vector store that cannot
 update metadata in place (see [Store support](#store-support-for-replacement)) the renamed document is
-embedded again instead, once. Rows written before the fingerprint existed adopt the current one on the
+embedded again instead, once — for an upload or a Drive source, whose title and link are the source's own
+record of the file. A crawled page is not: its `<title>` and final URL can vary between fetches of the
+same content (a dated title, a redirect), and re-embedding on each variation would embed an unchanged page
+on every run, so on such a store a crawled page keeps the citation it was embedded with until its content
+changes. Rows written before the fingerprint existed adopt the current one on the
 next run rather than counting as renamed, so an upgrade rewrites nothing. That adoption trusts the source's current citation: a document renamed at its source
 before its first run after the upgrade keeps its old title in retrieval until its content or citation changes again, or the
 knowledge base is re-embedded. The rewrite is a
@@ -1666,7 +1670,10 @@ for its **Browse the drive** dialog.
   the file is listed in its own folder, or it is out of scope. A followed target that lists empty and
   answers from outside the drive is out of scope and leaves the run complete — unless the drive also
   lists that folder directly, before or after the shortcut, in which case it moved out during the run
-  and the run is partial.
+  and the run is partial. A followed target in the trash, or one Drive answers 404 for (deleted, or not
+  visible to the service account), is treated the same way, so a dangling shortcut does not turn off
+  deletion reconciliation for the whole source; the listing summary counts these shortcuts. A folder
+  listed directly that answers 404 or is trashed during the run still makes it partial.
 - **A listing it cannot read is not coverage.** An entry without a valid `id` or `mimeType`, a
   shortcut to a folder without a valid target, and a `nextPageToken` that is not a token are refused:
   that folder's listing fails and the run is partial, so nothing is reconciled away on its strength.

@@ -639,12 +639,13 @@ Reading **large PDFs** from disk, a window of pages at a time — the machinery 
 | `eddi.attachments.large.work-dir-max-bytes` | `4294967296` (4 GiB) | The most the instance's work directory may hold at once — what reads reserve there: the copied file, plus the scratch a caller reserves for the PDF reader. A read waits for space; one that could never fit is refused with this limit named. Size the volume (and in Kubernetes the pod's ephemeral storage) for at least this much. Must be positive: unlike the caps around it, 0 does not mean "off", and the application does not start with 0 or a negative value |
 | `eddi.documents.structure.window-pages` | `50` | Pages per window: a large PDF is opened afresh for every window, so neither its object graph nor its fonts accumulate on the heap. Every window walks the page tree, so a document may have at most 10,000 pages, and it may declare at most 500,000 cross-reference entries (counted as PDFBox stores them) |
 | `eddi.documents.structure.window-deadline-seconds` | `90` | How long one window may take; the decode budget (128 MB) also applies per window. A window that runs past either is refused with a message |
+| `eddi.documents.structure.read-deadline-seconds` | `600` | How long one whole read of a large PDF may take: the raw-byte scan, every window and the outline pass together. Each window runs to the earlier of its own deadline and this one, so a file of a hundred windows cannot take a hundred window deadlines. Past it the read is refused with a message asking for fewer pages. A turn's read; a background job sets its own, longer deadline. Not a positive number means the default |
 
 > The upload cap and the forward cap are different numbers on purpose: a 20 MB
 > PDF may be stored and read on demand via the `readAttachment` tool without
 > being inlined into every prompt.
 
-Limits of the **personal document library**, enforced by the attachment store. A file put into a user's library leaves the conversation's and the user's upload quotas above and counts against these instead, with its image, table, audio and embedded-file views; text views never count. Nothing puts a file into a library yet — the tools and the REST surface come with later releases — so these properties have no effect until then. `0` or a negative value disables a limit.
+Limits of the **personal document library**, enforced by the attachment store. A file put into a user's library leaves the conversation's and the user's upload quotas above and counts against these instead, with its image, table, audio and embedded-file views; text views never count. The library tools put files into a library ([Document Handover → The personal library](document-handover.md#the-personal-library)); the REST surface comes with a later release. `0` or a negative value disables a limit.
 
 | Property | Default | Description |
 |---|---|---|
@@ -652,6 +653,10 @@ Limits of the **personal document library**, enforced by the attachment store. A
 | `eddi.documents.library.max-total-bytes-per-user` | `2147483648` (2 GiB) | Bytes in one user's library: the documents and their media views |
 | `eddi.documents.library.retention-days` | `365` | Days after its last opening that a library document saved without a retention of its own expires. `0` keeps such documents until they are removed |
 | `eddi.documents.library.max-grants-per-document` | `1000` | Conversations that may hold a library document open at once. Past it the conversation that was given access first loses it (opening again does not move a conversation's place) and simply opens the document again when it needs it; the conversation opening it now is never the one evicted. `0` disables the cap |
+| `eddi.documents.library.allow-self-asserted` | `false` | Whether a **self-asserted** user id may have a library. Off, only a conversation whose user id an authenticated identity produced gets the library tools; a user id taken from a client header (the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key), an anonymous session or a conversation older than provenance gets none. Turn on only for a trusted single-tenant gateway |
+| `eddi.documents.library.allowed-scopes` | `self,global,team` | The library scopes this deployment offers. An agent's `documents.library.scopes` are narrowed to them; an agent left with none gets no `saveToLibrary`. `team` is reserved for the team library, not available yet |
+| `eddi.documents.library.tools.max-changes-per-turn` | `3` | Most `saveToLibrary` and `removeFromLibrary` calls, together, in one turn of a conversation, across its LLM tasks. Not a positive number: the default |
+| `eddi.documents.library.tools.max-opens-per-turn` | `5` | Most `openLibraryDocument` calls in one turn of a conversation. Not a positive number: the default |
 
 ### Documents
 
@@ -670,6 +675,14 @@ The document tools ([document-handover.md](document-handover.md)):
 | Property | Default | Description |
 |---|---|---|
 | `eddi.documents.tools.max-reads-per-turn` | `10` | Most `readDocumentUnit` calls one LLM task may make per turn. Not a positive number means the default |
+| `eddi.documents.tools.max-image-extractions-per-turn` | `3` | Most `extractDocumentImages` calls one LLM task may make per turn, counted before the work. The tool exists only with `documents.images.mode` set. Not a positive number means the default |
+
+How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([document-handover.md](document-handover.md#how-a-part-reaches-the-model)):
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.max-images-per-request.<provider>` | unset | Most figures one request to `<provider>` — an LLM task's `type`, e.g. `eddi.documents.max-images-per-request.anthropic=20` — may carry from documents, across every part of the request; past it the rest are captioned placeholders. Unset, or not a positive number: no such cap, and `documents.images.maxPerUnit` and the forward byte limits alone apply. The lever for a provider whose own request limits are tighter than EDDI's |
+| `eddi.documents.estimate.tokens-per-image` | `1600` | What one figure counts for, in tokens, when `AUTO_EXPAND` fits a document's units into one message (only for a model that sees images, with `images.mode` set). A negative value or one that is not a number means the default |
 
 | Property | Default | Description |
 | --- | --- | --- |
@@ -683,12 +696,26 @@ The document tools ([document-handover.md](document-handover.md)):
 | `eddi.documents.spend.max-per-team-per-day-usd` | (unset) | Dollars one team library's document work may spend per UTC day, on top of the user's ceiling. Unset or negative: no ceiling |
 | `eddi.documents.spend.retention-days` | `35` | UTC days of spend buckets kept, today included; older buckets are deleted by the store when it writes (MongoDB also has a TTL index). At least `1`. A user's buckets are erased with the user |
 
-Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)), and on how many are taken from one document ([langchain.md](langchain.md#images-in-a-documents-parts)). Nothing reads a part of a document as blocks yet in this version, so nothing extracts images yet either.
+Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)), and on how many are taken from one document ([langchain.md](langchain.md#images-in-a-documents-parts)). Images are extracted when an agent with `documents.images.mode` set reads a part as text and figures, or calls `extractDocumentImages`.
 
 | Property | Default | Description |
 |---|---|---|
 | `eddi.documents.images.max-pixels` | `40000000` (40 MP) | Most pixels one embedded image may declare, and also each of its masks, the masked image PDFBox builds from them, and a CCITT image's decode buffer. A larger one is refused before PDFBox builds a raster or decode buffer for it. So is one whose decoding would take more than the document's decode budget has left. Not a positive number means the default |
 | `eddi.documents.images.max-per-document` | `300` | Most images stored from one PDF, across all its parts and all the agents that read it. Past it, a further image becomes a placeholder and an `attachments:errors` note. Also caps an agent's `documents.images.maxPerUnit`. Not a positive number means the default |
+
+#### Documents: background jobs
+
+Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart. They are capacities: a value below `1` reads as `1`.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.processing.max-concurrent` | `2` | Jobs running at once on one instance. Further jobs stay queued |
+| `eddi.documents.processing.max-concurrent-per-user` | `1` | Jobs running at once for one user, across the cluster. Further jobs of that user stay queued; other users' jobs go first |
+| `eddi.documents.processing.max-concurrent-per-team` | `2` | Jobs running at once on one team library's documents |
+| `eddi.documents.processing.max-queued-per-user` | `3` | Jobs one user may have waiting. A further request is refused, naming this property; the document stays readable page by page |
+| `eddi.documents.processing.max-queued` | `50` | Jobs the deployment may have waiting. A further request is refused, naming this property |
+| `eddi.documents.processing.max-attempts` | `3` | How many times a job may be claimed. A running job whose heartbeat goes stale is put back in the queue until it has used them up, then ends `FAILED` |
+| `eddi.documents.processing.heartbeat-stale-seconds` | `300` | How old a running job's heartbeat may get before the sweeper puts it back in the queue (its node crashed or stalled). At least `30` |
 
 ---
 

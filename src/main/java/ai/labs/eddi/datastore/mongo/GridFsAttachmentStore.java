@@ -265,7 +265,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     /**
      * The same bucket, read from the PRIMARY, for the two reads that must see every
      * upload already committed: the quota usage and the erasure sweep. The client
-     * reads {@code nearest} ({@code PersistenceModule}); a lagging secondary
+     * default is primary too ({@code PersistenceModule}); this stays explicit
+     * because the plain bucket once read {@code nearest}, where a lagging secondary
      * undercounted the uploads a quota had admitted, and left committed blobs out
      * of a conversation's erasure while its discovery records were deleted.
      */

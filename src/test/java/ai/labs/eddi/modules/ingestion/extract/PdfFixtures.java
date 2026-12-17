@@ -383,6 +383,26 @@ public final class PdfFixtures {
     }
 
     /**
+     * One page and a structure tree whose {@code /K} is a chain of {@code depth}
+     * indirect arrays, each naming the next one twice, the last one holding a
+     * number: a few hundred bytes that a recursive clone without a visited set
+     * copies 2^depth times. Written by hand.
+     */
+    public static byte[] hostileStructureTree(int depth) {
+        List<byte[]> objects = new ArrayList<>();
+        objects.add(ascii("<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 4 0 R>>"));
+        objects.add(ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"));
+        objects.add(ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>"));
+        objects.add(ascii("<</Type/StructTreeRoot/K 5 0 R>>"));
+        for (int i = 0; i < depth; i++) {
+            int next = 6 + i;
+            objects.add(ascii("[" + next + " 0 R " + next + " 0 R]"));
+        }
+        objects.add(ascii("[1]"));
+        return rawPdf(objects);
+    }
+
+    /**
      * {@link #deepPageTree(int)} with its {@code startxref} pointing nowhere and
      * its cross-reference table unrecognisable, so PDFBox's parser rebuilds the
      * cross-reference table — and, doing so, walks the page tree recursively while
@@ -1734,6 +1754,65 @@ public final class PdfFixtures {
                 }
                 page.setResources(resources(xObjects));
                 setContent(document, page, content.toString().getBytes(StandardCharsets.ISO_8859_1));
+            }
+        });
+    }
+
+    // --- WP-2b.3: an outlined document with figures
+
+    /**
+     * Six US Letter pages in three outlined chapters — "Chapter 1" pages 1–2,
+     * "Chapter 2" pages 3–4, "Chapter 3" pages 5–6 — with a 120 × 60 logo at the
+     * top of every page (a repeated image) and:
+     * <ul>
+     * <li>every page but 6: a line "Text on page n" at the top;</li>
+     * <li>page 3: a 100 × 80 figure, its caption "Figure 2.1: Revenue by region"
+     * just below it, then a line "After figure 2.1";</li>
+     * <li>page 4: a second 100 × 80 figure captioned "Figure 2.2: Costs [draft]",
+     * then a line "After figure 2.2";</li>
+     * <li>page 6: one 200 × 260 image and no text — a scanned page.</li>
+     * </ul>
+     * Each figure is its own image stream, so each is stored once.
+     */
+    public static byte[] outlinedFigures() {
+        return build(document -> {
+            COSStream logo = imageXObject(document, 120, 60, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(120 * 60 * 3, (byte) 0x30)));
+            COSStream first = imageXObject(document, 100, 80, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(noise(100 * 80 * 3, 21)));
+            COSStream second = imageXObject(document, 100, 80, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(noise(100 * 80 * 3, 22)));
+            COSStream scan = imageXObject(document, 200, 260, 8, COSName.DEVICEGRAY, COSName.FLATE_DECODE,
+                    zlib(noise(200 * 260, 23)));
+            List<PDPage> pages = new ArrayList<>();
+            for (int p = 1; p <= 6; p++) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                pages.add(page);
+                var xObjects = new LinkedHashMap<String, COSStream>();
+                xObjects.put("Logo", logo);
+                var content = new StringBuilder("q 120 0 0 60 40 712 cm /Logo Do Q\n");
+                if (p != 6) {
+                    content.append("BT /F1 10 Tf 50 680 Td (Text on page ").append(p).append(") Tj ET\n");
+                }
+                if (p == 3 || p == 4) {
+                    xObjects.put("Figure", p == 3 ? first : second);
+                    content.append("q 200 0 0 160 100 400 cm /Figure Do Q\n")
+                            .append("BT /F1 10 Tf 100 380 Td (")
+                            .append(p == 3 ? "Figure 2.1: Revenue by region" : "Figure 2.2: Costs [draft]")
+                            .append(") Tj ET\n")
+                            .append("BT /F1 10 Tf 50 300 Td (After figure 2.").append(p - 2).append(") Tj ET\n");
+                }
+                if (p == 6) {
+                    xObjects.put("Scan", scan);
+                    content.append("q 400 0 0 520 100 150 cm /Scan Do Q\n");
+                }
+                page.setResources(resources(xObjects));
+                setContent(document, page, content.toString().getBytes(StandardCharsets.ISO_8859_1));
+            }
+            PDDocumentOutline outline = outline(document);
+            for (int c = 0; c < 3; c++) {
+                outline.addLast(item("Chapter " + (c + 1), pages.get(c * 2)));
             }
         });
     }

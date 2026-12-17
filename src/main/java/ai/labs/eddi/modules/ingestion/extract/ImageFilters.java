@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.modules.ingestion.extract.PdfImageCollector.Placement;
+import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
 
 import java.io.IOException;
@@ -93,9 +94,25 @@ public final class ImageFilters {
     /**
      * Hashes images by their raw bytes, each stream once however often it is drawn:
      * a logo drawn on 5,000 pages is read once. One per read; not thread-safe.
+     *
+     * <p>
+     * A read in windows opens the document again for each window, so the same
+     * stream is a new object in each. A stream with an object number is therefore
+     * remembered by that number — plain data, which outlives the window — and one
+     * without by identity, only until {@link #endWindow()}.
      */
     static final class Hasher {
+        private final Map<StreamNumber, String> numbered = new HashMap<>();
         private final Map<COSStream, String> streams = new IdentityHashMap<>();
+
+        /** An image stream's object number and generation. */
+        private record StreamNumber(long number, int generation) {
+        }
+
+        /** Forgets the streams of the window that ends: they are not used again. */
+        void endWindow() {
+            streams.clear();
+        }
 
         /**
          * Lower-case hex SHA-256 of the image's raw bytes — the stream as stored,
@@ -108,8 +125,10 @@ public final class ImageFilters {
                 return data == null ? null : HexFormat.of().formatHex(sha256().digest(data));
             }
             COSStream stream = placement.stream();
-            if (streams.containsKey(stream)) {
-                return streams.get(stream);
+            COSObjectKey key = stream.getKey();
+            StreamNumber number = key == null ? null : new StreamNumber(key.getNumber(), key.getGeneration());
+            if (number != null ? numbered.containsKey(number) : streams.containsKey(stream)) {
+                return number != null ? numbered.get(number) : streams.get(stream);
             }
             String hash;
             try (InputStream raw = new DigestInputStream(stream.createRawInputStream(), sha256())) {
@@ -118,7 +137,11 @@ public final class ImageFilters {
             } catch (IOException e) {
                 hash = null;
             }
-            streams.put(stream, hash);
+            if (number != null) {
+                numbered.put(number, hash);
+            } else {
+                streams.put(stream, hash);
+            }
             return hash;
         }
     }
@@ -134,20 +157,37 @@ public final class ImageFilters {
     /**
      * One pass over a document's images: which recur, and how many figures each
      * page draws. Feed it every placement of the pages looked at, then read it.
+     *
+     * <p>
+     * Holds plain data only — each draw's page, hash and whether its shape makes it
+     * a figure — so a read in windows feeds it window after window and calls
+     * {@link #endWindow()} as each window's document closes. Bounded by the
+     * collector's cap on draws.
      */
     static final class Census {
         private final Hasher hasher = new Hasher();
         private final Map<String, Set<Integer>> pagesByHash = new HashMap<>();
-        private final List<Placement> placements = new ArrayList<>();
-        private final List<String> hashes = new ArrayList<>();
+        private final List<Draw> draws = new ArrayList<>();
+
+        /**
+         * One draw: its page, its raw bytes' hash (or null), and whether it is
+         * figure-shaped.
+         */
+        private record Draw(int page, String hash, boolean figureShaped) {
+        }
 
         void add(Placement placement) {
             String hash = hasher.hash(placement);
-            placements.add(placement);
-            hashes.add(hash);
+            draws.add(new Draw(placement.page(), hash,
+                    !tooSmall(placement, DEFAULT_MIN_EDGE_PX) && !ruleLike(placement)));
             if (hash != null) {
                 pagesByHash.computeIfAbsent(hash, h -> new HashSet<>()).add(placement.page());
             }
+        }
+
+        /** The window whose placements were added is closing: drop its streams. */
+        void endWindow() {
+            hasher.endWindow();
         }
 
         /**
@@ -172,14 +212,12 @@ public final class ImageFilters {
         int[] figuresPerPage(int pageCount, List<String> repeated) {
             Set<String> skipped = Set.copyOf(repeated);
             int[] figures = new int[pageCount];
-            for (int i = 0; i < placements.size(); i++) {
-                Placement placement = placements.get(i);
-                String hash = hashes.get(i);
-                if (placement.page() < 1 || placement.page() > pageCount || tooSmall(placement, DEFAULT_MIN_EDGE_PX)
-                        || ruleLike(placement) || (hash != null && skipped.contains(hash))) {
+            for (Draw draw : draws) {
+                if (draw.page() < 1 || draw.page() > pageCount || !draw.figureShaped()
+                        || (draw.hash() != null && skipped.contains(draw.hash()))) {
                     continue;
                 }
-                figures[placement.page() - 1]++;
+                figures[draw.page() - 1]++;
             }
             return figures;
         }
