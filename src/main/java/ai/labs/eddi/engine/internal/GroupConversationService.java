@@ -597,7 +597,7 @@ public class GroupConversationService implements IGroupConversationService, User
      * first LLM task. Empty when either cannot be known — the chapter is then
      * neither looked up nor cached.
      */
-    private Optional<ChapterSummaryCache.Producer> memberProducer(String memberId) {
+    Optional<ChapterSummaryCache.Producer> memberProducer(String memberId) {
         if (agentModelPrices == null || !agentModelPrices.isResolvable() || agentFactory == null) {
             return Optional.empty();
         }

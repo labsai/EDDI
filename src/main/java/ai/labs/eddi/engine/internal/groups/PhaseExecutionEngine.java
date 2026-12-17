@@ -1080,6 +1080,9 @@ public class PhaseExecutionEngine {
                         String input = contextBuilder.buildPhaseInput(phase, speaker, question, snapshotTranscript, phaseIdx, null,
                                 GroupConversationService.rosterWithRecruits(config, gc), config.getContextWindow(), gc,
                                 config.getRetroConfig());
+                        // WP 3.3: see the sequential loop — a SYNTHESIS over chapters
+                        // reads them in document order.
+                        input = ChapterResults.synthesisInput(input, phase, question, gc, config, signingGuard, speaker.agentId());
                         // I11: see the sequential loop — appended, not templated.
                         input = NegotiationEngine.appendStateIfRelevant(input, gc, phase, config.getNegotiationConfig(),
                                 recordsOf(gc, config));
@@ -1225,6 +1228,7 @@ public class PhaseExecutionEngine {
             String input = contextBuilder.buildPhaseInput(phase, human, question, promptTranscript, phaseIdx, null,
                     GroupConversationService.rosterWithRecruits(config, gc), config.getContextWindow(), gc,
                     config.getRetroConfig());
+            input = ChapterResults.synthesisInput(input, phase, question, gc, config, signingGuard, human.agentId());
             throw new HumanTurnRequired(human, i, input, true);
         }
     }
