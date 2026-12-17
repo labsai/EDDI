@@ -99,10 +99,12 @@ public class SecretScrubber {
      * of a vault-referencing value is judged token by token — see
      * {@link #containsSecretMaterial(String)}: a member name is a name, and
      * ordinary ones ({@code conversationId} 3.52, {@code userDisplayName} 3.51) sit
-     * over the entropy threshold. A member name holding a digit stays and is
-     * judged, so a random token used as a key is not hidden.
+     * over the entropy threshold. Only at a member position (the start of the text,
+     * or right after an opening brace or a comma), so quoted text in prose followed
+     * by a colon is not taken for a name. A member name holding a digit stays and
+     * is judged, so a random token used as a key is not hidden.
      */
-    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("\"[A-Za-z_\\-]{1,256}+\"\\s*+:");
+    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("(?:^|[{,])\\s*+\"[A-Za-z_\\-]{1,256}+\"\\s*+:");
 
     /**
      * A relative URL path made of plain segments

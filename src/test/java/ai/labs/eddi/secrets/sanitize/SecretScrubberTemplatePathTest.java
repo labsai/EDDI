@@ -255,6 +255,14 @@ class SecretScrubberTemplatePathTest {
         }
 
         @Test
+        @DisplayName("a quoted opaque word before a colon in prose is not taken for a member name")
+        void quotedProseIsNotAMemberName() {
+            String scrubbed = scrubber.scrubJson("{\"description\": \"${vault:k} the key is \\\"kQzWmXpLvBrTnHjDsYcF\\\": use it\"}");
+
+            assertFalse(scrubbed.contains("kQzWmXpLvBrTnHjDsYcF"), scrubbed);
+        }
+
+        @Test
         @DisplayName("containsCredential takes none of the export formatting exemptions")
         void containsCredentialTakesNoExemptions() {
             assertTrue(scrubber.containsCredential("{\"valuePath\": \"properties.trackingObj\"}"));
