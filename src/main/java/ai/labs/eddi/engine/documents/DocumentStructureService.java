@@ -351,8 +351,8 @@ public class DocumentStructureService {
      * document; past either, placeholders.</li>
      * <li>The resolution is the agent's {@code renderDpi}, at most
      * {@code eddi.documents.render.max-dpi}.</li>
-     * <li>A call whose renders take longer than
-     * {@code eddi.documents.render.deadline-seconds} is abandoned, and rendering is
+     * <li>A page that alone takes longer than
+     * {@code eddi.documents.render.deadline-seconds} stops, and rendering is
      * disabled for the document under this split: a warning in its manifest says
      * so, and later calls get placeholders.</li>
      * </ul>

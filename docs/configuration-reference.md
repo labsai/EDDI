@@ -713,7 +713,7 @@ Bounds on rendering pages, vector figures and ruled tables as images ([document-
 | `eddi.documents.render.max-pages-per-window` | `30` | Most renderings one read (one part) produces; past it, placeholders |
 | `eddi.documents.render.max-pages-per-document` | `300` | Most renderings stored for one PDF, across all its reads and agents |
 | `eddi.documents.render.max-dpi` | `200` | Highest `documents.images.renderDpi`: a higher value is refused at save and clamped at deploy |
-| `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, from submission. A read that takes longer is abandoned, and rendering is disabled for that document (per split configuration) |
+| `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, counted from when a render thread takes them (a read waits at most as long again for a thread). A page that takes longer than that on its own disables rendering for that document (and split); a read that runs out of time between pages keeps what it rendered, and the rest are placeholders until a later read. |
 
 #### Documents: background jobs
 

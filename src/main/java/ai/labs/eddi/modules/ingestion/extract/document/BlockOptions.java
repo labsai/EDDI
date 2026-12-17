@@ -99,8 +99,10 @@ public record BlockOptions(Images images, Renders renders) {
      *            most images this read renders; past it the rest become
      *            placeholders
      * @param timeout
-     *            how long one read's renders may take, from submission; past it the
-     *            work is abandoned and {@link ImageSink#renderTimedOut()} is called
+     *            how long one read's renders may take once a render thread has
+     *            them. A page that alone runs past it calls
+     *            {@link ImageSink#renderTimedOut()}, as does work the executor has
+     *            to abandon; pages not reached in time become placeholders
      * @param unavailable
      *            null, or why nothing is rendered for this read — every page or
      *            region that would be rendered becomes a placeholder saying so

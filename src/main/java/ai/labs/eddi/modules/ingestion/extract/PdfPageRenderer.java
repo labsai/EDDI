@@ -40,8 +40,11 @@ import java.util.zip.CRC32;
  * <p>
  * Rendering <b>executes the page's program</b>, so every render
  * <ul>
- * <li>runs on a {@link RenderExecutor} thread, never the caller's, and is
- * abandoned at its timeout ({@link RenderExecutor.TimedOut});</li>
+ * <li>runs on a {@link RenderExecutor} thread, never the caller's, stops at its
+ * deadline and returns what it has, and is abandoned when it cannot
+ * ({@link RenderExecutor.TimedOut});</li>
+ * <li>gives each rendering a decode budget of its own, and returns none that
+ * had to leave an image out;</li>
  * <li>opens <b>its own</b> copy of the document on that thread, through
  * {@link BoundedPdfLoader}, with a {@link PdfDecodeBudget} armed there — the
  * budget is per thread, so the caller's would not see it — and closes it before
@@ -169,10 +172,15 @@ public final class PdfPageRenderer {
      * @param images
      *            one per request, in request order
      * @param skippedImages
-     *            images the pages draw that were left out of the renders because
-     *            they failed a check
+     *            images the pages draw that were left out because they failed a
+     *            check; a rendering that left one out is not returned
+     * @param overran
+     *            whether one rendering alone ran past the deadline — a page that is
+     *            too slow to draw, which a caller takes as a reason to stop
+     *            rendering the document. A deadline reached between renderings only
+     *            leaves the rest unrendered
      */
-    public record Result(List<Rendered> images, int skippedImages) {
+    public record Result(List<Rendered> images, int skippedImages, boolean overran) {
         public Result {
             images = List.copyOf(images);
         }
@@ -209,9 +217,13 @@ public final class PdfPageRenderer {
     }
 
     /**
-     * Renders {@code requests} from {@code pdf} on the executor: at most
-     * {@code timeout} once a render thread has taken the work, and as long again
-     * waiting for one ({@link RenderExecutor}).
+     * Renders {@code requests} from {@code pdf} on the executor. Once a render
+     * thread has taken the work it has {@code timeout}: past it, the rendering in
+     * progress stops at its next check and is reported in {@link Result#overran()},
+     * and the requests not reached are returned as not rendered; what was rendered
+     * before is kept. The executor abandons the work only if it has not returned
+     * {@link #GRACE} after that — a rendering stuck inside one operator. Waiting
+     * for a thread takes at most {@code timeout} more ({@link RenderExecutor}).
      *
      * @param limits
      *            the parser's scratch space and the decode budget of the render's
@@ -225,50 +237,101 @@ public final class PdfPageRenderer {
         ImageLimits imageLimits = ImageLimits.defaults().withMaxPixels(maxPixels);
         // The deadline counts from when a render thread takes the work, as the
         // executor's does: time in the queue is not the document's fault.
-        return executor.run(abandoned -> renderHere(pdf, work, Instant.now().plus(timeout), abandoned, bounds, imageLimits), timeout);
+        return executor.run(abandoned -> renderHere(pdf, work, Instant.now().plus(timeout), abandoned, bounds, imageLimits),
+                timeout.plus(GRACE));
     }
 
-    /** The whole render, on the executor thread. */
+    /**
+     * How long past its deadline a render may take to stop and return what it has,
+     * before the executor abandons it.
+     */
+    static final Duration GRACE = Duration.ofSeconds(2);
+
+    /** Why a request was not reached: the read's time for renderings ran out. */
+    static final String OUT_OF_TIME = "the time this read may spend on renderings ran out; ask again for the rest";
+
+    /**
+     * Why a rendering stopped: the page alone took longer than a read's renderings
+     * may.
+     */
+    static final String TOO_SLOW = "drawing it took longer than a read's renderings may take";
+
+    /**
+     * Why a rendering is not returned: an image on it could not be drawn within the
+     * limits.
+     */
+    static final String IMAGE_LEFT_OUT = "an image on it could not be drawn within the limits";
+
+    /**
+     * The whole render, on the executor thread. The document is opened under one
+     * decode budget; each rendering then gets a budget of its own, so the images of
+     * one page never eat into the next page's allowance.
+     */
     private Result renderHere(byte[] pdf, List<Request> requests, Instant deadline, BooleanSupplier abandoned, ExtractionLimits limits,
                               ImageLimits imageLimits) {
-        try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
-            Result result;
-            try (PDDocument document = BoundedPdfLoader.load(pdf,
-                    MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
-                if (document.isEncrypted()) {
-                    throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
+        try {
+            PDDocument document;
+            try (var loading = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
+                document = BoundedPdfLoader.load(pdf, MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache);
+                try {
+                    if (document.isEncrypted()) {
+                        throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
+                    }
+                    PdfStructureExtractor.requireReadablePageTree(document, deadline);
+                } catch (RuntimeException e) {
+                    document.close();
+                    throw e;
                 }
-                PdfStructureExtractor.requireReadablePageTree(document, deadline);
+                if (loading.exceeded()) {
+                    document.close();
+                    throw new UnreadableDocumentException("Rendering this PDF would decode more than one read may.");
+                }
+            }
+            try (document) {
                 var renderer = new DeadlinePdfRenderer(document, deadline, abandoned, MAX_OPERATORS, imageLimits, normalizer);
                 List<Rendered> rendered = new ArrayList<>(requests.size());
                 long held = 0;
+                boolean overran = false;
                 for (Request request : requests) {
+                    if (overran || Instant.now().isAfter(deadline)) {
+                        rendered.add(Rendered.failed(request, OUT_OF_TIME));
+                        continue;
+                    }
                     if (held >= MAX_ENCODED_BYTES_PER_CALL) {
                         rendered.add(Rendered.failed(request, OVER_CALL_BYTES));
                         continue;
                     }
-                    Rendered one = renderOne(document, renderer, request, abandoned, imageLimits);
+                    Rendered one;
+                    try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
+                        int skippedBefore = renderer.skippedImages();
+                        one = renderOne(document, renderer, request, abandoned, deadline, imageLimits);
+                        if (one.failure() == null && budget.exceeded()) {
+                            one = Rendered.failed(request, "drawing it would decode more than one rendering may");
+                        } else if (one.failure() == null && renderer.skippedImages() > skippedBefore) {
+                            // a page drawn without its images would be stored as if it were whole
+                            one = Rendered.failed(request, IMAGE_LEFT_OUT);
+                        }
+                    }
+                    if (TOO_SLOW.equals(one.failure())) {
+                        overran = true;
+                    }
                     if (one.bytes() != null) {
                         held += one.bytes().length;
                     }
                     rendered.add(one);
                 }
                 BoundedPdfLoader.requireWithinCap(document);
-                result = new Result(rendered, renderer.skippedImages());
-            } catch (IOException e) {
-                throw new UnreadableDocumentException("This file could not be read as a PDF.", e);
+                return new Result(rendered, renderer.skippedImages(), overran);
             }
-            if (budget.exceeded()) {
-                throw new UnreadableDocumentException("Rendering this PDF would decode more than one read may.");
-            }
-            return result;
+        } catch (IOException e) {
+            throw new UnreadableDocumentException("This file could not be read as a PDF.", e);
         } catch (StackOverflowError e) {
             throw new UnreadableDocumentException("This PDF's structure is nested too deeply to be rendered.");
         }
     }
 
     private Rendered renderOne(PDDocument document, DeadlinePdfRenderer renderer, Request request, BooleanSupplier abandoned,
-                               ImageLimits imageLimits) {
+                               Instant deadline, ImageLimits imageLimits) {
         if (request.page() < 1 || request.page() > document.getNumberOfPages()) {
             return Rendered.failed(request, COULD_NOT_RENDER);
         }
@@ -286,15 +349,23 @@ public final class PdfPageRenderer {
             }
             renderer.forPage(request.page());
             renderer.renderPageToGraphics(request.page() - 1, graphics, size.scale());
+            if (Instant.now().isAfter(deadline)) {
+                // PDFBox swallowed the drawer's stop somewhere: the page is not whole
+                return Rendered.failed(request, TOO_SLOW);
+            }
         } catch (DeadlinePageDrawer.RenderStopped stopped) {
             if (abandoned.getAsBoolean()) {
-                throw stopped; // the whole render is over
+                throw stopped; // the executor has given up on this render
             }
-            return Rendered.failed(request, "drawing it takes more steps than one image may");
+            return Rendered.failed(request, Instant.now().isAfter(deadline) ? TOO_SLOW : "drawing it takes more steps than one image may");
         } catch (IOException | RuntimeException e) {
-            PdfDecodeBudget.requireNotExceeded();
+            // a decode budget passed here is this rendering's own: the caller turns it
+            // into this request's refusal
             if (abandoned.getAsBoolean()) {
                 throw new DeadlinePageDrawer.RenderStopped("render stopped");
+            }
+            if (Instant.now().isAfter(deadline)) {
+                return Rendered.failed(request, TOO_SLOW);
             }
             LOGGER.debugf("A PDF page could not be rendered: %s", e.getClass().getSimpleName());
             return Rendered.failed(request, COULD_NOT_RENDER);

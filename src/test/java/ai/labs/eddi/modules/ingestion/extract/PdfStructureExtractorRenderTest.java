@@ -182,7 +182,7 @@ class PdfStructureExtractorRenderTest {
     @DisplayName("a page that loops times out: the sink is told, placeholders stand in, the read returns within twice the timeout")
     void timeout() {
         var sink = new Sink(Set.of());
-        Duration timeout = Duration.ofMillis(800);
+        Duration timeout = Duration.ofSeconds(2);
         long started = System.nanoTime();
         var blocks = read(RenderFixtures.loopingForms(1000, true), 1,
                 BlockOptions.of(null, renders(BlockOptions.Pages.ALWAYS, false, 30, timeout, null, sink)));
@@ -191,7 +191,7 @@ class PdfStructureExtractorRenderTest {
         assertTrue(sink.accepted.isEmpty());
         assertTrue(images(blocks).isEmpty());
         assertEquals(1, placeholders(blocks).size());
-        assertTrue(placeholders(blocks).getFirst().contains(PdfStructureExtractor.RENDER_TIMED_OUT));
+        assertTrue(placeholders(blocks).getFirst().contains(PdfPageRenderer.TOO_SLOW), placeholders(blocks).toString());
         // the text read itself ran too; the render's part stayed within its timeout
         assertTrue(took < 2 * timeout.toNanos() + 5_000_000_000L, "took " + took / 1_000_000 + " ms");
         assertFalse(blocks.isEmpty());

@@ -1476,8 +1476,8 @@ public class PdfStructureExtractor {
         /**
          * Renders what the read asked for, on the render executor, and puts each
          * outcome where its block stands: the image kept by the sink, or a placeholder
-         * saying why not. A timeout is told to the sink, which disables rendering for
-         * the document.
+         * saying why not. A page too slow to draw, or work the executor abandoned, is
+         * told to the sink, which disables rendering for the document.
          */
         private void renderPending(byte[] pdf, PdfPageRenderer pageRenderer, List<Block> result) {
             ImageSink sink = renders.sink();
@@ -1486,6 +1486,11 @@ public class PdfStructureExtractor {
             String all = null;
             var outcome = pageRenderer.render(pdf, pending, renders.timeout(), limits, renders.maxPixels());
             if (outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null) {
+                if (done.value().overran()) {
+                    // one page alone took longer than a read's renderings may: the
+                    // document is not rendered again; what was rendered is kept
+                    sink.renderTimedOut();
+                }
                 for (PdfPageRenderer.Rendered one : done.value().images()) {
                     PdfPageRenderer.Request request = one.request();
                     if (one.failure() != null) {

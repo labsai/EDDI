@@ -16,6 +16,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -99,7 +100,8 @@ class PdfPageRendererTest {
                 List.of(new Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)), LONG, ExtractionLimits.defaults(),
                 1_000_000));
         assertEquals(1, result.skippedImages());
-        assertNotNull(result.images().getFirst().bytes());
+        // a page drawn without its image is not returned as if it were whole
+        assertEquals(PdfPageRenderer.IMAGE_LEFT_OUT, result.images().getFirst().failure());
     }
 
     @Test
@@ -108,21 +110,27 @@ class PdfPageRendererTest {
         var executor = new RenderExecutor(1, 1);
         var renderer = new PdfPageRenderer(executor, new ImageNormalizer());
         var size = PdfPageRenderer.size(612, 792, 36, 1568, 40_000_000);
-        Duration timeout = Duration.ofMillis(800);
+        Duration timeout = Duration.ofSeconds(2);
         byte[] pdf = RenderFixtures.loopingForms(1000, true); // built first: PDFBox's first use loads fonts
         long started = System.nanoTime();
-        var outcome = renderer.render(pdf,
-                List.of(new Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)), timeout, ExtractionLimits.defaults(), 40_000_000);
+        var outcome = renderer.render(pdf, List.of(new Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)), timeout,
+                ExtractionLimits.defaults(), 40_000_000);
         long took = System.nanoTime() - started;
-        assertInstanceOf(RenderExecutor.TimedOut.class, outcome);
+        Result result = done(outcome);
+        assertTrue(result.overran());
+        assertEquals(PdfPageRenderer.TOO_SLOW, result.images().getFirst().failure());
         assertTrue(took < 2 * timeout.toNanos(), "returned after " + took / 1_000_000 + " ms");
-        // The abandoned render checks its flag every few operators: its thread is free
-        // again soon, not after the billion strokes the page asks for.
+        assertThreadFreed(executor);
+    }
+
+    private static void assertThreadFreed(RenderExecutor executor) throws InterruptedException {
+        // The render checks its deadline every few operators: its thread is free again
+        // soon, not after the billion strokes the page asks for.
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (executor.active() > 0 && System.nanoTime() < until) {
             Thread.sleep(20);
         }
-        assertEquals(0, executor.active(), "the abandoned render still holds its thread");
+        assertEquals(0, executor.active(), "the render still holds its thread");
     }
 
     @Test
@@ -131,15 +139,31 @@ class PdfPageRendererTest {
         var executor = new RenderExecutor(1, 1);
         var renderer = new PdfPageRenderer(executor, new ImageNormalizer());
         var size = PdfPageRenderer.size(612, 792, 36, 1568, 40_000_000);
-        var outcome = renderer.render(RenderFixtures.heavyStrokes(200_000),
-                List.of(new Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)), Duration.ofMillis(800), ExtractionLimits.defaults(),
-                40_000_000);
-        assertInstanceOf(RenderExecutor.TimedOut.class, outcome);
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-        while (executor.active() > 0 && System.nanoTime() < until) {
-            Thread.sleep(20);
+        byte[] pdf = RenderFixtures.heavyStrokes(200_000);
+        var outcome = renderer.render(pdf, List.of(new Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)), Duration.ofSeconds(2),
+                ExtractionLimits.defaults(), 40_000_000);
+        assertTrue(done(outcome).overran(), "stopped by its own check, not abandoned by the executor");
+        assertThreadFreed(executor);
+    }
+
+    @Test
+    @DisplayName("six scanned pages in one call each get their own decode budget: none renders blank")
+    void scansEachGetTheirOwnBudget() throws Exception {
+        // 2 MB of decode budget per rendering; each scan costs about 1.2 MB to decode,
+        // so
+        // a budget shared by the call would leave the later pages white
+        var limits = new ExtractionLimits(200_000, 500, 5_000, 64, 1024 * 1024);
+        var size = PdfPageRenderer.size(612, 792, 36, 1568, 40_000_000);
+        List<Request> requests = new ArrayList<>();
+        for (int page = 1; page <= 6; page++) {
+            requests.add(new Request(page, null, "p-" + page, ImageBlock.Origin.PAGE_RENDER, size));
         }
-        assertEquals(0, executor.active(), "the abandoned render still holds its thread");
+        var result = done(new PdfPageRenderer().render(RenderFixtures.scans(6), requests, LONG, limits, 40_000_000));
+        for (var rendered : result.images()) {
+            assertNull(rendered.failure(), rendered.toString());
+            assertFalse(PdfPageRenderer.blank(rendered.bytes()), rendered.toString());
+        }
+        assertEquals(0, result.skippedImages());
     }
 
     @Test

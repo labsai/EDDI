@@ -171,6 +171,30 @@ public final class RenderFixtures {
     }
 
     /**
+     * {@code pages} scanned pages: each one full-page 300 × 400 RGB image (Flate),
+     * a different pattern per page, no text.
+     */
+    public static byte[] scans(int pages) {
+        return build(document -> {
+            for (int p = 1; p <= pages; p++) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                var image = new BufferedImage(300, 400, BufferedImage.TYPE_INT_RGB);
+                for (int y = 0; y < image.getHeight(); y++) {
+                    for (int x = 0; x < image.getWidth(); x++) {
+                        boolean dark = ((y / (8 + p)) + (x / 40)) % 2 == 0;
+                        image.setRGB(x, y, dark ? 0x202020 : (0xE0E0E0 - p * 0x010101));
+                    }
+                }
+                PDImageXObject xObject = LosslessFactory.createFromImage(document, image);
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.drawImage(xObject, 0, 0, 612, 792);
+                }
+            }
+        });
+    }
+
+    /**
      * {@code pages} pages, each with a line of text and a small ruled table, for
      * the caps.
      */

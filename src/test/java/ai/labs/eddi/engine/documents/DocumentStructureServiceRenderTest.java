@@ -147,7 +147,7 @@ class DocumentStructureServiceRenderTest {
     @DisplayName("a render that times out disables rendering for the document: a manifest warning, then placeholders")
     void timeoutDisables() throws Exception {
         open(RenderFixtures.loopingForms(1000, true));
-        doReturn(Duration.ofMillis(800)).when(settings).renderDeadline();
+        doReturn(Duration.ofSeconds(2)).when(settings).renderDeadline();
         UnitBlocks first = read("1-1", images(PageRender.ALWAYS, 72), NO_TABLES);
         assertTrue(imageBlocks(first).isEmpty());
         assertEquals(1, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
@@ -155,10 +155,8 @@ class DocumentStructureServiceRenderTest {
 
         // a fresh service reads the stored manifest; nothing is rendered again
         var fresh = new DocumentStructureService(store, new PdfStructureExtractor(), settings, meters);
-        long started = System.nanoTime();
         UnitBlocks again = fresh.blocks(new AttachmentSelector(PDF, "1-1", null, null), OWNER, SplitConfig.defaults(),
                 images(PageRender.ALWAYS, 72), NO_TABLES, ExtractionLimits.defaults());
-        assertTrue(System.nanoTime() - started < 700_000_000L, "not rendered again");
         assertTrue(again.blocks().stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains(DocumentStructureService.RENDER_DISABLED)),
                 again.blocks().toString());
         assertEquals(1, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
