@@ -289,7 +289,16 @@ The command is a guild command with one required string option, `message` (up to
 | Approving someone else's pause | Only `hitlApproverUserIds` decide; the card id, the conversation and the current pause are checked against the record the integration wrote when it posted the card; the integration is the channel's, never named by the button |
 | Prompt injection | Discord text is untrusted user input, as with every channel |
 
-If an imported integration (which skipped the save-time proof) carries a different public key for
+An imported integration (or one written straight to the store) skips the save-time proof, so its
+public key is not trusted on that basis. At intake the proof is run for it instead — once per hour
+per binding, and a failure is remembered for thirty seconds — and a binding whose key is not proven
+to be the application's verifies nothing: signed interactions, approval clicks and events for it are
+refused with 401 (`eddi_discord_requests_refused_total{reason="key_not_proven"}`) until the proof
+passes, or an administrator saves the integration, which runs it. An unreachable Discord API or
+connection counts as not proven. The proof also checks the channel and servers, so a binding the
+bot can no longer see stops answering until it is fixed.
+
+If imported integrations carry different public keys for
 the same application, requests are verified against the distinct keys — the three most common, so a
 few odd documents cannot push the real key out — and only integrations holding the key that verified
 a request answer it. Webhook events act for the whole application, so they are ignored until every

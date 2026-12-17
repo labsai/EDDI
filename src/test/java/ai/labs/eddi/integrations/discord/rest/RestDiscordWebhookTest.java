@@ -13,6 +13,7 @@ import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler;
 import ai.labs.eddi.integrations.discord.DiscordHitlSupport;
+import ai.labs.eddi.integrations.discord.DiscordKeyProofGate;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Accepted;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Triage;
 import ai.labs.eddi.integrations.discord.DiscordMetrics;
@@ -62,6 +63,7 @@ class RestDiscordWebhookTest {
     private DiscordInteractionHandler interactions;
     private DiscordAppEventHandler events;
     private DiscordHitlSupport hitl;
+    private DiscordKeyProofGate keyProofs;
     private SimpleMeterRegistry meters;
     private RestDiscordWebhook webhook;
     private ICache<String, Boolean> dedupCache;
@@ -74,6 +76,8 @@ class RestDiscordWebhookTest {
         interactions = mock(DiscordInteractionHandler.class);
         events = mock(DiscordAppEventHandler.class);
         hitl = mock(DiscordHitlSupport.class);
+        keyProofs = mock(DiscordKeyProofGate.class);
+        when(keyProofs.keyProven(any())).thenReturn(true);
         meters = new SimpleMeterRegistry();
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         ICache<String, Boolean> cache = mock(ICache.class);
@@ -83,7 +87,7 @@ class RestDiscordWebhookTest {
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.DISCORD_INTERACTION_DEDUP), any(Duration.class))).thenReturn(cache);
         when(router.integrationsDeclaringApplication("discord", APP)).thenReturn(List.of(integration("a", keys.publicKeyHex())));
         when(interactions.dispatch(any())).thenReturn(true);
-        webhook = new RestDiscordWebhook(router, new DiscordSignatureVerifier(), interactions, events, hitl, mapper, cacheFactory,
+        webhook = new RestDiscordWebhook(router, new DiscordSignatureVerifier(), interactions, events, hitl, keyProofs, mapper, cacheFactory,
                 new DiscordMetrics(meters), 4096);
     }
 
@@ -238,6 +242,30 @@ class RestDiscordWebhookTest {
             assertEquals(200, interact("{\"type\":1,\"application_id\":\"" + APP + "\"}").getStatus());
             var counter = meters.find("eddi_discord_key_disagreement_total").counter();
             assertEquals(1, counter == null ? 0 : counter.count());
+        }
+
+        @Test
+        @DisplayName("a binding whose key was never proven (an import) verifies nothing, however well it signs")
+        void anUnprovenBindingIsRefused() {
+            when(keyProofs.keyProven(any())).thenReturn(false);
+            String body = "{\"type\":1,\"application_id\":\"" + APP + "\"}";
+            assertEquals(401, interact(body).getStatus());
+            assertEquals(1, refused("key_not_proven"));
+            verifyNoInteractions(interactions);
+        }
+
+        @Test
+        @DisplayName("an unproven binding does not displace the proven one; the proven key still answers")
+        void anUnprovenBindingDoesNotShadowTheProvenOne() {
+            DiscordTestKeys other = DiscordTestKeys.generate();
+            var unproven = integration("bad-import", other.publicKeyHex());
+            when(router.integrationsDeclaringApplication("discord", APP))
+                    .thenReturn(List.of(unproven, integration("a", keys.publicKeyHex())));
+            when(keyProofs.keyProven(unproven)).thenReturn(false);
+            assertEquals(200, interact("{\"type\":1,\"application_id\":\"" + APP + "\"}").getStatus());
+            String ts = now();
+            String body = "{\"type\":1,\"application_id\":\"" + APP + "\"}";
+            assertEquals(401, webhook.interactions(APP, other.sign(ts, body), ts, body.getBytes(StandardCharsets.UTF_8)).getStatus());
         }
 
         @Test

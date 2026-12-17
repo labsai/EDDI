@@ -16,6 +16,7 @@ import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
 import ai.labs.eddi.integrations.discord.DiscordChannelType;
 import ai.labs.eddi.integrations.discord.DiscordHitlSupport;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler;
+import ai.labs.eddi.integrations.discord.DiscordKeyProofGate;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Triage;
 import ai.labs.eddi.integrations.discord.DiscordMetrics;
 import ai.labs.eddi.integrations.discord.DiscordSignatureVerifier;
@@ -109,6 +110,7 @@ public class RestDiscordWebhook {
     private final DiscordInteractionHandler interactions;
     private final DiscordAppEventHandler events;
     private final DiscordHitlSupport hitl;
+    private final DiscordKeyProofGate keyProofs;
     private final ObjectMapper objectMapper;
     private final ICache<String, Boolean> dedup;
     private final DiscordMetrics metrics;
@@ -116,14 +118,15 @@ public class RestDiscordWebhook {
 
     @Inject
     public RestDiscordWebhook(ChannelTargetRouter router, DiscordSignatureVerifier verifier, DiscordInteractionHandler interactions,
-            DiscordAppEventHandler events, DiscordHitlSupport hitl, ObjectMapper objectMapper, ICacheFactory cacheFactory,
-            DiscordMetrics metrics,
+            DiscordAppEventHandler events, DiscordHitlSupport hitl, DiscordKeyProofGate keyProofs, ObjectMapper objectMapper,
+            ICacheFactory cacheFactory, DiscordMetrics metrics,
             @ConfigProperty(name = "eddi.discord.max-body-bytes", defaultValue = "262144") int maxBodyBytes) {
         this.router = router;
         this.verifier = verifier;
         this.interactions = interactions;
         this.events = events;
         this.hitl = hitl;
+        this.keyProofs = keyProofs;
         this.objectMapper = objectMapper;
         this.dedup = cacheFactory.getCache(CacheFactory.DISCORD_INTERACTION_DEDUP, DEDUP_WINDOW);
         this.metrics = metrics != null ? metrics : DiscordMetrics.none();
@@ -238,9 +241,19 @@ public class RestDiscordWebhook {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (ChannelIntegrationConfiguration integration : router.integrationsDeclaringApplication(DiscordChannelType.ID, applicationId)) {
             String key = DiscordChannelType.publicKey(integration.getPlatformConfig());
-            if (key != null) {
-                counts.merge(key, 1, Integer::sum);
+            if (key == null) {
+                continue;
             }
+            if (!keyProofs.keyProven(integration)) {
+                // Imported (or edited behind the save) with a key never proven to be the
+                // application's: it verifies nothing until an administrator saves it.
+                LOGGER.debugf("[DISCORD] Integration '%s' of application %s carries a public key that is not proven to be the "
+                        + "application's; it is not used to verify requests until it is saved", sanitize(integration.getName()),
+                        sanitize(applicationId));
+                metrics.refused("key_not_proven");
+                continue;
+            }
+            counts.merge(key, 1, Integer::sum);
         }
         if (counts.isEmpty()) {
             metrics.refused("unknown_application");

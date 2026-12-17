@@ -28,8 +28,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -75,6 +77,73 @@ class ChannelConnectionCredentialsTest {
     private double rejected(String type, String reason) {
         var counter = meters.find("eddi_channel_config_rejected_total").tags("type", type, "reason", reason).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    @Nested
+    @DisplayName("Application proof at intake")
+    class IntakeProof {
+
+        private int proofRuns;
+        private List<String> proofResult = List.of();
+        private ChannelConnectionCredentials withProof;
+
+        @BeforeEach
+        void withProof() {
+            proofRuns = 0;
+            ChannelApplicationProof proof = new ChannelApplicationProof() {
+                @Override
+                public String channelType() {
+                    return "fakechat";
+                }
+
+                @Override
+                public List<String> prove(Map<String, String> platformConfig, Function<URI, ResolvedCredential> credential) {
+                    proofRuns++;
+                    return proofResult;
+                }
+            };
+            Instance<ChannelApplicationProof> proofs = mock(Instance.class);
+            when(proofs.iterator()).thenAnswer(call -> List.of(proof).iterator());
+            var registry = new ChannelTypeRegistry(List.of(new FakeChatChannelType()), meters);
+            withProof = new ChannelConnectionCredentials(instance, registry, connectionStore, accessGuard, proofs);
+        }
+
+        private ChannelIntegrationConfiguration binding() {
+            var config = new ChannelIntegrationConfiguration();
+            config.setName("imported");
+            config.setPlatformConfig(Map.of("connection", "bot", "appId", "app-1", "channelId", "C1"));
+            return config;
+        }
+
+        @Test
+        @DisplayName("a binding that never passed a save proves itself at intake, once, and is refused when the proof fails")
+        void importedBindingIsProvenOrRefused() {
+            proofResult = List.of("not the application's key");
+            assertFalse(withProof.applicationProven(fake, binding()));
+            assertFalse(withProof.applicationProven(fake, binding()));
+            assertEquals(1, proofRuns, "a refusal is remembered, not re-proven per request");
+            proofResult = List.of();
+            var other = binding();
+            other.setPlatformConfig(Map.of("connection", "bot", "appId", "app-1", "channelId", "C2"));
+            assertTrue(withProof.applicationProven(fake, other));
+        }
+
+        @Test
+        @DisplayName("a binding that passed a save is trusted at intake without a second proof")
+        void savedBindingIsNotReProven() {
+            assertEquals(List.of(), withProof.validateForSave(fake, binding().getPlatformConfig()));
+            assertEquals(1, proofRuns);
+            assertTrue(withProof.applicationProven(fake, binding()));
+            assertEquals(1, proofRuns);
+        }
+
+        @Test
+        @DisplayName("unavailable connections refuse (fail closed); a type without a proof is not gated")
+        void failsClosed() {
+            when(instance.isResolvable()).thenReturn(false);
+            assertFalse(withProof.applicationProven(fake, binding()));
+            assertTrue(credentials.applicationProven(fake, binding()), "no proof is registered for the type");
+        }
     }
 
     @Nested

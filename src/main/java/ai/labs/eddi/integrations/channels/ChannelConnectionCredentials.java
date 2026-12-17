@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -76,6 +78,25 @@ public class ChannelConnectionCredentials {
      * outside CDI.
      */
     private final Instance<ChannelApplicationProof> applicationProofs;
+
+    /** How long a passed application proof is trusted at intake. */
+    static final long PROVEN_TTL_MILLIS = 60L * 60 * 1000;
+    /**
+     * How long a failed one is remembered, so a refused binding is not re-proven
+     * per request.
+     */
+    static final long UNPROVEN_TTL_MILLIS = 30L * 1000;
+    private static final int PROOF_CACHE_MAX = 1000;
+
+    private record ProofOutcome(boolean proven, long expiresAtMillis) {
+    }
+
+    /**
+     * Outcome of the application proof per binding (connection, application, key,
+     * channel and servers): filled by a passed save and by
+     * {@link #applicationProven}.
+     */
+    private final Map<String, ProofOutcome> proofOutcomes = new ConcurrentHashMap<>();
 
     public ChannelConnectionCredentials(Instance<ConnectionResolver> connectionResolver, ChannelTypeRegistry channelTypes,
             IConnectionStore connectionStore, ResourceAccessGuard accessGuard) {
@@ -199,7 +220,74 @@ public class ChannelConnectionCredentials {
                 return reject(descriptor, "identity_not_proven", "platformConfig.connection: " + e.getMessage());
             }
         }
-        return proveApplication(descriptor, platformConfig, resolver, reference);
+        List<String> proofErrors = proveApplication(descriptor, platformConfig, resolver, reference);
+        if (proofErrors.isEmpty()) {
+            rememberProof(descriptor, platformConfig, true, PROVEN_TTL_MILLIS);
+        }
+        return proofErrors;
+    }
+
+    /**
+     * Whether the binding's application proof holds <em>now</em>, for an inbound
+     * adapter that is about to trust the binding's public key. Save validation is
+     * skipped by an import or a direct store write, so a binding that never passed
+     * it proves itself here, once per {@link #PROVEN_TTL_MILLIS} (a refusal is
+     * remembered for {@link #UNPROVEN_TTL_MILLIS}). Fails closed: an unavailable
+     * connection, an unreachable API or a mismatch all answer {@code false}. A type
+     * with no registered proof answers {@code true}.
+     */
+    public boolean applicationProven(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
+        if (descriptor == null || integration == null || integration.getPlatformConfig() == null) {
+            return false;
+        }
+        Map<String, String> platformConfig = integration.getPlatformConfig();
+        if (!hasProof(descriptor)) {
+            return true;
+        }
+        String cacheKey = proofKey(descriptor, platformConfig);
+        long now = System.currentTimeMillis();
+        ProofOutcome cached = proofOutcomes.get(cacheKey);
+        if (cached != null && cached.expiresAtMillis() > now) {
+            return cached.proven();
+        }
+        String reference = connectionReference(platformConfig);
+        if (reference == null || connectionResolver == null || !connectionResolver.isResolvable()) {
+            rememberProof(descriptor, platformConfig, false, UNPROVEN_TTL_MILLIS);
+            return false;
+        }
+        boolean proven;
+        try {
+            proven = proveApplication(descriptor, platformConfig, connectionResolver.get(), reference).isEmpty();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The %s application proof for '%s' could not run: %s", descriptor.id(), sanitize(integration.getName()),
+                    e.getMessage());
+            proven = false;
+        }
+        rememberProof(descriptor, platformConfig, proven, proven ? PROVEN_TTL_MILLIS : UNPROVEN_TTL_MILLIS);
+        return proven;
+    }
+
+    private boolean hasProof(ChannelTypeDescriptor descriptor) {
+        if (applicationProofs == null) {
+            return false;
+        }
+        for (ChannelApplicationProof proof : applicationProofs) {
+            if (descriptor.id().equals(proof.channelType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void rememberProof(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig, boolean proven, long ttlMillis) {
+        if (proofOutcomes.size() >= PROOF_CACHE_MAX) {
+            proofOutcomes.clear();
+        }
+        proofOutcomes.put(proofKey(descriptor, platformConfig), new ProofOutcome(proven, System.currentTimeMillis() + ttlMillis));
+    }
+
+    private static String proofKey(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig) {
+        return descriptor.id() + "|" + new TreeMap<>(platformConfig);
     }
 
     /**
