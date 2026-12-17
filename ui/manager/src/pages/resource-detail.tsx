@@ -169,8 +169,23 @@ export function ResourceDetailPage() {
   // `enforcement`, not `enabled`: a failed /workspaces must not read as "off".
   const workspacesEnforced = useSpaces().enforcement;
   const access = accessForDetail(versionDescriptors, id, workspacesEnforced);
-  // A viewer gets the config to read, not to edit.
-  const readOnly = !access.canEdit;
+  // The store writes against the current version only: a save, delete or
+  // rename of an older one is a 409 ("Resource already modified") whatever was
+  // changed. So an older version, opened from a workflow that pins it or picked
+  // in the version picker, is shown to read, not to edit.
+  const newestVersion = (versionDescriptors ?? []).reduce((max, d) => {
+    const match = d.resource?.match(/\?version=(\d+)/);
+    return match ? Math.max(max, parseInt(match[1] ?? "1", 10)) : max;
+  }, 0);
+  const viewingOlderVersion = currentVersion !== undefined && newestVersion > 0 && currentVersion < newestVersion;
+  // Whether the editor holds edits that are not saved. The version picker is
+  // disabled while it does; "Switch to latest" must be too, or the edits made on
+  // the old version are carried onto the latest one and saved there.
+  const [draftDirty, setDraftDirty] = useState(false);
+  // A viewer gets the config to read, not to edit. A newer version that appears
+  // while edits are open (the list refetches) leaves the editor as it is: read-only
+  // would take Save, Discard and the leave warning away from those edits.
+  const readOnly = !access.canEdit || (viewingOlderVersion && !draftDirty);
   const renameMutation = useUpdateResourceDescriptor(type ?? "");
 
   // Resolve latest version from descriptors
@@ -233,10 +248,6 @@ export function ResourceDetailPage() {
   // Version diff dialog state
   const [showDiff, setShowDiff] = useState(false);
 
-  // Whether the editor holds edits that are not saved. The version picker is
-  // disabled while it does; "Switch to latest" must be too, or the edits made on
-  // the old version are carried onto the latest one and saved there.
-  const [draftDirty, setDraftDirty] = useState(false);
   const handleDraftChange = useCallback((draft: { dirty: boolean }) => setDraftDirty(draft.dirty), []);
 
   // Build version list from descriptors
@@ -669,7 +680,7 @@ export function ResourceDetailPage() {
               name={currentDescriptor?.name}
               description={currentDescriptor?.description}
               fallback={typeName}
-              canEdit={access.canEdit && currentVersion !== undefined}
+              canEdit={access.canEdit && currentVersion !== undefined && !viewingOlderVersion}
               onSave={({ name, description }) =>
                 renameMutation.mutateAsync({ id: id ?? "", version: currentVersion ?? 1, name, description })
               }
@@ -711,7 +722,7 @@ export function ResourceDetailPage() {
               {t("common.duplicate")}
             </Button>
           )}
-          {access.canOwn && (
+          {access.canOwn && !viewingOlderVersion && (
             <Button
               variant="destructive"
               onClick={() => setShowDeleteDialog(true)}
@@ -735,7 +746,14 @@ export function ResourceDetailPage() {
             {t("resources.viewingOldVersion", "You are viewing version {{current}}. The latest is version {{latest}}.", {
               current: currentVersion,
               latest: latestVersion,
-            })}
+            })}{" "}
+            {access.canEdit &&
+              (draftDirty
+                ? t(
+                    "resources.newerVersionWhileEditing",
+                    "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+                  )
+                : t("resources.oldVersionReadOnly", "An older version cannot be changed: switch to the latest to edit."))}
           </p>
           <Button
             variant="warning"

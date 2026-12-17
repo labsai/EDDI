@@ -171,8 +171,15 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Inject
     public ConversationMemoryStore(MongoDatabase database) {
-        this.conversationCollectionDocument = database.getCollection(CONVERSATION_COLLECTION, Document.class);
-        this.conversationCollectionObject = database.getCollection(CONVERSATION_COLLECTION, ConversationMemorySnapshot.class);
+        // Read from the primary, named explicitly whatever the client default: every
+        // turn loads the conversation it is about to write: a load from a lagging
+        // secondary missed the turn just before it, so a conversation just created
+        // was "not found", or a turn ran on a snapshot without the previous turn and
+        // its write then put back the properties that turn had changed. Writes go to
+        // the primary anyway; this makes the reads that decide them see what it holds.
+        MongoDatabase primary = database.withReadPreference(ReadPreference.primary());
+        this.conversationCollectionDocument = primary.getCollection(CONVERSATION_COLLECTION, Document.class);
+        this.conversationCollectionObject = primary.getCollection(CONVERSATION_COLLECTION, ConversationMemorySnapshot.class);
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_CONVERSATION_STATE));
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_AGENT_ID));
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_AGENT_VERSION));
@@ -1581,7 +1588,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        // From the primary: the client reads from the nearest member, and a lagging
+        // From the primary, named explicitly whatever the client default: a lagging
         // secondary could still show a record that a cancel or a newer turn already
         // removed or replaced — which a recovery would then take as still pending.
         Document document = conversationCollectionDocument.withReadPreference(ReadPreference.primary())

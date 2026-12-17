@@ -343,6 +343,13 @@ class HealthStatusRulesTest {
         void units() {
             assertEquals("41 %", HealthStatusRules.format("ratio", 0.41));
             assertEquals("3.2 %", HealthStatusRules.format("ratio", 0.032));
+            // Near 100 %, an SLO keeps its digits instead of reading "100 %".
+            assertEquals("99.5 %", HealthStatusRules.format("ratio", 0.995));
+            assertEquals("99.9 %", HealthStatusRules.format("ratio", 0.999));
+            assertEquals("99.95 %", HealthStatusRules.format("ratio", 0.9995));
+            assertEquals("99.99 %", HealthStatusRules.format("ratio", 0.99999));
+            assertEquals("100 %", HealthStatusRules.format("ratio", 1.0));
+            assertEquals("99 %", HealthStatusRules.format("ratio", 0.99));
             assertEquals("0.72", HealthStatusRules.format("score", 0.7234));
             assertEquals("$0.52", HealthStatusRules.format("usd", 0.5234));
             assertEquals("$0.0042", HealthStatusRules.format("usd", 0.0042));

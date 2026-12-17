@@ -581,12 +581,51 @@ class MongoScheduleStoreTest {
 
         store.setScheduleEnabled("sched-1", true, null);
 
+        // Two writes: the reset, which leaves out a row a fire holds (the container
+        // test shows a claim surviving), and then the switch itself — in that order,
+        // so a stop between them cannot leave an enabled row nothing can claim.
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
+        verify(scheduleCollection, times(2)).updateOne(filter.capture(), update.capture());
+        String switched = update.getAllValues().get(1).toString();
+        assertTrue(switched.contains("enabled"), "the switch must be the second write: " + switched);
+        assertFalse(switched.contains("fireStatus"), "the unconditional write must not reset a running fire's claim: " + switched);
+        String resetFilter = filter.getAllValues().get(0).toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertTrue(resetFilter.contains("CLAIMED") && resetFilter.contains("$ne"), resetFilter);
+        String rendered = update.getAllValues().get(0).toString();
         assertTrue(rendered.contains("fireStatus"));
         assertTrue(rendered.contains("PENDING"));
         assertTrue(rendered.contains("failCount"));
+    }
+
+    /**
+     * The operator's {@code /enable} releases a claim, so its reset has no row to
+     * leave out and goes into the switch itself: one write under the timing
+     * condition, so a 409 (the timing changed) writes nothing at all. Two writes
+     * could reset the row and then miss the switch.
+     */
+    @Test
+    @DisplayName("enableIfTimingUnchanged — one write: reset and switch together, claimed row included")
+    void enableIfTimingUnchangedIsOneWrite() throws Exception {
+        UpdateResult updateResult = mock(UpdateResult.class);
+        when(updateResult.getMatchedCount()).thenReturn(1L);
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(updateResult);
+        ScheduleConfiguration timing = new ScheduleConfiguration();
+        timing.setTriggerType(ScheduleConfiguration.TriggerType.CRON);
+        timing.setCronExpression("*/5 * * * *");
+        timing.setTimeZone("UTC");
+
+        assertTrue(store.enableIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), ScheduleTiming.of(timing)));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection).updateOne(filter.capture(), update.capture());
+        String rendered = update.getValue().toString();
+        assertTrue(rendered.contains("enabled") && rendered.contains("fireStatus") && rendered.contains("PENDING")
+                && rendered.contains("failCount") && rendered.contains("nextFire"), rendered);
+        String json = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertFalse(json.contains("CLAIMED"), "/enable releases a claim: " + json);
+        assertTrue(json.contains("*/5 * * * *"), "conditional on the timing: " + json);
     }
 
     /**

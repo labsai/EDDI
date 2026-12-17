@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -87,6 +88,9 @@ public class GuardrailService {
 
     /** The list name {@link #validate} is given for a task's input guardrails. */
     public static final String LIST_INPUT = "inputGuardrails";
+
+    /** The list name for a task's output guardrails. */
+    public static final String LIST_OUTPUT = "outputGuardrails";
 
     /**
      * The safety classifier's type, for the {@code deliver-best} deploy warning.
@@ -180,23 +184,47 @@ public class GuardrailService {
      * registered, naming the list, the index, the type and the known types. A typo
      * such as {@code pii-redacton} would otherwise deploy and silently run without
      * the protection the author asked for.
+     * <p>
+     * The same holds for a registered type placed in a list whose phase it does not
+     * run in ({@code prompt-injection} in {@code outputGuardrails}, {@code judge}
+     * in {@code inputGuardrails}): it would be skipped at run time on every turn,
+     * so it is reported here too, as the tool-call list already does.
      */
     public List<String> unknownTypeProblems(String listName, List<GuardrailConfig> configs) {
         List<String> problems = new ArrayList<>();
         if (configs == null) {
             return problems;
         }
+        GuardrailPhase phase = phaseOfList(listName);
         for (int i = 0; i < configs.size(); i++) {
             GuardrailConfig config = configs.get(i);
             if (config == null) {
                 continue;
             }
             String type = config.getType();
-            if (type == null || !byType.containsKey(type)) {
+            ContentGuardrail guardrail = type != null ? byType.get(type) : null;
+            if (guardrail == null) {
                 problems.add(listName + "[" + i + "]: unknown guardrail type '" + type + "'; known types: " + new TreeSet<>(byType.keySet()));
+            } else if (phase != null && !guardrail.phases().contains(phase)) {
+                problems.add(listName + "[" + i + "]: guardrail type '" + type + "' does not run on " + phase.name().toLowerCase(Locale.ROOT)
+                        + "; it runs on " + guardrail.phases().stream().map(p -> p.name().toLowerCase(Locale.ROOT)).sorted().toList());
             }
         }
         return problems;
+    }
+
+    /**
+     * The phase a guardrail list runs in, or {@code null} for a list this class
+     * does not phase-check.
+     */
+    private static GuardrailPhase phaseOfList(String listName) {
+        if (LIST_INPUT.equals(listName)) {
+            return GuardrailPhase.INPUT;
+        }
+        if (LIST_OUTPUT.equals(listName)) {
+            return GuardrailPhase.OUTPUT;
+        }
+        return null;
     }
 
     /**

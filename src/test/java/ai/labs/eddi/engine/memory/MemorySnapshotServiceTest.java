@@ -63,6 +63,21 @@ class MemorySnapshotServiceTest {
     @DisplayName("Create Checkpoint")
     class CreateCheckpointTests {
 
+        /**
+         * A tool called on the CONVERSATION_START turn, which runs before the first
+         * store creates the conversation id: PostgreSQL refused the checkpoint
+         * (conversation_id NOT NULL), MongoDB kept it where nothing could find it.
+         */
+        @Test
+        @DisplayName("a conversation without an id yet (its first turn) gets no checkpoint")
+        void noCheckpointWithoutAConversationId() {
+            when(memory.getConversationId()).thenReturn(null);
+
+            assertNull(snapshotService.createCheckpoint(memory, "before_tool:logs", "AgentOrchestrator"));
+
+            verifyNoInteractions(checkpointStore);
+        }
+
         @Test
         @DisplayName("Should create checkpoint with correct conversation data")
         void testCreateCheckpoint() {

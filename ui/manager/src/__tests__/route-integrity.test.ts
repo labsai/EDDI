@@ -4,6 +4,7 @@ import {
   crossesAppThroughRouter,
   describeRouteIntegrity,
   elementBefore,
+  parseRouterTable,
   stripComments,
   withoutIgnoredRegions,
   type Target,
@@ -38,9 +39,17 @@ describeRouteIntegrity({
   app: "manager",
   srcDir: "src",
   minRoutes: 30,
-  samplePaths: ["/manage/agents", "/welcome"],
+  // The owner report page is declared in app-router.tsx, outside <App />.
+  samplePaths: ["/manage/agents", "/welcome", "/manage/health-report"],
   minTargets: 15,
   maxUnresolvable: 5,
+});
+
+describe("parseRouterTable", () => {
+  it("reads the routes beside the catch-all in app-router.tsx, not the catch-all itself", () => {
+    const routes = parseRouterTable(stripComments(readFileSync("src/app-router.tsx", "utf8")));
+    expect(routes).toEqual([{ path: "/manage/health-report/*" }]);
+  });
 });
 
 describe("stripComments", () => {

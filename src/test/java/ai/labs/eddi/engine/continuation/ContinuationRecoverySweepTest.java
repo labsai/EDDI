@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.continuation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
+import ai.labs.eddi.engine.cluster.lease.LeaseInfo;
 import ai.labs.eddi.engine.continuation.ConversationContinuations.Recovery;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -402,6 +404,53 @@ class ContinuationRecoverySweepTest {
 
         assertTrue(sweep.sweep().isEmpty());
         verify(memoryStore, never()).findPendingContinuations(anyLong(), anyInt());
+    }
+
+    @Test
+    @DisplayName("passes without the lease while no node holds it are reported once per streak; a lease granted again ends it")
+    void leaseRefusedEverywhereIsReported() throws Exception {
+        doReturn(Optional.empty()).when(leases).tryAcquireKey(ContinuationRecoverySweep.LEADER_KEY);
+        doReturn(Optional.empty()).when(leases).peekKey(ContinuationRecoverySweep.LEADER_KEY);
+
+        for (int i = 1; i < ContinuationRecoverySweep.SKIPPED_PASSES_WARN; i++) {
+            sweep.sweep();
+        }
+        assertFalse(sweep.stallReported(), "not before the threshold");
+        sweep.sweep();
+        assertTrue(sweep.stallReported());
+        assertEquals(ContinuationRecoverySweep.SKIPPED_PASSES_WARN, sweep.skippedPasses());
+
+        doReturn(Optional.of(lease)).when(leases).tryAcquireKey(ContinuationRecoverySweep.LEADER_KEY);
+        sweep.sweep();
+        assertFalse(sweep.stallReported());
+        assertEquals(0, sweep.skippedPasses());
+    }
+
+    @Test
+    @DisplayName("a lease that cannot be read counts as a pass without it")
+    void unreadableLeaseIsReported() throws Exception {
+        doThrow(new IllegalStateException("cluster store unreachable")).when(leases)
+                .tryAcquireKey(ContinuationRecoverySweep.LEADER_KEY);
+        doThrow(new IllegalStateException("cluster store unreachable")).when(leases)
+                .peekKey(ContinuationRecoverySweep.LEADER_KEY);
+
+        for (int i = 0; i < ContinuationRecoverySweep.SKIPPED_PASSES_WARN; i++) {
+            assertTrue(sweep.sweep().isEmpty());
+        }
+        assertTrue(sweep.stallReported());
+    }
+
+    @Test
+    @DisplayName("a follower whose leader holds the lease is not reported as stalled")
+    void followerIsNotReported() throws Exception {
+        doReturn(Optional.empty()).when(leases).tryAcquireKey(ContinuationRecoverySweep.LEADER_KEY);
+        doReturn(Optional.of(new LeaseInfo("node-b", "boot-b", 1L, 0L))).when(leases)
+                .peekKey(ContinuationRecoverySweep.LEADER_KEY);
+
+        for (int i = 0; i < 2 * ContinuationRecoverySweep.SKIPPED_PASSES_WARN; i++) {
+            sweep.sweep();
+        }
+        assertFalse(sweep.stallReported());
     }
 
     @Test

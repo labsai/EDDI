@@ -280,12 +280,29 @@ compose_project_name() {
 
 # Is the listener on $1 a container of *our* Compose project? Then it is not a
 # conflict -- `docker compose up` reuses that container instead of binding the
-# port a second time.
+# port a second time. The host port is read from each container's own bindings
+# (`docker port`, any address): `docker ps --filter publish=` matches the
+# container-side port on Docker versions that follow its documentation, so this
+# project's Keycloak (8180 -> 8080) was reported as a conflict on a re-run.
+#
+# $2 (optional) is the Compose service the port is wanted for: only that
+# service's container counts, so this project's Keycloak holding 8180 does not
+# let --mongo-port=8180 through.
 port_owned_by_project() {
-  local port="$1" names project
+  local port="$1" service="${2:-}" ids id project bindings filters
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  [[ -z "$service" || "$service" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1
   project=$(compose_project_name)
-  names=$(docker ps --filter "publish=${port}" --filter "label=com.docker.compose.project=${project}" --format '{{.Names}}' 2>/dev/null) || return 1
-  [[ -n "$names" ]]
+  filters=(--filter "label=com.docker.compose.project=${project}")
+  [[ -n "$service" ]] && filters+=(--filter "label=com.docker.compose.service=${service}")
+  ids=$(docker ps -q "${filters[@]}" 2>/dev/null) || return 1
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9a-f]+$ ]] || continue
+    # Captured first: under pipefail, grep -q closing the pipe early could fail docker.
+    bindings=$(docker port "$id" 2>/dev/null) || continue
+    grep -Eq "^[0-9]+/(tcp|udp) -> .*:${port}\$" <<<"$bindings" && return 0
+  done
+  return 1
 }
 
 # Resolve one host port that the selected compose files publish. The wizard used
@@ -297,9 +314,11 @@ port_owned_by_project() {
 # the *internal* port, so moving a host port is invisible to the stack.
 #
 # Prints the resolved port on stdout; everything else goes to stderr.
-# Usage: resolve_published_port LABEL DEFAULT REQUESTED ENV_KEY
+# Usage: resolve_published_port LABEL DEFAULT REQUESTED ENV_KEY SERVICE
+# SERVICE is the Compose service that publishes the port: a port held by another
+# service of this project (Keycloak on 8180) is still a conflict for this one.
 resolve_published_port() {
-  local label="$1" default_port="$2" requested="$3" env_key="$4"
+  local label="$1" default_port="$2" requested="$3" env_key="$4" service="${5:-}"
   local preferred="$default_port" explicit=false
 
   if [[ -n "$requested" ]]; then
@@ -324,7 +343,7 @@ resolve_published_port() {
 
     # Our own container from a previous install already holds it -- compose
     # reuses that container rather than binding the port a second time
-    if port_owned_by_project "$preferred"; then
+    if port_owned_by_project "$preferred" "$service"; then
       info "${label} port: ${preferred} (held by the existing EDDI container)" >&2
       echo "$preferred"
       return
@@ -348,7 +367,7 @@ resolve_published_port() {
 # Resolve a port into the named global and reserve it. The reservation has to
 # happen here: resolve_published_port runs in a command substitution, and a
 # subshell cannot add to RESERVED_PORTS.
-# Usage: resolve_port_into VAR_NAME LABEL DEFAULT REQUESTED ENV_KEY
+# Usage: resolve_port_into VAR_NAME LABEL DEFAULT REQUESTED ENV_KEY SERVICE
 resolve_port_into() {
   local var_name="$1"
   shift
@@ -720,6 +739,8 @@ check_prerequisites() {
 
 TOTAL_STEPS=5
 EDDI_VAULT_MASTER_KEY=""
+# Set instead of EDDI_VAULT_MASTER_KEY when the key comes from an existing .env.
+EDDI_VAULT_KEY_STORED=""
 
 wizard_database() {
   if [[ -n "$DB_CHOICE" ]]; then return; fi
@@ -829,6 +850,43 @@ resolve_stack_passwords() {
   fi
 }
 
+# The text after "EDDI_VAULT_MASTER_KEY=" in an existing .env, byte for byte:
+# quotes, escapes and all. Empty when the file has no such line or an empty one.
+#
+# It is deliberately NOT decoded. Docker Compose is what turns this text into the
+# key EDDI receives, by its own rules (in double quotes it processes \" \\ \n and
+# other escapes and expands $VAR), and the only way a re-run can be sure the key
+# stays the same is to hand Compose the same text again. Stripping the outer
+# quotes and escaping the result once more, as this did, added one backslash per
+# re-run to a passphrase containing a double quote: EDDI then started with a
+# different master key and nothing in the vault could be decrypted.
+#
+# The last matching line wins, as it does for Compose. A trailing CR goes: an
+# .env written on Windows ends its lines with CRLF, which Compose reads as LF.
+stored_vault_key_value() {
+  local stored
+  stored=$(sed -n 's/^EDDI_VAULT_MASTER_KEY=//p' "$1" 2>/dev/null | tail -n 1 || true)
+  stored="${stored%$'\r'}"
+  case "$stored" in
+    '' | '""' | "''") return 0 ;;
+  esac
+  printf '%s' "$stored"
+}
+
+# What goes after "EDDI_VAULT_MASTER_KEY=" in the .env this run writes: the
+# stored text unchanged when the key is carried over from a previous install
+# (see stored_vault_key_value), otherwise this run's key in double quotes with
+# each double quote escaped. That second form is the one every earlier installer
+# wrote, and it must stay: an operator who passes the same --vault-key again
+# has to get the same line, and so the same key, as the first time.
+vault_key_env_value() {
+  if [[ -n "$EDDI_VAULT_KEY_STORED" ]]; then
+    printf '%s' "$EDDI_VAULT_KEY_STORED"
+  else
+    printf '"%s"' "${EDDI_VAULT_MASTER_KEY//\"/\\\"}"
+  fi
+}
+
 wizard_security() {
   # If a key was provided via CLI arg, use it
   if [[ -n "$VAULT_KEY_ARG" ]]; then
@@ -842,14 +900,13 @@ wizard_security() {
   # If a key already exists from a previous install, preserve it
   local env_file="$EDDI_DIR/.env"
   if [[ -f "$env_file" ]]; then
-    local existing_key
-    existing_key=$(sed -n 's/^EDDI_VAULT_MASTER_KEY=//p' "$env_file" 2>/dev/null || true)
-    # Strip surrounding double quotes to prevent quote accumulation on re-runs
-    existing_key="${existing_key#\"}"
-    existing_key="${existing_key%\"}"
-    if [[ -n "$existing_key" ]]; then
-      EDDI_VAULT_MASTER_KEY="$existing_key"
+    EDDI_VAULT_KEY_STORED=$(stored_vault_key_value "$env_file")
+    if [[ -n "$EDDI_VAULT_KEY_STORED" ]]; then
       info "Vault key preserved from previous install" >&2
+      # A caller that exported EDDI_VAULT_MASTER_KEY leaves the (now empty) variable in
+      # the environment, and Compose lets the shell win over --env-file: it would
+      # disable the vault. Un-export it so .env is the only source of the key.
+      export -n EDDI_VAULT_MASTER_KEY
       return
     fi
   fi
@@ -939,19 +996,19 @@ wizard_ports() {
     # postgres-only.yml publishes no database port
     MONGO_PORT=""
   else
-    resolve_port_into MONGO_PORT "MongoDB" 27017 "$MONGO_PORT_REQUESTED" MONGO_PORT
+    resolve_port_into MONGO_PORT "MongoDB" 27017 "$MONGO_PORT_REQUESTED" MONGO_PORT mongodb
   fi
 
   if [[ "$WITH_AUTH" == "true" ]]; then
-    resolve_port_into KEYCLOAK_PORT "Keycloak" 8180 "$KEYCLOAK_PORT_REQUESTED" KEYCLOAK_PORT
+    resolve_port_into KEYCLOAK_PORT "Keycloak" 8180 "$KEYCLOAK_PORT_REQUESTED" KEYCLOAK_PORT keycloak
   fi
 
   if [[ "$WITH_MONITORING" == "true" ]]; then
-    resolve_port_into GRAFANA_PORT "Grafana" 3000 "$GRAFANA_PORT_REQUESTED" GRAFANA_PORT
-    resolve_port_into PROMETHEUS_PORT "Prometheus" 9090 "$PROMETHEUS_PORT_REQUESTED" PROMETHEUS_PORT
-    resolve_port_into JAEGER_PORT "Jaeger UI" 16686 "$JAEGER_PORT_REQUESTED" JAEGER_PORT
-    resolve_port_into OTLP_GRPC_PORT "Jaeger OTLP gRPC" 4317 "$OTLP_GRPC_PORT_REQUESTED" OTLP_GRPC_PORT
-    resolve_port_into OTLP_HTTP_PORT "Jaeger OTLP HTTP" 4318 "$OTLP_HTTP_PORT_REQUESTED" OTLP_HTTP_PORT
+    resolve_port_into GRAFANA_PORT "Grafana" 3000 "$GRAFANA_PORT_REQUESTED" GRAFANA_PORT grafana
+    resolve_port_into PROMETHEUS_PORT "Prometheus" 9090 "$PROMETHEUS_PORT_REQUESTED" PROMETHEUS_PORT prometheus
+    resolve_port_into JAEGER_PORT "Jaeger UI" 16686 "$JAEGER_PORT_REQUESTED" JAEGER_PORT jaeger
+    resolve_port_into OTLP_GRPC_PORT "Jaeger OTLP gRPC" 4317 "$OTLP_GRPC_PORT_REQUESTED" OTLP_GRPC_PORT jaeger
+    resolve_port_into OTLP_HTTP_PORT "Jaeger OTLP HTTP" 4318 "$OTLP_HTTP_PORT_REQUESTED" OTLP_HTTP_PORT jaeger
   fi
 }
 
@@ -1345,8 +1402,8 @@ resolve_compose_files() {
   echo "EDDI_BRANCH_SOURCE=$EDDI_BRANCH_SOURCE" >> "$EDDI_DIR/.eddi-config"
 
   # Write .env file for docker compose variable substitution
-  # Escape double quotes in vault key to prevent .env corruption
-  local escaped_key="${EDDI_VAULT_MASTER_KEY//\"/\\\"}"
+  local vault_key_value
+  vault_key_value=$(vault_key_env_value)
   local db_txt="mongodb"
   if [[ "${DB_CHOICE:-1}" == "2" ]]; then
     db_txt="postgres"
@@ -1360,7 +1417,7 @@ resolve_compose_files() {
 # EDDI environment — generated by installer
 # ⚠️  The vault master key encrypts all stored API keys.
 #     If you lose this key, encrypted secrets are UNRECOVERABLE.
-EDDI_VAULT_MASTER_KEY="${escaped_key}"
+EDDI_VAULT_MASTER_KEY=${vault_key_value}
 EDDI_DATASTORE_TYPE=${db_txt}
 EDDI_PORT=$EDDI_PORT
 EDDI_HTTPS_PORT=$EDDI_HTTPS_PORT

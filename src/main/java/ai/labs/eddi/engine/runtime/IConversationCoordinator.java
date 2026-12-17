@@ -90,6 +90,56 @@ public interface IConversationCoordinator extends IEventBus {
     }
 
     /**
+     * One page of dead-letter entries, oldest first: at most {@code limit} entries
+     * that come after the entry with id {@code after} ({@code null} or blank: from
+     * the start).
+     * <p>
+     * A cursor that names an entry which is no longer there (it was replayed or
+     * discarded between two page requests) must not send the caller back to the
+     * first page, or a client that follows the cursor never ends. This default
+     * pages {@link #getDeadLetters()}, whose ids are ascending numbers, and carries
+     * on after the cursor's number; a cursor it cannot place at all gets an empty
+     * page. A coordinator whose entries live elsewhere overrides it and reads the
+     * page from there.
+     */
+    default List<DeadLetterEntry> getDeadLetters(int limit, String after) {
+        List<DeadLetterEntry> all = getDeadLetters();
+        int start = 0;
+        if (after != null && !after.isBlank()) {
+            start = -1;
+            for (int i = 0; i < all.size(); i++) {
+                if (after.equals(all.get(i).id())) {
+                    start = i + 1;
+                    break;
+                }
+            }
+            if (start < 0) {
+                Long cursor = parseEntryNumber(after);
+                if (cursor == null) {
+                    return List.of();
+                }
+                start = all.size();
+                for (int i = 0; i < all.size(); i++) {
+                    Long number = parseEntryNumber(all.get(i).id());
+                    if (number != null && number > cursor) {
+                        start = i;
+                        break;
+                    }
+                }
+            }
+        }
+        return List.copyOf(all.subList(Math.min(start, all.size()), Math.min(all.size(), start + Math.max(0, limit))));
+    }
+
+    private static Long parseEntryNumber(String id) {
+        try {
+            return id == null ? null : Long.valueOf(id.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
      * @return one dead-letter entry, if it exists
      */
     default Optional<DeadLetterEntry> getDeadLetter(String entryId) {

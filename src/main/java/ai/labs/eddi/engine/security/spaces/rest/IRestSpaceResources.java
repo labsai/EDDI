@@ -137,10 +137,13 @@ public interface IRestSpaceResources {
                description = "Creates or replaces it. The value is encrypted and never returned. Under eddi.vault.grant-enforcement=enforce "
                        + "(the default) a create must carry allowedAgents and allowedHosts, each [\"*\"] to allow any agent or host "
                        + "explicitly; a create without them is a 400. A rotation may omit both and keeps the stored lists.")
-    @APIResponse(responseCode = "200", description = "Stored.")
+    @APIResponse(responseCode = "200", description = "Stored. A create whose allowedAgents leaves out an agent already deployed with a "
+            + "reference to the secret is stored only with eddi.vault.all-nodes-enforce-grants=true (and every cluster member advertising "
+            + "enforce), and then carries an X-Eddi-Warnings header naming the agents the caller may view and counting the others.")
     @APIResponse(responseCode = "400", description = "No value, an invalid list, or a create without allowedAgents or allowedHosts under enforce.")
     @APIResponse(responseCode = "409", description = "Under enforce, a create whose allowedAgents leaves out an agent already deployed with a "
-            + "reference to the secret.")
+            + "reference to the secret, or whose check could not read every deployed agent, unless every node is known to enforce "
+            + "grants at resolution (see the 200). Names only the agents the caller may view.")
     @APIResponse(responseCode = "403",
                  description = "The space id matches none of the caller's spaces (send it URL-encoded, exactly as GET /workspaces lists it).")
     Response storeSecret(@QueryParam("space") String space, @PathParam("keyName") String keyName, SecretWrite body);

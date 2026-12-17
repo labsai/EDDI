@@ -529,12 +529,24 @@ export function approveGroupPhase(
 }
 
 /** Get the approval status of a paused group conversation.
- *  GET /groups/{groupId}/conversations/{gcId}/approval-status */
+ *  GET /groups/{groupId}/conversations/{gcId}/approval-status
+ *
+ *  The summary (default) is the pause's coordinates, no transcript.
+ *  `detail=full` returns the whole GroupConversation (RestGroupConversation
+ *  serves the stored conversation itself, with its approval context
+ *  re-redacted) — to an approver only while it awaits approval, and to its
+ *  owner and admins. */
+export function getGroupApprovalStatus(groupId: string, gcId: string, detail: "full"): Promise<GroupConversation>;
+export function getGroupApprovalStatus(
+  groupId: string,
+  gcId: string,
+  detail?: "summary",
+): Promise<Record<string, unknown>>;
 export function getGroupApprovalStatus(
   groupId: string,
   gcId: string,
   detail: "summary" | "full" = "summary",
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, unknown> | GroupConversation> {
   return api.get(
     `/groups/${seg(groupId)}/conversations/${seg(gcId)}/approval-status?detail=${detail}`,
   );

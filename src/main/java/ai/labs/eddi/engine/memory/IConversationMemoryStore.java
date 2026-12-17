@@ -173,13 +173,13 @@ public interface IConversationMemoryStore {
     /**
      * Which of {@code conversationIds} are stored, read from the authoritative
      * copy: on MongoDB the replica-set primary with the default read concern,
-     * whatever the client's read preference (nearest); on PostgreSQL the database
-     * itself. For a caller that deletes what is <em>not</em> stored — the Agent
-     * Health orphan sweep — a lagging secondary that has not seen a new
-     * conversation yet would read as "deleted" and cost it its history. A majority
-     * read concern is deliberately not used: a conversation written a moment ago
-     * may not be majority-committed yet, and here a false "missing" deletes, while
-     * a false "exists" only keeps rows until the next check.
+     * whatever the client's read preference; on PostgreSQL the database itself. For
+     * a caller that deletes what is <em>not</em> stored — the Agent Health orphan
+     * sweep — a lagging secondary that has not seen a new conversation yet would
+     * read as "deleted" and cost it its history. A majority read concern is
+     * deliberately not used: a conversation written a moment ago may not be
+     * majority-committed yet, and here a false "missing" deletes, while a false
+     * "exists" only keeps rows until the next check.
      * <p>
      * The default answers from {@link #loadListingSummaries} and is only there so a
      * test fake keeps working; both stores override it with a single query that
@@ -495,10 +495,10 @@ public interface IConversationMemoryStore {
 
     /**
      * The state and the pause bookmark, read together from the authoritative copy:
-     * on MongoDB the replica-set primary, whatever the client's read preference
-     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
-     * that has to tell a pending approval from a state that moved reads the same
-     * document it writes, never a lagging secondary.
+     * on MongoDB the replica-set primary, whatever the client's read preference.
+     * What {@link #endIfStateAndNotPaused} decides against, so a caller that has to
+     * tell a pending approval from a state that moved reads the same document it
+     * writes, never a lagging secondary.
      *
      * @return null when the conversation does not exist
      */

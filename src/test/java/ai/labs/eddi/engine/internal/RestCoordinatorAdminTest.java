@@ -72,13 +72,48 @@ class RestCoordinatorAdminTest {
         @DisplayName("should return dead letter list from coordinator")
         void returnsList() throws Exception {
             var entries = List.of(new DeadLetterEntry("1", "c1", "err", 0, ""));
-            when(coordinator.getDeadLetters()).thenReturn(entries);
+            when(coordinator.getDeadLetters(100, null)).thenReturn(entries);
 
             List<DeadLetterEntry> result = restCoordinatorAdmin.getDeadLetters(100, null);
 
             assertEquals(1, result.size());
             assertEquals(entries, result);
-            verify(coordinator).getDeadLetters();
+            verify(coordinator).getDeadLetters(100, null);
+        }
+
+        @Test
+        @DisplayName("asks the coordinator for the page, so entries past its unpaged list are reachable")
+        void delegatesPaging() {
+            restCoordinatorAdmin.getDeadLetters(5000, "1234");
+            restCoordinatorAdmin.getDeadLetters(0, " ");
+
+            verify(coordinator).getDeadLetters(1000, "1234");
+            verify(coordinator).getDeadLetters(100, null);
+            verify(coordinator, never()).getDeadLetters();
+        }
+
+        @Test
+        @DisplayName("in-memory paging: a cursor whose entry is gone carries on after it, never back at page 1")
+        void staleCursorDoesNotRestart() {
+            IConversationCoordinator inMemory = mock(IConversationCoordinator.class, CALLS_REAL_METHODS);
+            doReturn(List.of(entry("3"), entry("5"), entry("8"), entry("9"))).when(inMemory).getDeadLetters();
+            var admin = new RestCoordinatorAdmin(inMemory);
+
+            assertEquals(List.of("3", "5"), ids(admin.getDeadLetters(2, null)));
+            assertEquals(List.of("8", "9"), ids(admin.getDeadLetters(2, "5")));
+            // Entry 5 was discarded after the first page was read.
+            doReturn(List.of(entry("3"), entry("8"), entry("9"))).when(inMemory).getDeadLetters();
+            assertEquals(List.of("8", "9"), ids(admin.getDeadLetters(2, "5")));
+            assertEquals(List.of(), ids(admin.getDeadLetters(2, "9")));
+            assertEquals(List.of(), ids(admin.getDeadLetters(2, "not-an-id")), "a cursor that cannot be placed lists nothing, not page 1");
+        }
+
+        private DeadLetterEntry entry(String id) {
+            return new DeadLetterEntry(id, "c" + id, "err", 0, "");
+        }
+
+        private List<String> ids(List<DeadLetterEntry> entries) {
+            return entries.stream().map(DeadLetterEntry::id).toList();
         }
     }
 

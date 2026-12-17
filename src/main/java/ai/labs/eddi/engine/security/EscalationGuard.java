@@ -203,11 +203,12 @@ public final class EscalationGuard {
 
     /**
      * The refusal for calling {@code toolName} in the turn on this thread, if any.
-     * A configuration tool is allowed when the call is the approved execution of a
-     * gated call ({@link ApprovedCallScope#isActive()}).
+     * A configuration tool is allowed when the call is the execution of a gated
+     * call that a person approved ({@link ApprovedCallScope#isApprovedByPerson()});
+     * a timeout's automatic approval does not count.
      */
     public static Optional<String> refuseTool(String toolName) {
-        return refuseTool(toolName, ApprovedCallScope.isActive());
+        return refuseTool(toolName, ApprovedCallScope.isApprovedByPerson());
     }
 
     /**
@@ -227,10 +228,11 @@ public final class EscalationGuard {
 
     /**
      * The refusal for sending this request in the turn on this thread, if any. A
-     * configuration write is allowed during the approved execution of a gated call.
+     * configuration write is allowed during the execution of a gated call that a
+     * person approved.
      */
     public static Optional<String> refuseRequest(String method, URI uri) {
-        return refuseRequest(method, uri, ApprovedCallScope.isActive());
+        return refuseRequest(method, uri, ApprovedCallScope.isApprovedByPerson());
     }
 
     /**

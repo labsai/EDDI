@@ -30,6 +30,24 @@ describe("stepIndexes", () => {
     ];
     expect(stepIndexes(messages)).toEqual([5, null, 6, 6]);
   });
+
+  it("gives a discarded (stopped) turn no step, so later replies keep the server's numbering", () => {
+    // The server stores nothing for a cancelled turn: A is step 1 and C step 2.
+    const messages = [
+      msg("agent", "Hi"),
+      msg("user", "A"),
+      msg("agent", "answer to A"),
+      msg("user", "B", { discarded: true }),
+      msg("agent", "half an answer to B", { discarded: true }),
+      msg("user", "C"),
+      msg("agent", "answer to C"),
+    ];
+    expect(stepIndexes(messages)).toEqual([0, 1, 1, null, null, 2, 2]);
+    // The partial reply is not a stored reply: no thumbs under it.
+    expect(ratableSteps(messages)).toEqual([0, null, 1, null, null, null, 2]);
+    expect(lastStepIndex(messages)).toBe(2);
+    expect(lastStepIndex(messages.slice(0, 5))).toBe(1);
+  });
 });
 
 describe("ratableSteps", () => {

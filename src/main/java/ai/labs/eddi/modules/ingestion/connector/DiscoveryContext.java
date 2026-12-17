@@ -44,6 +44,16 @@ public interface DiscoveryContext {
     Optional<KnownVersion> knownVersion(String documentId);
 
     /**
+     * Whether an earlier run stored this document and it is not tombstoned. Unlike
+     * {@link #knownVersion}, the answer survives a rebuild: a connector uses it to
+     * tell that an unreadable page was part of the source, not to ask for changes
+     * only.
+     */
+    default boolean storedByEarlierRun(String documentId) {
+        return knownVersion(documentId).isPresent();
+    }
+
+    /**
      * Hands one discovered document to the framework. In this version the framework
      * processes it — fetch, convert, embed, record — before returning, so a
      * connector sees its effects (and its exceptions) at once.
@@ -73,6 +83,25 @@ public interface DiscoveryContext {
      */
     default void reportSkipped(String documentId, String reason) {
         // A framework that does not count skips loses nothing but the number.
+    }
+
+    /**
+     * What this source's configured scope resolved to, as the connector last
+     * recorded it with {@link #recordResolvedScope} — an opaque string only the
+     * connector reads. A Google Drive source keeps the folder id each configured
+     * path resolved to, so a folder renamed later stays in scope. Empty when
+     * nothing was recorded, or for a framework that keeps no such state.
+     */
+    default Optional<String> resolvedScope() {
+        return Optional.empty();
+    }
+
+    /**
+     * Records what the scope resolved to, in the source's ingestion state — never
+     * in its configuration. Ignored for a preview, which writes nothing.
+     */
+    default void recordResolvedScope(String resolvedScope) {
+        // A framework that keeps no state resolves again on every run.
     }
 
     /**

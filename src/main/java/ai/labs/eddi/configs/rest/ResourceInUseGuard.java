@@ -19,8 +19,13 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationStatus;
 import ai.labs.eddi.engine.memory.rest.RestConversationStore;
+import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.runtime.IAgent;
+import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.utils.LogSanitizer;
+import io.quarkus.arc.Unremovable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
@@ -36,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Refuses to delete what something else still uses.
@@ -92,6 +98,10 @@ import java.util.Set;
  * longer counts the agent being deleted, whose deployment records outlive its
  * delete until the cascade is over.
  */
+// Unremovable: RestVersionInfo reaches this bean through CDI.current().select,
+// which ArC's unused-bean removal does not see; an injection point elsewhere
+// must not be what keeps every guarded delete checked.
+@Unremovable
 @ApplicationScoped
 public class ResourceInUseGuard {
 
@@ -147,11 +157,19 @@ public class ResourceInUseGuard {
     private final IConversationMemoryStore conversationMemoryStore;
     private final RestConversationStore restConversationStore;
     private final ResourceAccessGuard accessGuard;
+    private final IAgentFactory agentFactory;
+
+    public ResourceInUseGuard(IAgentStore agentStore, IWorkflowStore workflowStore, IDeploymentStore deploymentStore,
+            IDocumentDescriptorStore descriptorStore, IConversationMemoryStore conversationMemoryStore,
+            RestConversationStore restConversationStore, ResourceAccessGuard accessGuard) {
+        this(agentStore, workflowStore, deploymentStore, descriptorStore, conversationMemoryStore, restConversationStore, accessGuard, null);
+    }
 
     @Inject
     public ResourceInUseGuard(IAgentStore agentStore, IWorkflowStore workflowStore, IDeploymentStore deploymentStore,
             IDocumentDescriptorStore descriptorStore, IConversationMemoryStore conversationMemoryStore,
-            RestConversationStore restConversationStore, ResourceAccessGuard accessGuard) {
+            RestConversationStore restConversationStore, ResourceAccessGuard accessGuard, IAgentFactory agentFactory) {
+        this.agentFactory = agentFactory;
         this.agentStore = agentStore;
         this.workflowStore = workflowStore;
         this.deploymentStore = deploymentStore;
@@ -192,21 +210,38 @@ public class ResourceInUseGuard {
      * What {@code RestVersionInfo.delete} calls: refuses (409) when something still
      * uses the resource and {@code force} is false. Does nothing for resource types
      * nothing points at, and where no container runs (a store built by hand in a
-     * unit test).
+     * unit test). Where a container runs but the guard cannot be resolved from it,
+     * the delete is refused (503), as for a failed lookup.
      */
     public static void requireUnusedOrForced(String resourceUri, String id, Integer version, boolean permanent, boolean force) {
         if (force || resourceUri == null || !isGuarded(resourceUri)) {
             return;
         }
-        ResourceInUseGuard guard;
+        CDI<Object> container;
         try {
-            guard = CDI.current().select(ResourceInUseGuard.class).get();
-        } catch (RuntimeException noContainer) {
+            container = CDI.current();
+        } catch (IllegalStateException noContainer) {
             return;
         }
-        if (guard != null) {
-            guard.requireUnused(resourceUri, id, version, permanent, false);
+        requireUnusedOrForced(() -> container.select(ResourceInUseGuard.class).get(), resourceUri, id, version, permanent);
+    }
+
+    /** The static entry once a container is known to run. */
+    static void requireUnusedOrForced(Supplier<ResourceInUseGuard> lookup, String resourceUri, String id, Integer version,
+                                      boolean permanent) {
+        ResourceInUseGuard guard;
+        try {
+            guard = lookup.get();
+        } catch (RuntimeException e) {
+            guard = null;
+            LOGGER.errorf(e, "In-use guard could not be resolved before deleting %s; refusing the delete (503)",
+                    LogSanitizer.sanitize(resourceUri));
         }
+        if (guard == null) {
+            throw checkFailed("Could not check whether this " + typeOf(hostOf(resourceUri)) + " is still in use, so it was not deleted. "
+                    + "Retry, or repeat the request with " + FORCE_PARAM + "=true to delete it without the check.");
+        }
+        guard.requireUnused(resourceUri, id, version, permanent, false);
     }
 
     static boolean isGuarded(String resourceUri) {
@@ -246,14 +281,19 @@ public class ResourceInUseGuard {
             return;
         }
         String authority = hostOf(resourceUri);
+        List<String> spellings = spellingsOf(resourceUri);
         List<String> addressed = new ArrayList<>();
         if (permanent) {
             // long, so a version of Integer.MAX_VALUE cannot wrap the counter.
             for (long v = 1; v <= version; v++) {
-                addressed.add(resourceUri + id + IRestVersionInfo.versionQueryParam + v);
+                for (String prefix : spellings) {
+                    addressed.add(prefix + id + IRestVersionInfo.versionQueryParam + v);
+                }
             }
         } else {
-            addressed.add(resourceUri + id + IRestVersionInfo.versionQueryParam + version);
+            for (String prefix : spellings) {
+                addressed.add(prefix + id + IRestVersionInfo.versionQueryParam + version);
+            }
         }
         List<User> users;
         try {
@@ -297,6 +337,36 @@ public class ResourceInUseGuard {
             return true;
         }
     }
+
+    /**
+     * The prefixes a stored reference to a resource of this store may be spelled
+     * with, the canonical one first. The runtime resolves a reference by its host
+     * (the legacy hosts {@code ai.labs.behavior}, {@code ai.labs.httpcalls} and
+     * {@code ai.labs.regulardictionary} are aliases of the v6 ones, see
+     * {@code ResourceClientLibrary}) and the id and version at the end of its path,
+     * so a workflow saved with the legacy spelling runs against the same document.
+     * The storage lookup is an exact string match, so each spelling is asked for:
+     * the v6 and the legacy host, each with the v6 and the legacy store path.
+     */
+    static List<String> spellingsOf(String resourceUri) {
+        for (String[] pair : ALIASED_PREFIXES) {
+            if (pair[0].equals(resourceUri)) {
+                String canonicalHost = hostOf(pair[0]);
+                String legacyHost = hostOf(pair[1]);
+                String canonicalPath = pair[0].substring(pair[0].indexOf(canonicalHost) + canonicalHost.length());
+                String legacyPath = pair[1].substring(pair[1].indexOf(legacyHost) + legacyHost.length());
+                return List.of(pair[0], pair[1], "eddi://" + legacyHost + canonicalPath, "eddi://" + canonicalHost + legacyPath);
+            }
+        }
+        return List.of(resourceUri);
+    }
+
+    /** v6 store prefix, and the legacy spelling the runtime still resolves. */
+    private static final String[][] ALIASED_PREFIXES = {
+            {"eddi://ai.labs.rules/rulestore/rulesets/", "eddi://ai.labs.behavior/behaviorstore/behaviorsets/"},
+            {"eddi://ai.labs.apicalls/apicallstore/apicalls/", "eddi://ai.labs.httpcalls/httpcallsstore/httpcalls/"},
+            {"eddi://ai.labs.dictionary/dictionarystore/dictionaries/",
+                    "eddi://ai.labs.regulardictionary/regulardictionarystore/regulardictionaries/"}};
 
     /** One user of a resource: an agent or workflow version. */
     record User(String type, String id, Integer version) {
@@ -360,14 +430,31 @@ public class ResourceInUseGuard {
 
     /**
      * {@code agentId#version} of every deployment record that says deployed, from
-     * the primary, like the reverse lookups: a record a lagging secondary has not
-     * seen would drop the pin it stands for. The records outlive a restart, so a
-     * pin counts while its runtime is not up yet.
+     * the primary, like the reverse lookups (a record a lagging secondary has not
+     * seen would drop the pin it stands for; the records outlive a restart, so a
+     * pin counts while its runtime is not up yet), and of every agent version
+     * registered in this node's runtime: a version can be running without a record
+     * (a record write that failed, or one an earlier delete removed), the same
+     * reason the agent delete asks both. A runtime that cannot be listed fails the
+     * lookup (503), like the records.
      */
     private Set<String> deployedAgentVersions() throws IResourceStore.ResourceStoreException {
         Set<String> deployed = new HashSet<>();
         for (DeploymentInfo info : deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)) {
             deployed.add(info.getAgentId() + "#" + info.getAgentVersion());
+        }
+        if (agentFactory != null) {
+            for (Deployment.Environment environment : Deployment.Environment.values()) {
+                List<IAgent> running;
+                try {
+                    running = agentFactory.getAllDeployedAgents(environment);
+                } catch (ServiceException e) {
+                    throw new IResourceStore.ResourceStoreException("Could not list the agents running in " + environment, e);
+                }
+                for (IAgent agent : running) {
+                    deployed.add(agent.getAgentId() + "#" + agent.getAgentVersion());
+                }
+            }
         }
         return deployed;
     }

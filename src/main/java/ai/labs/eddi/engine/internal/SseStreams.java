@@ -9,9 +9,13 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.quarkus.runtime.ShutdownEvent;
 import jakarta.annotation.PreDestroy;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -395,13 +399,32 @@ public class SseStreams {
             + "\",\"retryable\":false}";
 
     /**
+     * Announces the shutdown to every stream still open while the HTTP server can
+     * still write it. {@code @PreDestroy} runs after Quarkus closed the server, so
+     * the event sent from there never reached a client. Ordered after the
+     * graceful-shutdown drain ({@code GracefulShutdownService}, default priority),
+     * so streams whose turns finish during the drain end normally first.
+     */
+    void onShutdown(@Observes
+    @Priority(Interceptor.Priority.APPLICATION + 1000) ShutdownEvent event) {
+        announceShutdown();
+    }
+
+    /**
      * Ends every stream still open when the application stops — each with one
      * {@code error} event ({@value #SERVER_SHUTDOWN_CODE}) first, so a client is
      * told instead of seeing a bare end of stream — and stops the disconnect pool.
-     * The shared ticker thread is a daemon and stays.
+     * The streams were normally ended already by {@link #onShutdown}; a stream that
+     * claimed its terminal frame is left alone. The shared ticker thread is a
+     * daemon and ends by itself once idle.
      */
     @PreDestroy
     void shutdown() {
+        announceShutdown();
+        disconnectPool.shutdown();
+    }
+
+    private void announceShutdown() {
         for (SseChannel channel : openChannels()) {
             switch (channel.kind()) {
                 case AGENT -> channel.shutdown("error", SHUTDOWN_EVENT_TURN);
@@ -409,7 +432,6 @@ public class SseStreams {
                 default -> channel.shutdown("error", SHUTDOWN_EVENT_RECONNECT);
             }
         }
-        disconnectPool.shutdown();
     }
 
     private ScheduledExecutorService scheduler() {
@@ -422,9 +444,13 @@ public class SseStreams {
      * first use. Shared by every registry instance, so directly constructed ones
      * (unit tests, the field defaults the beans are built with) start no thread of
      * their own. A daemon, so it never holds up shutdown; each stream cancels its
-     * tick when it ends.
+     * tick when it ends. Its thread ends after a minute with nothing scheduled and
+     * is started again by the next stream, so a dev-mode reload or a test restart
+     * does not keep one thread (and the class loader behind it) per application
+     * start alive.
      */
     private static final class SharedTicker {
+        static final long IDLE_THREAD_SECONDS = 60L;
         static final ScheduledExecutorService INSTANCE = create();
 
         private static ScheduledExecutorService create() {
@@ -433,6 +459,8 @@ public class SseStreams {
                 t.setDaemon(true);
                 return t;
             });
+            executor.setKeepAliveTime(IDLE_THREAD_SECONDS, TimeUnit.SECONDS);
+            executor.allowCoreThreadTimeOut(true);
             // A cancelled tick or slot guard leaves the queue at once, not when it would
             // have fired (a /v1 or A2A leak guard would otherwise sit there 120 s).
             executor.setRemoveOnCancelPolicy(true);
@@ -617,6 +645,14 @@ public class SseStreams {
         largest.shedForNodeBudget();
         pendingBytesTotal.addAndGet(bytes);
         return true;
+    }
+
+    /**
+     * The node-wide pending budget in bytes
+     * ({@code eddi.streaming.max-pending-bytes-total}).
+     */
+    long maxPendingBytesTotal() {
+        return maxPendingBytesTotal;
     }
 
     void releasePendingBytes(long bytes) {

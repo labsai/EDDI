@@ -30,7 +30,9 @@ describeI18nQuality({
   // same in every language — not a translation left undone. "Google Drive" is
   // the product's own name in these languages (ja, ko, th and zh localise it).
   // "session(s)" is also the French word, and the Agent Health strings around it
-  // already use it ("Sessions engagées").
+  // already use it ("Sessions engagées"). The owner report's period is two
+  // placeholders around a dash ("{{from}} – {{to}}"), and "Adoption" is the
+  // French word too.
   deliberatelyIdentical: Object.fromEntries(
     (["de", "es", "fr", "pt", "ar", "hi", "ja", "ko", "th", "zh"] as const).map((code) => [
       code,
@@ -38,6 +40,8 @@ describeI18nQuality({
         ...(["de", "es", "pt"].includes(code) ? [] : ["nav.versionLabel"]),
         ...(["ja", "ko", "th", "zh"].includes(code) ? [] : ["ragEditor.sources.typeGoogleDrive"]),
         ...(code === "fr" ? ["health.count.sessions_one", "health.count.sessions_other"] : []),
+        "ownerReport.period",
+        ...(code === "fr" ? ["ownerReport.section.adoption"] : []),
       ],
     ]),
   ),

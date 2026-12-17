@@ -1539,7 +1539,16 @@ public class EmailInboundProcessor {
             LedgerEntry current;
             try {
                 current = ledger.findById(row.id()).orElse(row);
-                replies.onTurnCompleted(integrationId, ctx.settings(), current, conversationId, snapshot, now);
+                if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    // The pause notice, written here as well as by the pause-committed
+                    // event (both are idempotent). That event fires once and swallows a
+                    // store error, and once this row is DONE the stranded sweep no
+                    // longer looks at it: a failure here leaves the row TURN_SUBMITTED,
+                    // and the sweep rebuilds the notice (o31-1).
+                    replies.ensureFor(ctx.settings(), current, snapshot, now);
+                } else {
+                    replies.onTurnCompleted(integrationId, ctx.settings(), current, conversationId, snapshot, now);
+                }
             } catch (RuntimeException e) {
                 // The row stays TURN_SUBMITTED; the stranded sweep rebuilds the reply.
                 LOGGER.warnf("Email integration %s: the reply to mail %s could not be queued: %s", sanitize(integrationId), row.id(),

@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager.McpFailureKind;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -133,7 +134,7 @@ class McpListingBoundsTest {
     @Test
     @DisplayName("the agent path reports the bound as a failed server and caches nothing")
     void discoveryReportsTheBound() {
-        var result = manager.discoverTools(List.of(config()));
+        var result = manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
         assertTrue(result.toolSpecs().isEmpty());
         assertEquals(List.of(McpFailureKind.CONNECTION_FAILURE), result.failures().stream().map(f -> f.kind()).toList());
@@ -145,7 +146,7 @@ class McpListingBoundsTest {
     void finiteListingWithinBound() {
         finitePages = 3;
 
-        var result = manager.discoverTools(List.of(config()));
+        var result = manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
         assertEquals(List.of("tool_1", "tool_2", "tool_3"), result.toolSpecs().stream().map(s -> s.name()).toList());
         assertEquals(1, manager.getActiveConnectionCount());
@@ -156,7 +157,7 @@ class McpListingBoundsTest {
     void probeLeavesNothingBehind() {
         finitePages = 2;
 
-        var result = manager.probeTools(List.of(config()));
+        var result = manager.probeTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
         assertEquals(2, result.toolSpecs().size());
         assertEquals(0, manager.getActiveConnectionCount());

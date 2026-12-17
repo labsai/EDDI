@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -61,6 +63,7 @@ class CascadingModelExecutorLiveStreamScopeTest {
 
     private static final String CHEAP_FRAGMENT = "cheap step fragment…";
     private static final String FINAL_ANSWER = "the final answer";
+    private static final String CHEAP_ANSWER = "the cheap answer";
 
     private static IConversationMemory memory(ConversationEventSink sink) {
         IConversationMemory memory = mock(IConversationMemory.class);
@@ -138,26 +141,26 @@ class CascadingModelExecutorLiveStreamScopeTest {
         when(cheapBuffered.chat(anyList())).thenThrow(new RuntimeException("cheap provider died mid-answer"));
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheapBuffered);
-        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(cheapBuffered);
+        when(registry.getOrCreate(eq("expensive"), anyMap(), any())).thenReturn(mock(ChatModel.class));
         // Deliberately available: the point is that step 0 must not ASK for it.
         // streamingModelEmitting() stubs its own mock, so it must be evaluated before
         // the outer when(...) opens — a nested stubbing inside an unfinished one is
         // an UnfinishedStubbing error, not a compile error.
         StreamingChatModel cheapStreaming = streamingModelEmitting(CHEAP_FRAGMENT);
         StreamingChatModel expensiveStreaming = streamingModelEmitting(FINAL_ANSWER);
-        when(registry.getOrCreateStreaming(eq("cheap"), anyMap())).thenReturn(cheapStreaming);
-        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStreaming);
+        when(registry.getOrCreateStreaming(eq("cheap"), anyMap(), any())).thenReturn(cheapStreaming);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap(), any())).thenReturn(expensiveStreaming);
 
         var result = executor(registry).execute(twoStepCascade(), messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, /* allowLiveStreaming */ true);
 
-        verify(registry, never()).getOrCreateStreaming(eq("cheap"), anyMap());
+        verify(registry, never()).getOrCreateStreaming(eq("cheap"), anyMap(), any());
         verify(sink, never()).onToken(CHEAP_FRAGMENT);
 
         // The last step still streams live — the fix narrows the scope, it does not
         // disable live streaming.
-        verify(registry).getOrCreateStreaming(eq("expensive"), anyMap());
+        verify(registry).getOrCreateStreaming(eq("expensive"), anyMap(), any());
         verify(sink).onToken(FINAL_ANSWER);
         assertEquals(FINAL_ANSWER, result.response());
         assertEquals(1, result.stepUsed());
@@ -173,15 +176,15 @@ class CascadingModelExecutorLiveStreamScopeTest {
         when(cheapBuffered.chat(anyList())).thenThrow(new RuntimeException("cheap provider died mid-answer"));
 
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheapBuffered);
-        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(cheapBuffered);
+        when(registry.getOrCreate(eq("expensive"), anyMap(), any())).thenReturn(mock(ChatModel.class));
         // streamingModelEmitting() stubs its own mock, so it must be evaluated before
         // the outer when(...) opens — a nested stubbing inside an unfinished one is
         // an UnfinishedStubbing error, not a compile error.
         StreamingChatModel cheapStreaming = streamingModelEmitting(CHEAP_FRAGMENT);
         StreamingChatModel expensiveStreaming = streamingModelEmitting(FINAL_ANSWER);
-        when(registry.getOrCreateStreaming(eq("cheap"), anyMap())).thenReturn(cheapStreaming);
-        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStreaming);
+        when(registry.getOrCreateStreaming(eq("cheap"), anyMap(), any())).thenReturn(cheapStreaming);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap(), any())).thenReturn(expensiveStreaming);
 
         executor(registry).execute(twoStepCascade(), messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
                 mock(AgentOrchestrator.class), Map.of(), false, false, /* allowLiveStreaming */ true);
@@ -190,5 +193,46 @@ class CascadingModelExecutorLiveStreamScopeTest {
         // step's fragment followed by the real answer — and the client renders them
         // concatenated.
         verify(sink).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("a final step refused between its two model lookups leaves the carried answer to be emitted (#1179)")
+    void refusalBetweenLookups_doesNotMarkTheCarriedAnswerStreamed() throws Exception {
+        var sink = mock(ConversationEventSink.class);
+
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("none");
+        var cheap = new CascadeStep();
+        cheap.setType("cheap");
+        // 'none' always reports confidence 1.0, so a threshold above it escalates
+        // with the cheap answer carried forward as the best so far.
+        cheap.setConfidenceThreshold(1.5);
+        cheap.setTimeoutMs(5000L);
+        var expensive = new CascadeStep();
+        expensive.setType("expensive");
+        expensive.setTimeoutMs(5000L);
+        cascade.setSteps(List.of(cheap, expensive));
+
+        ChatModel cheapBuffered = mock(ChatModel.class);
+        when(cheapBuffered.chat(anyList())).thenReturn(ChatResponse.builder().aiMessage(AiMessage.from(CHEAP_ANSWER))
+                .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
+
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(cheapBuffered);
+        StreamingChatModel expensiveStreaming = streamingModelEmitting(FINAL_ANSWER);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap(), any())).thenReturn(expensiveStreaming);
+        // The grant narrowed after the streaming lookup: the buffered lookup is
+        // refused.
+        when(registry.getOrCreate(eq("expensive"), anyMap(), any()))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("grant narrowed"));
+
+        var result = executor(registry).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(sink),
+                mock(AgentOrchestrator.class), Map.of(), false, false, /* allowLiveStreaming */ true);
+
+        verify(expensiveStreaming, never()).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        verify(sink, never()).onToken(anyString());
+        assertEquals(CHEAP_ANSWER, result.response());
+        assertFalse(result.streamedLive(), "nothing was streamed, so the carried answer must still be emitted");
     }
 }

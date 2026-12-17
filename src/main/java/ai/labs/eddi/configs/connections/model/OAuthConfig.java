@@ -59,6 +59,12 @@ public class OAuthConfig {
     /** Every {@link #accountCheck} value this build knows. */
     public static final List<String> ACCOUNT_CHECKS = List.of(ACCOUNT_CHECK_GOOGLE_GMAIL_PROFILE);
 
+    /**
+     * The key reference the stored connection wrote when {@link #privateKey} holds
+     * its expansion; null otherwise. See {@link #identityPrivateKey()}.
+     */
+    private String identityPrivateKey;
+
     /** Null for {@link AuthType#OAUTH2_CLIENT_CREDENTIALS}. */
     private String authorizationUrl;
 
@@ -318,7 +324,29 @@ public class OAuthConfig {
         return Objects.equals(a.getClientId(), b.getClientId()) && Objects.equals(a.getTokenUrl(), b.getTokenUrl())
                 && Objects.equals(a.getScopes(), b.getScopes()) && Objects.equals(a.getAudience(), b.getAudience())
                 // A JWT-bearer service account is named by its key, not by a client id.
-                && Objects.equals(a.getPrivateKey(), b.getPrivateKey()) && Objects.equals(a.getPrivateKeyId(), b.getPrivateKeyId());
+                && Objects.equals(a.identityPrivateKey(), b.identityPrivateKey()) && Objects.equals(a.getPrivateKeyId(), b.getPrivateKeyId());
+    }
+
+    /**
+     * The private key reference that names this identity: the one the stored
+     * connection wrote, which for a copy whose {@link #privateKey} was replaced by
+     * the vault reference its {@code ${vars:…}} expanded to
+     * ({@link #pinIdentityPrivateKey}) is the variable, not the expansion. The
+     * pinned copy signs with the expansion but is still the stored connection's
+     * identity, so a comparison with the stored document must not read it as an
+     * edit. Not a bean property: never serialized.
+     */
+    public String identityPrivateKey() {
+        return identityPrivateKey != null ? identityPrivateKey : privateKey;
+    }
+
+    /**
+     * Records the key reference the stored connection wrote, on a copy whose
+     * {@link #privateKey} now holds its expansion (see
+     * {@link #identityPrivateKey()}).
+     */
+    public void pinIdentityPrivateKey(String written) {
+        this.identityPrivateKey = written;
     }
 
     /**
@@ -344,7 +372,7 @@ public class OAuthConfig {
             identity.append("]|");
         }
         appendField(identity, config.getAudience());
-        appendField(identity, config.getPrivateKey());
+        appendField(identity, config.identityPrivateKey());
         appendField(identity, config.getPrivateKeyId());
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.toString().getBytes(StandardCharsets.UTF_8));

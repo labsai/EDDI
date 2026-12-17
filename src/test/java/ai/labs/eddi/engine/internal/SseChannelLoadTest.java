@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import io.quarkus.runtime.ShutdownEvent;
+import jakarta.enterprise.inject.Vetoed;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.sse.OutboundSseEvent;
 import jakarta.ws.rs.sse.SseEventSink;
@@ -388,6 +390,21 @@ class SseChannelLoadTest {
     }
 
     @Test
+    @DisplayName("the shutdown event is sent on Quarkus' ShutdownEvent, while HTTP still writes; @PreDestroy then adds nothing")
+    void shutdownIsAnnouncedOnTheShutdownEvent() {
+        var sink = new FakeSse.Sink(false);
+        open(sink, null).send("token", "a");
+
+        streams.onShutdown(new ShutdownEvent());
+
+        assertEquals(1, sink.count("error"));
+        assertTrue(sink.isClosed());
+        assertEquals(0, streams.totalActive());
+        streams.shutdown();
+        assertEquals(1, sink.count("error"), "one shutdown event per stream");
+    }
+
+    @Test
     @DisplayName("S1: a stream has exactly one terminal claim")
     void oneTerminalClaim() {
         var sink = new FakeSse.Sink(false);
@@ -445,6 +462,87 @@ class SseChannelLoadTest {
         sink.unfinished.forEach(stage -> stage.complete(null));
         assertEquals(0L, streams.pendingBytesTotal());
         channel.close(SseChannel.CloseReason.COMPLETED);
+    }
+
+    @Test
+    @DisplayName("an event larger than max-pending-bytes is sent on a stream with nothing unsent; the bound applies to the backlog behind it")
+    void oversizedEventOnAnIdleStreamIsSent() {
+        var bounded = new SseStreams(100, 1_000, 1_000L, 1_000_000L, 1, null);
+        bounded.shutdown();
+        bounded.scheduler = streams.scheduler;
+        bounded.clientGoneExecutor = goneTasks::add;
+        var gone = new AtomicInteger();
+        var sink = new FakeSse.Sink(true);
+        var channel = bounded.open(SseStreams.Kind.AGENT, "big", sink, sse, 0, 0, gone::incrementAndGet, null);
+
+        assertTrue(channel.send("task_complete", "x".repeat(5_000)), "one event over the bound is not backpressure");
+        assertFalse(channel.isReleased());
+        assertTrue(channel.tryMarkTerminal());
+        assertFalse(channel.send("done", "y".repeat(2_000)), "a second large event behind an unsent one is over the backlog bound");
+        goneTasks.forEach(Runnable::run);
+        assertTrue(channel.isReleased());
+        assertEquals(0, gone.get(), "past the terminal claim a backpressure close cancels nothing");
+
+        var reader = new FakeSse.Sink(false);
+        var fast = bounded.open(SseStreams.Kind.AGENT, "fast", reader, sse, 0, 0, gone::incrementAndGet, null);
+        assertTrue(fast.send("task_complete", "x".repeat(5_000)));
+        assertTrue(fast.send("done", "y".repeat(5_000)), "a client that reads each event gets every one, however large");
+        assertFalse(fast.isReleased());
+        fast.close(SseChannel.CloseReason.COMPLETED);
+    }
+
+    @Test
+    @DisplayName("an event larger than the whole node budget closes the stream without cancelling its still-running turn")
+    void nodeBudgetRefusalDoesNotCancelTheTurn() {
+        var budgeted = new SseStreams(100, 1_000, 1_000L, 600L, 1, null);
+        budgeted.shutdown();
+        budgeted.scheduler = streams.scheduler;
+        budgeted.clientGoneExecutor = goneTasks::add;
+        var gone = new AtomicInteger();
+        var channel = budgeted.open(SseStreams.Kind.AGENT, "tight", new FakeSse.Sink(false), sse, 0, 0, gone::incrementAndGet, null);
+
+        assertFalse(channel.send("task_complete", "x".repeat(700)), "larger than the node budget, though the stream has nothing unsent");
+        goneTasks.forEach(Runnable::run);
+
+        assertTrue(channel.isReleased());
+        assertEquals(0, gone.get(), "the node budget refused the event, the client did not fall behind: the turn is not cancelled");
+        assertEquals(0L, budgeted.pendingBytesTotal());
+    }
+
+    @Test
+    @DisplayName("an event over max-pending-bytes takes the node budget as it stands: it sheds no other stream, and one larger than the budget is refused")
+    void oversizedEventNeverShedsAnotherStream() {
+        var budgeted = new SseStreams(100, 1_000, 300L, 600L, 1, null);
+        budgeted.shutdown();
+        budgeted.scheduler = streams.scheduler;
+        budgeted.clientGoneExecutor = goneTasks::add;
+        var hogGone = new AtomicInteger();
+        var bigGone = new AtomicInteger();
+        var hogSink = new FakeSse.Sink(true);
+        var hog = budgeted.open(SseStreams.Kind.AGENT, "hog", hogSink, sse, 0, 0, hogGone::incrementAndGet, null);
+        // 9 frames of 32 bytes on the wire, within the hog's own 300, none of it read.
+        for (int i = 0; i < 9; i++) {
+            hog.send("token", "0123456789");
+        }
+        assertEquals(288L, budgeted.pendingBytesTotal());
+
+        var big = budgeted.open(SseStreams.Kind.AGENT, "big", new FakeSse.Sink(false), sse, 0, 0, bigGone::incrementAndGet, null);
+        assertFalse(big.send("task_complete", "x".repeat(400)), "it does not fit what is left of the node budget");
+        goneTasks.forEach(Runnable::run);
+
+        assertFalse(hog.isReleased(), "no other stream is shed for an event over the per-stream bound");
+        assertTrue(big.isReleased());
+        assertEquals(0, bigGone.get(), "a budget close never cancels the turn");
+        assertEquals(0, hogGone.get());
+        assertEquals(288L, budgeted.pendingBytesTotal());
+
+        hogSink.unfinished.forEach(stage -> stage.complete(null));
+        hog.close(SseChannel.CloseReason.COMPLETED);
+        assertEquals(0L, budgeted.pendingBytesTotal());
+        var fits = budgeted.open(SseStreams.Kind.AGENT, "fits", new FakeSse.Sink(false), sse, 0, 0, bigGone::incrementAndGet, null);
+        assertTrue(fits.send("task_complete", "x".repeat(400)), "with the budget free, the same event is sent");
+        assertFalse(fits.send("done", "y".repeat(700)), "an event larger than the whole node budget is refused");
+        assertEquals(0L, budgeted.pendingBytesTotal());
     }
 
     @Test
@@ -544,6 +642,7 @@ class SseChannelLoadTest {
     }
 
     /** An {@link SseStreams} that holds one thread around its node reservation. */
+    @Vetoed
     private static final class GatedStreams extends SseStreams {
         private final boolean holdAfter;
         final CountDownLatch entered = new CountDownLatch(1);

@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.HealthPeriods.Window;
 import ai.labs.eddi.engine.health.HealthPortfolioService.AgentRef;
+import ai.labs.eddi.engine.health.HealthPortfolioService.Assessment;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.report.HealthReports.PlatformIncident;
 import ai.labs.eddi.engine.health.report.HealthReports.Portfolio;
@@ -15,18 +16,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("HealthPortfolioService — attention order, sessions delta, platform incidents")
@@ -147,6 +155,34 @@ class HealthPortfolioServiceTest {
     }
 
     @Test
+    @DisplayName("an assessment says whether its inputs were complete: outcomes and profiles read; and whether outcomes are pending")
+    void completeness() {
+        when(reports.dailyRows(any(), any(), any())).thenReturn(List.of(row("a", TODAY, 100, 0, 0, Map.of())));
+        List<AgentRef> agents = List.of(new AgentRef("a", "A"));
+        when(reports.outcomeCountsByAgent(any(), any())).thenReturn(Map.of());
+        assertTrue(service.assess(agents, WINDOW).get("a").complete());
+
+        // Past the retention: nothing to count, which is not a failure.
+        when(reports.outcomeCountsByAgent(any(), any())).thenReturn(null);
+        assertTrue(service.assess(agents, WINDOW).get("a").complete());
+        // Inside it: a store that could not answer.
+        when(reports.outcomesCountable(any())).thenReturn(true);
+        assertFalse(service.assess(agents, WINDOW).get("a").complete());
+
+        when(reports.outcomeCountsByAgent(any(), any())).thenReturn(Map.of());
+        when(reports.profiles(any(), any())).thenReturn(null);
+        Assessment presetOnly = service.assess(agents, WINDOW).get("a");
+        assertFalse(presetOnly.complete(), "judged under the preset, not the stored profile");
+        assertNotNull(presetOnly.profile());
+
+        when(reports.profiles(any(), any())).thenReturn(Map.of());
+        when(reports.outcomesPendingHint(any())).thenReturn("Outcomes are still being evaluated");
+        Assessment backfilling = service.assess(agents, WINDOW).get("a");
+        assertTrue(backfilling.complete(), "every input was read");
+        assertTrue(backfilling.outcomesPending(), "but the outcomes are partial");
+    }
+
+    @Test
     @DisplayName("a counted window with an uncounted baseline has sessions but no delta")
     void baselineUncounted() {
         when(reports.dailyRows(any(), any(), any())).thenReturn(List.of(row("a", TODAY, 10, 0, 0, Map.of())));
@@ -163,5 +199,77 @@ class HealthPortfolioServiceTest {
         Portfolio p = service.portfolio(List.of(), WINDOW, "attention", List.of(), 100, 0);
         assertTrue(p.items().isEmpty());
         assertTrue(p.platformIncidents().isEmpty());
+    }
+    @Test
+    @DisplayName("the judged portfolio is kept per agent set and window: another page, sort or filter does not judge every agent again")
+    void computedPortfolioIsCachedPerAgentSetAndWindow() {
+        when(reports.cacheTtl()).thenReturn(Duration.ofSeconds(60));
+        when(reports.clock()).thenReturn(Clock.fixed(Instant.parse("2026-11-10T12:00:00Z"), ZoneOffset.UTC));
+        HealthPortfolioService cached = new HealthPortfolioService(reports);
+        when(reports.dailyRows(any(), any(), any())).thenReturn(List.of(row("a", TODAY, 100, 1, 0, Map.of()), row("b", TODAY, 200, 1, 0, Map.of())));
+        List<AgentRef> agents = List.of(new AgentRef("a", "A"), new AgentRef("b", "B"));
+
+        Portfolio first = cached.portfolio(agents, WINDOW, "attention", List.of(), 1, 0);
+        Portfolio second = cached.portfolio(agents, WINDOW, "attention", List.of(), 1, 1);
+        Portfolio byName = cached.portfolio(agents, WINDOW, "name", List.of(), 100, 0);
+
+        verify(reports, times(1)).dailyRows(any(), any(), any());
+        assertEquals(1, first.items().size());
+        assertEquals(1, second.items().size());
+        assertFalse(first.items().get(0).agentId().equals(second.items().get(0).agentId()), "the second page goes on from the first");
+        assertEquals(List.of("a", "b"), byName.items().stream().map(PortfolioItem::agentId).toList());
+
+        // Another agent set, or another window, is judged on its own.
+        cached.portfolio(List.of(new AgentRef("a", "A")), WINDOW, "attention", List.of(), 100, 0);
+        cached.portfolio(agents, new Window(TODAY.minusDays(29), TODAY), "attention", List.of(), 100, 0);
+        verify(reports, times(3)).dailyRows(any(), any(), any());
+
+        // A profile saved on this node: the next page judges the agents again.
+        when(reports.profilesGeneration()).thenReturn(1L);
+        cached.portfolio(agents, WINDOW, "attention", List.of(), 1, 1);
+        verify(reports, times(4)).dailyRows(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a portfolio judged on inputs that could not all be read is shown but not kept: the next page judges again")
+    void incompletePortfolioIsNotKept() {
+        when(reports.cacheTtl()).thenReturn(Duration.ofSeconds(60));
+        when(reports.clock()).thenReturn(Clock.fixed(Instant.parse("2026-11-10T12:00:00Z"), ZoneOffset.UTC));
+        HealthPortfolioService cached = new HealthPortfolioService(reports);
+        when(reports.dailyRows(any(), any(), any())).thenReturn(List.of(row("a", TODAY, 100, 1, 0, Map.of())));
+        List<AgentRef> agents = List.of(new AgentRef("a", "A"));
+        when(reports.profiles(any(), any())).thenReturn(null);
+
+        assertEquals(1, cached.portfolio(agents, WINDOW, "attention", List.of(), 100, 0).items().size(), "shown");
+        cached.portfolio(agents, WINDOW, "attention", List.of(), 100, 0);
+        verify(reports, times(2)).dailyRows(any(), any(), any());
+
+        // Readable again: judged once more, then kept.
+        when(reports.profiles(any(), any())).thenReturn(Map.of());
+        cached.portfolio(agents, WINDOW, "attention", List.of(), 100, 0);
+        cached.portfolio(agents, WINDOW, "attention", List.of(), 100, 0);
+        verify(reports, times(3)).dailyRows(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("kept portfolios are bounded by their rows, and a full agent set fits")
+    void portfolioCacheIsBoundedByRows() {
+        assertTrue(HealthPortfolioService.MAX_COMPUTED_ROWS >= HealthAccess.MAX_AGENTS, "a portfolio of every viewable agent can be kept");
+        assertEquals(1, HealthPortfolioService.weight("not a portfolio"));
+    }
+
+    @Test
+    @DisplayName("with eddi.health.cache-ttl=0 every page judges the agents afresh")
+    void computedPortfolioNotCachedWithoutTtl() {
+        when(reports.cacheTtl()).thenReturn(Duration.ZERO);
+        when(reports.clock()).thenReturn(Clock.systemUTC());
+        HealthPortfolioService uncached = new HealthPortfolioService(reports);
+        when(reports.dailyRows(any(), any(), any())).thenReturn(List.of());
+        List<AgentRef> agents = List.of(new AgentRef("a", "A"));
+
+        uncached.portfolio(agents, WINDOW, "attention", List.of(), 100, 0);
+        uncached.portfolio(agents, WINDOW, "attention", List.of(), 100, 0);
+
+        verify(reports, times(2)).dailyRows(any(), any(), any());
     }
 }

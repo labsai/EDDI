@@ -565,6 +565,8 @@ class ConversationServiceTest {
             doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
             doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
             doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            // The second write of a start-turn pause, which stores its id-bound plan hash.
+            doReturn(true).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.AWAITING_HUMAN));
             if (descriptorFails) {
                 doThrow(new ResourceStoreException("descriptor write failed"))
                         .when(conversationSetup).createConversationDescriptor(any(), any(), any(), any(), any(), any());

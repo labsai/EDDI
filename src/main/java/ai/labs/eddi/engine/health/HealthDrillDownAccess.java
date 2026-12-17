@@ -33,8 +33,9 @@ import java.util.TreeSet;
  * ({@code version=}), or — without one — on the agent's current version; else
  * {@code 403 {"reason": "REVIEW_DISABLED"}}. Without {@code version} the page
  * holds only sessions of versions that have review enabled (of the
- * {@link #MAX_VERSIONS} newest), so a session that ran while review was off is
- * never listed.</li>
+ * {@link #MAX_VERSIONS} newest). A session row carries the version of its
+ * <em>last</em> turn, so the rule applies to the version a session ended on: a
+ * session that ended while review was off is never listed.</li>
  * </ul>
  * The caller's {@code VIEW} on the agent ({@code HealthAccess}) is checked
  * before; the outcome-mapping suggestions need only that.

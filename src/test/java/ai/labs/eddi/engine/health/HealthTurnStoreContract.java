@@ -334,6 +334,21 @@ public interface HealthTurnStoreContract {
     }
 
     @Test
+    @DisplayName("a row written late is fed by when it was written, after the cursor passed its capture time")
+    default void conversationsUpdatedBetweenFindsLateWrites() {
+        Instant written = T0.plusSeconds(3_600);
+        store().upsert(row("late", 0, "l0", T0, 0.1, false), written);
+        store().upsert(row("on-time", 0, "o0", written.plusSeconds(10), 0.1, false));
+
+        var page = store().conversationsUpdatedBetween(written.minusSeconds(60), null, written.plusSeconds(60), 10);
+        assertEquals(List.of("late", "on-time"), page.stream().map(a -> a.conversationId()).toList());
+        assertEquals(written, page.get(0).lastUpdatedAt(), "ordered by the write, not the capture");
+        assertEquals(List.of(), store().conversationsUpdatedBetween(T0, null, T0.plusSeconds(60), 10), "not twice: no longer by its capture time");
+        assertEquals(List.of("on-time"), store().conversationsUpdatedBetween(written, "late", written.plusSeconds(60), 10).stream()
+                .map(a -> a.conversationId()).toList(), "the page continues after it");
+    }
+
+    @Test
     @DisplayName("H3: a full page of conversations sharing one newest write continues after the (time, conversation) pair — no repeat, no gap")
     default void conversationsUpdatedBetweenSameInstant() {
         for (String c : List.of("d", "a", "c", "b", "e")) {

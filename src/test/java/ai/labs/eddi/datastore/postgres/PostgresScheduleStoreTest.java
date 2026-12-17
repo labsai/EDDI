@@ -7,6 +7,8 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -391,6 +393,29 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         }
     }
 
+    @Test
+    @DisplayName("the startup count of ownerless schedules leaves out the deployment's maintenance schedules")
+    void maintenanceSchedulesAreNotUnattributable() throws Exception {
+        var alerts = createCronSchedule(AlertSchedules.SCHEDULE_NAME, "a", "t");
+        alerts.setMetadata(AlertSchedules.maintenanceMetadata());
+        store.createSchedule(alerts);
+        var autonomy = createCronSchedule(HitlAutonomySchedules.SCHEDULE_NAME, "a", "t");
+        autonomy.setMetadata(HitlAutonomySchedules.maintenanceMetadata());
+        store.createSchedule(autonomy);
+        var hitl = createCronSchedule("HITL timeout", "a", "t");
+        hitl.setMetadata(Map.of("hitlType", "hitl_timeout"));
+        store.createSchedule(hitl);
+        store.createSchedule(createCronSchedule("legacy", "a", "t"));
+        store.createSchedule(owned(createCronSchedule("mine", "a", "t"), "alice"));
+
+        try (var conn = ds.getConnection();
+                var stmt = conn.createStatement();
+                var rs = stmt.executeQuery(PostgresScheduleStore.UNATTRIBUTABLE_SCHEDULES_QUERY)) {
+            assertTrue(rs.next());
+            assertEquals(2, rs.getLong(1), "the ownerless HITL timeout and legacy rows count, the two maintenance schedules do not");
+        }
+    }
+
     private static ScheduleConfiguration owned(ScheduleConfiguration cfg, String userId) {
         cfg.setUserId(userId);
         return cfg;
@@ -432,6 +457,71 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         void nonExistent() {
             assertThrows(IResourceStore.ResourceNotFoundException.class,
                     () -> store.setScheduleEnabled("ghost", true, Instant.now()));
+        }
+
+        @Test
+        @DisplayName("setScheduleEnabled true (the deploy hook) — a row a fire holds keeps its claim, so that fire can still complete it")
+        void enableKeepsRunningFiresClaim() throws Exception {
+            var config = createCronSchedule("Running", "a", "t");
+            Instant due = Instant.now().minusSeconds(60);
+            config.setNextFire(due);
+            String id = store.createSchedule(config);
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
+            String fireId = store.readSchedule(id).getFireId();
+            assertTrue(store.recordOccurrenceConversation(id, id + "@1000", "conv-1", null, fireId));
+
+            // The agent is undeployed and deployed again while the fire runs.
+            store.setScheduleEnabled(id, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            store.setScheduleEnabled(id, true, Instant.now().plusSeconds(3600));
+
+            var read = store.readSchedule(id);
+            assertTrue(read.isEnabled());
+            assertNull(read.getDisabledReason());
+            assertEquals(FireStatus.CLAIMED, read.getFireStatus(), "a PENDING row would be claimed a second time while the fire runs");
+            assertEquals(fireId, read.getFireId());
+            assertEquals(due.toEpochMilli(), read.getNextFire().toEpochMilli(), "the running fire sets the next fire when it ends");
+            assertEquals(id + "@1000", read.getOccurrenceRunId(), "the running fire's retries still need its occurrence");
+            assertEquals("conv-1", read.getOccurrenceConversationId());
+            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent());
+
+            Instant next = Instant.now().plusSeconds(7200);
+            store.markCompleted(id, fireId, next);
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "the fire's own completion still matches its claim");
+            assertEquals(next.toEpochMilli(), store.readSchedule(id).getNextFire().toEpochMilli());
+        }
+
+        @Test
+        @DisplayName("setScheduleEnabled true — a failed row is still reset to PENDING, with and without a nextFire")
+        void enableResetsFailedRow() throws Exception {
+            for (Instant nextFire : new Instant[]{null, Instant.now().plusSeconds(3600)}) {
+                var config = createCronSchedule("Failed", "a", "t");
+                config.setNextFire(Instant.now().minusSeconds(60));
+                String id = store.createSchedule(config);
+                assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
+                store.markFailed(id, Instant.now().plusSeconds(600));
+                store.setScheduleEnabled(id, false, null);
+
+                store.setScheduleEnabled(id, true, nextFire);
+
+                var read = store.readSchedule(id);
+                assertEquals(FireStatus.PENDING, read.getFireStatus());
+                assertEquals(0, read.getFailCount());
+                assertNull(read.getNextRetryAt());
+                if (nextFire != null) {
+                    assertEquals(nextFire.toEpochMilli(), read.getNextFire().toEpochMilli());
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("readSchedulesByAgentId(agentId) — returns every row of the agent, also beyond 500")
+        void readsEveryScheduleOfAnAgent() throws Exception {
+            for (int i = 0; i < 510; i++) {
+                store.createSchedule(createCronSchedule("bulk-" + i, "busy-agent", "t"));
+            }
+            store.createSchedule(createCronSchedule("other", "other-agent", "t"));
+
+            assertEquals(510, store.readSchedulesByAgentId("busy-agent").size());
         }
     }
 
@@ -1183,10 +1273,12 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         }
 
         /**
-         * {@code /enable} releases a claim without clearing its fireId: a fire still
-         * running then (a manual "fire now" of a one-shot) must not undo the release
-         * with its late outcome, or a finished one-shot disables the schedule /enable
-         * just re-armed. A held claim's completion still lands.
+         * {@code /enable} ({@code enableIfTimingUnchanged}) releases a claim without
+         * clearing its fireId: a fire still running then (a manual "fire now" of a
+         * one-shot) must not undo the release with its late outcome, or a finished
+         * one-shot disables the schedule /enable just re-armed. A held claim's
+         * completion still lands. (The deploy hook's {@code setScheduleEnabled} keeps a
+         * running fire's claim instead: {@code enableKeepsRunningFiresClaim}.)
          */
         @Test
         @DisplayName("outcome writes — only while the claim is still held, not after /enable released it")
@@ -1196,7 +1288,8 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             ScheduleTiming timing = ScheduleTiming.of(store.readSchedule(id));
             Instant rearmed = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
 
-            store.setScheduleEnabled(id, true, rearmed);
+            assertTrue(store.enableIfTimingUnchanged(id, rearmed, timing));
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "/enable releases the claim");
             assertEquals(fireId, store.readSchedule(id).getFireId(), "the release leaves the fireId behind");
 
             assertFalse(store.completeIfTimingUnchanged(id, fireId, null, null, timing));

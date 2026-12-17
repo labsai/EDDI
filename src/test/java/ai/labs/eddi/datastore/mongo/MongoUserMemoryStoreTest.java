@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Properties;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.configs.properties.mongo.MongoUserMemoryStore;
@@ -291,6 +292,19 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
             Optional<UserMemoryEntry> found = store.getByKey("user-1", "pref");
             assertTrue(found.isPresent());
             assertEquals("dark-mode", found.get().value());
+        }
+
+        @Test
+        @DisplayName("a float longTerm property is stored as the decimal it was written as, and reads back equal to what undo compares")
+        void floatPropertyRoundTrip() throws IResourceStore.ResourceStoreException {
+            var property = new Property("score", 4.2f, Property.Scope.longTerm);
+            var entry = UserMemoryEntry.fromProperty(property, "user-1", "agent-1", "conv-1", Visibility.self);
+
+            store.upsert(entry);
+
+            Object stored = store.getByKey("user-1", "score").orElseThrow().value();
+            assertEquals(4.2d, stored, "not the float's binary expansion");
+            assertEquals(UserMemoryEntry.fromProperty(property, "user-1", "agent-1", null, Visibility.self).value(), stored);
         }
 
         @Test

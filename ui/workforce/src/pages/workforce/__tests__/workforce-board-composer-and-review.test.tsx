@@ -45,6 +45,33 @@ describe("WorkforceBoard — composer and the approval hand-off", () => {
     expect(success).not.toHaveBeenCalledWith(expect.stringMatching(/streaming live/i));
   });
 
+  it("keeps the question when the server refuses the start inside the stream (a group_error first frame)", async () => {
+    // How RestGroupConversation refuses most starts it has already opened a
+    // stream for (team budget, attachment quota, no members): 200, one
+    // `group_error`. That is a refusal, not an accepted start.
+    const success = vi_spy(toast, "success");
+    server.use(
+      http.post("*/groups/:groupId/conversations/stream", () =>
+        new HttpResponse(`event: group_error
+data: {"error":"Team budget exhausted"}
+
+`, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      ),
+    );
+    renderPage("/workforce/grp1?version=1", <WorkforceBoard />, "/workforce/:boardId");
+    const box = await screen.findByRole("textbox");
+    await userEvent.type(box, "Ship it?");
+    await userEvent.click(screen.getByTestId("board-send"));
+
+    await screen.findByTestId("board-start-error");
+    await userEvent.click(screen.getByTestId("board-error-start-over"));
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue("Ship it?"));
+    expect(success).not.toHaveBeenCalledWith(expect.stringMatching(/streaming live/i));
+  });
+
   it("hands the attached files back with the question after a refused start", async () => {
     server.use(
       http.post("*/groups/:groupId/conversations/stream", () =>

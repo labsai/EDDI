@@ -48,9 +48,9 @@ export function TaskGuardrailsSection({ task, onChange, readOnly }: TaskSectionP
   const [editing, setEditing] = useState<{ phase: ListPhase; index: number } | null>(null);
   const count = (task.inputGuardrails?.length ?? 0) + (task.outputGuardrails?.length ?? 0);
 
-  // A regex-filter line the engine rejects is ignored at run time, so a blocking
-  // filter whose lines are all invalid screens nothing. Reported whether or not
-  // the sheet is open: closing it must not make the config saveable again.
+  // A regex-filter line the engine rejects is not checked on save, only when the
+  // agent is deployed, where it fails the deploy. Reported whether or not the
+  // sheet is open: closing it must not make the config saveable again.
   const badPattern = [...(task.inputGuardrails ?? []), ...(task.outputGuardrails ?? [])]
     .map(blockingRegexProblem)
     .find(Boolean);

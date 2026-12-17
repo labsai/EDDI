@@ -96,6 +96,9 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             Map.entry(DISCORD_THREAD_TARGETS, "DISCORD_TARGETS"),
             Map.entry(TEAMS_ACTIVITY_DEDUP, "DEDUP"),
             Map.entry("channel-thread-locks", "CHANNEL"),
+            // The group discussion each Slack thread started: lives as long as the
+            // thread locks, so it shares their bucket; its keys are prefixed.
+            Map.entry("slack-thread-discussions", "CHANNEL"),
             Map.entry("rag-ingestion-status", "RAG_INGESTION"));
 
     /**
@@ -386,6 +389,20 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // Keyed by channel, thread and user, so occupancy is the human threads
             // active in that window times their posters.
             Map.entry("slack-thread-nonparticipants", 10_000L),
+
+            // ChannelTargetRouter's thread target locks, 24 hours (node-local outside
+            // cluster mode). A lock is written for every thread the bot handles,
+            // every top-level DM message included, and it is the only record that
+            // lets the bot answer an unmentioned reply from anyone but the thread's
+            // starter. At the 1,000 default a busy deployment dropped new locks
+            // within the day (the admission filter keeps the older keys), and
+            // colleagues' replies in a thread the bot was mentioned in were ignored.
+            Map.entry("channel-thread-locks", 50_000L),
+
+            // SlackEventHandler: the group discussion each Slack thread started, 24
+            // hours like the thread locks, so an unmentioned reply continues it. One
+            // entry per thread a group discussion was started in.
+            Map.entry("slack-thread-discussions", 50_000L),
 
             // Floor only, like the Slack cache - the real capacity is derived from the
             // TTL, see RATE_SIZED_CACHES. One key per verified Teams activity, shared by

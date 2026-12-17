@@ -18,8 +18,14 @@ import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseReembedService;
 import ai.labs.eddi.modules.ingestion.PreviewBusyException;
+import ai.labs.eddi.modules.ingestion.SourceCleanupPendingException;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.modules.ingestion.connector.SourceContext;
+import ai.labs.eddi.modules.ingestion.connector.SourceCredentials;
+import ai.labs.eddi.modules.ingestion.connector.SourceError;
+import ai.labs.eddi.modules.ingestion.connector.SourceException;
+import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
 import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
@@ -29,6 +35,8 @@ import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.modules.rag.evaluation.RetrievalMetrics;
+import ai.labs.eddi.engine.exception.SecretNotGrantedExceptionMapper;
+import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -45,6 +53,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -104,10 +113,27 @@ public class RestRagIngestion implements IRestRagIngestion {
         }
     }
 
-    @Inject
+    /**
+     * Lists a Google Drive source's folders for the picker; null in tests that do
+     * not need it.
+     */
+    private final GoogleDriveSourceConnector driveConnector;
+    private final SourceCredentials sourceCredentials;
+
     public RestRagIngestion(IRestRagStore restRagStore, RagIngestionService ragIngestionService,
             RagSourceIngestionService sourceIngestionService, IngestedFileService ingestedFileService,
             KnowledgeBaseInspector inspector, ResourceAccessGuard resourceAccessGuard, SpaceReferenceGuard spaceReferenceGuard) {
+        this(restRagStore, ragIngestionService, sourceIngestionService, ingestedFileService, inspector,
+                resourceAccessGuard, spaceReferenceGuard, null, null);
+    }
+
+    @Inject
+    public RestRagIngestion(IRestRagStore restRagStore, RagIngestionService ragIngestionService,
+            RagSourceIngestionService sourceIngestionService, IngestedFileService ingestedFileService,
+            KnowledgeBaseInspector inspector, ResourceAccessGuard resourceAccessGuard, SpaceReferenceGuard spaceReferenceGuard,
+            GoogleDriveSourceConnector driveConnector, SourceCredentials sourceCredentials) {
+        this.driveConnector = driveConnector;
+        this.sourceCredentials = sourceCredentials;
         this.inspector = inspector;
         this.resourceAccessGuard = resourceAccessGuard;
         this.spaceReferenceGuard = spaceReferenceGuard;
@@ -271,6 +297,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             outcome = ragIngestionService.delete(ragConfigId, documentName, knowledgeBase);
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", RagFailures.clientMessage(e))).build();
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
         } catch (RuntimeException e) {
             // pgvector wraps its SQLException in a RuntimeException; a store that is
             // down is the client's cue to retry, not a client error.
@@ -355,11 +383,20 @@ public class RestRagIngestion implements IRestRagIngestion {
             return vectorSpaceRefusal;
         }
 
-        return sourceIngestionService.runAsync(ragConfigId, resolved.knowledgeBase(), resolved.source())
-                // The run id lets a caller follow this run in the history rather than
-                // guessing which RUNNING row is theirs.
-                .map(runId -> Response.accepted(Map.of("status", "started", "sourceId", sourceId, "runId", runId))
-                        .build())
+        Optional<String> started;
+        try {
+            started = sourceIngestionService.runAsync(ragConfigId, resolved.knowledgeBase(), resolved.source());
+        } catch (SourceCleanupPendingException e) {
+            // An earlier source of this id, of the other kind, is still owed a removal:
+            // a state of the knowledge base, not of this request, as for a run in flight.
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage(), "sourceId", sourceId))
+                    .build();
+        }
+        // The run id lets a caller follow this run in the history rather than
+        // guessing which RUNNING row is theirs.
+        return started.map(runId -> Response.accepted(Map.of("status", "started", "sourceId", sourceId, "runId", runId))
+                .build())
                 .orElseGet(() -> Response.status(Response.Status.CONFLICT)
                         .entity(Map.of("error", "A run is already in flight for this source", "sourceId", sourceId))
                         .build());
@@ -391,6 +428,66 @@ public class RestRagIngestion implements IRestRagIngestion {
     }
 
     @Override
+    public Response listDriveFolders(String ragConfigId, String sourceId, Integer version, String parentId,
+                                     String pageToken) {
+        // EDIT, through the same guard as runSource: the listing reads the drive
+        // with the source's service account, which a viewer of a published
+        // knowledge base must not be able to point at its folders.
+        resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.EDIT, "RAG configuration");
+
+        var resolved = resolveSource(ragConfigId, sourceId, version);
+        if (resolved.error() != null) {
+            return resolved.error();
+        }
+        IngestionSource source = resolved.source();
+        if (!IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType()) || source.getGoogleDrive() == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "Source '" + sourceId + "' is not a Google Drive source")).build();
+        }
+        // The picker reads with the source's connection, like a run does.
+        requireMayUseConnection(source);
+        if (driveConnector == null || sourceCredentials == null) {
+            return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                    .entity(Map.of("error", "The Google Drive folder picker is not available")).build();
+        }
+        SourceContext context = new SourceContext(source, IngestionPipeline.stateKey(ragConfigId, source), null, true,
+                sourceCredentials);
+        try {
+            GoogleDriveSourceConnector.FolderPage page = driveConnector.listFolders(context, parentId, pageToken);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("folders", page.folders());
+            body.put("nextPageToken", page.nextPageToken());
+            return Response.ok(body).build();
+        } catch (SourceException e) {
+            return pickerFailure(e.error(), sourceId);
+        }
+    }
+
+    /**
+     * What a picker failure means to the caller. Not 401 or 403: those would read
+     * as the caller's own EDDI session being refused, when it is the source's
+     * connection that Drive turned away.
+     */
+    private static Response pickerFailure(SourceError error, String sourceId) {
+        int status = switch (error.kind()) {
+            case REJECTED, PERMANENT, CURSOR_INVALID -> 400;
+            case NOT_FOUND -> 404;
+            case AUTH -> 422;
+            case THROTTLED -> 429;
+            case TRANSIENT -> 503;
+        };
+        Response.ResponseBuilder response = Response.status(status)
+                .entity(Map.of("error", error.reason() == null ? "Google Drive refused the request" : error.reason(),
+                        "sourceId", sourceId));
+        if (status == 429 || status == 503) {
+            response.header("Retry-After", String.valueOf(error.retryAfter()
+                    .filter(hint -> !hint.isNegative() && hint.getSeconds() > 0).map(hint -> hint.getSeconds())
+                    .orElse(30L)));
+        }
+        return response.build();
+    }
+
+    @Override
     public Response readSourceRuns(String ragConfigId, String sourceId, Integer version, Integer limit) {
         resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.VIEW, "RAG configuration");
 
@@ -400,6 +497,56 @@ public class RestRagIngestion implements IRestRagIngestion {
         }
         int effectiveLimit = limit == null || limit <= 0 ? 20 : Math.min(limit, 200);
         return Response.ok(sourceIngestionService.listRuns(ragConfigId, resolved.source(), effectiveLimit)).build();
+    }
+
+    @Override
+    public Response readSourceWork(String ragConfigId, String sourceId, Integer version) {
+        resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.VIEW, "RAG configuration");
+
+        var resolved = resolveSource(ragConfigId, sourceId, version);
+        if (resolved.error() != null) {
+            return resolved.error();
+        }
+        var counts = sourceIngestionService.workProgress(ragConfigId, resolved.source());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("sourceId", sourceId);
+        body.put("queued", counts.queued());
+        body.put("deferred", counts.waiting());
+        body.put("inFlight", counts.inFlight());
+        body.put("done", counts.done());
+        body.put("failed", counts.failed());
+        body.put("nextAttemptAt", counts.nextAttemptAt() == null ? null : counts.nextAttemptAt().toString());
+        return Response.ok(body).build();
+    }
+
+    @Override
+    public Response retryFailedDocuments(String ragConfigId, String sourceId, Integer version) {
+        // EDIT, like runSource: it makes the source embed again.
+        resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.EDIT, "RAG configuration");
+
+        var resolved = resolveSource(ragConfigId, sourceId, version);
+        if (resolved.error() != null) {
+            return resolved.error();
+        }
+        // The requeued documents are read later by a continuation that carries no
+        // caller,
+        // so the connection check happens here, as on run.
+        requireMayUseConnection(resolved.source());
+        // The drain reads under the CURRENT version, which need not be the one asked
+        // for.
+        try {
+            IResourceStore.IResourceId current = restRagStore.getCurrentResourceId(ragConfigId);
+            if (current != null && current.getVersion() != null && !current.getVersion().equals(version)) {
+                var effective = resolveSource(ragConfigId, sourceId, current.getVersion());
+                if (effective.error() == null) {
+                    requireMayUseConnection(effective.source());
+                }
+            }
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Knowledge base not found")).build();
+        }
+        int rearmed = sourceIngestionService.retryFailed(ragConfigId, resolved.source());
+        return Response.ok(Map.of("sourceId", sourceId, "requeued", rearmed)).build();
     }
 
     @Override
@@ -543,6 +690,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             return Response.ok(body).build();
         } catch (UnsupportedOperationException e) {
             return notImplemented(ragConfigId, resolved.knowledgeBase(), e);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
         } catch (RuntimeException e) {
             return inspectionFailed(ragConfigId, resolved.knowledgeBase(), e);
         }
@@ -584,6 +733,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             return Response.ok(body).build();
         } catch (UnsupportedOperationException e) {
             return notImplemented(ragConfigId, knowledgeBase, e);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
         } catch (RuntimeException e) {
             return inspectionFailed(ragConfigId, knowledgeBase, e);
         }
@@ -657,6 +808,8 @@ public class RestRagIngestion implements IRestRagIngestion {
                 hits = inspector.search(ragConfigId, knowledgeBase, resolved.source(), golden.query(), k, minScore);
             } catch (UnsupportedOperationException e) {
                 return notImplemented(ragConfigId, knowledgeBase, e);
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                return secretRefused(e);
             } catch (RuntimeException e) {
                 logFailure("Evaluating knowledge base " + sanitize(ragConfigId) + " failed at query " + i, knowledgeBase, e);
                 if (e instanceof VectorSpaceMismatchException mismatch) {
@@ -835,6 +988,16 @@ public class RestRagIngestion implements IRestRagIngestion {
 
     private static Response badRequest(String message) {
         return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", message)).build();
+    }
+
+    /**
+     * A knowledge base's embedding or store key that the vault grant withholds from
+     * knowledge-base work (which runs for no agent, so only a key granted to every
+     * agent may be used), or that does not exist. Not the provider's failure: a 502
+     * would send the operator to the provider, while the fix is the grant.
+     */
+    private static Response secretRefused(SecretResolver.SecretNotGrantedException e) {
+        return Response.status(SecretNotGrantedExceptionMapper.statusOf(e)).entity(Map.of("error", e.getMessage())).build();
     }
 
     /**
@@ -1034,6 +1197,11 @@ public class RestRagIngestion implements IRestRagIngestion {
                             + "gone already: search and ingest stay refused until a re-embed completes. Re-embed again once the "
                             + "vector store is reachable. " + RagFailures.clientMessage(e.getCause()), "code", "REEMBED_INCOMPLETE"))
                     .build();
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // A vault grant that withholds the store's credential from knowledge-base work
+            // (#1179), found before anything was removed: its own reason and status (403,
+            // or 503 while the secret is changing), not "try again".
+            return secretRefused(e);
         } catch (RuntimeException e) {
             LOGGER.errorf("Re-embedding knowledge base %s failed before anything was removed: %s", sanitize(ragConfigId),
                     failureLog(resolved.knowledgeBase(), e));
@@ -1212,7 +1380,12 @@ public class RestRagIngestion implements IRestRagIngestion {
                     .build();
         }
 
-        var outcome = ingestedFileService.delete(ragConfigId, resolved.knowledgeBase(), resolved.source(), fileId);
+        IngestedFileService.DeleteOutcome outcome;
+        try {
+            outcome = ingestedFileService.delete(ragConfigId, resolved.knowledgeBase(), resolved.source(), fileId);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            return secretRefused(e);
+        }
         return switch (outcome) {
             case NOT_FOUND -> Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "No file '" + fileId + "' on this source")).build();

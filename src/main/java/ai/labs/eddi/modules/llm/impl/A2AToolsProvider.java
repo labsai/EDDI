@@ -15,6 +15,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
+import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.model.chat.request.json.JsonArraySchema;
@@ -104,7 +105,7 @@ class A2AToolsProvider implements ToolSourceProvider {
         if (a2aAgents == null || a2aAgents.isEmpty()) {
             return ToolContribution.empty();
         }
-        var result = a2aToolProviderManager.discoverTools(a2aAgents);
+        var result = a2aToolProviderManager.discoverTools(a2aAgents, SecretAccess.agent(ctx.agentId()));
         boolean approvalConfigured = egressGate != null && (ctx.groupConversationId() == null || ctx.groupConversationId().isBlank())
                 && egressGate.approvalConfigured(ctx.memory(), ctx.task().getToolApprovals());
 
@@ -190,7 +191,7 @@ class A2AToolsProvider implements ToolSourceProvider {
      * sent that the caller believed would carry them.
      */
     private static ToolExecutor textOnly(ToolExecutor delegate) {
-        return (request, memoryId) -> {
+        return keepingGrantCheck(delegate, (request, memoryId, target) -> {
             List<String> names;
             try {
                 names = A2AFileArguments.names(request.arguments());
@@ -202,7 +203,59 @@ class A2AToolsProvider implements ToolSourceProvider {
             if (names.stream().anyMatch(n -> n != null && !n.isBlank())) {
                 return REFUSED_NO_FILES;
             }
-            return delegate.execute(request, memoryId);
+            return target.execute(request, memoryId);
+        });
+    }
+
+    /** What a wrapper does around the call it delegates to {@code target}. */
+    @FunctionalInterface
+    private interface Wrapping {
+        String run(ToolExecutionRequest request, Object memoryId, ToolExecutor target);
+    }
+
+    /**
+     * Wraps {@code delegate} without hiding its credential check: a plain
+     * {@link ToolExecutor} reads to {@link ToolLoopRunner} as one with no
+     * credential, so the tool-result cache would answer before the grant, or a
+     * caller-supplied credential, is looked at (#1179). The wrapper forwards the
+     * check, the cacheability and the checked-binding call to the delegate it
+     * wraps.
+     */
+    private static ToolExecutor keepingGrantCheck(ToolExecutor delegate, Wrapping wrapping) {
+        return keepingGrantCheck(delegate, wrapping, false);
+    }
+
+    /**
+     * @param fileCapable
+     *            true for a wrapper that can send files: a request with files never
+     *            reaches the delegate's checked call (it goes to
+     *            {@code executeWithFiles}, which carries no expected binding), so
+     *            the call must stay out of the result cache.
+     */
+    private static ToolExecutor keepingGrantCheck(ToolExecutor delegate, Wrapping wrapping, boolean fileCapable) {
+        if (!(delegate instanceof GrantCheckedToolExecutor gated)) {
+            return (request, memoryId) -> wrapping.run(request, memoryId, delegate);
+        }
+        return new GrantCheckedToolExecutor() {
+            @Override
+            public String execute(ToolExecutionRequest request, Object memoryId) {
+                return wrapping.run(request, memoryId, delegate);
+            }
+
+            @Override
+            public String requireGrant() {
+                return gated.requireGrant();
+            }
+
+            @Override
+            public boolean cacheable(String checkedBinding) {
+                return !fileCapable && gated.cacheable(checkedBinding);
+            }
+
+            @Override
+            public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+                return wrapping.run(request, memoryId, (r, m) -> gated.executeChecked(r, m, checkedBinding));
+            }
         };
     }
 
@@ -211,7 +264,7 @@ class A2AToolsProvider implements ToolSourceProvider {
      * go to {@link EgressGate#clear} and only what it clears is sent.
      */
     private ToolExecutor fileExecutor(ToolExecutor delegate, PeerBinding peer, IConversationMemory memory, LlmConfiguration.Task task) {
-        return (request, memoryId) -> {
+        return keepingGrantCheck(delegate, (request, memoryId, target) -> {
             List<String> names;
             String message;
             try {
@@ -221,7 +274,7 @@ class A2AToolsProvider implements ToolSourceProvider {
                 return "Error: " + e.getMessage() + "; nothing was sent.";
             }
             if (names.stream().allMatch(n -> n == null || n.isBlank())) {
-                return delegate.execute(request, memoryId);
+                return target.execute(request, memoryId);
             }
             EgressGate.Outcome outcome = egressGate.clear(memory, task.getToolApprovals(), names,
                     a2aToolProviderManager.filePolicy(peer.config()));
@@ -234,7 +287,7 @@ class A2AToolsProvider implements ToolSourceProvider {
                 a2aToolProviderManager.countOutboundFiles(outcome.files().size());
             }
             return result.text();
-        };
+        }, true);
     }
 
     /** The peer's configured URL without query or fragment, for the ledger. */

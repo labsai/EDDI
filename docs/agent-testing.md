@@ -177,6 +177,10 @@ expected and the actual value.
 | `approvalRequested` | each listed tool call was **gated for human approval** this turn; with `argsSubset`, with arguments (as an approver sees them, redacted) that contain those key/values |
 | `noApprovalRequested` | `true`: the turn did not pause for a human at all |
 
+A turn that ends in `ERROR` or `EXECUTION_INTERRUPTED` fails, whatever else its `expect` says and
+also when it has none: the turn's pipeline did not finish. The one exception is a turn whose
+`expect.conversationState` names that state, for a case that tests the failure itself.
+
 Tool expectations see every call of the turn — LLM tool calls of any source,
 rule-triggered httpcalls and rule-triggered MCP calls — mocked, refused or live,
 including the calls an approval let run. A gated call that was rejected never ran,

@@ -117,7 +117,8 @@ export interface HealthCompare { agentId: string; from: CompareSide; to: Compare
 
 export interface PortfolioItem {
   agentId: string;
-  agentName: string;
+  /** The descriptor's name, passed through: `null` or empty for an agent saved without one. */
+  agentName: string | null;
   status: HealthStatus | null;
   preset: string;
   topReason: Reason | null;

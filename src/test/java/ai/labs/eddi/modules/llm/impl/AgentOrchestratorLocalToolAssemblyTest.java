@@ -11,6 +11,8 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
@@ -21,6 +23,8 @@ import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.impl.CalculatorTool;
@@ -37,7 +41,9 @@ import dev.langchain4j.agent.tool.ToolSpecifications;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -160,6 +166,43 @@ class AgentOrchestratorLocalToolAssemblyTest {
     @Test
     void agree_withAWhitelistNamingNothingReal() {
         assertPathsAgree(true, List.of("no_such_tool"));
+    }
+
+    /**
+     * WP-5a.2: the library tools are wired into both paths, before
+     * {@code readAttachment}. A verified user, {@code library.enabled}, no file in
+     * the conversation; deleting any of the three provider lines in the
+     * orchestrator fails this.
+     */
+    @Test
+    void libraryToolsAreAssembledOnBothPaths() {
+        for (Boolean builtIns : Arrays.asList(false, true)) {
+            var orchestrator = orchestrator();
+            var store = mock(IAttachmentStore.class);
+            orchestrator.attachmentStore = store;
+            orchestrator.documentLibraryService = new DocumentLibraryService(store, null);
+            var memory = memoryWithUserMemory();
+            when(memory.getResolutionProvenance()).thenReturn(Provenance.VERIFIED);
+            var task = task(builtIns, null);
+            var documents = new DocumentsConfig();
+            var library = new DocumentsConfig.Library();
+            library.setEnabled(true);
+            documents.setLibrary(library);
+            task.setDocuments(documents);
+
+            // With a conversation id on this mocked memory another local source adds a
+            // null entry to the object list; only the library tools are compared here.
+            List<String> viaObjects = specNamesOf(
+                    orchestrator.collectEnabledTools(task, memory).stream().filter(Objects::nonNull).toList());
+            List<String> viaProviders = orchestrator.buildToolSetup(task, memory).builtInSpecs().stream().map(ToolSpecification::name)
+                    .toList();
+
+            List<String> library4 = List.of("listLibraryDocuments", "openLibraryDocument", "removeFromLibrary", "saveToLibrary");
+            assertTrue(viaObjects.containsAll(library4), "collectEnabledTools(" + builtIns + "): " + viaObjects);
+            assertTrue(viaProviders.containsAll(library4), "buildToolSetup(" + builtIns + "): " + viaProviders);
+            assertEquals(viaObjects.stream().filter(library4::contains).toList(), viaProviders.stream().filter(library4::contains).toList());
+            verifyNoInteractions(store);
+        }
     }
 
     /**

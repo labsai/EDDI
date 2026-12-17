@@ -49,6 +49,16 @@ export const GOOGLE_DRIVE_FORMATS = [
 ] as const;
 
 /**
+ * One folder of a Shared Drive (`IngestionSource.DriveFolder`): exactly one of
+ * `path` (from the drive's root, `Sales/Offers`) and `id`. `label` is for people.
+ */
+export interface DriveFolder {
+  id?: string;
+  path?: string;
+  label?: string;
+}
+
+/**
  * A Google Shared Drive, or folders of one, read with a SERVICE-bound
  * connection (an `OAUTH2_JWT_BEARER` service account).
  */
@@ -56,8 +66,17 @@ export interface GoogleDriveSource {
   /** Name of a SERVICE-bound connection; a PER_USER one is refused at run time. */
   connection?: string;
   sharedDriveId?: string;
-  /** Folders of that drive to read; empty means the whole drive. */
+  /** Folders of that drive to read by id: the older form, still read. */
   folderIds?: string[];
+  /**
+   * Folders to read, by path or id. With `folderIds` also empty, the whole
+   * drive is read. A path is resolved to an id on the first run, and the id is
+   * kept in the source's state, so renaming the folder later does not move the
+   * scope.
+   */
+  folders?: DriveFolder[];
+  /** Folders whose whole subtree is not read. Exclusion wins over inclusion. */
+  excludeFolders?: DriveFolder[];
   includeSubfolders?: boolean;
   /** Formats to read, from {@link GOOGLE_DRIVE_FORMATS}; empty means all. */
   mimeTypes?: string[];
@@ -119,14 +138,28 @@ export interface IngestionRun {
   /** The crawler's stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, …), once the run ended. */
   stopReason?: string | null;
   /** What started the run; absent on runs recorded before it was. */
-  trigger?: "MANUAL" | "SCHEDULED" | null;
+  trigger?: "MANUAL" | "SCHEDULED" | "CONTINUATION" | null;
+  /**
+   * Documents left for a later run because the embedding provider's rate limit
+   * stopped this one — neither failed nor removed. Absent from older servers.
+   */
+  documentsThrottled?: number;
+  /** When the provider said it takes calls again, on a run with stop reason `THROTTLED`. */
+  resumeAfter?: string | null;
 }
 
 /** What a preview says a run would do. */
 export interface IngestionReport {
   runId?: string;
   sourceId?: string;
-  outcome: "COMPLETED" | "PREVIEW" | "FAILED" | "SKIPPED" | "ALREADY_RUNNING";
+  outcome:
+    | "COMPLETED"
+    | "PREVIEW"
+    | "FAILED"
+    | "SKIPPED"
+    | "ALREADY_RUNNING"
+    | "STARTED"
+    | "THROTTLED";
   documentsSeen: number;
   documentsIngested: number;
   documentsUnchanged: number;
@@ -139,6 +172,9 @@ export interface IngestionReport {
   tombstoningSkipped: boolean;
   stopReason?: string | null;
   message?: string | null;
+  /** Documents the embedding provider's rate limit left for a later run. */
+  documentsThrottled?: number;
+  resumeAfter?: string | null;
 }
 
 /** A file stored on an upload source. */
@@ -184,11 +220,77 @@ export function getSourceRuns(kbId: string, sourceId: string, version: number, l
   return api.get<IngestionRun[]>(`${base(kbId, sourceId)}/runs?version=${version}&limit=${limit}`);
 }
 
+/**
+ * What a source's work table holds: the documents its listing queued, and
+ * where each stands. Absent (404) on servers older than the work table.
+ */
+export interface SourceWork {
+  sourceId: string;
+  /** Due now, waiting for a run to claim them. */
+  queued: number;
+  /** Waiting for a time: a rate limit, a backoff after a failure, or the next run's budget. */
+  deferred: number;
+  /** Claimed by a run that is processing them. */
+  inFlight: number;
+  /** Processed. */
+  done: number;
+  /** Failed too often to be retried on their own; "Retry failed" queues them again. */
+  failed: number;
+  /** When the next deferred document is due; null when none waits. */
+  nextAttemptAt?: string | null;
+}
+
+/** The source's work table, by state. */
+export function getSourceWork(kbId: string, sourceId: string, version: number) {
+  return api.get<SourceWork>(`${base(kbId, sourceId)}/work?version=${version}`);
+}
+
+/** Queues the source's failed documents again and wakes its drain. */
+export function retryFailedDocuments(kbId: string, sourceId: string, version: number) {
+  return api.post<{ sourceId: string; requeued: number }>(
+    `${base(kbId, sourceId)}/retry-failed?version=${version}`,
+  );
+}
+
 /** Forgets what the source has ingested, so the next run re-ingests everything. */
 export function purgeSource(kbId: string, sourceId: string, version: number) {
   return api.delete<{ status: string; sourceId: string }>(
     `${base(kbId, sourceId)}/documents?version=${version}`,
   );
+}
+
+// ── Google Drive folder picker ───────────────────────────────────────────────
+
+/** One folder of a level the picker lists. */
+export interface DriveFolderEntry {
+  id: string;
+  name: string;
+}
+
+/** One page of one folder level; `nextPageToken` is null on the last page. */
+export interface DriveFolderPage {
+  folders: DriveFolderEntry[];
+  nextPageToken?: string | null;
+}
+
+/** The picker's name for the drive's top level. */
+export const DRIVE_ROOT = "root";
+
+/**
+ * The subfolders of one folder of a saved Google Drive source's Shared Drive —
+ * folders only, at most 200 per page, read with the source's connection. Needs
+ * EDIT on the knowledge base.
+ */
+export function listDriveFolders(
+  kbId: string,
+  sourceId: string,
+  version: number,
+  parentId: string = DRIVE_ROOT,
+  pageToken?: string | null,
+) {
+  const params = new URLSearchParams({ version: String(version), parentId });
+  if (pageToken) params.set("pageToken", pageToken);
+  return api.get<DriveFolderPage>(`${base(kbId, sourceId)}/drive/folders?${params.toString()}`);
 }
 
 // ── Uploaded files ───────────────────────────────────────────────────────────

@@ -433,7 +433,6 @@
     "onCapEvict": "Supprimer le plus ancien",
     "onCapReject": "Rejeter",
     "recallMostRecent": "Plus récent",
-    "recallMostRelevant": "Plus pertinent",
     "channels": "Connecteurs de canal",
     "channelsDesc": "Connectez cet agent à des canaux Slack. Chaque connecteur est configuré indépendamment avec ses propres identifiants, prenant en charge les configurations multi-workspace.",
     "noChannels": "Aucun canal configuré",
@@ -584,7 +583,13 @@
       "tagPlaceholder": "p. ex. Mauvaise réponse",
       "disclosure": "Le chat indique que la note et le commentaire sont transmis à l'équipe qui gère cet assistant. Les commentaires sont visibles par toute personne pouvant modifier l'agent ; seuls les administrateurs voient qui a évalué.",
       "invalid": "Corrigez les champs signalés dans Évaluations avant d'enregistrer."
-    }
+    },
+    "recallMostAccessed": "Plus consulté",
+    "visibilityGroup": "Groupe",
+    "storedValueUnknown": "{{value}} (valeur inconnue)",
+    "recallOrderUnknownHint": "L'ordre de rappel enregistré n'est pas connu de {{productName}}, qui rappelle donc les entrées les plus récentes. Choisissez l'un des deux ordres.",
+    "hitlTimeoutFixBeforeSave": "Saisissez le délai d'approbation sous forme de durée ISO-8601 (par exemple PT15M), ou choisissez une politique sans délai, avant d'enregistrer.",
+    "toolApprovalsFixBeforeSave": "Corrigez le champ d'approbation des outils marqué en rouge (par exemple le délai, sous forme de durée ISO-8601 comme PT15M) avant d'enregistrer."
   },
   "wizard": {
     "title": "Assistant Agent"
@@ -785,7 +790,8 @@
     "createdDeleteFailed_other": "{{count}} configurations créées pendant cette modification n'ont pas pu être supprimées",
     "discardDeleteCreated_one": "Supprimer aussi la configuration créée pendant cette modification ({{count}})",
     "discardDeleteCreated_many": "Supprimer aussi les {{count}} configurations créées pendant cette modification",
-    "discardDeleteCreated_other": "Supprimer aussi les {{count}} configurations créées pendant cette modification"
+    "discardDeleteCreated_other": "Supprimer aussi les {{count}} configurations créées pendant cette modification",
+    "searchExisting": "Rechercher des configurations existantes par nom ou identifiant"
   },
   "conversations": {
     "confirmDeleteSoft": "Par défaut, il s'agit d'une suppression logique — la conversation est masquée des listes mais ses données restent sur le serveur.",
@@ -961,7 +967,10 @@
     "count_many": "{{count}} ressources",
     "descriptionPlaceholder": "Décrivez cette configuration {{type}}…",
     "viewingOldVersion": "Vous consultez la version {{current}}. La plus récente est la version {{latest}}.",
-    "switchToLatest": "Passer à la plus récente"
+    "switchToLatest": "Passer à la plus récente",
+    "mcpServerUrlHint": "L'adresse du serveur MCP, commençant par http:// ou https://. Sans elle, une configuration MCP ne peut pas être créée.",
+    "oldVersionReadOnly": "Une version plus ancienne ne peut pas être modifiée : passez à la plus récente pour modifier.",
+    "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente."
   },
   "editor": {
     "compare": "Comparer",
@@ -1716,7 +1725,42 @@
     "temperatureBlocksSave": "La température doit être un nombre supérieur ou égal à 0 — corrigez-la avant d’enregistrer.",
     "grPatternBlocksSave": "Un garde-fou regex-filter contient un motif invalide (ligne {{line}}) — corrigez-le avant d’enregistrer.",
     "grPatternInvalid": "La ligne {{line}} n’est pas une expression régulière valide : {{detail}}",
-    "grPatternUnchecked": "La ligne {{lines}} utilise une syntaxe que cette page ne peut pas vérifier. Le serveur ne vérifie pas les motifs à l’enregistrement ni au déploiement : une ligne qu’il ne peut pas compiler est ignorée à l’exécution."
+    "grPatternUnchecked": "La ligne {{lines}} utilise une syntaxe que cette page ne peut pas vérifier. Le serveur ne vérifie pas les motifs à l’enregistrement, mais il refuse de déployer un agent dont une ligne ne se compile pas.",
+    "documents": {
+      "title": "Documents PDF",
+      "desc": "Comment cet agent travaille avec les fichiers PDF : les découper en chapitres (unités) qu'il lit un par un, et transmettre des fichiers ou des unités aux agents auxquels il délègue. Chaque champ est facultatif — un champ vide prend la valeur par défaut du déploiement.",
+      "handling": "Traitement",
+      "handlingDefault": "Valeur du déploiement (désactivé sauf réglage)",
+      "handlingOff": "Désactivé",
+      "handlingOnDemand": "À la demande",
+      "handlingHint": "À la demande donne à l'agent describeDocument et readDocumentUnit tant que la conversation contient un PDF.",
+      "delegation": "Peut transmettre des fichiers aux délégués",
+      "delegationDefault": "Valeur du déploiement (non sauf réglage)",
+      "allowed": "Autorisé",
+      "notAllowed": "Non autorisé",
+      "delegationHint": "Permet à converse_with_agent de transmettre des fichiers, et leurs unités, à l'agent avec lequel il converse.",
+      "advanced": "Avancé",
+      "unitsGroup": "Unités",
+      "splitStrategy": "Stratégie de découpage",
+      "strategyDefault": "Valeur du déploiement (automatique sauf réglage)",
+      "strategyAuto": "Automatique",
+      "strategyOutline": "Signets",
+      "strategyHeadings": "Titres",
+      "strategyPages": "Par pages",
+      "strategyHint": "Automatique suit les signets du PDF s'ils sont exploitables, sinon les titres repérés à la taille de police, sinon des fenêtres de pages.",
+      "pagesPerUnit": "Pages par unité",
+      "maxUnitTokens": "Tokens max. par unité",
+      "minUnitTokens": "Tokens min. par unité",
+      "maxUnits": "Unités max. par fichier",
+      "sharingGroup": "Partage",
+      "maxFilesPerShare": "Fichiers max. par partage",
+      "maxSharesPerTurn": "Fichiers partagés max. par tour",
+      "maxDepth": "Sauts max. d'un fichier",
+      "boundHint": "Un nombre de partage au-dessus de la limite du déploiement est refusé à l'enregistrement ; le refus indique la limite.",
+      "defaultN": "(par défaut {{n}})",
+      "storedValue": "{{value}} (enregistré ; non proposé dans cette version)",
+      "negativeBlocksSave": "Un nombre de la section Documents ne doit pas être négatif — corrigez-le avant d'enregistrer."
+    }
   },
   "outputEditor": {
     "labelPlaceholder": "Libellé du lien...",
@@ -2154,8 +2198,8 @@
     "grantEmptyError": "Ajoutez au moins un agent ou choisissez « Tous les agents ». Une liste vide n’est pas autorisée.",
     "grantCheckingImpact": "Vérification des agents déployés…",
     "grantLosingAccessTitle": "Agents déployés qui utilisent ce secret et perdraient l’accès ({{count}})",
-    "grantLosingAccessBody": "Ils continuent de fonctionner pour l’instant — l’autorisation est vérifiée au déploiement d’un agent, pas à l’utilisation du secret — mais leur prochain déploiement sera refusé.",
-    "grantAcknowledge": "Je comprends que ces agents ne pourront plus être déployés tant qu’ils n’auront pas été rajoutés à la liste ou que leur configuration n’aura pas cessé d’utiliser ce secret.",
+    "grantLosingAccessBody": "En mode enforce (par défaut), ils perdent l’accès — immédiatement sur ce serveur, sur les autres nœuds du cluster dès que la modification leur parvient — car l’autorisation est vérifiée à chaque utilisation du secret, pas seulement au déploiement d’un agent : leur prochain tour qui en a besoin échouera, de même que leur prochain déploiement. En mode warn, cela est seulement journalisé.",
+    "grantAcknowledge": "Je comprends que, lorsque l’application des autorisations est en mode « enforce », ces agents ne pourront plus être déployés tant qu’ils n’auront pas été rajoutés à la liste ou que leur configuration n’aura pas cessé d’utiliser ce secret.",
     "grantSaved": "Accès mis à jour pour « {{key}} »",
     "grantImpactFailed": "Impossible de vérifier quels agents déployés utilisent ce secret : n’importe lequel pourrait perdre l’accès.",
     "grantAcknowledgeUnchecked": "Enregistrer quand même, sans savoir quels agents déployés sont concernés.",
@@ -2163,7 +2207,14 @@
     "keyExists": "Un secret nommé « {{key}} » existe déjà. L'ajouter de nouveau remplacerait sa valeur — utilisez Renouveler pour changer la valeur en conservant qui peut l'utiliser.",
     "keyExistsRotate": "Renouveler plutôt ce secret",
     "rotateKeepsGrantAll": "Tous les agents gardent l'accès, comme maintenant.",
-    "rotateKeepsGrant": "L'accès reste limité à : {{agents}}"
+    "rotateKeepsGrant": "L'accès reste limité à : {{agents}}",
+    "grantConflict": "Quelqu'un a modifié qui peut utiliser cette clé depuis que vous l'avez ouverte : rien n'a été enregistré. Elle est maintenant accordée à : {{agents}}.",
+    "grantConflictHostsSaved": "Depuis l'ouverture, quelqu'un a modifié qui peut utiliser cette clé. La liste des hôtes a été enregistrée, mais l'autorisation ne l'a pas été. Elle est désormais accordée à : {{agents}}.",
+    "grantConflictAllAgents": "tous les agents",
+    "grantConflictReload": "Repartir de l'accès actuel",
+    "grantHostsConflict": "Quelqu'un a modifié les destinations autorisées de cette clé depuis que vous l'avez ouverte, rien n'a donc été enregistré. Elle peut désormais être envoyée à : {{hosts}}.",
+    "grantHostsConflictAny": "n'importe quel hôte",
+    "grantHostsConflictReload": "Recommencer à partir des hôtes actuels"
   },
   "audit": {
     "title": "Journal d’audit",
@@ -2403,7 +2454,8 @@
     "oneTimeHelpZone": "Se déclenche une seule fois à cet instant, puis se termine. Interprété à l'heure de {{zone}} (le fuseau horaire ci-dessous).",
     "openKnowledgeBase": "Ouvrir la base de connaissances",
     "serverOwnedHint": "Exécutée par {{productName}} lui-même (nouvelles tentatives d'alerte, récapitulatifs et rétention). Elle ne peut être ni modifiée, ni désactivée, ni supprimée.",
-    "typeFollowUp": "Rappel de l'agent"
+    "typeFollowUp": "Rappel de l'agent",
+    "maxCostMustBePositive": "Saisissez un montant supérieur à 0 $, ou cochez Illimité. Un plafond de 0 $ est interprété comme aucun plafond."
   },
   "promptPreview": {
     "preview": "Aperçu",
@@ -2586,8 +2638,27 @@
       "driveIdHint": "Tiré de l'URL du Drive : drive.google.com/drive/folders/<id>",
       "driveMaxFilesHint": "Nombre maximal de fichiers lus par exécution",
       "driveIncludeSubfolders": "Inclure les sous-dossiers",
-      "driveFolderIds": "Dossiers",
-      "driveFolderIdsHint": "ID des dossiers de ce Drive à lire, séparés par des virgules. Vide lit tout le Drive",
+      "driveScope": {
+        "folders": "Dossiers à lire",
+        "wholeDrive": "Tout le Drive",
+        "remove": "Retirer {{folder}}",
+        "excluded": "Dossiers à exclure",
+        "noneExcluded": "Aucun",
+        "pathLabel": "Chemin du dossier",
+        "include": "Inclure",
+        "exclude": "Exclure",
+        "browse": "Parcourir le Drive",
+        "hint": "Un chemin se lit depuis la racine du Drive, un nom de dossier par niveau. Toute l'arborescence d'un dossier exclu est ignorée, même à l'intérieur d'un dossier à lire. Renommer un dossier dans Drive ensuite ne change pas ce qui est lu.",
+        "saveToBrowse": "Enregistrez la source pour parcourir son Drive : la liste des dossiers est lue avec la connexion enregistrée.",
+        "pickerTitle": "Choisir des dossiers",
+        "loading": "Chargement des dossiers…",
+        "loadFailed": "Impossible de lister les dossiers : {{error}}",
+        "noSubfolders": "Aucun sous-dossier",
+        "more": "Afficher plus de dossiers",
+        "expand": "Afficher les sous-dossiers de {{folder}}",
+        "included": "Lu",
+        "isExcluded": "Exclu"
+      },
       "driveFormats": "Formats",
       "driveFormatsHint": "Séparés par des virgules. Vide lit tous les formats : {{formats}}",
       "driveExcludeHint": "Motifs de noms de fichiers à ignorer, séparés par des virgules et sans tenir compte de la casse — par exemple *DRAFT*",
@@ -2674,6 +2745,17 @@
       "chunks": "Fragments stockés",
       "triggerScheduled": "Planifiée",
       "triggerManual": "Manuelle",
+      "triggerContinuation": "Poursuivie",
+      "workTitle": "File de travail",
+      "workQueued": "{{n}} en file",
+      "workDeferred": "{{n}} en attente",
+      "workInFlight": "{{n}} en cours",
+      "workDone": "{{n}} terminés",
+      "workFailed": "{{n}} en échec",
+      "workNextAttempt": "prochain essai {{time}}",
+      "workHint": "Les documents trouvés par le dernier listage sont intégrés en arrière-plan. Une limite de débit ne fait qu'attendre un document. Une erreur compte une tentative ; après 5, le document reste en échec jusqu'à ce qu'il change ou soit réessayé.",
+      "workRetryFailed": "Réessayer les échecs",
+      "workRetryFailedError": "Impossible de remettre en file les documents en échec.",
       "failedCount": "{{failed}} en échec",
       "stopCompleted": "A couvert toute la source",
       "stopPageLimit": "Arrêtée à la limite de pages — rien n'a été considéré comme supprimé",
@@ -2681,6 +2763,10 @@
       "stopByteLimit": "Arrêtée à la limite de taille — rien n'a été considéré comme supprimé",
       "stopTimeLimit": "Arrêtée à son budget de temps — rien n'a été considéré comme supprimé",
       "stopCancelled": "Arrêtée tôt — annulée, remplacée, ou budget de fragments atteint",
+      "throttled": "En attente (limite de débit)",
+      "throttledCount": "{{waiting}} en attente",
+      "stopThrottled": "Mis en pause par le quota du fournisseur. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
+      "stopThrottledUntil": "Mis en pause par la limite de débit du fournisseur — il accepte à nouveau les requêtes à partir de {{time}}. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s"
@@ -3846,6 +3932,7 @@
       "incidentTitle": "Un incident de plateforme a touché plusieurs agents",
       "incidentBody": "Ces échecs viennent des fournisseurs de modèles ou de la plateforme, pas de la configuration des agents ; ils ne sont donc pas comptés contre eux.",
       "empty": "Aucun agent ne correspond.",
+      "agentsTruncated": "Il y a plus d'agents qu'une vue d'ensemble n'en couvre : ceux au-delà de la limite ne sont ni affichés ni comptés dans les incidents.",
       "sortAttention": "Urgent d'abord",
       "sortName": "Nom",
       "sortTraffic": "Trafic",
@@ -3866,7 +3953,7 @@
       "abandonmentRate": "Abandon",
       "deflectionRate": "Réorientation",
       "outcomeCoverage": "Couverture des résultats",
-      "ratingScore": "Évaluation",
+      "ratingScore": "Évaluation (borne inférieure de confiance)",
       "ratingResponseRate": "Taux de réponse aux évaluations",
       "replyThumbsUp": "Réponses jugées utiles",
       "guardrailTripRate": "Déclenchements de garde-fous",
@@ -5174,7 +5261,8 @@
       "warning": "Cela remplace le propriétaire actuel ({{owner}}). Il perd le contrôle de cette ressource.",
       "cascade_one": "Propriétaire modifié sur {{count}} ressource",
       "cascade_other": "Propriétaire modifié sur {{count}} ressources",
-      "cascade_many": "Propriétaire modifié sur {{count}} ressources"
+      "cascade_many": "Propriétaire modifié sur {{count}} ressources",
+      "reach": "Tout ce qui est listé ici change aussi de propriétaire, quel qu'il soit aujourd'hui. Son propriétaire actuel en perd le contrôle."
     },
     "notifications": {
       "granted": "Accès accordé à {{name}}",
@@ -6750,5 +6838,61 @@
     "maxPerDomain": "Au maximum par domaine d'expéditeur et par jour",
     "reviewers": "Réviseurs",
     "reviewersHint": "En plus des éditeurs de cette intégration : role:eddi-approver, role:eddi-editor ou role:eddi-admin, ou les identifiants de personnes ayant l'un de ces rôles. Vide : eddi-approver. Exécuter et autoriser exige toujours le droit de modification."
+  },
+  "ownerReport": {
+    "title": "Rapport de santé de l'agent",
+    "loading": "Chargement du rapport…",
+    "noToken": {
+      "title": "Ce lien est incomplet",
+      "text": "Ouvrez le lien complet que vous avez reçu : il se termine par un long code après un signe #."
+    },
+    "notFound": {
+      "title": "Ce rapport n'est pas disponible",
+      "text": "Le lien a expiré ou a été révoqué. Demandez-en un nouveau à la personne qui vous l'a envoyé."
+    },
+    "busy": {
+      "title": "Le rapport est occupé",
+      "text": "Trop de requêtes pour le moment. Réessayez dans une minute."
+    },
+    "error": {
+      "title": "Le rapport n'a pas pu être chargé",
+      "text": "Une erreur s'est produite sur le serveur. Réessayez plus tard."
+    },
+    "retry": "Réessayer",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Données jusqu'au {{date}}",
+    "reasons": "Pourquoi ce statut",
+    "checks": "Vérifications",
+    "expires": "Ce lien est valable jusqu'au {{date}}.",
+    "column": {
+      "measure": "Indicateur",
+      "value": "Valeur",
+      "band": "Évaluation"
+    },
+    "status": {
+      "healthy": "En bonne santé",
+      "watch": "À surveiller",
+      "needsAttention": "Action requise",
+      "notEnoughData": "Données insuffisantes"
+    },
+    "band": {
+      "green": "Bon",
+      "amber": "À surveiller",
+      "red": "Mauvais",
+      "grey": "Données insuffisantes"
+    },
+    "section": {
+      "reliability": "Fiabilité",
+      "effectiveness": "Efficacité",
+      "quality": "Qualité",
+      "efficiency": "Efficience",
+      "adoption": "Adoption",
+      "business": "Activité"
+    },
+    "check": {
+      "pass": "Réussi",
+      "fail": "Échoué",
+      "unknown": "Pas encore exécuté"
+    }
   }
 }

@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -49,6 +52,8 @@ import static org.mockito.Mockito.when;
  */
 class RagSourceScopeChangeCleanupTest {
 
+    private static final IJsonSerialization JSON = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
+
     private static final String KB_ID = "5a8b1c2d3e4f5a6b7c8d9e0f";
     private static final String SOURCE_ID = "drive-1";
 
@@ -63,8 +68,8 @@ class RagSourceScopeChangeCleanupTest {
         stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
         var storeFactory = mock(EmbeddingStoreFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(chunks);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(chunks);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
         var connector = mock(SourceConnector.class);
         when(connector.type()).thenReturn(IngestionSource.TYPE_GOOGLE_DRIVE);
         var pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
@@ -72,7 +77,7 @@ class RagSourceScopeChangeCleanupTest {
                 storeFactory, new SimpleMeterRegistry());
         ragStore = mock(IRagStore.class);
         service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore,
-                new InMemoryIngestedFileStore());
+                new InMemoryIngestedFileStore(), JSON);
         when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(2));
     }
 

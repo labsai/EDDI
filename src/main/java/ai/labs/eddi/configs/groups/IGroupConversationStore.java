@@ -40,6 +40,15 @@ public interface IGroupConversationStore {
 
     void delete(String id) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * One page of a group's conversations, most recently modified first.
+     *
+     * @param index
+     *            the page number, 0-based: page {@code index} starts at row
+     *            {@code index * limit}
+     * @param limit
+     *            the page size
+     */
     List<GroupConversation> listByGroupId(String groupId, int index, int limit) throws IResourceStore.ResourceStoreException;
 
     /**

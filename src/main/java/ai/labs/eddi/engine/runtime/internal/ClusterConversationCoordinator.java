@@ -339,7 +339,7 @@ public class ClusterConversationCoordinator extends AbstractQueuedConversationCo
 
     @Override
     protected void routeToDeadLetter(String conversationId, Throwable failure, Callable<Void> task) {
-        String error = failure.getMessage() != null ? failure.getMessage() : failure.getClass().getSimpleName();
+        String error = deadLetterError(failure, failure.getClass().getSimpleName());
         long timestamp = System.currentTimeMillis();
         Map<String, Object> turn = describe(task);
         DeadLetterClassifier.Classification classification = DeadLetterClassifier.classify(failure, turn);
@@ -639,6 +639,7 @@ public class ClusterConversationCoordinator extends AbstractQueuedConversationCo
     }
 
     /** One page of dead letters, oldest first; node-local fallback entries last. */
+    @Override
     public List<DeadLetterEntry> getDeadLetters(int limit, String after) {
         List<DeadLetterEntry> entries = new ArrayList<>();
         if (!isLocalId(after)) {

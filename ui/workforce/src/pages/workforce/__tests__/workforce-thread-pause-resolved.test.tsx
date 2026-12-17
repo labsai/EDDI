@@ -89,6 +89,54 @@ describe("WorkforceThread – a pause resolved elsewhere, then a second pause", 
     expect(screen.queryByTestId("chat-notice")).toBeNull();
   });
 
+  // Approved in the inbox: the approver's /resume runs the turn, on no stream
+  // this thread holds. Clearing only the error left the reply off screen until
+  // a reload, with the composer free under a turn that was still running.
+  it("shows the resumed turn's reply once a pause decided elsewhere has run", async () => {
+    (vi.spyOn(chatApi, "sendMessageStreaming") as any).mockImplementation(async function* () {
+      yield pausedDone("Awaiting approval");
+    });
+    renderPage("/workforce/board1/thread/agent1", <WorkforceThread />, "/workforce/:boardId/thread/:memberId");
+    await waitFor(() => expect(screen.getByTestId("thread-input")).not.toBeDisabled());
+    const user = userEvent.setup();
+    await user.type(screen.getByTestId("thread-input"), "refund my order");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByTestId("thread-pause-banner")).toBeInTheDocument());
+
+    // Running the approved turn, then done.
+    vi.spyOn(chatApi, "readConversation")
+      .mockResolvedValueOnce({ conversationState: "IN_PROGRESS", conversationOutputs: [] } as any)
+      .mockResolvedValue({
+        conversationState: "READY",
+        conversationOutputs: [{ output: [{ type: "text", text: "Refund issued: 42 EUR" }] }],
+      } as any);
+    await user.click(screen.getByRole("button", { name: "resolved elsewhere" }));
+
+    expect(await screen.findByText("Refund issued: 42 EUR", {}, { timeout: 5000 })).toBeInTheDocument();
+  });
+
+  it("raises the pause notice when the turn resumed elsewhere pauses again", async () => {
+    (vi.spyOn(chatApi, "sendMessageStreaming") as any).mockImplementation(async function* () {
+      yield pausedDone("Awaiting approval one");
+    });
+    renderPage("/workforce/board1/thread/agent1", <WorkforceThread />, "/workforce/:boardId/thread/:memberId");
+    await waitFor(() => expect(screen.getByTestId("thread-input")).not.toBeDisabled());
+    const user = userEvent.setup();
+    await user.type(screen.getByTestId("thread-input"), "refund my order");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByTestId("thread-pause-banner")).toBeInTheDocument());
+
+    // Approved elsewhere; the resumed turn reached a second gated tool call.
+    vi.spyOn(chatApi, "readConversation").mockResolvedValue({
+      conversationState: "AWAITING_HUMAN",
+      conversationOutputs: [{ output: [{ type: "text", text: "Awaiting approval two" }] }],
+    } as any);
+    await user.click(screen.getByRole("button", { name: "resolved elsewhere" }));
+
+    expect(await screen.findByText("Awaiting approval two")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("thread-pause-banner")).toBeInTheDocument());
+  });
+
   it("renders a controller notice as a system line, without a copy button", async () => {
     // A turn dropped into a conversation the thread already holds as paused:
     // the controller withdraws it and writes its own notice.
