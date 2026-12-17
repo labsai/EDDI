@@ -263,6 +263,24 @@ class SecretScrubberTemplatePathTest {
         }
 
         @Test
+        @DisplayName("a letters-only credential in a query parameter or header named id is judged")
+        void idInRequestMaterialIsJudged() {
+            String credential = "kQzWmXpLvBrTnHjDsYcF";
+            assertFalse(scrubber.scrubJson("{\"request\": {\"queryParams\": {\"id\": \"" + credential + "\"}}}").contains(credential));
+            assertFalse(scrubber.scrubJson("{\"request\": {\"headers\": {\"id\": \"" + credential + "\"}}}").contains(credential));
+            assertFalse(scrubber.scrubJson("{\"request\": {\"queryParams\": \"{\\\"id\\\": \\\"" + credential + "\\\"}\"}}").contains(credential));
+        }
+
+        @Test
+        @DisplayName("a random letters-only member name beside a vault reference is not hidden")
+        void randomMemberNameIsJudged() {
+            String credential = "kQzWmXpLvBrTnHjDsYcF";
+            String scrubbed = scrubber.scrubJson("{\"request\": {\"body\": \"{\\\"" + credential + "\\\": 1, \\\"k\\\": \\\"${vault:k}\\\"}\"}}");
+
+            assertFalse(scrubbed.contains(credential), scrubbed);
+        }
+
+        @Test
         @DisplayName("containsCredential takes none of the export formatting exemptions")
         void containsCredentialTakesNoExemptions() {
             assertTrue(scrubber.containsCredential("{\"valuePath\": \"properties.trackingObj\"}"));

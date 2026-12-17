@@ -104,7 +104,14 @@ public class SecretScrubber {
      * by a colon is not taken for a name. A member name holding a digit stays and
      * is judged, so a random token used as a key is not hidden.
      */
-    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("(?:^|[{,])\\s*+\"[A-Za-z_\\-]{1,256}+\"\\s*+:");
+    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("(?:^|[{,])\\s*+\"([A-Za-z_\\-]{1,256}+)\"\\s*+:");
+
+    /**
+     * A member name scoring over this is random, not a name: ordinary camelCase
+     * names sit near 3.5 ({@code conversationId} 3.52), 20 distinct random letters
+     * at 4.3. Such a key is left in the text and judged like any token.
+     */
+    private static final double MEMBER_NAME_ENTROPY_CEILING = 4.0;
 
     /**
      * A relative URL path made of plain segments
@@ -959,7 +966,7 @@ public class SecretScrubber {
 
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
-        if (!isStructuralFieldName(fieldName, parentFieldName, embedded) && !isWordIdentifierId(fieldName, textValue)
+        if (!isStructuralFieldName(fieldName, parentFieldName, embedded) && !isWordIdentifierId(fieldName, parentFieldName, textValue, embedded)
                 && isSecretLikeToken(textValue)) {
             return REDACTED;
         }
@@ -1193,8 +1200,12 @@ public class SecretScrubber {
      * {@code "googleWorkspaceAssistant"} scores over the entropy threshold and was
      * exported as a placeholder.
      */
-    private boolean isWordIdentifierId(String fieldName, String value) {
-        return !strict && fieldName != null && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
+    private boolean isWordIdentifierId(String fieldName, String parentFieldName, String value, boolean embedded) {
+        // Only the configuration's own identifier, never a caller-defined parameter of
+        // the same name: an "id" in a query-parameter or header map, or inside a
+        // string-embedded document, is outbound data and is judged by entropy.
+        return !strict && !embedded && !isRequestMaterial(fieldName, parentFieldName) && !isQueryParamContainer(parentFieldName) && fieldName != null
+                && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
     }
 
     /**
@@ -1223,7 +1234,12 @@ public class SecretScrubber {
         if (remainder == null || remainder.isBlank()) {
             return false;
         }
-        String literals = strict ? remainder : JSON_MEMBER_NAME.matcher(remainder).replaceAll(" ");
+        String literals = strict
+                ? remainder
+                : JSON_MEMBER_NAME.matcher(remainder)
+                        .replaceAll(match -> shannonEntropy(match.group(1)) > MEMBER_NAME_ENTROPY_CEILING
+                                ? Matcher.quoteReplacement(match.group())
+                                : " ");
         if (literals.isBlank()) {
             return false;
         }
