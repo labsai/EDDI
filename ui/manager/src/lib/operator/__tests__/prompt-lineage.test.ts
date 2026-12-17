@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
-import { classifyInstructions, lineHash, normalizeLine, parseLineage } from "../prompt-lineage";
+import { classifyInstructions, lineHash, normalizeLine, parseLineage, parseRetractions, shippedHashes } from "../prompt-lineage";
 import { defaultOperatorPromptBody } from "../system-prompt";
 
 /**
@@ -80,7 +80,7 @@ describe("the generated shipped-default line list", () => {
   const notesDir = resolve(__dirname, "../revisions");
   const fragmentNames = () => readdirSync(lineageDir).filter((n) => n.endsWith(".txt") && n !== "history.txt");
   const hashesOf = (names: string[]) =>
-    new Set(names.flatMap((name) => parseLineage(readFileSync(resolve(lineageDir, name), "utf8"))));
+    shippedHashes(Object.fromEntries(names.map((name) => [name, readFileSync(resolve(lineageDir, name), "utf8")])));
 
   /** Hashes of today's default lines (both scopes) that are not in `known`. */
   const missingFrom = (known: Set<string>) => {
@@ -119,12 +119,22 @@ describe("the generated shipped-default line list", () => {
       const own = `${stem}.txt`;
       const others = hashesOf(fragmentNames().filter((n) => n !== own).concat("history.txt"));
       const hashes = [...missingFrom(others)].sort();
-      if (hashes.length === 0) {
+      // Retractions are written by hand or by `gen-operator-prompt-lineage.mjs --retract`;
+      // a rewrite keeps the ones this fragment already has.
+      let retracts: string[] = [];
+      try {
+        retracts = parseRetractions(readFileSync(resolve(lineageDir, own), "utf8"));
+      } catch {
+        // no fragment yet
+      }
+      if (hashes.length === 0 && retracts.length === 0) {
         rmSync(resolve(lineageDir, own), { force: true });
       } else {
         writeFileSync(
           resolve(lineageDir, own),
-          `# Lines of the default operator instructions that revision note ${stem} added. Generated; see history.txt.\n${hashes.join("\n")}\n`,
+          `# Lines of the default operator instructions that revision note ${stem} added. Generated; see history.txt.\n` +
+            (retracts.length ? `# retracts: ${retracts.join(" ")}\n` : "") +
+            (hashes.length ? `${hashes.join("\n")}\n` : ""),
         );
       }
       return;
@@ -146,5 +156,27 @@ describe("the generated shipped-default line list", () => {
       const header = readFileSync(resolve(lineageDir, name), "utf8").split(/\r?\n/)[0] ?? "";
       expect(header, `${name} must say which note wrote it`).toContain(`revision note ${name.replace(/\.txt$/, "")} added`);
     }
+  });
+});
+
+describe("retracting a lineage entry", () => {
+  const wrong = "An admin's own sentence, wrongly listed.";
+  const files = {
+    "history.txt": `# old\n${lineHash(normalizeLine(wrong))}\n`,
+    "2026-12-18-fix.txt": `# revision note 2026-12-18-fix added\n# retracts: ${lineHash(normalizeLine(wrong))}\n`,
+  };
+
+  it("parses retraction headers and ignores them as hashes", () => {
+    expect(parseRetractions(files["2026-12-18-fix.txt"])).toEqual([lineHash(normalizeLine(wrong))]);
+    expect(parseLineage(files["2026-12-18-fix.txt"])).toEqual([]);
+  });
+
+  it("a listed line preselects 'older-default' until a newer fragment retracts it", () => {
+    const body = `Line one.\n${wrong}`;
+    const before = shippedHashes({ "history.txt": files["history.txt"] });
+    expect(classifyInstructions(body, NEW_DEFAULT, before).lineage).toBe("older-default");
+    const after = shippedHashes(files);
+    expect(after.has(lineHash(normalizeLine(wrong)))).toBe(false);
+    expect(classifyInstructions(body, NEW_DEFAULT, after).lineage).toBe("edited");
   });
 });

@@ -19,6 +19,11 @@
  * hash of an added fragment must be a line of the default the PR leaves, so
  * wording abandoned between two regenerations cannot stay on the list.
  *
+ * A fragment may also retract earlier hashes (`# retracts: <hash> …`), the one way to
+ * correct an entry of a merged file; it is accepted only in a fragment added by the
+ * change (a merged fragment cannot be edited, so it cannot gain one), and may not
+ * retract a line of the default the change leaves.
+ *
  * Run from ui/manager:  node scripts/check-operator-revision.mjs [base-ref] [head-ref] [--integrated]
  *   base-ref defaults to the merge-base of HEAD and origin/main; head-ref to HEAD.
  *   --integrated: the range is what a merge queue entry or a push to main added
@@ -30,7 +35,7 @@ import { execFileSync } from "node:child_process";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { bodyHashes, parseLineage } from "./lib/lineage-hash.mjs";
+import { bodyHashes, parseLineage, parseRetractions } from "./lib/lineage-hash.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const managerDir = path.resolve(here, "..");
@@ -215,6 +220,11 @@ if (!integrated && addedFragments.length > 0 && !fragmentProblems.length) {
   if (defaults) {
     for (const name of addedFragments) {
       const hashes = parseLineage(git("show", `${head}:${LINEAGE_DIR}/${name}`));
+      const retracted = parseRetractions(git("show", `${head}:${LINEAGE_DIR}/${name}`));
+      const live = retracted.filter((hash) => defaults.has(hash));
+      if (live.length) {
+        fragmentProblems.push(`${name} retracts ${live.length} hash(es) that are lines of the default this change leaves (${live.slice(0, 3).join(", ")}): a current line cannot be retracted.`);
+      }
       const stale = hashes.filter((hash) => !defaults.has(hash));
       if (stale.length) {
         fragmentProblems.push(

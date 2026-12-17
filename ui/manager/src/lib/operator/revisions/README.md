@@ -47,6 +47,21 @@ no operator anything. Reverting a change is a change too, so it adds a note.
   note was removed, or when `baseRevision` was edited. Run it yourself from `ui/manager` after committing:
   `node scripts/check-operator-revision.mjs` (Node 23 or later; compares your
   committed HEAD with its merge-base on `origin/main`).
+- **Release tags.** The `Operator revision note (since the previous release tag)` step
+  runs the same `--integrated` check from the previous release tag reachable from
+  the tag being built to that tag (unshallow, tags fetched; skipped when there is no
+  previous release tag). Without it an RC tagged on an enabling commit followed by a
+  release on a later commit whose provisioning change brought no note of its own
+  would ship with no revision bump: the queue and `main` checks each saw a range
+  that held a note. It is a range check, not one per commit, because a render costs
+  about 15 s and a release range can hold hundreds of commits.
+- **Correcting a merged fragment.** A merged fragment is never edited or deleted. To
+  withdraw an entry that was wrong, add a revision note and a fragment of the same
+  name with a `# retracts: <hash> <hash>` header (`node
+  scripts/gen-operator-prompt-lineage.mjs --retract <hashes> --note <note name>`).
+  The Manager drops retracted hashes from the shipped list. The check accepts a
+  retraction only in a fragment the change adds (an edit to an old one is already
+  rejected), and refuses to retract a line of the default the change leaves.
 - **Prompt-lineage fragments.** If your change alters the default prompt text, run
   `UPDATE_OPERATOR_LINEAGE=<your note's name, without .txt> npx vitest run
   src/lib/operator/__tests__/prompt-lineage.test.ts` from `ui/manager`. It writes

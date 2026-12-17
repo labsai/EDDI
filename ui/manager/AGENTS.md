@@ -451,13 +451,16 @@ what it finds. Off by default. Worth knowing before touching it:
   (`--integrated`). It asks only that provisioning changing somewhere in the range comes
   with a note somewhere in the range, so it catches a change that reaches `main` with
   no note at all, not an unnoted change next to a separately noted one (the PR check
-  covers that). A changed default prompt also adds its own lines, as one file in
+  covers that). A release tag runs it again from the previous release tag, so an RC
+  followed by a later release without a note of its own fails the release build. A changed default prompt also adds its own lines, as one file in
   `src/lib/operator/prompt-lineage/` **named after that change's revision note**
   (`UPDATE_OPERATOR_LINEAGE=<note name> npx vitest run …`, which rewrites the file
   rather than appending): the name is the fragment's provenance, the test and the
   check require it, and on a PR the check also rejects a line that is in no default
   the PR leaves, so abandoned wording cannot stay on the list. `prompt-lineage.test.ts`
-  fails until the fragment exists and prints the command.
+  fails until the fragment exists and prints the command. A wrong entry of a merged
+  fragment is withdrawn by a newer fragment's `# retracts: <hash> …` header, never by
+  editing the old one.
   **The prompt is a Qute template on the server**, and most of it is documentation
   that looks like expressions (`metric_total{reason}`, `/agents/{agentId}`,
   `{input}`). `buildOperatorSystemPrompt` escapes every brace (`qute-literal.ts`),

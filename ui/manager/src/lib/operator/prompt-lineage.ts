@@ -77,7 +77,31 @@ export function parseLineage(text: string): string[] {
     .filter((line) => line.length > 0 && !line.startsWith("#"));
 }
 
-const SHIPPED: ReadonlySet<string> = new Set(Object.values(LINEAGE_FILES).flatMap(parseLineage));
+/**
+ * The hashes a lineage file retracts: `# retracts: <hash> …` header lines. A merged
+ * fragment is never edited (scripts/check-operator-revision.mjs), so a newer one
+ * (added with its own revision note) withdraws an entry that turned out wrong —
+ * a line no default ever shipped, or one whose recommendation to replace is
+ * mistaken — and the Manager stops treating it as shipped.
+ */
+export function parseRetractions(text: string): string[] {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^#\s*retracts:/i.test(line))
+    .flatMap((line) => line.replace(/^#\s*retracts:/i, "").trim().split(/[\s,]+/))
+    .filter(Boolean);
+}
+
+/** Every listed hash of every file, minus every retracted one. */
+export function shippedHashes(files: Record<string, string>): Set<string> {
+  const listed = new Set(Object.values(files).flatMap(parseLineage));
+  for (const text of Object.values(files)) for (const hash of parseRetractions(text)) listed.delete(hash);
+  return listed;
+}
+
+const SHIPPED: ReadonlySet<string> = shippedHashes(LINEAGE_FILES);
 
 function nonBlankLines(text: string): string[] {
   return text

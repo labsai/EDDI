@@ -75,6 +75,17 @@ change, a merged fragment is never edited or deleted, and on a PR every hash of 
 fragment must be a line of the default the PR leaves; skipped on the integrated range,
 where a later PR may have removed such a line).
 
+**Release tags and retractions.** A tag build runs the integrated check from the previous
+release tag reachable from it (`git describe`, filtered by the release-tag pattern the
+docker job uses; unshallow; skipped when there is none), so an RC on an enabling commit
+followed by a release on a later commit whose provisioning change had no note fails the
+release build. Range check rather than per commit: a render costs about 15 s and a
+release range can hold hundreds of commits. A merged lineage fragment stays immutable,
+but a newer fragment (named after its own note) can carry `# retracts: <hash> …`; the
+Manager drops those hashes (`shippedHashes`), the check accepts a retraction only in a
+fragment the change adds and refuses to retract a line of the default the change leaves,
+and `gen-operator-prompt-lineage.mjs --retract <hashes> --note <name>` writes it.
+
 **Decisions.** Kept the integer rather than comparing a runtime fingerprint: stored
 `provisionedRevision` values, the backend's ordering (a rollback does not nag about a
 newer operator), the UI strings and the upgrade e2e all keep working, and no operator

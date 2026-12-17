@@ -28,6 +28,21 @@ export function parseLineage(text) {
     .filter((line) => line.length > 0 && !line.startsWith("#"));
 }
 
+/**
+ * The hashes a fragment retracts: `# retracts: <hash> <hash> …` header lines (any
+ * number). A retraction is how a newer change corrects an older, already merged
+ * file without editing it (see revisions/README.md).
+ */
+export function parseRetractions(text) {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^#\s*retracts:/i.test(line))
+    .flatMap((line) => line.replace(/^#\s*retracts:/i, "").trim().split(/[\s,]+/))
+    .filter(Boolean);
+}
+
 /** The hashes of every non-blank line of a rendered default body. */
 export function bodyHashes(body) {
   const out = new Set();

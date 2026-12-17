@@ -30,16 +30,51 @@
  */
 import { execFileSync } from "node:child_process";
 import { register } from "node:module";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { fnv1a, normalizeLine } from "./lib/lineage-hash.mjs";
+import { fnv1a, normalizeLine, parseLineage, parseRetractions } from "./lib/lineage-hash.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const managerDir = path.resolve(here, "..");
 const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: managerDir, encoding: "utf8" }).trim();
 const PROMPT = "ui/manager/src/lib/operator/system-prompt.ts";
 const OUT = path.join(managerDir, "src/lib/operator/prompt-lineage/history.txt");
+
+// --retract <hash,hash,…> --note <revision note name, without .txt>
+// Writes (or extends) `prompt-lineage/<note>.txt` with a `# retracts:` header: the
+// way to correct an entry of an already merged fragment, which is never edited. The
+// Manager drops every retracted hash from the list. No history is rendered.
+const argv = process.argv.slice(2);
+const flag = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
+if (argv.includes("--retract")) {
+  const note = flag("--note")?.replace(/\.txt$/, "");
+  const hashes = (flag("--retract") ?? "").split(/[\s,]+/).filter((h) => /^[0-9a-f]{8}$/.test(h));
+  const notesDir = path.join(managerDir, "src/lib/operator/revisions");
+  if (!note || hashes.length === 0 || !readdirSync(notesDir).includes(`${note}.txt`)) {
+    console.error(
+      "Usage: node scripts/gen-operator-prompt-lineage.mjs --retract <8-hex hash>[,…] --note <revision note name>\n" +
+        "The note must already exist in src/lib/operator/revisions/ (add it first: the retraction is a change of its own).",
+    );
+    process.exit(1);
+  }
+  const file = path.join(path.dirname(OUT), `${note}.txt`);
+  let existing = "";
+  try {
+    existing = readFileSync(file, "utf8");
+  } catch {
+    // a new fragment
+  }
+  const retracts = [...new Set([...parseRetractions(existing), ...hashes])];
+  const listed = parseLineage(existing);
+  writeFileSync(
+    file,
+    `# Lines of the default operator instructions that revision note ${note} added. Generated; see history.txt.\n` +
+      `# retracts: ${retracts.join(" ")}\n${listed.length ? `${listed.join("\n")}\n` : ""}`,
+  );
+  console.log(`${file}: retracts ${retracts.length} hash(es)`);
+  process.exit(0);
+}
 
 register(new URL("./lib/git-module-loader.mjs", import.meta.url), {
   parentURL: import.meta.url,
