@@ -972,9 +972,12 @@ is no setting to turn that off. A stored user id such as an AD-style
 `DOMAIN\user` (`%5C`) therefore cannot be erased, exported or restricted through
 the `{userId}` routes above. Every operation has a twin that takes the id in a
 JSON **body**, which the path check never inspects. Same role (`eddi-admin`),
-same validation, same `200`/`207` statuses and result bodies, same audit-ledger
-record (method, path, actor and outcome, with the subject pseudonymised in the
-path's place; never the body or the raw id):
+same validation and the same `200`/`207` statuses and result bodies. Audit
+records differ for the two reads: the administrative-action ledger records only
+mutating methods, so the path routes' `GET` export and `GET` restriction status
+leave no record, while their body twins are `POST`s and do (method, path, actor
+and outcome, with the subject pseudonymised; never the body or the raw id). The
+three mutating operations are recorded on both routes, the same way:
 
 | Operation | Path route | Body route (`{"userId": "DOMAIN\\user"}`) |
 |---|---|---|
