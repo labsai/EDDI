@@ -43,7 +43,12 @@ import java.util.Set;
  * one naming another document is left to the schema loader, which loads only
  * the bundled meta-schemas ({@link ArtifactValidators}). A nested {@code $id},
  * which would re-base the references below it, is refused rather than guessed
- * at.
+ * at, and so is everything else where this analysis and the library could
+ * resolve the same reference to different nodes: a {@code $schema} naming
+ * another dialect than 2020-12 (draft-04 re-bases on {@code id}, which this
+ * analysis does not read) or a nested {@code $schema}, and a pointer whose
+ * percent-escapes encode a {@code /} or {@code ~} (whether such an escape
+ * splits a segment depends on the order of decoding and splitting).
  */
 final class ArtifactSchemaComplexity {
 
@@ -70,6 +75,11 @@ final class ArtifactSchemaComplexity {
      */
     private static final Set<String> DESCENDING_SCHEMA = Set.of("items", "additionalItems", "additionalProperties", "unevaluatedItems",
             "unevaluatedProperties", "contains", "propertyNames");
+    /** Keywords whose value is instance data, never a subschema. */
+    private static final Set<String> LITERAL_VALUES = Set.of("const", "enum", "examples", "default");
+    /** Keywords whose value maps content names to subschemas. */
+    private static final Set<String> SCHEMA_MAPS = Set.of("properties", "patternProperties", "$defs", "definitions", "dependentSchemas",
+            "dependencies");
     private static final Set<String> REFERENCES = Set.of("$ref", "$dynamicRef", "$recursiveRef");
 
     /** The token for a step into an unnamed child (an item, any property). */
@@ -91,6 +101,16 @@ final class ArtifactSchemaComplexity {
      * not.
      */
     static String problem(JsonNode schema) {
+        Finding finding = check(schema);
+        return finding == null ? null : finding.message();
+    }
+
+    /**
+     * Why {@code schema} is refused, or {@code null} when it is not: either it is
+     * too expensive to evaluate, or it uses a construct this analysis cannot weigh
+     * the way the validator evaluates it ({@link Finding#unsupported()}).
+     */
+    static Finding check(JsonNode schema) {
         if (schema == null || !schema.isObject()) {
             return null;
         }
@@ -98,19 +118,29 @@ final class ArtifactSchemaComplexity {
             var analysis = new ArtifactSchemaComplexity(schema);
             analysis.indexAnchors(schema, true);
             if (analysis.weight(schema) > MAX_EXPANDED_SUBSCHEMAS) {
-                return "the schema expands to more than " + MAX_EXPANDED_SUBSCHEMAS + " subschemas once its $refs are followed — every"
-                        + " reference is evaluated on its own, so repeated references multiply. Reference each definition fewer times";
+                return new Finding("the schema expands to more than " + MAX_EXPANDED_SUBSCHEMAS + " subschemas once its $refs are followed —"
+                        + " every reference is evaluated on its own, so repeated references multiply. Reference each definition fewer times",
+                        false);
             }
             for (JsonNode target : analysis.recursionTargets) {
                 String refused = analysis.recursionProblem(target);
                 if (refused != null) {
-                    return refused;
+                    return new Finding(refused, false);
                 }
             }
             return null;
         } catch (Refused e) {
-            return e.getMessage();
+            return new Finding(e.getMessage(), e.unsupported);
         }
+    }
+
+    /**
+     * A refusal: {@code unsupported} when the schema uses a construct the analysis
+     * does not resolve as the validator does (another dialect, a nested
+     * {@code $id}, a reference it cannot follow), so its cost cannot be bounded;
+     * otherwise the schema is too expensive.
+     */
+    record Finding(String message, boolean unsupported) {
     }
 
     /**
@@ -118,20 +148,49 @@ final class ArtifactSchemaComplexity {
      * {@code $id}.
      */
     private void indexAnchors(JsonNode node, boolean isRoot) {
-        if (node.isObject()) {
-            if (!isRoot && node.get("$id") != null && node.get("$id").isTextual()) {
-                throw new Refused("a nested $id is not supported in an artifact schema: keep every subschema in the one document"
-                        + " and reference it as \"#/$defs/...\"");
-            }
-            for (String keyword : List.of("$anchor", "$dynamicAnchor", "$recursiveAnchor")) {
-                JsonNode anchor = node.get(keyword);
-                if (anchor != null && anchor.isTextual()) {
-                    anchors.computeIfAbsent(anchor.asText(), k -> new ArrayList<>()).add(node);
+        if (!node.isObject()) {
+            for (JsonNode child : node) {
+                if (child.isContainerNode()) {
+                    indexAnchors(child, false);
                 }
             }
+            return;
         }
-        for (JsonNode child : node) {
-            if (child.isContainerNode()) {
+        if (!isRoot && node.get("$id") != null && node.get("$id").isTextual()) {
+            throw Refused.unsupported("a nested $id is not supported in an artifact schema: keep every subschema in the one document"
+                    + " and reference it as \"#/$defs/...\"");
+        }
+        JsonNode dialect = node.get("$schema");
+        if (dialect != null && dialect.isTextual() && (!isRoot || !isDraft202012(dialect))) {
+            // The library takes the dialect from $schema. Another dialect resolves
+            // references by other rules (draft-04 re-bases on "id"), so the nodes
+            // weighed here would not be the nodes it evaluates. Textual only, as for
+            // $id: a property named "$schema" has a schema object as its value.
+            throw Refused.unsupported("an artifact schema is JSON Schema 2020-12: \"$schema\" may only name"
+                    + " https://json-schema.org/draft/2020-12/schema, and only at the top");
+        }
+        for (String keyword : List.of("$anchor", "$dynamicAnchor", "$recursiveAnchor")) {
+            JsonNode anchor = node.get(keyword);
+            if (anchor != null && anchor.isTextual()) {
+                anchors.computeIfAbsent(anchor.asText(), k -> new ArrayList<>()).add(node);
+            }
+        }
+        for (Map.Entry<String, JsonNode> field : node.properties()) {
+            JsonNode child = field.getValue();
+            if (!child.isContainerNode() || LITERAL_VALUES.contains(field.getKey())) {
+                // const, enum, examples and default hold instance data, not subschemas: a
+                // literal object with a "$schema", "$id" or "$anchor" in it declares nothing.
+                continue;
+            }
+            if (SCHEMA_MAPS.contains(field.getKey()) && child.isObject()) {
+                // The names are the content's, not keywords: a property called "const" is a
+                // property. Only the values are subschemas.
+                for (JsonNode member : child) {
+                    if (member.isContainerNode()) {
+                        indexAnchors(member, false);
+                    }
+                }
+            } else {
                 indexAnchors(child, false);
             }
         }
@@ -276,14 +335,14 @@ final class ArtifactSchemaComplexity {
         if (ref.startsWith("#/")) {
             JsonNode target = root.at(decodePointer(ref.substring(1)));
             if (target.isMissingNode()) {
-                throw new Refused("$ref \"" + reference + "\" does not point at anything in the schema");
+                throw Refused.unsupported("$ref \"" + reference + "\" does not point at anything in the schema");
             }
             return List.of(target);
         }
         if (ref.startsWith("#")) {
             List<JsonNode> named = anchors.get(ref.substring(1));
             if (named == null) {
-                throw new Refused("$ref \"" + reference + "\" names an anchor the schema does not define");
+                throw Refused.unsupported("$ref \"" + reference + "\" names an anchor the schema does not define");
             }
             // Every node carrying the name counts, for $ref as for $dynamicRef: the scan
             // also indexes anchors in non-schema values (examples, default), and if it
@@ -291,7 +350,7 @@ final class ArtifactSchemaComplexity {
             // the costly one would escape the bound. Counting all fails closed.
             return named;
         }
-        throw new Refused("$ref \"" + reference + "\" is not a JSON pointer or an anchor of this schema");
+        throw Refused.unsupported("$ref \"" + reference + "\" is not a JSON pointer or an anchor of this schema");
     }
 
     /**
@@ -315,12 +374,12 @@ final class ArtifactSchemaComplexity {
                 if (target.isAbsolute()) {
                     return null;
                 }
-                throw new Refused("$ref \"" + reference + "\" is relative and the schema has no absolute $id to resolve it against;"
+                throw Refused.unsupported("$ref \"" + reference + "\" is relative and the schema has no absolute $id to resolve it against;"
                         + " use \"#/$defs/...\"");
             }
             resolved = base.resolve(target);
         } catch (URISyntaxException e) {
-            throw new Refused("$ref \"" + reference + "\" is not a valid URI reference");
+            throw Refused.unsupported("$ref \"" + reference + "\" is not a valid URI reference");
         }
         if (!withoutFragment(resolved).equals(withoutFragment(base))) {
             return null;
@@ -339,19 +398,48 @@ final class ArtifactSchemaComplexity {
      * says.
      */
     private static String decodePointer(String fragment) {
+        String decoded;
         try {
-            return URLDecoder.decode(fragment.replace("+", "%2B"), StandardCharsets.UTF_8);
+            decoded = URLDecoder.decode(fragment.replace("+", "%2B"), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
-            throw new Refused("$ref \"#" + fragment + "\" is not a valid JSON pointer");
+            throw Refused.unsupported("$ref \"#" + fragment + "\" is not a valid JSON pointer");
         }
+        // A "/" or "~" that only appears once decoded can be read as a segment
+        // boundary or as part of a key, depending on whether a resolver decodes
+        // before or after splitting. Only one reading is analysed, so such a pointer
+        // is refused; written as ~1 and ~0 it has a single reading.
+        if (count(decoded, '/') != count(fragment, '/') || count(decoded, '~') != count(fragment, '~')) {
+            throw Refused.unsupported("$ref \"#" + fragment + "\" percent-encodes a '/' or '~': write a '/' in a key as ~1 and a '~' as ~0");
+        }
+        return decoded;
+    }
+
+    private static long count(String text, char wanted) {
+        return text.chars().filter(c -> c == wanted).count();
+    }
+
+    private static boolean isDraft202012(JsonNode dialect) {
+        String uri = dialect.asText().trim();
+        return "https://json-schema.org/draft/2020-12/schema".equals(uri) || "https://json-schema.org/draft/2020-12/schema#".equals(uri);
     }
 
     private record Edge(String step, JsonNode target) {
     }
 
     private static final class Refused extends RuntimeException {
+        private final boolean unsupported;
+
         Refused(String message) {
+            this(message, false);
+        }
+
+        private Refused(String message, boolean unsupported) {
             super(message, null, false, false);
+            this.unsupported = unsupported;
+        }
+
+        static Refused unsupported(String message) {
+            return new Refused(message, true);
         }
     }
 }

@@ -28,6 +28,8 @@ import {
 } from "@/hooks/use-resources";
 import { useNavigate } from "react-router-dom";
 import { getResourceTypeIcon } from "@eddi/app-kit/lib/resource-type-icons";
+import { DOCUMENT_VALIDATORS } from "@/components/editors/document-validators";
+import { reportPartialSaveWarnings } from "@/lib/partial-save-warnings";
 import { ConfigEditorLayout } from "@/components/editors/config-editor-layout";
 import { EDITOR_MAP } from "@/components/editors/editor-registry";
 import { UpdateUsageDialog } from "@/components/editors/update-usage-dialog";
@@ -167,8 +169,23 @@ export function ResourceDetailPage() {
   // `enforcement`, not `enabled`: a failed /workspaces must not read as "off".
   const workspacesEnforced = useSpaces().enforcement;
   const access = accessForDetail(versionDescriptors, id, workspacesEnforced);
-  // A viewer gets the config to read, not to edit.
-  const readOnly = !access.canEdit;
+  // The store writes against the current version only: a save, delete or
+  // rename of an older one is a 409 ("Resource already modified") whatever was
+  // changed. So an older version, opened from a workflow that pins it or picked
+  // in the version picker, is shown to read, not to edit.
+  const newestVersion = (versionDescriptors ?? []).reduce((max, d) => {
+    const match = d.resource?.match(/\?version=(\d+)/);
+    return match ? Math.max(max, parseInt(match[1] ?? "1", 10)) : max;
+  }, 0);
+  const viewingOlderVersion = currentVersion !== undefined && newestVersion > 0 && currentVersion < newestVersion;
+  // Whether the editor holds edits that are not saved. The version picker is
+  // disabled while it does; "Switch to latest" must be too, or the edits made on
+  // the old version are carried onto the latest one and saved there.
+  const [draftDirty, setDraftDirty] = useState(false);
+  // A viewer gets the config to read, not to edit. A newer version that appears
+  // while edits are open (the list refetches) leaves the editor as it is: read-only
+  // would take Save, Discard and the leave warning away from those edits.
+  const readOnly = !access.canEdit || (viewingOlderVersion && !draftDirty);
   const renameMutation = useUpdateResourceDescriptor(type ?? "");
 
   // Resolve latest version from descriptors
@@ -207,6 +224,11 @@ export function ResourceDetailPage() {
 
   // Save feedback state
   const [saveSuccess, setSaveSuccess] = useState(false);
+  // Warnings belong to the save that produced them, and to the resource it saved:
+  // another resource opened through the same route must not show them.
+  const [warningState, setWarningState] = useState<{ id: string | undefined; list: string[] } | undefined>(undefined);
+  const saveWarnings = warningState && warningState.id === id ? warningState.list : undefined;
+  const setSaveWarnings = useCallback((list: string[] | undefined) => setWarningState(list ? { id, list } : undefined), [id]);
 
   // Delete dialog state
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -226,10 +248,6 @@ export function ResourceDetailPage() {
   // Version diff dialog state
   const [showDiff, setShowDiff] = useState(false);
 
-  // Whether the editor holds edits that are not saved. The version picker is
-  // disabled while it does; "Switch to latest" must be too, or the edits made on
-  // the old version are carried onto the latest one and saved there.
-  const [draftDirty, setDraftDirty] = useState(false);
   const handleDraftChange = useCallback((draft: { dirty: boolean }) => setDraftDirty(draft.dirty), []);
 
   // Build version list from descriptors
@@ -258,7 +276,10 @@ export function ResourceDetailPage() {
     if (partial.retryContext) {
       adoptCascadeContext(partial.retryContext);
     }
-  }, [adoptCascadeContext]);
+    // The resource version that exists came with warnings: keep them.
+    const warnings = reportPartialSaveWarnings(err, t);
+    if (warnings) setSaveWarnings(warnings);
+  }, [adoptCascadeContext, setSaveWarnings, t]);
 
   // All hooks are above — safe to do early returns below
 
@@ -300,6 +321,7 @@ export function ResourceDetailPage() {
     async (jsonString: string) => {
       if (currentVersion === undefined) return;
       setSaveSuccess(false);
+      setSaveWarnings(undefined);
       try {
         const parsed = JSON.parse(jsonString);
 
@@ -315,6 +337,7 @@ export function ResourceDetailPage() {
             },
             {
               onSuccess: (result) => {
+                setSaveWarnings(result.warnings);
                 const newAgentVersion = result.newAgentVersion;
                 setCascadeCompatible(false);
                 /*
@@ -397,6 +420,7 @@ export function ResourceDetailPage() {
             },
             {
               onSuccess: async (result) => {
+                setSaveWarnings(result.warnings);
                 toast.success(t("editor.saved"));
                 setSaveSuccess(true);
                 setPreviousResourceVersion(currentVersion);
@@ -428,7 +452,7 @@ export function ResourceDetailPage() {
         // Invalid JSON — shouldn't happen, ConfigEditorLayout validates
       }
     },
-    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, rt, t, adoptPartialCascade, adoptCascadeContext, deployWithGrants, reportCascadeError]
+    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, rt, t, adoptPartialCascade, adoptCascadeContext, deployWithGrants, reportCascadeError, setSaveWarnings]
   );
 
   useEffect(() => {
@@ -441,6 +465,7 @@ export function ResourceDetailPage() {
   const handleSaveAndDeploy = useCallback(
     async (jsonString: string) => {
       if (!cascadeContext || !agentCtx || currentVersion === undefined) return;
+      setSaveWarnings(undefined);
       try {
         const parsed = JSON.parse(jsonString);
         await saveAndDeploy({
@@ -460,6 +485,8 @@ export function ResourceDetailPage() {
               // Save & Deploy shows the error's message as it stands.
               throw err instanceof CascadeReferenceError ? new Error(describeSaveError(err, t)) : err;
             }
+            // Save & Test answers with the same warnings as Save: keep them on screen.
+            setSaveWarnings(result.warnings);
             setCurrentVersion(result.newResourceVersion);
             setCascadeCompatible(false);
             // Update cascade context so next Save & Test uses correct versions
@@ -471,7 +498,7 @@ export function ResourceDetailPage() {
         // Error handled inside saveAndDeploy
       }
     },
-    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, agentCtx, saveAndDeploy, adoptPartialCascade, adoptCascadeContext, t]
+    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, agentCtx, saveAndDeploy, adoptPartialCascade, adoptCascadeContext, t, setSaveWarnings]
   );
 
   const handleCascadeConfirm = useCallback(
@@ -653,7 +680,7 @@ export function ResourceDetailPage() {
               name={currentDescriptor?.name}
               description={currentDescriptor?.description}
               fallback={typeName}
-              canEdit={access.canEdit && currentVersion !== undefined}
+              canEdit={access.canEdit && currentVersion !== undefined && !viewingOlderVersion}
               onSave={({ name, description }) =>
                 renameMutation.mutateAsync({ id: id ?? "", version: currentVersion ?? 1, name, description })
               }
@@ -695,7 +722,7 @@ export function ResourceDetailPage() {
               {t("common.duplicate")}
             </Button>
           )}
-          {access.canOwn && (
+          {access.canOwn && !viewingOlderVersion && (
             <Button
               variant="destructive"
               onClick={() => setShowDeleteDialog(true)}
@@ -719,7 +746,14 @@ export function ResourceDetailPage() {
             {t("resources.viewingOldVersion", "You are viewing version {{current}}. The latest is version {{latest}}.", {
               current: currentVersion,
               latest: latestVersion,
-            })}
+            })}{" "}
+            {access.canEdit &&
+              (draftDirty
+                ? t(
+                    "resources.newerVersionWhileEditing",
+                    "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+                  )
+                : t("resources.oldVersionReadOnly", "An older version cannot be changed: switch to the latest to edit."))}
           </p>
           <Button
             variant="warning"
@@ -780,10 +814,14 @@ export function ResourceDetailPage() {
             saveSuccess={saveSuccess}
             saveError={
               cascadeSave.isError
-                ? t("editor.saveError", "Failed to save")
+                ? t("editor.saveErrorReason", "Not saved: {{reason}}", {
+                    reason: describeSaveError(cascadeSave.error, t),
+                  })
                 : undefined
             }
+            saveWarnings={saveWarnings}
             renderFormEditor={EDITOR_MAP[type ?? ""]}
+            validateDocument={DOCUMENT_VALIDATORS[type ?? ""]}
             jsonSchema={jsonSchema}
             onCompare={() => setShowDiff(true)}
             onDraftChange={handleDraftChange}

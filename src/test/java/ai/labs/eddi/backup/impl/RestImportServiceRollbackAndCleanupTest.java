@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import java.util.Optional;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -83,6 +84,7 @@ import static org.mockito.Mockito.when;
  * the four paths that unpack a ZIP.</li>
  * </ul>
  */
+@SharedWorkingDirTmp
 class RestImportServiceRollbackAndCleanupTest {
 
     private static final String AGENT_ORIGIN_ID = "aaaa11112222333344445555";
@@ -145,7 +147,7 @@ class RestImportServiceRollbackAndCleanupTest {
 
                 verify(workflowStore).create(any());
                 verify(workflowStore).deleteAllPermanently(NEW_WORKFLOW_ID);
-                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID);
+                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID, ChangeKind.ROLLBACK);
             }
         }
 
@@ -172,7 +174,7 @@ class RestImportServiceRollbackAndCleanupTest {
                 assertNotNull(thrown.getCause());
                 assertEquals("agent store unavailable", thrown.getCause().getMessage());
                 // the descriptor cleanup still runs even though the store delete blew up
-                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID);
+                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID, ChangeKind.ROLLBACK);
             }
         }
 
@@ -203,7 +205,7 @@ class RestImportServiceRollbackAndCleanupTest {
 
                 verify(restSnippetStore).createSnippet(any());
                 verify(snippetStore).deleteAllPermanently(NEW_SNIPPET_ID);
-                verify(documentDescriptorStore).deleteAllDescriptor(NEW_SNIPPET_ID);
+                verify(documentDescriptorStore).deleteAllDescriptor(NEW_SNIPPET_ID, ChangeKind.ROLLBACK);
             }
         }
 
@@ -372,7 +374,7 @@ class RestImportServiceRollbackAndCleanupTest {
 
                 assertEquals(201, response.getStatus());
                 verify(workflowStore, never()).deleteAllPermanently(anyString());
-                verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString());
+                verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString(), any());
             }
         }
     }
@@ -401,6 +403,7 @@ class RestImportServiceRollbackAndCleanupTest {
             stubAgentWithOneWorkflowZip();
             WorkflowConfiguration previous = stubExistingLocalWorkflow(workflowStore);
             DocumentDescriptor previousDescriptor = stubCurrentDescriptor(LOCAL_WORKFLOW_ID, 3, "Before");
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(new DocumentDescriptor());
             when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenReturn(Response.ok().build());
             when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
 
@@ -415,10 +418,18 @@ class RestImportServiceRollbackAndCleanupTest {
                 verify(restWorkflowStore).updateWorkflow(eq(LOCAL_WORKFLOW_ID), eq(3), any());
                 // ... and the compensation: the pre-import content written over v4
                 verify(restWorkflowStore).updateWorkflow(LOCAL_WORKFLOW_ID, 4, previous);
-                // The current descriptor, with the snapshot's metadata put back on it.
-                verify(documentDescriptorStore).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
+                // The current descriptor, with the snapshot's metadata put back on it,
+                // advanced to the restored version 5 one version per update: rewritten in
+                // place it would stay behind its resource, and the next HTTP edit would be
+                // stored and then answered with an error.
+                verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                         argThat((DocumentDescriptor d) -> d != previousDescriptor && "Before".equals(d.getName())
-                                && d.getResource().toString().endsWith(LOCAL_WORKFLOW_ID + "?version=5")));
+                                && d.getResource().toString().endsWith(LOCAL_WORKFLOW_ID + "?version=5")),
+                        eq(ChangeKind.NONE));
+                // One change-log row for the restore, on the last step.
+                verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(4), any(), eq(ChangeKind.ROLLBACK));
+                verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
+                        argThat((DocumentDescriptor d) -> d.getResource() != null && d.getResource().toString().endsWith("?version=5")), any());
                 verify(workflowStore, never()).deleteAllPermanently(LOCAL_WORKFLOW_ID);
             }
         }
@@ -439,6 +450,9 @@ class RestImportServiceRollbackAndCleanupTest {
             // While the import ran, the owner made the workflow private again.
             when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 3)).thenReturn(snapshot, privateDescriptor(), privateDescriptor(),
                     privateDescriptor(), privateDescriptor(), privateDescriptor());
+            // The second catch-up step reads version 4; without it the step throws and
+            // the production catch hides an incomplete rollback.
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(privateDescriptor());
             when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenReturn(Response.ok().build());
             when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
 
@@ -450,11 +464,50 @@ class RestImportServiceRollbackAndCleanupTest {
                         new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
             }
 
-            verify(documentDescriptorStore).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
+            verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                     argThat((DocumentDescriptor d) -> "Before".equals(d.getName()) && "private".equals(d.getVisibility())
-                            && "owner-1".equals(d.getOwnerId())));
+                            && "owner-1".equals(d.getOwnerId())),
+                    any());
+            // The rollback ran to its last step: version 4 was advanced, and that final
+            // ROLLBACK write keeps the current sharing.
+            verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(4),
+                    argThat((DocumentDescriptor d) -> "private".equals(d.getVisibility()) && "owner-1".equals(d.getOwnerId())),
+                    eq(ChangeKind.ROLLBACK));
+            verify(documentDescriptorStore, never()).updateDescriptor(eq(LOCAL_WORKFLOW_ID), anyInt(),
+                    argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
             verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
-                    argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())));
+                    argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
+        }
+
+        @Test
+        @DisplayName("a grant revoked between two catch-up steps is not put back by the next step")
+        void catchUpStepReadsTheSharingAfresh() throws Exception {
+            var workflowStore = mock(IWorkflowStore.class);
+            var agentStore = mock(IAgentStore.class);
+            var restWorkflowStore = mock(IRestWorkflowStore.class);
+            stubAgentWithOneWorkflowZip();
+            stubExistingLocalWorkflow(workflowStore);
+            when(documentDescriptorStore.getCurrentResourceId(LOCAL_WORKFLOW_ID)).thenReturn(resourceId(LOCAL_WORKFLOW_ID, 3));
+            var snapshot = new DocumentDescriptor();
+            snapshot.setName("Before");
+            snapshot.setVisibility("shared");
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 3)).thenReturn(snapshot, snapshot);
+            // The owner revokes sharing after the first catch-up step.
+            when(documentDescriptorStore.readDescriptor(LOCAL_WORKFLOW_ID, 4)).thenReturn(privateDescriptor());
+            when(restWorkflowStore.updateWorkflow(eq(LOCAL_WORKFLOW_ID), anyInt(), any())).thenReturn(Response.ok().build());
+            when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
+
+            try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+                stubBean(stubCdi(cdiMock, workflowStore, agentStore, mock(CapabilityRegistryService.class)),
+                        IRestWorkflowStore.class, restWorkflowStore);
+
+                assertThrows(InternalServerErrorException.class, () -> importService.importAgent(
+                        new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+            }
+
+            verify(documentDescriptorStore).updateDescriptor(eq(LOCAL_WORKFLOW_ID), eq(4),
+                    argThat((DocumentDescriptor d) -> "Before".equals(d.getName()) && "private".equals(d.getVisibility())),
+                    eq(ChangeKind.ROLLBACK));
         }
 
         private static DocumentDescriptor privateDescriptor() {
@@ -530,6 +583,40 @@ class RestImportServiceRollbackAndCleanupTest {
                         WORKFLOW_ORIGIN_ID + "," + ARCHIVE_SNIPPET_ID, null, null);
 
                 verify(restSnippetStore).updateSnippet(eq(NEW_SNIPPET_ID), eq(1), any());
+            }
+        }
+
+        @Test
+        @DisplayName("a snippet whose descriptor an earlier merge left on an old version is updated at its current version")
+        void staleSnippetDescriptorIsUpdatedAtTheCurrentVersion() throws Exception {
+            var agentStore = mock(IAgentStore.class);
+            var workflowStore = mock(IWorkflowStore.class);
+            var restSnippetStore = stubExistingSnippet(); // its descriptor names version 1
+            stubAgentWithOneWorkflowAndArchivedSnippet();
+            when(workflowStore.create(any())).thenReturn(resourceId(NEW_WORKFLOW_ID, 1));
+            when(agentStore.create(any())).thenReturn(resourceId(NEW_AGENT_ID, 1));
+            var current = new PromptSnippet();
+            current.setName(SNIPPET_NAME);
+            when(restSnippetStore.readSnippet(NEW_SNIPPET_ID, 2)).thenReturn(current);
+            var descriptor = new DocumentDescriptor();
+            descriptor.setResource(URI.create(SNIPPET_RESOURCE_URI));
+            when(documentDescriptorStore.getCurrentResourceId(NEW_SNIPPET_ID)).thenReturn(resourceId(NEW_SNIPPET_ID, 1));
+            when(documentDescriptorStore.readDescriptor(NEW_SNIPPET_ID, 1)).thenReturn(descriptor);
+
+            try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+                var snippetStore = mock(IPromptSnippetStore.class);
+                when(snippetStore.getCurrentResourceId(NEW_SNIPPET_ID)).thenReturn(resourceId(NEW_SNIPPET_ID, 2));
+                when(snippetStore.read(NEW_SNIPPET_ID, 2)).thenReturn(new PromptSnippet());
+                stubCdi(cdiMock, workflowStore, agentStore, snippetStore, restSnippetStore);
+
+                importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge",
+                        WORKFLOW_ORIGIN_ID + "," + ARCHIVE_SNIPPET_ID, null, null);
+
+                verify(restSnippetStore).updateSnippet(eq(NEW_SNIPPET_ID), eq(2), any());
+                verify(restSnippetStore, never()).updateSnippet(eq(NEW_SNIPPET_ID), eq(1), any());
+                // The descriptor is moved to the version the update wrote, version 3.
+                verify(documentDescriptorStore).advanceDescriptor(eq(NEW_SNIPPET_ID),
+                        argThat((URI uri) -> uri != null && uri.toString().endsWith(NEW_SNIPPET_ID + "?version=3")), any());
             }
         }
 
@@ -819,7 +906,7 @@ class RestImportServiceRollbackAndCleanupTest {
         @DisplayName("upgrade import closes the ZipResourceSource, removing the unzipped directory")
         void upgradeImportCleansUp() throws Exception {
             AtomicReference<File> unzipped = stubEmptyZip();
-            when(upgradeExecutor.executeUpgrade(any(), eq("target-1"), any(), any(), anyBoolean()))
+            when(upgradeExecutor.executeUpgrade(any(), eq("target-1"), any(), any(), anyBoolean(), any()))
                     .thenReturn(new UpgradeResult(URI.create("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ORIGIN_ID + "?version=2"), true, 1, 0,
                             0, List.of()));
 

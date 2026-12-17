@@ -6,10 +6,14 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.utils.EndpointParameters;
@@ -25,15 +29,20 @@ import dev.langchain4j.model.mistralai.MistralAiEmbeddingModel;
 import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.model.vertexai.VertexAiEmbeddingModel;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import software.amazon.awssdk.regions.Region;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -70,6 +79,22 @@ public class EmbeddingModelFactory {
 
     private final Cache<ModelCacheKey, EmbeddingModel> cache = Caffeine.newBuilder().maximumSize(50).expireAfterAccess(Duration.ofMinutes(30))
             .build();
+    /**
+     * The vector space each model this factory built embeds in, as its parameters
+     * resolved when it was built. Weak keys, so compared by identity and gone with
+     * the model.
+     */
+    private final Cache<EmbeddingModel, VectorSpace> spaces = Caffeine.newBuilder().weakKeys().build();
+    /**
+     * The binding — expanded parameters, what the model was cached under — each
+     * model this factory built holds its credential by. Kept beside the model, not
+     * read back from {@link #cache}: an entry invalidated (a rotation, a variable
+     * edit) while a caller still holds its model would otherwise leave that model
+     * with no binding to re-check, and the current expansion may name another
+     * secret than the one the model carries (#1179). Weak keys, so compared by
+     * identity and gone with the model.
+     */
+    private final Cache<EmbeddingModel, Map<String, String>> bindings = Caffeine.newBuilder().weakKeys().build();
     private final GlobalVariableResolver globalVariableResolver;
     private final SecretResolver secretResolver;
     /**
@@ -92,6 +117,94 @@ public class EmbeddingModelFactory {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Where each provider that reads {@code baseUrl} sends a request when it is not
+     * set: langchain4j's defaults, and EDDI's own for Ollama (see
+     * {@link #buildOllama}).
+     */
+    static final Map<String, String> DEFAULT_BASE_URLS = Map.of(
+            "openai", "https://api.openai.com/v1",
+            "mistral", "https://api.mistral.ai/v1",
+            "cohere", "https://api.cohere.ai/v1/",
+            "gemini", "https://generativelanguage.googleapis.com/v1beta",
+            "ollama", "http://localhost:11434");
+
+    /** The Bedrock and Vertex region when none is configured, as built below. */
+    static final String DEFAULT_BEDROCK_REGION = "us-east-1";
+    static final String DEFAULT_VERTEX_LOCATION = "us-central1";
+
+    /**
+     * The endpoint {@code provider} uses when the configuration names none of its
+     * own endpoint key, or {@code null} when it has no default (Azure requires an
+     * {@code endpoint}).
+     */
+    static String defaultEndpoint(String provider, Map<String, String> params) {
+        return switch (provider) {
+            case "openai", "mistral", "cohere", "gemini", "ollama" -> isBlank(params.get("baseUrl")) ? DEFAULT_BASE_URLS.get(provider) : null;
+            case "bedrock" -> "https://bedrock-runtime." + valueOr(params.get("region"), DEFAULT_BEDROCK_REGION) + ".amazonaws.com";
+            case "vertex" -> isBlank(params.get("endpoint"))
+                    ? "https://" + valueOr(params.get("location"), DEFAULT_VERTEX_LOCATION) + "-aiplatform.googleapis.com"
+                    : null;
+            default -> null;
+        };
+    }
+
+    private static String valueOr(String value, String fallback) {
+        return isBlank(value) ? fallback : value.trim();
+    }
+
+    /**
+     * Where the credentials handed to a client are recorded for by-value error
+     * scrubbing. Field-injected; null in tests built with {@code new}.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
+
+    /** See {@link #resolvedCredentials}; for a factory built with {@code new}. */
+    public void useResolvedCredentials(ResolvedCredentials resolvedCredentials) {
+        this.resolvedCredentials = resolvedCredentials;
+    }
+
+    /**
+     * Times the waits {@link ThrottledEmbeddingModel} sits out. Field-injected for
+     * the same reason as {@link #vaultHostAllowlist}; null in tests that construct
+     * the factory directly, which then records nothing.
+     */
+    @Inject
+    MeterRegistry meterRegistry;
+
+    /**
+     * The longest an ingestion call with no deadline of its own waits on a
+     * provider's rate limit, in total. Short by default: such a caller may be a
+     * request thread. A background caller binds its own deadline instead
+     * ({@link ThrottledEmbeddingModel#boundTo}). Field-injected with its default
+     * for tests that construct the factory directly.
+     */
+    @ConfigProperty(name = "eddi.ingestion.throttle.unbound-max-wait", defaultValue = "10s")
+    Duration unboundMaxWait = ThrottledEmbeddingModel.DEFAULT_UNBOUND_MAX_WAIT;
+
+    /**
+     * The most segments one ingestion call sends to the provider. Each batch is
+     * throttled on its own, so a retry repeats only the batch the provider refused.
+     */
+    @ConfigProperty(name = "eddi.ingestion.embed-batch-size", defaultValue = "100")
+    int embedBatchSize = ThrottledEmbeddingModel.DEFAULT_BATCH_SIZE;
+
+    /**
+     * The providers whose client is langchain4j's own HTTP client, so a 429 reaches
+     * {@link ThrottledEmbeddingModel} as a {@code RateLimitException} carrying the
+     * response body. For these the provider's retries are switched off on the
+     * ingestion side and the decorator does the retrying, because langchain4j's
+     * retry ignores the provider's {@code retryDelay}: the defect behind 49 of 68
+     * documents failing on a free-tier quota.
+     * <p>
+     * Not Azure, Vertex, Bedrock or Cohere: their SDKs retry in their own way (the
+     * Azure SDK honours {@code Retry-After}, which langchain4j's client cannot see)
+     * and do not all surface a throttle the decorator can read. They keep their
+     * retries; the decorator still waits out a throttle it recognises after them.
+     */
+    private static final Set<String> RETRIES_OWNED_BY_DECORATOR = Set.of("openai", "ollama", "mistral", "gemini");
 
     @Inject
     public EmbeddingModelFactory(GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -146,24 +259,120 @@ public class EmbeddingModelFactory {
      *            {@link EmbeddingInputType#DOCUMENT} when ingesting,
      *            {@link EmbeddingInputType#QUERY} when retrieving
      *
+     * @param access
+     *            the agent (or other caller) the model is for. Checked against
+     *            every vault secret the embedding parameters name BEFORE the cache,
+     *            which is keyed on the configuration and so shared by every agent
+     *            using it (#1179)
      * @return a model for that role; for the providers that do not accept an input
      *         type this is the provider's model unchanged
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
      *
      * @see InputTypedEmbeddingModel
      */
-    public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType) {
+    public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType, SecretAccess access) {
+        Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
+        // One expansion for the grant check, the cache key and the build: a variable
+        // repointed to another secret is another key, so a model built with the old
+        // secret is never handed to an agent checked against the new one (#1179).
+        Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        secretResolver.requireGranted(params, access, "embedding model '" + config.getEmbeddingProvider() + "'");
         // The role is part of the key: to an asymmetric provider the two roles are
         // two different models, and sharing one entry is precisely the defect.
         // A structural key, not a concatenated TreeMap.toString(): that rendering has
         // no unambiguous entry boundaries ({a='x, b=y'} looks like {a='x', b='y'}), so
         // two configurations could share one client — and its endpoint.
-        var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), config.getEmbeddingParameters(), inputType);
-        return cache.get(cacheKey, k -> build(config, inputType));
+        var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), params, inputType);
+        return cache.get(cacheKey, k -> {
+            EmbeddingModel built = build(config, params, inputType, access);
+            bindings.put(built, k.parameters() != null ? k.parameters() : Map.of());
+            return built;
+        });
     }
 
-    private EmbeddingModel build(RagConfiguration config, EmbeddingInputType inputType) {
+    /**
+     * The vector space {@code model} embeds in: its configuration's embedding
+     * parameters as they resolved when this factory built it. A {@code ${vars:...}}
+     * in them can change after that — while a document is being embedded, say — and
+     * resolving the configuration again then names a model other than the one that
+     * made the vectors. What judges or records the space of those vectors asks
+     * here.
+     *
+     * @return the space, or {@code null} for a model this factory did not build or
+     *         whose space could not be told (a reference that did not resolve)
+     */
+    public VectorSpace spaceOf(EmbeddingModel model) {
+        return model == null ? null : spaces.getIfPresent(model);
+    }
+
+    private static VectorSpace spaceOrNull(RagConfiguration config, Map<String, String> params) {
+        try {
+            return VectorSpace.ofResolved(config, params);
+        } catch (RuntimeException e) {
+            // Unknown, and then the guard resolves the configuration itself.
+            return null;
+        }
+    }
+
+    /**
+     * The grant check of {@link #getOrCreate}, without building or looking up a
+     * model: for a caller that holds a model across many calls (an ingestion run)
+     * and must notice a grant narrowed meanwhile.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
+     */
+    public void requireGranted(RagConfiguration config, SecretAccess access) {
+        requireGranted(config, credentialBinding(config), access);
+    }
+
+    /**
+     * The embedding parameters with their global variables expanded: what a model
+     * is built from and cached under. See
+     * {@link EmbeddingStoreFactory#credentialBinding}.
+     */
+    public Map<String, String> credentialBinding(RagConfiguration config) {
         Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
-        Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        Map<String, String> expanded = globalVariableResolver.resolveAll(rawParams);
+        return expanded != null ? expanded : rawParams;
+    }
+
+    /**
+     * The binding {@code model} was built with — the expanded parameters it was
+     * cached under — for as long as the model is alive, whether or not its cache
+     * entry still is; {@code null} for a model this factory did not build. See
+     * {@link EmbeddingStoreFactory#bindingOf}.
+     */
+    public Map<String, String> bindingOf(EmbeddingModel model) {
+        return model == null ? null : bindings.getIfPresent(model);
+    }
+
+    /**
+     * The grant check against a binding recorded earlier; see
+     * {@link #credentialBinding}.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}, or
+     *             when {@code binding} is {@code null}
+     */
+    public void requireGranted(RagConfiguration config, Map<String, String> binding, SecretAccess access) {
+        if (binding == null) {
+            // Never the current expansion instead: a ${vars:...} repointed since the
+            // model was built names another secret than the one it carries, and its
+            // grant says nothing about the credential the caller is about to use
+            // (#1179). Every model this factory builds keeps its binding, so this is a
+            // model it did not build.
+            throw new SecretResolver.SecretNotGrantedException("The credential the embedding model '" + config.getEmbeddingProvider()
+                    + "' was built with could not be verified (no binding is recorded for it). Retry the ingestion.");
+        }
+        secretResolver.requireGranted(binding, access, "embedding model '" + config.getEmbeddingProvider() + "'");
+    }
+
+    private EmbeddingModel build(RagConfiguration config, Map<String, String> expandedParams, EmbeddingInputType inputType, SecretAccess access) {
+        Map<String, String> params = expandedParams;
+        // Before vault references are resolved, as VectorSpaceGuard resolves them.
+        VectorSpace space = spaceOrNull(config, params);
         ConnectionParameterGuard.rejectConnectionReferences(params);
         // Trimmed, as RagConfiguration validates it: " openai" must not save and then
         // fail here as an unsupported provider.
@@ -188,18 +397,34 @@ public class EmbeddingModelFactory {
         // Checked BEFORE vault references are resolved: the conflict message quotes
         // the model values, and an editor must not be able to read a secret's
         // plaintext back by putting its reference into 'model' (RAG search and
-        // ingestion status return this message to the caller).
+        // ingestion status return this message to the caller). For the same reason
+        // findProblem refuses a vault reference in any parameter but the provider's
+        // credential (apiKey) — after variable expansion, so a ${vars:} holding one
+        // is caught: resolved into 'model' it comes back in the provider's own
+        // "model does not exist" error.
         String problem = EmbeddingParameters.findProblem(provider, params);
         if (problem != null) {
             throw new IllegalArgumentException(problem);
         }
-        params = SecretResolver.requireResolved(secretResolver.resolveSecrets(params), "embedding model '" + provider + "'");
+        // Each secret captured as substituted (SecretCapture), so a failure echoing it
+        // after a rotation is still scrubbed of exactly what this client holds.
+        List<String> captured = new ArrayList<>();
+        List<String> heldOnly = new ArrayList<>();
+        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of(), access),
+                "embedding model '" + provider + "'");
         Set<String> unrecognised = EmbeddingParameters.unrecognised(provider, params);
         if (!unrecognised.isEmpty()) {
             LOGGER.warnf("Embedding provider %s ignores embeddingParameters %s (supported: %s)", provider,
                     sanitize(unrecognised.toString()), new TreeSet<>(EmbeddingParameters.honoured(provider)));
         }
         LOGGER.infof("Building embedding model for provider: %s", provider);
+
+        boolean ingestion = inputType == EmbeddingInputType.DOCUMENT;
+        int ingestionRetries = ingestion ? ingestionMaxRetries(params) : 0;
+        // From the resolved parameters, so two references to one key share a quota;
+        // the key itself is only ever hashed into it.
+        String throttleKey = ingestion ? ProviderThrottleKey.of(provider, params) : null;
+        params = providerParameters(provider, params, inputType);
 
         EmbeddingModel model = switch (provider) {
             case "openai" -> buildOpenAi(params);
@@ -212,21 +437,90 @@ public class EmbeddingModelFactory {
             case "vertex" -> buildVertex(params);
             default -> throw new IllegalArgumentException("Unsupported embedding provider: " + provider + ". " + SUPPORTED_PROVIDERS_HINT);
         };
-
+        EmbeddingModel returned;
         if (pinsNonRetrievalTaskType(provider, params)) {
             LOGGER.infof("Embedding provider %s pins taskType=%s; leaving the %s role unset so the configured task type stands",
                     provider, params.get("taskType"), inputType);
-            return model;
+            returned = model;
+        } else {
+            returned = InputTypedEmbeddingModel.wrapIfSupported(model, inputType);
         }
-        return InputTypedEmbeddingModel.wrapIfSupported(model, inputType);
+        // What the client holds, for a caller that holds it to pin to its failure
+        // (ResolvedCredentials#heldBy): a failure after a rotation echoes this value.
+        // Recorded against the object callers receive — a Gemini or Cohere model comes
+        // back wrapped — and against the provider model inside it. heldOnly (short
+        // members of a vaulted header map) is held by this client only, never recorded
+        // process-wide.
+        if (resolvedCredentials != null) {
+            resolvedCredentials.record(model, captured);
+            resolvedCredentials.recordHeld(model, heldOnly);
+            if (returned != model) {
+                resolvedCredentials.record(returned, captured);
+                resolvedCredentials.recordHeld(returned, heldOnly);
+            }
+        }
+        // Outside the role decorator, and for ingestion only: a query answers a user
+        // who is waiting, so retrieval never sleeps on a throttle.
+        // The cooldown is shared across runs and nodes: the first throttle any of
+        // them meets stops the others asking (IProviderCooldownStore).
+        EmbeddingModel result = returned;
+        if (ingestion) {
+            result = ThrottledEmbeddingModel.wrap(returned, provider, ingestionRetries,
+                    RETRIES_OWNED_BY_DECORATOR.contains(provider), meterRegistry, unboundMaxWait, embedBatchSize)
+                    .sharingCooldown(providerCooldowns, throttleKey);
+            if (resolvedCredentials != null) {
+                resolvedCredentials.record(result, captured);
+                resolvedCredentials.recordHeld(result, heldOnly);
+            }
+        }
+        if (space != null) {
+            spaces.put(result, space);
+        }
+        return result;
+    }
+
+    /**
+     * The shared provider cooldowns. Field-injected like {@link #meterRegistry};
+     * null in tests that construct the factory directly, which then share nothing.
+     */
+    @Inject
+    ProviderCooldowns providerCooldowns;
+
+    /**
+     * The retries {@link ThrottledEmbeddingModel} allows one ingestion call: the
+     * configured {@code maxRetries}, or
+     * {@link ThrottledEmbeddingModel#DEFAULT_MAX_RETRIES}.
+     */
+    private int ingestionMaxRetries(Map<String, String> params) {
+        return Math.max(0, parseIntParam(params, "maxRetries", ThrottledEmbeddingModel.DEFAULT_MAX_RETRIES));
+    }
+
+    /**
+     * The parameters the provider's builder is given for a role. For ingestion on a
+     * provider whose retries the decorator takes over, {@code maxRetries} is
+     * {@code 0}: langchain4j would otherwise spend the quota on retries half a
+     * second apart before the decorator could wait for the delay the provider asked
+     * for. The query role gets the configuration unchanged.
+     * <p>
+     * Package-private and static so it is graded without building a client.
+     */
+    static Map<String, String> providerParameters(String provider, Map<String, String> params,
+                                                  EmbeddingInputType inputType) {
+        if (inputType != EmbeddingInputType.DOCUMENT || !RETRIES_OWNED_BY_DECORATOR.contains(provider)) {
+            return params;
+        }
+        Map<String, String> withoutRetries = new HashMap<>(params);
+        withoutRetries.put("maxRetries", "0");
+        return withoutRetries;
     }
 
     /**
      * Refuses the build when a referenced secret's {@code allowedHosts} does not
      * name the configured endpoint, before any reference is resolved. A
      * configuration with no endpoint parameter ({@link EndpointParameters}) uses
-     * the provider's own endpoint, which an editor cannot choose, so there is
-     * nothing to check — as in {@link ChatModelRegistry}.
+     * the provider's own endpoint ({@link #defaultEndpoint}), which is checked too:
+     * the editor chooses the provider, so a key restricted to one vendor must not
+     * reach another vendor's fixed host — as in {@link ChatModelRegistry}.
      *
      * @param params
      *            the embedding parameters with global variables resolved and vault
@@ -244,6 +538,12 @@ public class EmbeddingModelFactory {
             if (EndpointParameters.isEndpointKey(parameter.getKey()) && !isBlank(endpoint)) {
                 vaultHostAllowlist.requireAllowed(params, endpoint.trim(), "embedding model '" + provider + "'");
             }
+        }
+        // And the provider's own default, which the editor chose by choosing the
+        // provider. A secret without allowedHosts passes as before.
+        String defaultEndpoint = defaultEndpoint(provider, params);
+        if (defaultEndpoint != null) {
+            vaultHostAllowlist.requireAllowed(params, defaultEndpoint, "embedding model '" + provider + "'");
         }
     }
 
@@ -296,7 +596,7 @@ public class EmbeddingModelFactory {
         if (configured == null || configured.isBlank()) {
             return false;
         }
-        String modelName = EmbeddingParameters.modelName(params, "gemini-embedding-2");
+        String modelName = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("gemini"));
         if (modelName.contains("embedding-2")) {
             return false;
         }
@@ -328,7 +628,7 @@ public class EmbeddingModelFactory {
         // The bounded client re-checks the destination on every request: the model is
         // cached, and a baseUrl validated once at build would otherwise be re-resolved
         // unchecked on each new connection (DNS rebinding).
-        var builder = OpenAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "text-embedding-3-small"))
+        var builder = OpenAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("openai")))
                 .apiKey(params.get("apiKey")).httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
         String baseUrl = params.get("baseUrl");
         if (!isBlank(baseUrl)) {
@@ -363,7 +663,7 @@ public class EmbeddingModelFactory {
      */
     private EmbeddingModel buildAzureOpenAi(Map<String, String> params) {
         var builder = AzureOpenAiEmbeddingModel.builder()
-                .deploymentName(params.getOrDefault("deploymentName", "text-embedding-3-small")).apiKey(params.get("apiKey"));
+                .deploymentName(params.getOrDefault("deploymentName", EmbeddingParameters.AZURE_DEFAULT_DEPLOYMENT)).apiKey(params.get("apiKey"));
 
         String endpoint = params.get("endpoint");
         if (!isBlank(endpoint)) {
@@ -393,11 +693,13 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildOllama(Map<String, String> params) {
-        String baseUrl = params.getOrDefault("baseUrl", "http://localhost:11434");
+        // Blank is omitted, as for every other provider and as egressTarget reads it:
+        // a blank kept as the URL failed only when the model was first used.
+        String baseUrl = isBlank(params.get("baseUrl")) ? DEFAULT_BASE_URLS.get("ollama") : params.get("baseUrl");
         // Never the cloud instance-metadata service; with
         // eddi.security.ssrf-protection.enabled no private address either.
         targetPolicy.validateUrl(baseUrl);
-        var builder = OllamaEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "nomic-embed-text"))
+        var builder = OllamaEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("ollama")))
                 .baseUrl(baseUrl).httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
         applyTimeout(params, builder::timeout);
         applyInt(params, "maxRetries", builder::maxRetries);
@@ -428,7 +730,7 @@ public class EmbeddingModelFactory {
         Integer outputDimensionality = parseIntParam(params, "outputDimensionality", 3072);
 
         var builder = GoogleAiEmbeddingModel.builder()
-                .modelName(EmbeddingParameters.modelName(params, "gemini-embedding-2"))
+                .modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("gemini")))
                 .apiKey(params.get("apiKey"))
                 .outputDimensionality(outputDimensionality)
                 .taskType(taskType);
@@ -458,7 +760,7 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildMistral(Map<String, String> params) {
-        var builder = MistralAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "mistral-embed"))
+        var builder = MistralAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("mistral")))
                 .apiKey(params.get("apiKey"));
         // Re-checks the destination per request, as for OpenAI (DNS rebinding).
         builder.httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
@@ -485,8 +787,8 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildBedrock(Map<String, String> params) {
-        String model = EmbeddingParameters.modelName(params, "amazon.titan-embed-text-v2:0");
-        String region = params.getOrDefault("region", "us-east-1");
+        String model = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("bedrock"));
+        String region = params.getOrDefault("region", DEFAULT_BEDROCK_REGION);
         var builder = BedrockTitanEmbeddingModel.builder().model(model).region(Region.of(region));
         applyInt(params, "dimensions", builder::dimensions);
         return builder.build();
@@ -509,7 +811,7 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildCohere(Map<String, String> params) {
-        var builder = CohereEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "embed-english-v3.0"))
+        var builder = CohereEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("cohere")))
                 .apiKey(params.get("apiKey"));
         applyBaseUrl(params, builder::baseUrl);
         applyTimeout(params, builder::timeout);
@@ -535,8 +837,8 @@ public class EmbeddingModelFactory {
      */
     private EmbeddingModel buildVertex(Map<String, String> params) {
         String project = params.get("project");
-        String location = params.getOrDefault("location", "us-central1");
-        String model = EmbeddingParameters.modelName(params, "text-embedding-005");
+        String location = params.getOrDefault("location", DEFAULT_VERTEX_LOCATION);
+        String model = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("vertex"));
         if (project == null || project.isBlank()) {
             throw new IllegalArgumentException("Vertex AI embedding requires 'project' parameter");
         }

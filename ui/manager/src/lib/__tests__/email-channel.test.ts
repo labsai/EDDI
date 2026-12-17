@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   EMAIL_FIXED_KEYS,
+  EMAIL_MAX_ALIASES,
   aiDisclosureEnabled,
   emailConfigProblems,
+  emailControlProblems,
   emailMode,
+  emailTargetProblems,
   initialEmailPlatformConfig,
   isOpenTrigger,
+  isPlusAddressOf,
   isSenderPattern,
+  repliesToThread,
+  smimeSign,
   withEmailFixedKeys,
+  withoutEmailTargetRules,
+
+  withSmime,
 } from "@/lib/email-channel";
 
 const VALID = {
@@ -90,7 +99,7 @@ describe("email channel rules", () => {
   });
 
   it("always writes the transport and a mode, trigger unless conversation is chosen", () => {
-    expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", transport: "imap" });
+    expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", actWhen: "addressed", transport: "imap" });
     expect(withEmailFixedKeys({ ...VALID, transport: "graph" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
     expect(withEmailFixedKeys({ ...VALID, mode: "whatever" }).mode).toBe("trigger");
     expect(withEmailFixedKeys({ ...VALID, mode: "conversation", smtpHost: "smtp.example.com" }).mode).toBe("conversation");
@@ -98,7 +107,8 @@ describe("email channel rules", () => {
 
   it("drops the other mode's keys, so the backend never refuses a hidden value", () => {
     const trigger = withEmailFixedKeys({ ...VALID, smtpHost: "smtp.example.com", aiDisclosure: "", correlateThreads: "true" });
-    expect(trigger).toEqual({ ...VALID, mode: "trigger", transport: "imap", correlateThreads: "true" });
+    // smtpHost is a common key now: trigger mode keeps it for the self-test.
+    expect(trigger).toEqual({ ...VALID, mode: "trigger", transport: "imap", smtpHost: "smtp.example.com", correlateThreads: "true" });
     const conversation = withEmailFixedKeys({
       ...VALID,
       mode: "conversation",
@@ -134,6 +144,10 @@ describe("email conversation mode rules", () => {
 
   it("ignores conversation fields in trigger mode, and is never an open trigger", () => {
     expect(emailConfigProblems({ ...VALID, smtpHost: "" })).toEqual([]);
+    // An SMTP relay set in trigger mode (for the self-test) is still checked.
+    expect(emailConfigProblems({ ...VALID, smtpHost: "smtp.example.com" })).toEqual([]);
+    expect(emailConfigProblems({ ...VALID, smtpHost: "10.0.0.5" })).toEqual(["smtpHostIpLiteral"]);
+    expect(emailConfigProblems({ ...VALID, smtpHost: "smtp.example.com", smtpPort: "25" })).toEqual(["smtpPort"]);
     expect(isOpenTrigger({ ...CONVERSATION, requireAuthentication: "false" })).toBe(false);
   });
 
@@ -152,5 +166,113 @@ describe("email conversation mode rules", () => {
     expect(saved.mode).toBe("conversation");
     expect(saved.smtpHost).toBe("smtp.example.com");
     expect(saved.honorReplyTo).toBe("true");
+  });
+});
+
+describe("email reply audience rules (email v2 plan §9.1)", () => {
+  const CONVERSATION = { ...VALID, mode: "conversation", smtpHost: "smtp.example.com" };
+  const THREAD = { ...CONVERSATION, actWhen: "addressed", replyAudience: "thread", replyAllowedRecipients: "*@example.com" };
+
+  it("accepts a thread audience with actWhen addressed and an allowlist", () => {
+    expect(emailConfigProblems(THREAD)).toEqual([]);
+    expect(repliesToThread(THREAD)).toBe(true);
+    expect(repliesToThread(CONVERSATION)).toBe(false);
+    expect(repliesToThread({ ...THREAD, mode: "trigger" })).toBe(false);
+  });
+
+  it("needs actWhen addressed, an allowlist and the default identity mode", () => {
+    expect(emailConfigProblems({ ...THREAD, actWhen: "always" })).toEqual(["replyAudienceNeedsAddressed"]);
+    expect(emailConfigProblems({ ...THREAD, replyAllowedRecipients: "" })).toEqual(["replyAllowedRecipientsRequired"]);
+    expect(emailConfigProblems({ ...THREAD, identityMode: "integration" })).toEqual(["replyAudienceIdentityMode"]);
+    expect(emailConfigProblems({ ...THREAD, identityMode: "perSender" })).toEqual([]);
+  });
+
+  it("checks the patterns and the copy limit as the backend does", () => {
+    expect(emailConfigProblems({ ...THREAD, replyAllowedRecipients: "*@*" })).toEqual(["replyAllowedRecipientsInvalid"]);
+    expect(emailConfigProblems({ ...THREAD, replyAllowedRecipients: "example.com" })).toEqual(["replyAllowedRecipientsInvalid"]);
+    expect(emailConfigProblems({ ...THREAD, listAddresses: "lists" })).toEqual(["listAddressesInvalid"]);
+    expect(emailConfigProblems({ ...THREAD, maxReplyRecipients: "51" })).toEqual(["maxReplyRecipients"]);
+    expect(emailConfigProblems({ ...THREAD, maxReplyRecipients: "50" })).toEqual([]);
+  });
+
+  it("drops the thread-only keys unless the audience is the thread", () => {
+    const sender = withEmailFixedKeys({ ...THREAD, replyAudience: "sender", listAddresses: "all@example.com", maxReplyRecipients: "3" });
+    expect(sender.replyAllowedRecipients).toBeUndefined();
+    expect(sender.listAddresses).toBeUndefined();
+    expect(sender.maxReplyRecipients).toBeUndefined();
+    expect(withEmailFixedKeys(THREAD).replyAllowedRecipients).toBe("*@example.com");
+    const trigger = withEmailFixedKeys({ ...THREAD, mode: "trigger" });
+    expect(trigger.replyAudience).toBeUndefined();
+    expect(trigger.replyAllowedRecipients).toBeUndefined();
+  });
+});
+
+describe("email addressing rules", () => {
+  it("checks the aliases: plain addresses, at most 20, never the mailbox itself", () => {
+    expect(emailConfigProblems({ ...VALID, aliases: "ap@example.com, list@example.com" })).toEqual([]);
+    expect(emailConfigProblems({ ...VALID, aliases: "not an address" })).toEqual(["aliasesInvalid"]);
+    expect(emailConfigProblems({ ...VALID, aliases: "Invoices@Example.com" })).toEqual(["aliasIsAddress"]);
+    const many = Array.from({ length: EMAIL_MAX_ALIASES + 1 }, (_, i) => `a${i}@example.com`).join(",");
+    expect(emailConfigProblems({ ...VALID, aliases: many })).toEqual(["aliasesTooMany"]);
+  });
+
+  it("recognises plus-addresses of the mailbox only", () => {
+    expect(isPlusAddressOf("invoices+urgent@example.com", "invoices@example.com")).toBe(true);
+    expect(isPlusAddressOf("Invoices+Urgent@EXAMPLE.com", "invoices@example.com")).toBe(true);
+    expect(isPlusAddressOf("invoices+@example.com", "invoices@example.com")).toBe(false);
+    expect(isPlusAddressOf("sales+invoices@example.com", "invoices@example.com")).toBe(false);
+    expect(isPlusAddressOf("invoices+x@other.com", "invoices@example.com")).toBe(false);
+  });
+
+  it("checks the targets' mentions, addresses and allowed senders as the backend does", () => {
+    const pc = { ...VALID, aliases: "finance-agent@example.com" };
+    expect(
+      emailTargetProblems(
+        [
+          { mentions: ["Finance", "ap-team"], addresses: ["finance-agent@example.com"], allowedSenders: ["*@supplier.com"] },
+          { mentions: ["legal"], addresses: ["invoices+legal@example.com"] },
+        ],
+        pc,
+      ),
+    ).toEqual([]);
+    expect(emailTargetProblems([{ mentions: ["@finance"] }], pc)).toEqual(["mentionInvalid"]);
+    expect(emailTargetProblems([{ mentions: ["finance"] }, { mentions: ["FINANCE"] }], pc)).toEqual(["mentionDuplicate"]);
+    expect(emailTargetProblems([{ mentions: Array.from({ length: 11 }, (_, i) => `m${i}`) }], pc)).toEqual(["mentionsTooMany"]);
+    expect(emailTargetProblems([{ addresses: ["finance@example.com"] }], pc)).toEqual(["targetAddressNotReceived"]);
+    expect(emailTargetProblems([{ addresses: ["finance"] }], pc)).toEqual(["targetAddressInvalid"]);
+    expect(emailTargetProblems([{ addresses: ["finance-agent@example.com"] }, { addresses: ["Finance-Agent@example.com"] }], pc)).toEqual([
+      "targetAddressDuplicate",
+    ]);
+    expect(emailTargetProblems([{ allowedSenders: ["supplier.com"] }], pc)).toEqual(["targetAllowedSendersInvalid"]);
+  });
+
+  it("strips the email-only target fields for any other channel type", () => {
+    const target = { name: "a", mentions: ["x"], addresses: ["y@example.com"], allowedSenders: ["*@example.com"] };
+    expect(withoutEmailTargetRules(target)).toEqual({ name: "a" });
+    expect(target.mentions).toEqual(["x"]);
+  });
+});
+
+describe("emailControl.smime", () => {
+  it("defaults to signing on, and reads required and off", () => {
+    expect(smimeSign(null)).toBe(true);
+    expect(smimeSign({ smime: {} })).toBe(true);
+    expect(smimeSign({ smime: { sign: "required" } })).toBe("required");
+    expect(smimeSign({ smime: { sign: false } })).toBe(false);
+  });
+
+  it("mirrors the backend: required needs a connection, and a name follows the grammar", () => {
+    expect(emailControlProblems(null)).toEqual([]);
+    expect(emailControlProblems({ smime: { sign: "required" } })).toEqual(["smimeConnectionRequired"]);
+    expect(emailControlProblems({ smime: { sign: "required", connection: "mailbox-smime" } })).toEqual([]);
+    expect(emailControlProblems({ smime: { connection: "bad name/x" } })).toEqual(["smimeConnectionInvalid"]);
+  });
+
+  it("writes only what differs from the defaults, and keeps other sections", () => {
+    expect(withSmime(null, { sign: true })).toBeNull();
+    expect(withSmime(null, { sign: "required", connection: " cert " })).toEqual({ smime: { sign: "required", connection: "cert" } });
+    expect(withSmime({ smime: { sign: false } }, { sign: true })).toBeNull();
+    expect(withSmime({ senders: { allow: ["a@b.com"] } }, { sign: false })).toEqual({ senders: { allow: ["a@b.com"] }, smime: { sign: false } });
+    expect(withSmime({ senders: { allow: [] }, smime: { connection: "x" } }, { sign: true, connection: "" })).toEqual({ senders: { allow: [] } });
   });
 });

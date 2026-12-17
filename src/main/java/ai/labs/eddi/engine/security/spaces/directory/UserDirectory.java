@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces.directory;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.engine.security.spaces.Subjects;
@@ -262,7 +263,8 @@ public class UserDirectory {
         }
         recorded.put(observed.principal(), fingerprint);
         try {
-            executor.execute(() -> write(observed));
+            // the write runs later on another thread: carry the caller's org binding there
+            executor.execute(OrgPropagation.wrap(() -> write(observed)));
         } catch (RuntimeException e) {
             // A rejected task is not worth failing a request over; forget the
             // fingerprint so the next request tries again.
@@ -707,6 +709,19 @@ public class UserDirectory {
     }
 
     // --- GDPR ---------------------------------------------------------------
+
+    /**
+     * The stored entry for one principal, read through to the store — for a caller
+     * that decides access on it. Unlike {@link #lookup}, which serves cosmetic
+     * labels and treats a store failure as "unknown", a failure here propagates: an
+     * access decision must not read an outage as "no record".
+     */
+    public Optional<DirectoryUser> findForAccessCheck(String principal) {
+        if (!isActive() || principal == null || principal.isBlank()) {
+            return Optional.empty();
+        }
+        return store.find(principal);
+    }
 
     /** The stored entry for a principal, for a data export. */
     public Optional<DirectoryUser> export(String principal) {

@@ -159,7 +159,7 @@ class AgentOrchestratorCoverage2Test {
         lenient().when(memory.getAgentId()).thenReturn(null);
         lenient().when(memory.getAgentVersion()).thenReturn(null);
         lenient().when(memory.getCurrentStep()).thenReturn(currentStep);
-        lenient().when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any()))
+        lenient().when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> inv.getArgument(2));
         lenient().when(tenantQuotaService.getDefaultTenantId()).thenReturn("t");
         lenient().when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);
@@ -330,6 +330,25 @@ class AgentOrchestratorCoverage2Test {
         assertFalse(recordedArgs.contains("CeIJ4onq59Mf"),
                 "the trace is a display record — a credential in the model's arguments must not ride through it");
         assertTrue(recordedArgs.contains("<REDACTED>"));
+    }
+
+    /**
+     * A later turn's tool context matches its pin / exclude patterns against the
+     * call's source (and an http tool's endpoint), which the trace must therefore
+     * carry once the run ends.
+     */
+    @Test
+    void trace_recordsTheCallsSource() throws Exception {
+        var task = twoToolTask();
+        ChatModel chatModel = mock(ChatModel.class);
+        var calcReq = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"1+1\"}").build();
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(calcReq)).thenReturn(text("done"));
+
+        var result = orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("calc")), task, memory);
+
+        var callStep = result.trace().stream().filter(e -> "tool_call".equals(e.get("type"))).findFirst().orElseThrow();
+        assertEquals("builtin", callStep.get("source"));
+        assertFalse(callStep.containsKey("endpoint"), "only an httpcall tool has an endpoint");
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -533,12 +552,12 @@ class AgentOrchestratorCoverage2Test {
 
         // Discovery returns an empty result -> the a2aTools != null but empty-specs
         // arm (merge skipped) executes.
-        when(a2aToolProviderManager.discoverTools(any()))
+        when(a2aToolProviderManager.discoverTools(any(), any()))
                 .thenReturn(new A2AToolProviderManager.A2AToolsResult(List.of(), Map.of()));
 
         var setup = orchestrator.buildToolSetup(task, memory);
 
-        verify(a2aToolProviderManager, times(1)).discoverTools(any());
+        verify(a2aToolProviderManager, times(1)).discoverTools(any(), any());
         assertTrue(setup.toolSpecs().stream().anyMatch(s -> "calculate".equals(s.name())));
     }
 }

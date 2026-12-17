@@ -45,6 +45,9 @@ public class SharedArtifact {
      */
     public static final int HISTORY_CAP = 10;
 
+    /** Longest artifact name, in chars — a name, not a place for content. */
+    public static final int MAX_NAME_LENGTH = 200;
+
     /** The artifact's content type — how consumers should read {@link #content}. */
     public enum ArtifactType {
         TEXT, MARKDOWN, JSON
@@ -84,6 +87,19 @@ public class SharedArtifact {
     private List<ArtifactRevision> history = new ArrayList<>();
     private Instant createdAt;
     private Instant updatedAt;
+    /**
+     * The nested child discussion this artifact was made in, when it was carried up
+     * to this discussion as the child closed automatically after its GROUP member's
+     * turn; {@code null} for an artifact made here. A carried artifact does not
+     * count against this discussion's {@code maxArtifactsPerDiscussion}, which
+     * bounds what its own members create.
+     */
+    private String carriedFromGroupConversationId;
+
+    /** Whether this artifact was carried up from a nested child discussion. */
+    public boolean carried() {
+        return carriedFromGroupConversationId != null;
+    }
 
     /**
      * Applies an accepted edit: archives the current content into {@link #history}
@@ -203,5 +219,13 @@ public class SharedArtifact {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public String getCarriedFromGroupConversationId() {
+        return carriedFromGroupConversationId;
+    }
+
+    public void setCarriedFromGroupConversationId(String carriedFromGroupConversationId) {
+        this.carriedFromGroupConversationId = carriedFromGroupConversationId;
     }
 }

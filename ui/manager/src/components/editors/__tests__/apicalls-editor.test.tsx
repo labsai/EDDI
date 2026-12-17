@@ -1354,19 +1354,28 @@ describe("property instruction scope", () => {
   const onChange = vi.fn();
   beforeEach(() => vi.clearAllMocks());
 
-  it("does not offer the secret scope, which PrePostUtils stores in plain text", () => {
+  // PrePostUtils runs every pre/post instruction through
+  // PropertyInstructionExecutor, which vaults `scope: secret` and fails the turn
+  // rather than store it in clear (PrePostUtilsSecretScopeTest). The editor used
+  // to withhold the scope and tell authors to move credentials to a scope that
+  // really is plaintext.
+  it("offers the vaulted secret scope beside the plain ones", async () => {
+    const user = userEvent.setup();
     renderWithProviders(
       <PropertyInstructionsEditor
-        instructions={[{ name: "p", valueString: "v", scope: "step" }]}
+        instructions={[{ name: "token", fromObjectPath: "tokenResponse.access_token", scope: "conversation" }]}
         onChange={onChange}
       />,
     );
-    const select = within(screen.getByTestId("property-instruction-row")).getByDisplayValue("step") as HTMLSelectElement;
-    expect([...select.options].map((o) => o.value)).toEqual(["step", "conversation", "longTerm"]);
-    expect(screen.queryByTestId("property-instruction-secret-warning")).not.toBeInTheDocument();
+    const select = within(screen.getByTestId("property-instruction-row")).getByTestId("instruction-scope") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["step", "conversation", "longTerm", "secret"]);
+    expect([...select.options].every((o) => !o.disabled)).toBe(true);
+
+    await user.selectOptions(select, "secret");
+    expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ name: "token", scope: "secret" })]);
   });
 
-  it("keeps a stored secret scope visible, unselectable, and warns about it", () => {
+  it("says a stored secret scope is vaulted, without telling the author to change it", () => {
     renderWithProviders(
       <PropertyInstructionsEditor
         instructions={[{ name: "token", valueString: "{response.token}", scope: "secret" }]}
@@ -1375,10 +1384,21 @@ describe("property instruction scope", () => {
     );
     const select = within(screen.getByTestId("property-instruction-row")).getByTestId("instruction-scope") as HTMLSelectElement;
     expect(select.value).toBe("secret");
-    expect([...select.options].find((o) => o.value === "secret")!.disabled).toBe(true);
-    expect(screen.getByTestId("property-instruction-secret-warning")).toHaveTextContent(/plain text/);
+    expect(screen.getByTestId("property-instruction-secret-hint")).toHaveTextContent(/vault/i);
+    expect(screen.queryByText(/plain text/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("property-instruction-secret-to-path")).not.toBeInTheDocument();
     // Opening it does not rewrite it.
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("warns when a vaulted value would also be written to a path, which the backend refuses", () => {
+    renderWithProviders(
+      <PropertyInstructionsEditor
+        instructions={[{ name: "token", fromObjectPath: "r.token", toObjectPath: "x.token", scope: "secret" }]}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByTestId("property-instruction-secret-to-path")).toBeInTheDocument();
   });
 });
 
@@ -1472,5 +1492,77 @@ describe("HTTP code filter skip list", () => {
     await user.click(screen.getByTestId("http-code-filter-default-skip"));
     expect(latest[0]!.httpCodeValidator!.skipOnHttpCode).toBeUndefined();
     expect(screen.getByTestId("http-code-filter-skip").getAttribute("placeholder")).toContain("404");
+  });
+});
+
+describe("status code lists, typed key by key", () => {
+  // The fields are fed the parsed list straight back by their parent. A field
+  // controlled by `codes.join(", ")` dropped the comma on every keystroke
+  // ("200," parses to the same list as "200"), so `200, 404` became 200404.
+  function FilterHarness({ seen }: { seen: PropertyInstruction[][] }) {
+    const [instructions, setInstructions] = useState<PropertyInstruction[]>([
+      { name: "found", valueString: "false", scope: "step", fromObjectPath: "a", httpCodeValidator: { skipOnHttpCode: [] } },
+    ]);
+    return (
+      <PropertyInstructionsEditor
+        instructions={instructions}
+        onChange={(next) => {
+          seen.push(next);
+          setInstructions(next);
+        }}
+      />
+    );
+  }
+
+  function RetryHarness({ seen }: { seen: RetryApiCallInstruction[] }) {
+    const [retry, setRetry] = useState<RetryApiCallInstruction>({ maxRetries: 3 });
+    return (
+      <RetryApiCallEditor
+        retry={retry}
+        onChange={(next) => {
+          if (next) seen.push(next);
+          setRetry(next ?? {});
+        }}
+      />
+    );
+  }
+
+  it("stores two run codes, not one joined number", async () => {
+    const user = userEvent.setup();
+    const seen: PropertyInstruction[][] = [];
+    renderWithProviders(<FilterHarness seen={seen} />);
+    const run = screen.getByTestId("http-code-filter-run");
+    await user.type(run, "200, 404");
+    expect(run).toHaveValue("200, 404");
+    expect(seen[seen.length - 1]![0]!.httpCodeValidator!.runOnHttpCode).toEqual([200, 404]);
+  });
+
+  it("stores two skip codes, not one joined number", async () => {
+    const user = userEvent.setup();
+    const seen: PropertyInstruction[][] = [];
+    renderWithProviders(<FilterHarness seen={seen} />);
+    const skip = screen.getByTestId("http-code-filter-skip");
+    await user.type(skip, "500,502");
+    expect(seen[seen.length - 1]![0]!.httpCodeValidator!.skipOnHttpCode).toEqual([500, 502]);
+  });
+
+  it("stores two retry codes, not one joined number", async () => {
+    const user = userEvent.setup();
+    const seen: RetryApiCallInstruction[] = [];
+    renderWithProviders(<RetryHarness seen={seen} />);
+    const codes = screen.getByTestId("retry-on-codes");
+    await user.type(codes, "502, 503");
+    expect(codes).toHaveValue("502, 503");
+    expect(seen[seen.length - 1]!.retryOnHttpCodes).toEqual([502, 503]);
+  });
+
+  it("tidies the text to the stored list when the field is left", async () => {
+    const user = userEvent.setup();
+    const seen: RetryApiCallInstruction[] = [];
+    renderWithProviders(<RetryHarness seen={seen} />);
+    const codes = screen.getByTestId("retry-on-codes");
+    await user.type(codes, "502,,503 ,");
+    await user.tab();
+    expect(codes).toHaveValue("502, 503");
   });
 });

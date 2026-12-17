@@ -21,17 +21,24 @@ export interface StepMessage {
   /** An agent bubble that reports a failed turn. */
   isError?: boolean;
   images?: readonly unknown[];
+  /**
+   * The message belongs to a turn the server did not store: it was stopped, and
+   * a cancelled turn is discarded. It is still on screen, but it is no step.
+   */
+  discarded?: boolean;
 }
 
 /**
  * The step of every message, by position. A "system" message and anything
  * with a `kind` (a client notice, a recorded decision) belong to no step
- * (null): they are the client talking, not the agent.
+ * (null): they are the client talking, not the agent. Neither does a message
+ * of a `discarded` turn: the server stored nothing for it, so counting its
+ * question would number every later reply one step too high.
  */
 export function stepIndexes(messages: readonly StepMessage[]): (number | null)[] {
   let step = 0;
   return messages.map((message) => {
-    if (message.role === "system" || message.kind) return null;
+    if (message.role === "system" || message.kind || message.discarded) return null;
     if (typeof message.stepIndex === "number") {
       step = message.stepIndex;
     } else if (message.role === "user") {

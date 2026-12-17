@@ -8,6 +8,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IRestConversationRatingAdmin;
 import ai.labs.eddi.engine.api.IRestConversationRatingAdmin.ReviewRequest;
 import ai.labs.eddi.engine.api.RatingQueryParams;
+import ai.labs.eddi.engine.org.OrgBound;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -46,6 +47,8 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
+@OrgBound
 public class McpRatingTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpRatingTools.class);
@@ -150,6 +153,7 @@ public class McpRatingTools {
             + "with the time) or reopen it as NEW, and/or set a review note (at most 2000 characters; an empty note clears it). "
             + "Needs EDIT permission on the rating's agent. If the person re-rated or withdrew the rating meanwhile, nothing is "
             + "changed and the error is RATING_CHANGED: read it again and decide again.")
+    @McpAudited(target = 0)
     public String reviewConversationRating(@ToolArg(description = "Rating id, from list_conversation_ratings (required)") String ratingId,
                                            @ToolArg(description = "REVIEWED or NEW; omit to change only the note",
                                                     required = false) String reviewStatus,

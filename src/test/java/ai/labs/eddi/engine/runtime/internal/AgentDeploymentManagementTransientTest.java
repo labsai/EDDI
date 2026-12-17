@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.deployment.mongo.DeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
@@ -16,6 +17,7 @@ import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.migration.WorkspaceAccessIndexMigration;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
 import ai.labs.eddi.engine.cluster.DownSharedKv;
 import ai.labs.eddi.engine.cluster.InMemorySharedKv;
@@ -47,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -92,7 +95,7 @@ class AgentDeploymentManagementTransientTest {
         transients = new TransientDeployments(new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10), kvClock::get),
                 Duration.ofMinutes(10), "n1");
         management.transientDeployments = transients;
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenAnswer(inv -> List.copyOf(served));
         when(agentFactory.getAllDeployedAgents(Environment.test)).thenReturn(List.of());
         when(agentFactory.getAgent(any(), any(), any())).thenAnswer(inv -> served.stream()
@@ -149,6 +152,79 @@ class AgentDeploymentManagementTransientTest {
 
         verify(agentFactory).undeployAgent(Environment.production, "agent7", 3);
         assertTrue(served.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a tombstone does not undeploy an agent whose persistent row cannot be read")
+    void tombstoneIsHeldWhileTheAgentsRowIsUnreadable() throws Exception {
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0);
+        assertEquals(1, served.size());
+
+        // Undeployed on another node, then redeployed persistently there; the row is
+        // one this release cannot read, so the deployed-only read leaves it out.
+        transients.markUndeployed("production", "agent7", 3);
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent7", 3, "PAUSED"))));
+        sweepAt(T0.plusSeconds(10));
+        sweepAt(T0.plusSeconds(20));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // The read fails outright: no information, still held.
+        when(deploymentStore.readReadableDeploymentInfos()).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        sweepAt(T0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // Readable, and nothing keeps it: the tombstone applies.
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
+        sweepAt(T0.plusSeconds(40));
+        verify(agentFactory).undeployAgent(Environment.production, "agent7", 3);
+    }
+
+    @Test
+    @DisplayName("a held tombstone is still applied once the rows can be read, even after the tombstone expired")
+    void heldTombstoneOutlivesItsExpiry() throws Exception {
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0);
+        assertEquals(1, served.size());
+
+        transients.markUndeployed("production", "agent7", 3);
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent7", 3, "PAUSED"))));
+        sweepAt(T0.plusSeconds(10));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // The tombstone expires while the row is still unreadable: still held, and the
+        // expired record is not re-created.
+        sweepAt(T0.plus(Duration.ofMinutes(11)));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+        assertTrue(transients.read("production", "agent7", 3).isEmpty());
+
+        // The row reads again and keeps nothing: the removal this node owes applies.
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
+        sweepAt(T0.plus(Duration.ofMinutes(12)));
+        verify(agentFactory).undeployAgent(Environment.production, "agent7", 3);
+    }
+
+    @Test
+    @DisplayName("a held tombstone is dropped when the deployment is recorded DEPLOYED again")
+    void heldTombstoneIsDroppedByARedeploy() throws Exception {
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0);
+
+        transients.markUndeployed("production", "agent7", 3);
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent7", 3, "PAUSED"))));
+        sweepAt(T0.plusSeconds(10));
+
+        // Redeployed with autoDeploy=false on another node; its record later expires
+        // unrefreshed (no node rewrote it), and the rows read again.
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0.plusSeconds(20));
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
+        sweepAt(T0.plusSeconds(30));
+        sweepAt(T0.plus(Duration.ofMinutes(30)));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
     }
 
     @Test

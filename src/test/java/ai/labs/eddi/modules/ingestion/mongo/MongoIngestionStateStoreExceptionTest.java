@@ -56,6 +56,7 @@ class MongoIngestionStateStoreExceptionTest {
         when(database.getCollection("rag_ingestion_documents")).thenReturn(documents);
         when(database.getCollection("rag_ingestion_sources")).thenReturn(mock(MongoCollection.class));
         when(database.getCollection("rag_ingestion_spend")).thenReturn(mock(MongoCollection.class));
+        when(database.getCollection("rag_ingestion_pending_cleanups")).thenReturn(mock(MongoCollection.class));
 
         // nextGeneration runs before the insert and must not be what fails.
         FindIterable<Document> iterable = mock(FindIterable.class);

@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionExceptio
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -78,6 +80,42 @@ class GroupConversationSchemaMigrationsTest {
         assertTrue(child.getSchemaVersion() > 5, "a v5 pod must see a document carrying inheritedMaxTurns as newer than it understands");
         var result = GroupConversationSchemaMigrations.prepareForResume(child);
         assertEquals(7, result.getInheritedMaxTurns(), "resuming on this version keeps the inherited cap");
+    }
+
+    /**
+     * The two team-cadence fields riding v6: both survive the document's JSON round
+     * trip, and a document carrying them claims a version a released (v5) pod
+     * refuses.
+     */
+    @Test
+    void cadenceRunFields_surviveTheRoundTripAndClaimAVersionAboveFive() throws Exception {
+        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setRequiresGroupLease(true);
+        gc.setState(GroupConversation.GroupConversationState.CLOSED);
+        gc.setClosedFromState(GroupConversation.GroupConversationState.COMPLETED);
+        var mapper = new ObjectMapper().findAndRegisterModules();
+
+        var read = mapper.readValue(mapper.writeValueAsString(gc), GroupConversation.class);
+
+        assertTrue(read.isRequiresGroupLease());
+        assertEquals(GroupConversation.GroupConversationState.COMPLETED, read.getClosedFromState());
+        assertTrue(read.getSchemaVersion() > 5, "a v5 pod must refuse a document carrying the cadence fields");
+    }
+
+    /**
+     * {@code attachmentSelectors} is resume-consumed (v7): a pod that predates it
+     * re-saves a paused document without the list, and the resumed leg then
+     * rebuilds a part as the whole file. Such a pod (v6) must refuse the document.
+     */
+    @Test
+    void attachmentSelectorDocuments_claimAVersionAboveSix() throws Exception {
+        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setAttachmentSelectors(new ArrayList<>());
+
+        assertTrue(gc.getSchemaVersion() > 6, "a v6 pod must see a document carrying attachmentSelectors as newer than it understands");
+        var result = GroupConversationSchemaMigrations.prepareForResume(gc(6));
+        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v6 document rides the identity hop");
+        assertNull(result.getAttachmentSelectors(), "and has no list: it rebuilds as it did before");
     }
 
     @Test

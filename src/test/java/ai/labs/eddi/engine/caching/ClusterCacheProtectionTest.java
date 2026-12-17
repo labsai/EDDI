@@ -69,6 +69,10 @@ class ClusterCacheProtectionTest {
         ICache<String, String> dedup = factory.getCache("webhook-event-dedup", Duration.ofMinutes(10));
         assertThrows(ClusterUnavailableException.class, () -> dedup.putIfAbsent("k", ""));
 
+        ICache<String, Boolean> teams = factory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, Duration.ofMinutes(10));
+        assertThrows(ClusterUnavailableException.class, () -> teams.putIfAbsent("k", Boolean.TRUE),
+                "a Teams claim checked on one node only would let a redelivery run a second agent turn");
+
         ICache<String, String> slack = factory.getCache("slack-event-dedup", Duration.ofMinutes(10));
         assertNull(slack.putIfAbsent("k", ""), "Slack's de-duplication keeps its node-local fallback");
     }

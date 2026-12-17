@@ -5,6 +5,8 @@
 package ai.labs.eddi.ui;
 
 import ai.labs.eddi.configs.branding.BrandRequest;
+import ai.labs.eddi.engine.org.OrgBound;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.ForbiddenException;
@@ -24,9 +26,14 @@ import java.util.Optional;
  * @author ginccc
  */
 @ApplicationScoped
+@OrgBound
 public class RestManagerResource implements IRestManagerResource {
     private static final Logger LOGGER = Logger.getLogger(RestManagerResource.class);
     private static final String SPA_CLIENT_ID = "eddi-frontend";
+    static final String REFERRER_POLICY = "Referrer-Policy";
+    static final String NO_REFERRER = "no-referrer";
+    static final String ROBOTS = "X-Robots-Tag";
+    static final String NOINDEX = "noindex, nofollow";
 
     /** Classpath prefix the Manager's static assets live under. */
     private static final String RESOURCE_BASE = "META-INF/resources";
@@ -72,6 +79,39 @@ public class RestManagerResource implements IRestManagerResource {
                 .type("application/javascript")
                 .header("Cache-Control", "no-cache, must-revalidate")
                 .build();
+    }
+
+    @Override
+    public Response fetchOwnerReportPage(HttpServerRequest request) {
+        try {
+            return ownerReportHeaders(serveManagerIndex(), request);
+        } catch (IOException e) {
+            LOGGER.error("Failed to serve the owner report page", e);
+            throw new InternalServerErrorException("An error occurred while accessing the resource");
+        }
+    }
+
+    @Override
+    public Response fetchOwnerReportSubPage(HttpServerRequest request) {
+        // Never a file: the same page, whatever follows. The rest is not even bound.
+        return fetchOwnerReportPage(request);
+    }
+
+    /**
+     * {@code Referrer-Policy: no-referrer} and {@code X-Robots-Tag: noindex} on the
+     * owner report page. The deployment-wide
+     * {@code quarkus.http.header.Referrer-Policy} is already on the Vert.x response
+     * when this runs, so the value is <em>set</em> there, replacing it, rather than
+     * added to the JAX-RS response as a second header (as
+     * {@code RestSharedHealthReport} does for the report itself). Without a request
+     * (unit tests) both go on the JAX-RS response.
+     */
+    static Response ownerReportHeaders(Response response, HttpServerRequest request) {
+        if (request != null && request.response() != null) {
+            request.response().headers().set(REFERRER_POLICY, NO_REFERRER).set(ROBOTS, NOINDEX);
+            return response;
+        }
+        return Response.fromResponse(response).header(REFERRER_POLICY, NO_REFERRER).header(ROBOTS, NOINDEX).build();
     }
 
     @Override

@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.datastore.IResourceStore;
 import jakarta.enterprise.inject.Instance;
@@ -170,6 +172,10 @@ class ClusterConversationCoordinatorTest {
         volatile boolean reject;
         /** Submissions whose callback did not mark them as turns (WS2). */
         final AtomicInteger plainCallbacks = new AtomicInteger();
+        /**
+         * The org binding each submission was made under; BaseRuntime carries it on.
+         */
+        final List<Optional<OrgId>> boundAtSubmission = new CopyOnWriteArrayList<>();
 
         @Override
         public void init() {
@@ -207,6 +213,7 @@ class ClusterConversationCoordinatorTest {
             if (!(done instanceof ITurnExecution)) {
                 plainCallbacks.incrementAndGet();
             }
+            boundAtSubmission.add(OrgContext.current());
             return pool.submit(() -> {
                 try {
                     T result = callable.call();
@@ -449,6 +456,25 @@ class ClusterConversationCoordinatorTest {
     }
 
     @Test
+    @DisplayName("a turn waiting for its lease is submitted under its enqueuer's org binding, wherever the lease arrives (plan §6.3)")
+    void aTurnWaitingForItsLeaseKeepsItsEnqueuersBinding() throws Exception {
+        leases.grantImmediately = false;
+        Turn turn = new Turn("bound", log);
+        OrgContext.callAs(OrgId.DEFAULT, () -> {
+            coordinator.submitInOrder("conv-org", turn);
+            return null;
+        });
+        assertEquals(1, leases.pending.size());
+
+        // the lease arrives on an unbound thread
+        leases.pending.get(0).complete(leases.handle("c.conv-org"));
+        await(turn);
+
+        assertEquals(List.of(Optional.of(OrgId.DEFAULT)), runtime.boundAtSubmission);
+        assertEquals("conv-org", turn.lease.get().conversationId(), "the lease reached the original task");
+    }
+
+    @Test
     @DisplayName("a lease that does not come in time discards the turn as busy — not dead-lettered — and the queue moves on")
     void acquireTimeoutDiscardsWithoutDeadLetter() throws Exception {
         leases.grantImmediately = false;
@@ -588,6 +614,30 @@ class ClusterConversationCoordinatorTest {
         assertEquals(1, entries.size());
         assertTrue(entries.get(0).id().startsWith("local-"));
         assertTrue(coordinator.discardDeadLetter(entries.get(0).id()));
+    }
+
+    @Test
+    @DisplayName("a dead letter on the shared stream is redacted like the node-local ring's")
+    void deadLetterOnTheStreamIsRedacted() throws Exception {
+        // Assembled at runtime: a literal in this shape trips the repository's secret
+        // scan.
+        String key = "sk-" + "abcdefghij" + "1234567890" + "abcdef";
+        List<DeadLetterEntry> announced = new CopyOnWriteArrayList<>();
+        coordinator.onDeadLetter(announced::add);
+        Turn t = new Turn("boom", log);
+        t.failWith = new IllegalStateException("401 calling provider with key " + key);
+        coordinator.submitInOrder("conv1", t);
+        await(t);
+        awaitIdle();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while ((store.entries.isEmpty() || announced.isEmpty()) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, store.entries.size());
+        String stored = store.entries.get(0).error();
+        assertFalse(stored.contains(key), stored);
+        assertTrue(stored.startsWith("401 calling provider with key "), stored);
+        assertFalse(announced.get(0).error().contains(key), announced.get(0).error());
     }
 
     @Test

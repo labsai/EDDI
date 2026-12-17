@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.memory.model.ConversationLog;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import org.junit.jupiter.api.DisplayName;
@@ -511,6 +512,105 @@ class ConversationLogGeneratorTest {
             // First content item should be the image file
             var imageContent = userMsg.getContent().get(0);
             assertEquals("https://example.com/img.png", imageContent.getValue());
+        }
+
+        private ConversationOutput turnWithFiles(Object inputFiles) {
+            var output = new ConversationOutput();
+            output.put("input", "look");
+            var context = new HashMap<String, Object>();
+            context.put("inputFiles", inputFiles);
+            output.put("context", context);
+            return output;
+        }
+
+        private ConversationMemorySnapshot snapshotOf(ConversationOutput output) {
+            var snapshot = new ConversationMemorySnapshot();
+            snapshot.setConversationOutputs(new ArrayList<>(List.of(output)));
+            return snapshot;
+        }
+
+        @Test
+        @DisplayName("an empty inputFiles list never throws — the GET /log crash (NoSuchElementException)")
+        void emptyInputFiles() {
+            var output = turnWithFiles(List.of());
+
+            var fromSnapshot = new ConversationLogGenerator(snapshotOf(output)).generate(-1);
+            var fromMemory = new ConversationLogGenerator(memoryOf(output)).generate(-1, true, true, true);
+
+            for (var log : List.of(fromSnapshot, fromMemory)) {
+                assertEquals(1, log.getMessages().getFirst().getContent().size());
+                assertEquals("look", log.getMessages().getFirst().getContent().getFirst().getValue());
+            }
+        }
+
+        @Test
+        @DisplayName("malformed entries are left out, well-formed ones kept, nothing throws")
+        void malformedEntriesSkipped() {
+            var nullType = new HashMap<String, Object>();
+            nullType.put("type", null);
+            nullType.put("url", "https://example.com/a.png");
+            var files = new ArrayList<Object>();
+            files.add(nullType);
+            files.add(Map.of("type", "hologram", "url", "https://example.com/b.png"));
+            files.add(Map.of("type", "image", "url", 42));
+            files.add(Map.of("type", 7, "url", "https://example.com/c.png"));
+            files.add(Map.of("type", "image"));
+            files.add("not-a-map");
+            files.add(null);
+            files.add(Map.of("type", "pdf", "url", "https://example.com/ok.pdf"));
+
+            var log = new ConversationLogGenerator(snapshotOf(turnWithFiles(files))).generate(-1);
+
+            var contents = log.getMessages().getFirst().getContent();
+            assertEquals(2, contents.size(), "the well-formed pdf and the text: " + contents);
+            assertEquals(ConversationLog.ConversationPart.ContentType.pdf, contents.getFirst().getType());
+            assertEquals("https://example.com/ok.pdf", contents.getFirst().getValue());
+        }
+
+        @Test
+        @DisplayName("file: and other non-http(s) URLs are never turned into contents")
+        void nonHttpSchemesRefused() {
+            var files = List.of(
+                    Map.of("type", "image", "url", "file:///etc/passwd"),
+                    Map.of("type", "image", "url", "ftp://example.com/x.png"),
+                    Map.of("type", "image", "url", "jar:file:/app.jar!/x"),
+                    Map.of("type", "image", "url", "http:///no-host"),
+                    Map.of("type", "image", "url", "not a url at all"),
+                    Map.of("type", "image", "url", "HTTPS://example.com/kept.png"));
+
+            var contents = ConversationLogGenerator.legacyInputFiles(turnWithFiles(files));
+
+            assertEquals(1, contents.size(), contents.toString());
+            assertEquals("HTTPS://example.com/kept.png", contents.getFirst().getValue());
+        }
+
+        @Test
+        @DisplayName("inputFiles that is not a list, or a context that is not a map, is ignored")
+        void wrongShapes() {
+            assertTrue(ConversationLogGenerator.legacyInputFiles(turnWithFiles("https://example.com/a.png")).isEmpty());
+            assertTrue(ConversationLogGenerator.legacyInputFiles(turnWithFiles(Map.of("type", "image"))).isEmpty());
+            var output = new ConversationOutput();
+            output.put("context", "not-a-map");
+            assertTrue(ConversationLogGenerator.legacyInputFiles(output).isEmpty());
+            assertTrue(ConversationLogGenerator.legacyInputFiles(null).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a model-facing build leaves input files out entirely")
+        void modelFacingBuildHasNoFiles() {
+            var output = turnWithFiles(List.of(Map.of("type", "image", "url", "https://example.com/a.png")));
+
+            var log = new ConversationLogGenerator(memoryOf(output)).generate(-1, true, true, true, false);
+
+            var contents = log.getMessages().getFirst().getContent();
+            assertEquals(1, contents.size());
+            assertEquals("look", contents.getFirst().getValue());
+        }
+
+        private IConversationMemory memoryOf(ConversationOutput output) {
+            var memory = mock(IConversationMemory.class);
+            when(memory.getConversationOutputs()).thenReturn(new ArrayList<>(List.of(output)));
+            return memory;
         }
     }
 

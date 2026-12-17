@@ -4,7 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.model;
 
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.documents.DocumentBounds;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -13,6 +17,8 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Save-time validation of an LLM task's {@link DocumentsConfig}. Three rules,
@@ -40,7 +46,24 @@ public final class DocumentsConfigValidator {
      * key live adds it here, in a delimited block, in the same PR as the behaviour.
      */
     public static final Set<String> LIVE_KEYS = Set.of(
-    // --- WP-0.1: the block exists; no key is available yet ---
+            // --- WP-0.1: the block exists; no key is available yet ---
+            // --- WP-1.2: converseWithAgent(…, attachments) ---
+            "sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth",
+            // --- end WP-1.2 ---
+            // --- WP-2a.6: describeDocument / readDocumentUnit, the split they show ---
+            "structure=OFF", "structure=ON_DEMAND", "split.strategy", "split.pagesPerUnit", "split.maxUnitTokens", "split.minUnitTokens",
+            "split.maxUnits",
+            // --- end WP-2a.6 ---
+            // --- WP-2b.2b: embedded images in a unit's blocks ---
+            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx",
+            // --- end WP-2b.2b ---
+            // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
+            "structure=AUTO_EXPAND", "unitForm",
+            // --- end WP-2b.3 ---
+            // --- WP-5a.2: the personal library and its four tools (scopes self and global)
+            // ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
+    // --- end WP-5a.2 ---
     );
 
     /**
@@ -59,7 +82,7 @@ public final class DocumentsConfigValidator {
             Map.entry("tables.image", Set.of("NEVER", "LOW_CONFIDENCE", "ALWAYS")),
             Map.entry("tables.format", Set.of("MARKDOWN", "CSV", "JSON")),
             Map.entry("embeddedFiles.extract", Set.of("NONE")),
-            Map.entry("library.promote", Set.of("TOOL")),
+            Map.entry("library.promote", Set.of("TOOL", "NEVER")),
             Map.entry("library.scopes", Set.of("self", "global", "team")),
             Map.entry("large.onReady", Set.of("NONE", "NOTE")),
             Map.entry("large.summary.images", Set.of("CAPTIONS", "KEY", "ALL")));
@@ -85,11 +108,20 @@ public final class DocumentsConfigValidator {
         if (config == null) {
             return; // no block: the operator bounds are not even read
         }
-        validate(config, fieldPath, LIVE_KEYS, DocumentBounds.current());
+        validate(config, fieldPath, LIVE_KEYS, DocumentBounds.current(), DocumentIndexLookup::fromContainer);
     }
 
     /** The whole contract, with the live set and the bounds supplied. */
     static void validate(DocumentsConfig config, String fieldPath, Set<String> liveKeys, DocumentBounds bounds) {
+        validate(config, fieldPath, liveKeys, bounds, DocumentIndexLookup::fromContainer);
+    }
+
+    /**
+     * The whole contract, with the live set, the bounds and the RAG lookup
+     * supplied. The lookup is obtained only when {@code index.rag} is set.
+     */
+    static void validate(DocumentsConfig config, String fieldPath, Set<String> liveKeys, DocumentBounds bounds,
+                         Supplier<Function<Reference, RagConfiguration>> ragLookup) {
         if (config == null) {
             return;
         }
@@ -102,6 +134,26 @@ public final class DocumentsConfigValidator {
             }
             checkEnum(path, value, field);
             checkNumber(path, value, field, bounds);
+        }
+        // --- WP-6.1: documents.index.rag must name an eligible document index ---
+        checkIndexReference(config, fieldPath, ragLookup);
+    }
+
+    /**
+     * {@code index.rag} must name a RAG configuration that is an eligible document
+     * index (DocumentIndexEligibility), so a task can never point its users'
+     * documents at an agent's knowledge base. Reached only once the key is live:
+     * before that, rule 1 has refused it.
+     */
+    private static void checkIndexReference(DocumentsConfig config, String fieldPath,
+                                            Supplier<Function<Reference, RagConfiguration>> ragLookup) {
+        String reference = config.getIndex() == null ? null : config.getIndex().getRag();
+        if (reference == null) {
+            return;
+        }
+        String reason = DocumentIndexEligibility.referenceIneligibility(reference, ragLookup.get());
+        if (reason != null) {
+            throw new IllegalArgumentException(fieldPath + ".index.rag must name a document index: " + reason);
         }
     }
 

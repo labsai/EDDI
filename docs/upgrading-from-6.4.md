@@ -115,6 +115,14 @@ default), which EDDI reads workspace membership from. If the two collide, or the
 missing, EDDI logs an ERROR at startup that names the problem. A 6.4 workaround of
 `QUARKUS_OIDC_ROLES_ROLE_CLAIM_PATH=realm_access/roles` can stay or go.
 
+The Manager decides which screens to show from `realm_access.roles` only, whatever the
+backend's claim path is. A token with no EDDI role there is left to the backend (every screen
+shows), but the shipped realm gives every account `eddi-user` through its default role, so with
+a different claim path the Manager reads an administrator as a plain user and answers "Not
+available for your role" on the authoring screens. Keep the EDDI roles in `realm_access.roles`
+as well (a mapper that copies them there), or use a realm whose default role does not include
+`eddi-user`.
+
 ### 2.4 Helm with the in-chart MongoDB: the upgrade refuses to render
 
 **What changed.** The chart's MongoDB now runs with authentication, and

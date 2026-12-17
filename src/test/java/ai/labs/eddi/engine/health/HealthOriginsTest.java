@@ -82,7 +82,8 @@ class HealthOriginsTest {
         assertTrue(Files.readString(src.resolve("engine/a2a/A2ATaskHandler.java")).contains("\"" + HealthOrigins.A2A_USER_PREFIX + "anonymous\""));
         assertTrue(Files.readString(src.resolve("integrations/slack/SlackEventHandler.java")).contains("Map.of(\"" + HealthOrigins.CONTEXT_SLACK
                 + "\""));
-        assertTrue(Files.readString(src.resolve("engine/mcp/McpConversationTools.java")).contains("Map.of(\"" + HealthOrigins.CONTEXT_MCP + "\""));
+        assertTrue(Files.readString(src.resolve("engine/mcp/McpConversationTools.java")).contains("context.put(\"" + HealthOrigins.CONTEXT_MCP
+                + "\""));
         assertTrue(Files.readString(src.resolve("integrations/webhook/WebhookEventHandler.java")).contains("\""
                 + HealthOrigins.CONTEXT_WEBHOOK_INTEGRATION + "\""));
         String bridge = Files.readString(src.resolve("integrations/openai/OpenAiConversationBridge.java"));

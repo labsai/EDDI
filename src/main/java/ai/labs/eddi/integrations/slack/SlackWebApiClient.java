@@ -12,7 +12,6 @@ import ai.labs.eddi.engine.httpclient.outbound.Profile;
 import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
-import ai.labs.eddi.integrations.channels.types.SlackChannelType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,9 +20,11 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.io.IOException;
 
@@ -57,12 +58,6 @@ import java.io.IOException;
 public class SlackWebApiClient {
 
     private static final Logger LOGGER = Logger.getLogger(SlackWebApiClient.class);
-    /**
-     * Where every bot token is sent. Public so the channel router can check a
-     * vaulted token's {@code allowedHosts} against this destination before it
-     * resolves it.
-     */
-    public static final String SLACK_API_BASE = SlackChannelType.API_BASE;
 
     /** HTTP status codes that are worth retrying. */
     private static final Set<Integer> RETRYABLE_STATUS_CODES = Set.of(429, 500, 502, 503, 504);
@@ -72,13 +67,36 @@ public class SlackWebApiClient {
      */
     static final long MAX_RESPONSE_BYTES = 1024L * 1024;
 
+    /**
+     * How long {@link #workspaceOf} waits for Slack. The webhook calls it before it
+     * answers an event, and Slack wants that answer within three seconds, so a slow
+     * {@code auth.test} becomes a retryable 503 rather than a missed deadline.
+     */
+    static final Duration WORKSPACE_LOOKUP_TIMEOUT = Duration.ofSeconds(2);
+
     private final OutboundHttp http;
     private final ObjectMapper objectMapper;
+    private final SlackConfig slackConfig;
 
-    @Inject
+    /** Against the real Slack API. */
     public SlackWebApiClient(ObjectMapper objectMapper, OutboundHttp http) {
+        this(objectMapper, http, new SlackConfig(SlackConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS,
+                SlackConfig.DEFAULT_GROUP_COMPLETION_TIMEOUT_SECONDS, SlackConfig.DEFAULT_API_MAX_RETRIES,
+                SlackConfig.DEFAULT_API_RETRY_BASE_MS));
+    }
+
+    /**
+     * @param slackConfig
+     *            names the API base URL ({@code eddi.slack.api-base-url}) — the
+     *            same value the channel router checks a vaulted bot token's
+     *            {@code allowedHosts} against; the outbound policy is the same
+     *            whatever it is
+     */
+    @Inject
+    public SlackWebApiClient(ObjectMapper objectMapper, OutboundHttp http, SlackConfig slackConfig) {
         this.objectMapper = objectMapper;
         this.http = http;
+        this.slackConfig = slackConfig;
     }
 
     /**
@@ -202,6 +220,22 @@ public class SlackWebApiClient {
     }
 
     /**
+     * The workspace a bot token belongs to, by {@code auth.test}: Slack's own word,
+     * where {@code platformConfig.teamId} is only what the integration's editor
+     * typed. Bounded by {@link #WORKSPACE_LOOKUP_TIMEOUT}.
+     *
+     * @return the token's {@code team_id}, or empty when Slack refuses the token
+     *         ({@code invalid_auth}, a revoked token) or answers without one
+     * @throws SlackDeliveryException
+     *             on retryable failures (network, HTTP 429/500/502/503/504)
+     */
+    public Optional<String> workspaceOf(String authToken) {
+        JsonNode response = callSlackApi("auth.test", authToken, Map.of(), WORKSPACE_LOOKUP_TIMEOUT);
+        String teamId = response == null ? "" : response.path("team_id").asText("");
+        return teamId.isBlank() ? Optional.empty() : Optional.of(teamId);
+    }
+
+    /**
      * Send a JSON POST to a Slack Web API method and parse the response.
      * Centralizes retry classification and {@code ok:false} handling shared by
      * {@code chat.postMessage}, {@code chat.update} and {@code views.open}.
@@ -213,25 +247,37 @@ public class SlackWebApiClient {
      *             on retryable failures (network, HTTP 429/500/502/503/504)
      */
     private JsonNode callSlackApi(String endpoint, String authToken, Map<String, Object> body) {
+        return callSlackApi(endpoint, authToken, body, null);
+    }
+
+    private JsonNode callSlackApi(String endpoint, String authToken, Map<String, Object> body, Duration timeout) {
         try {
             String jsonBody = objectMapper.writeValueAsString(body);
 
-            // A fixed host: no SSRF check, and no redirect is followed — a 3xx is
-            // answered like any other non-200 status, never replayed with the bot token.
-            var request = OutboundRequest.builder(Profile.DEFAULT, URI.create(SLACK_API_BASE + endpoint))
-                    .ssrf(SsrfPolicy.NONE)
+            // A host the operator chose (eddi.slack.api-base-url, https or a loopback
+            // literal, checked at startup), not one a user or a model supplied. Private
+            // and loopback addresses stay reachable (a proxy, a local test double), but
+            // never the cloud metadata service or a link-local address, whatever the
+            // name resolves to at call time. No redirect is followed — a 3xx is
+            // answered like any other non-200 status, never replayed with the bot
+            // token.
+            var builder = OutboundRequest.builder(Profile.DEFAULT, URI.create(slackConfig.getApiBaseUrl() + endpoint))
+                    .ssrf(SsrfPolicy.METADATA_ONLY)
                     .redirects(RedirectPolicy.NEVER)
                     .header("Content-Type", "application/json; charset=utf-8")
                     .header("Authorization", authToken)
-                    .method("POST", new RequestBody.StringBody(jsonBody, StandardCharsets.UTF_8))
-                    .build();
+                    .method("POST", new RequestBody.StringBody(jsonBody, StandardCharsets.UTF_8));
+            if (timeout != null) {
+                builder.timeout(timeout);
+            }
+            var request = builder.build();
 
             OutboundResponse<String> response = http.send(request, BodyMode.string(MAX_RESPONSE_BYTES, BodyMode.OnOverflow.FAIL));
 
             // Retryable HTTP errors — throw so caller can retry
             if (RETRYABLE_STATUS_CODES.contains(response.status())) {
                 throw new SlackDeliveryException(
-                        "Slack API returned retryable HTTP " + response.status());
+                        "Slack API returned retryable HTTP " + response.status(), retryAfterMillis(response));
             }
 
             // Non-retryable HTTP errors — log and return null
@@ -266,6 +312,33 @@ public class SlackWebApiClient {
             return null;
         }
     }
+
+    /**
+     * What Slack's {@code Retry-After} header asks for, in milliseconds: a rate
+     * limited call (HTTP 429) names the seconds to wait. A number too long to parse
+     * is clamped to {@link #MAX_RETRY_AFTER_SECONDS} — it asks for a very long
+     * wait, not for none. Anything but a plain non-negative number of seconds —
+     * absent, an HTTP date, garbage — is 0, and the caller falls back to its own
+     * backoff. Callers cap the wait they actually take.
+     */
+    static long retryAfterMillis(OutboundResponse<?> response) {
+        String value = response.firstHeader("Retry-After").map(String::trim).orElse("");
+        if (value.isEmpty()) {
+            return 0;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isDigit(value.charAt(i))) {
+                return 0;
+            }
+        }
+        if (value.length() > 9) {
+            return MAX_RETRY_AFTER_SECONDS * 1000L;
+        }
+        return Math.min(Long.parseLong(value), MAX_RETRY_AFTER_SECONDS) * 1000L;
+    }
+
+    /** The longest {@code Retry-After} that is read as such: one day. */
+    static final long MAX_RETRY_AFTER_SECONDS = 86_400L;
 
     /**
      * Convert standard Markdown to Slack mrkdwn format.

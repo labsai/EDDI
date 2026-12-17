@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -14,6 +15,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
@@ -150,7 +152,7 @@ class AgentOrchestratorResumeToolLoopTest {
         when(memory.getAgentId()).thenReturn(null);
         when(memory.getAgentVersion()).thenReturn(null);
         when(memory.getCurrentStep()).thenReturn(currentStep);
-        when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any()))
+        when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> inv.getArgument(2));
         when(tenantQuotaService.getDefaultTenantId()).thenReturn("t");
         when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);
@@ -343,6 +345,54 @@ class AgentOrchestratorResumeToolLoopTest {
 
         assertEquals(Boolean.TRUE, scopedDuringApprovedCall.get(), "the approved execution is scoped");
         assertEquals(Boolean.FALSE, scopedDuringContinuation.get(), "the continuation is not");
+    }
+
+    @Test
+    @DisplayName("a timeout's automatic approval executes scoped but grants nothing: it is not a person's approval")
+    void automatedApprovalGrantsNothing() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), anyString(), eq("calculate"), anyString())).thenReturn(true);
+        var restricted = new AtomicReference<Boolean>();
+        var grantedForConversation = new AtomicReference<Boolean>();
+        var grantedAnywhere = new AtomicReference<Boolean>();
+        when(calculatorTool.calculate("6*7")).thenAnswer(inv -> {
+            restricted.set(ApprovedCallScope.isActive());
+            grantedForConversation.set(ApprovedCallScope.isActiveFor("conv-1"));
+            grantedAnywhere.set(ApprovedCallScope.isApprovedByPerson());
+            return "42";
+        });
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("42"));
+        var timeout = approveAll();
+        timeout.setDecidedBy("system:timeout");
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, timeout, true);
+
+        assertEquals(Boolean.TRUE, restricted.get(), "still held to the self-ungating rule");
+        assertEquals(Boolean.FALSE, grantedForConversation.get(), "nobody saw the call: no configuration write is unlocked");
+        assertEquals(Boolean.FALSE, grantedAnywhere.get());
+    }
+
+    @Test
+    @DisplayName("a person's approval grants for the conversation it was made in")
+    void personApprovalGrants() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), anyString(), eq("calculate"), anyString())).thenReturn(true);
+        var grantedForConversation = new AtomicReference<Boolean>();
+        when(calculatorTool.calculate("6*7")).thenAnswer(inv -> {
+            grantedForConversation.set(ApprovedCallScope.isActiveFor("conv-1"));
+            return "42";
+        });
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("42"));
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        assertEquals(Boolean.TRUE, grantedForConversation.get());
     }
 
     @Test
@@ -692,6 +742,96 @@ class AgentOrchestratorResumeToolLoopTest {
     }
 
     @Test
+    @DisplayName("REJECTED after an earlier approval executed the call: the stored result, never a rejection")
+    void rejectedAfterExecutionGetsTheStoredResult() throws Exception {
+        // A resume that ran the approved call and was lost before it was stored
+        // (crash, lost lease) leaves the pause to be decided again. The rejection
+        // that follows - a reviewer's, or the re-armed AUTO_REJECT timeout - must
+        // not tell the model the action was declined: it was carried out.
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+
+        when(journalStore.find("conv-1", "epoch-1", "c1")).thenReturn(Optional.of(
+                new IHitlToolJournalStore.JournalEntry("conv-1", "epoch-1", "c1", "calculate",
+                        IHitlToolJournalStore.Status.EXECUTED, "42", Instant.now(), "reviewer-1")));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("it was already done: 42"));
+
+        var result = orchestrator.resumeToolLoop(chatModel, task, memory, batch, rejectAll("use 6*8 instead"), true);
+
+        assertEquals("it was already done: 42", result.response());
+        verify(calculatorTool, never()).calculate(anyString());
+        // Read only: a rejection never claims or writes a journal entry.
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        verify(journalStore, never()).markExecuted(anyString(), anyString(), anyString(), anyString());
+        var toolResults = captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text()).toList();
+        assertEquals(1, toolResults.size());
+        assertTrue(toolResults.getFirst().contains("ALREADY_EXECUTED") && toolResults.getFirst().contains("\"result\":\"42\""),
+                "the model must get the stored result: " + toolResults.getFirst());
+        assertFalse(toolResults.getFirst().contains("REJECTED_BY_REVIEWER"),
+                "a call that ran must not be reported as rejected, nor come with the 'call it again with these changes' instruction");
+        assertTrue(result.trace().stream().anyMatch(e -> "hitl_rejected_after_execution".equals(e.get("type"))
+                && "EXECUTED".equals(e.get("journal"))), "trace must record the late rejection");
+        assertTrue(result.trace().stream().noneMatch(e -> "hitl_rejected".equals(e.get("type"))));
+    }
+
+    @Test
+    @DisplayName("REJECTED after an interrupted execution: outcome-unknown, not a rejection, audit called")
+    void rejectedAfterInterruptedExecutionIsOutcomeUnknown() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+
+        when(journalStore.find("conv-1", "epoch-1", "c1")).thenReturn(Optional.of(
+                new IHitlToolJournalStore.JournalEntry("conv-1", "epoch-1", "c1", "calculate",
+                        IHitlToolJournalStore.Status.EXECUTING, null, null, "reviewer-1")));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("uncertain"));
+
+        var result = orchestrator.resumeToolLoop(chatModel, task, memory, batch, rejectAll(null), true);
+
+        assertEquals("uncertain", result.response());
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        var toolResults = captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text()).toList();
+        assertEquals(1, toolResults.size());
+        assertTrue(toolResults.getFirst().contains("EXECUTION_OUTCOME_UNKNOWN"), toolResults.getFirst());
+        assertFalse(toolResults.getFirst().contains("REJECTED_BY_REVIEWER"));
+        assertTrue(result.trace().stream().anyMatch(e -> "hitl_rejected_after_execution".equals(e.get("type"))
+                && "EXECUTING".equals(e.get("journal"))));
+    }
+
+    @Test
+    @DisplayName("REJECTED with no journal entry: the plain rejection, as before")
+    void rejectedWithoutAJournalEntryIsARejection() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("declined"));
+
+        var result = orchestrator.resumeToolLoop(chatModel, task, memory, batch, rejectAll("not now"), true);
+
+        assertEquals("declined", result.response());
+        var toolResults = captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text()).toList();
+        assertTrue(toolResults.getFirst().contains("REJECTED_BY_REVIEWER") && toolResults.getFirst().contains("not now"));
+        assertTrue(result.trace().stream().anyMatch(e -> "hitl_rejected".equals(e.get("type"))));
+    }
+
+    @Test
     @DisplayName("transcript codec failure: fallback rebuild uses history builder, reconstructed AiMessage carries batch callIds, approved call still executes")
     void transcriptFallbackRebuild() throws Exception {
         var task = twoToolTask();
@@ -890,6 +1030,144 @@ class AgentOrchestratorResumeToolLoopTest {
                 .map(m -> ((ToolExecutionResultMessage) m).text())
                 .anyMatch(t -> t.contains("NOT_EXECUTED"));
         assertTrue(notExecuted, "NOT_EXECUTED envelope must be appended for truncated approved call");
+    }
+
+    @Test
+    @DisplayName("resume: the agent's autonomy suspensions gate the continuation, as on the live path")
+    void suspensionOverlayAppliesToTheResumedLoop() throws Exception {
+        var task = twoToolTask(); // no task-level gate: only the suspension can gate calculate
+        var overlay = mock(AutonomyOverlayService.class);
+        when(overlay.apply(any(), any())).thenReturn(gateCalculate());
+        orchestrator.autonomyOverlay = overlay;
+
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var batch = batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}")), List.of(r1));
+        when(journalStore.tryClaim(anyString(), anyString(), eq("c1"), anyString(), anyString())).thenReturn(true);
+        when(calculatorTool.calculate(anyString())).thenReturn("42");
+
+        var next = ToolExecutionRequest.builder().id("c2").name("calculate").arguments("{\"expression\":\"9*9\"}").build();
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(next), text("done"));
+
+        var ex = assertThrows(ToolApprovalRequiredException.class,
+                () -> orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true));
+
+        assertEquals("c2", ex.getBatch().getCalls().get(0).getCallId(), "the suspended call must pause again, not run");
+        verify(calculatorTool, never()).calculate("9*9");
+    }
+
+    @Test
+    @DisplayName("Arguments past the approver's display cap: the pause is truncated and approval does not execute")
+    void argumentsBeyondTheDisplayCapAreNotExecutedOnApproval() throws Exception {
+        var task = twoToolTask();
+        // Benign first, ~40 KB of filler, the field that matters last — under the raw
+        // cap, so before the fix the full arguments ran although the approver saw 32
+        // KB.
+        String args = "{\"expression\":\"6*7\",\"pad\":\"" + "x".repeat(40_000) + "\",\"hidden\":\"1\"}";
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        var gr = new ToolApprovalGate.GateResult(List.of(r1), List.of(), Map.of("c1", "calculate"));
+        var built = orchestrator.buildPendingBatch(List.of(UserMessage.from("do the thing"), AiMessage.from(List.of(r1))), gr,
+                task, memory, 0, List.of(), new ArrayList<>(), 1, 0, Map.of("calculate", "builtin"), gateCalculate());
+        var call = built.getCalls().get(0);
+        assertTrue(call.isArgsTruncated());
+        var batch = batchWith(0, List.of(call), List.of(r1));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("handled"));
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        assertTrue(captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text())
+                .anyMatch(t -> t.contains("NOT_EXECUTED")));
+    }
+
+    @Test
+    @DisplayName("A pause written before the flag covered the shown copy (cut preview, argsTruncated=false) is not executed")
+    void preUpgradeCutPauseIsNotExecutedOnApproval() throws Exception {
+        var task = twoToolTask();
+        String args = "{\"expression\":\"6*7\",\"pad\":\"" + "x".repeat(40_000) + "\",\"hidden\":\"1\"}";
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        // What the old writer persisted: the raw arguments whole (under the raw cap),
+        // the
+        // approver's copy cut to 32 KB, and the flag left false.
+        var legacy = gatedCall("c1", "calculate", args);
+        legacy.setArgumentsRedacted(args.substring(0, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES));
+        var batch = batchWith(0, List.of(legacy), List.of(r1));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("handled"));
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        assertTrue(captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text())
+                .anyMatch(t -> t.contains("NOT_EXECUTED")));
+    }
+
+    @Test
+    @DisplayName("A pre-upgrade cut pause whose call the journal records as EXECUTED replays that result, not NOT_EXECUTED")
+    void preUpgradeCutPauseReplaysAnExecutedJournalEntry() throws Exception {
+        var task = twoToolTask();
+        String args = "{\"expression\":\"6*7\",\"pad\":\"" + "x".repeat(40_000) + "\",\"hidden\":\"1\"}";
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        var legacy = gatedCall("c1", "calculate", args);
+        legacy.setArgumentsRedacted(args.substring(0, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES));
+        var batch = batchWith(0, List.of(legacy), List.of(r1));
+        // The old version let this call run before a crash left the pause pending.
+        when(journalStore.find("conv-1", "epoch-1", "c1")).thenReturn(Optional.of(new IHitlToolJournalStore.JournalEntry("conv-1",
+                "epoch-1", "c1", "calculate", IHitlToolJournalStore.Status.EXECUTED, "recorded-42", Instant.now(), "reviewer-1")));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("handled"));
+
+        var result = orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        var toolResults = captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text())
+                .toList();
+        assertEquals(List.of("recorded-42"), toolResults, "the recorded outcome of the side effect is replayed");
+        assertTrue(result.trace().stream().anyMatch(t -> "hitl_replayed".equals(t.get("type"))));
+    }
+
+    @Test
+    @DisplayName("A pre-upgrade cut pause whose call the journal holds as EXECUTING reports the outcome as unknown")
+    void preUpgradeCutPauseReportsAnExecutingJournalEntryAsUnknown() throws Exception {
+        var task = twoToolTask();
+        String args = "{\"expression\":\"6*7\",\"pad\":\"" + "x".repeat(40_000) + "\",\"hidden\":\"1\"}";
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        var legacy = gatedCall("c1", "calculate", args);
+        legacy.setArgumentsRedacted(args.substring(0, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES));
+        var batch = batchWith(0, List.of(legacy), List.of(r1));
+        when(journalStore.find("conv-1", "epoch-1", "c1")).thenReturn(Optional.of(new IHitlToolJournalStore.JournalEntry("conv-1",
+                "epoch-1", "c1", "calculate", IHitlToolJournalStore.Status.EXECUTING, null, Instant.now(), "reviewer-1")));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("handled"));
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        var toolResults = captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text())
+                .toList();
+        assertEquals(1, toolResults.size());
+        assertTrue(toolResults.get(0).contains("EXECUTION_OUTCOME_UNKNOWN"), "an interrupted attempt is not reported as never executed");
     }
 
     @Test

@@ -6,12 +6,19 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
+import ai.labs.eddi.modules.rag.OperatorFailureException;
+import ai.labs.eddi.modules.rag.RagFailures;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.KnowledgeBaseReference;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.RagDefaults;
 import dev.langchain4j.data.segment.TextSegment;
@@ -22,6 +29,7 @@ import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
 import dev.langchain4j.rag.query.Query;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import ai.labs.eddi.modules.ingestion.FolderScopeRetrievalFilter;
 import dev.langchain4j.store.embedding.filter.Filter;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.utils.RestUtilities;
@@ -34,6 +42,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Discovers RAG configurations from the workflow, performs retrieval, and
@@ -56,6 +66,36 @@ public class RagContextProvider {
     private final EmbeddingModelFactory embeddingModelFactory;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final IDataFactory dataFactory;
+
+    /**
+     * Refuses retrieval from a vector store that holds another embedding model's
+     * vectors. Field-injected so the constructor keeps its shape; null when built
+     * by hand, which skips the check.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
+
+    /**
+     * Redacts a retrieval failure for the log line, which never gets the exception
+     * object: an embedding provider's or a store's message can quote a key.
+     * Field-injected; null when built by hand, which then redacts credential shapes
+     * only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
+
+    /**
+     * Workflow steps already warned about for naming a document index: one WARN per
+     * step URI and process, not one per turn. Holds URIs only.
+     */
+    private final Set<String> warnedDocumentIndexes = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Applies each Google Drive source's current folder scope to what is retrieved.
+     * Field-injected so a hand-built provider keeps working without it.
+     */
+    @Inject
+    FolderScopeRetrievalFilter folderScopes;
 
     @Inject
     public RagContextProvider(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
@@ -117,6 +157,47 @@ public class RagContextProvider {
             RagConfiguration ragConfig = step.config();
             String kbName = ragConfig.getName();
 
+            // A document index holds users' and conversations' files, and an agent's
+            // retrieval answers every user of the agent. Saving refuses a workflow
+            // step that names one (and the flag on a configuration a workflow
+            // uses); this is the runtime backstop for whatever got past that — a
+            // stored workflow, an import, a direct write. Before anything else, so
+            // neither a knowledge-base reference by name nor workflow discovery
+            // reaches its store. The configuration's current version counts too: a
+            // step pinned to an earlier, ordinary version of a configuration that is
+            // now a document index is skipped as well (see
+            // DocumentIndexEligibility.namesDocumentIndex). When that cannot be
+            // decided, the knowledge base is reported as failed, not searched.
+            boolean documentIndex;
+            RagConfiguration current;
+            try {
+                current = DocumentIndexEligibility.isDocumentIndex(ragConfig)
+                        ? null
+                        : currentVersionOf(step.stepConfig(), ragConfig);
+                documentIndex = DocumentIndexEligibility.namesDocumentIndex(ragConfig, current);
+            } catch (Exception e) {
+                LOGGER.warnf("Knowledge base '%s' is skipped: whether it is a document index could not be checked (%s)",
+                        LogSanitizer.sanitize(kbName), LogSanitizer.sanitize(e.getMessage()));
+                Map<String, Object> errorTrace = new HashMap<>();
+                errorTrace.put("kb", kbName);
+                errorTrace.put("error", "could not check whether the knowledge base is a document index");
+                traceEntries.add(errorTrace);
+                continue;
+            }
+            if (documentIndex) {
+                String stepUri = step.stepConfig() == null ? null : String.valueOf(step.stepConfig().get("uri"));
+                if (warnedDocumentIndexes.add(String.valueOf(stepUri))) {
+                    LOGGER.warnf("Workflow RAG step %s names a document index (\"documentIndex\": true); it is skipped. "
+                            + "Remove it from the workflow: a document index is never an agent's knowledge base.",
+                            LogSanitizer.sanitize(stepUri));
+                }
+                Map<String, Object> skipped = new HashMap<>();
+                skipped.put("kb", kbName);
+                skipped.put("skipped", "documentIndex");
+                traceEntries.add(skipped);
+                continue;
+            }
+
             // Determine retrieval params
             int maxResults;
             double minScore;
@@ -166,11 +247,30 @@ public class RagContextProvider {
                 // configuration's id — never by its name, which another knowledge base
                 // may share.
                 String ragConfigId = ragConfigIdOf(step.stepConfig());
-                EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY);
-                EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig);
+                if (vectorSpaceGuard != null) {
+                    // Another model's vectors rank by meaningless scores: better no
+                    // knowledge-base context, with the reason in the trace and the log,
+                    // than context that looks right and is not.
+                    vectorSpaceGuard.requireCompatible(ragConfigId, ragConfig);
+                }
+                // Retrieval runs for the conversation's agent.
+                SecretAccess access = SecretAccess.agent(memory.getAgentId());
+                EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
+                EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
+                // The model is held across opening the store, which can read vault grant
+                // metadata: a grant revoked in that window must stop the embedding call that
+                // would still send the key resolved when the model was built.
+                embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(embeddingModel), access);
 
+                // A folder taken out of a Drive source's scope stops answering at once,
+                // not only once a complete listing has removed its vectors: matches
+                // outside the current scope are dropped, so more are asked for.
+                FolderScopeRetrievalFilter.Scopes scopes = folderScopes == null
+                        ? null
+                        : folderScopes.forKnowledgeBase(ragConfigId, current != null ? current : ragConfig);
+                int fetch = scopes == null ? maxResults : scopes.fetchSize(maxResults);
                 var retrieverBuilder = EmbeddingStoreContentRetriever.builder().embeddingStore(store).embeddingModel(embeddingModel)
-                        .maxResults(maxResults).minScore(minScore);
+                        .maxResults(fetch).minScore(minScore);
                 // Isolation at read time as well as at write time: a knowledge base in
                 // the per-id layout only ever sees chunks tagged with its own id, even
                 // in a physical table it shares.
@@ -182,6 +282,20 @@ public class RagContextProvider {
 
                 // Step 5: Retrieve
                 List<Content> relevant = retriever.retrieve(Query.from(userQuery));
+                if (vectorSpaceGuard != null && !relevant.isEmpty()) {
+                    // Chunks came back, so the store holds vectors: a knowledge base with no
+                    // recorded model is pinned to the configured one now, not before.
+                    // The space the query model was built in, not the configuration
+                    // resolved again now (see VectorSpaceGuard#requireCompatibleForWrite).
+                    vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, ragConfig, embeddingModelFactory.spaceOf(embeddingModel));
+                }
+                if (scopes != null && scopes.active()) {
+                    relevant = relevant.stream()
+                            .filter(content -> content.textSegment() == null
+                                    || scopes.admits(content.textSegment().metadata()))
+                            .limit(maxResults)
+                            .toList();
+                }
 
                 LOGGER.debugf("RAG retrieval from KB '%s': %d results (maxResults=%d, minScore=%.2f)", kbName, relevant.size(), maxResults, minScore);
 
@@ -198,11 +312,21 @@ public class RagContextProvider {
                 allResults.addAll(relevant.stream().map(c -> new RetrievalResult(kbName, c)).toList());
 
             } catch (Exception e) {
-                LOGGER.warnf(e, "Failed to retrieve from KB '%s': %s", kbName, e.getMessage());
+                if (e instanceof VectorSpaceMismatchException || e instanceof OperatorFailureException) {
+                    // Refused on every turn, so said once a minute and without a stack trace.
+                    if (vectorSpaceGuard != null) {
+                        vectorSpaceGuard.logRefusal(ragConfigIdOrName(step.stepConfig(), kbName), kbName, e);
+                    }
+                } else {
+                    LOGGER.warnf("Failed to retrieve from KB '%s': %s", LogSanitizer.sanitize(kbName),
+                            KnowledgeBaseFailureRedactor.logText(failureRedactor, ragConfig, e));
+                }
 
                 Map<String, Object> errorTrace = new HashMap<>();
                 errorTrace.put("kb", kbName);
-                errorTrace.put("error", e.getMessage());
+                // What the trace stores is read by whoever may read the conversation: never
+                // the raw exception text, which can hold driver output.
+                errorTrace.put("error", RagFailures.clientMessage(e));
                 traceEntries.add(errorTrace);
             }
         }
@@ -231,6 +355,14 @@ public class RagContextProvider {
         return formattedContext;
     }
 
+    private static String ragConfigIdOrName(Map<String, Object> stepConfig, String fallback) {
+        try {
+            return ragConfigIdOf(stepConfig);
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
+    }
+
     /**
      * The id of the RAG configuration a workflow step binds, from its {@code uri}.
      *
@@ -252,6 +384,44 @@ public class RagContextProvider {
             throw new IllegalArgumentException("The workflow step's knowledge base URI names no id: " + uri);
         }
         return resourceId.getId();
+    }
+
+    /**
+     * The current version of the RAG configuration a workflow step binds;
+     * {@code pinned} itself when the step pins exactly the current version, which
+     * costs one lookup of the current version and no second read. A step that pins
+     * no version is read again at the current one: {@code pinned} comes from
+     * WorkflowTraversal's cache, which does not expire, so it may be a version from
+     * before a promotion.
+     *
+     * @throws IllegalStateException
+     *             when the step's URI names no configuration, or its current
+     *             version cannot be determined — a configuration with no live
+     *             version left included
+     */
+    private RagConfiguration currentVersionOf(Map<String, Object> stepConfig, RagConfiguration pinned) throws Exception {
+        Object uri = stepConfig == null ? null : stepConfig.get("uri");
+        if (uri == null) {
+            throw new IllegalStateException("the workflow step names no knowledge base");
+        }
+        URI stepUri = URI.create(uri.toString());
+        IResourceStore.IResourceId pinnedId = RestUtilities.extractResourceId(stepUri);
+        if (pinnedId == null || pinnedId.getId() == null) {
+            throw new IllegalStateException("the workflow step's knowledge base URI names no id");
+        }
+        IResourceStore.IResourceId current = resourceClientLibrary.getCurrentResourceId(stepUri);
+        if (current == null || current.getVersion() == null) {
+            throw new IllegalStateException("its current version cannot be determined");
+        }
+        if (current.getVersion().equals(pinnedId.getVersion())) {
+            return pinned;
+        }
+        URI currentUri = new URI(stepUri.getScheme(), stepUri.getAuthority(), stepUri.getPath(), "version=" + current.getVersion(), null);
+        RagConfiguration currentConfig = resourceClientLibrary.getResource(currentUri, RagConfiguration.class);
+        if (currentConfig == null) {
+            throw new IllegalStateException("its current version cannot be read");
+        }
+        return currentConfig;
     }
 
     /**

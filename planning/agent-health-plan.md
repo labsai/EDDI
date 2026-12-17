@@ -363,7 +363,7 @@ H2a blocks everything after it. H3 and H2b can run in parallel once H2a lands.
 - **Goodhart** — source breakdown always visible; judged calibration in H6.
 - **Noisy denominators** — origin dimension and engagement rule.
 - **Platform incidents** — recovered-failure capture, cross-agent grouping.
-- **Write load** — one small async replace per turn. **Not load-tested yet**: the `scripts/loadtest/` run planned for H2a is still outstanding and must happen before the rollup (H2b) adds its own write path.
+- **Write load** — one small async replace per turn. Measured by the `scripts/loadtest/` DB-ops gate (2026-12-04, MongoDB, 10 conversations x 10 turns): `healthturns` adds 1.1 `update` per turn (100 turns plus 10 start turns), and nothing else per turn; the gate now caps that collection by name (`thresholds/db-ops-mongo.json`). The erasure guard's tombstone reads on the health worker (`erasuretombstones` 4.4, `erasuremeta` 1.1 queries per turn) fall under the loose `query` total only. The rollup (H2b) adds its own write path and must be measured the same way.
 - **Privacy** — refs, judge, permissions per section.
 - **Scope creep into BI** — export over import.
 

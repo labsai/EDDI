@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.model;
 
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -54,6 +55,25 @@ class DocumentsConfigValidatorTest {
         return Stream.concat(Stream.concat(withValues, DocumentsDesignJson.NULL_IN_DESIGN.stream()), Stream.of(List.of("bridge", "{}")));
     }
 
+    /** The design leaves whose key is not available in this version. */
+    static Stream<List<String>> nonLiveDesignLeaves() throws Exception {
+        // Live as a key, or with this value: structure=OFF is live, AUTO_EXPAND is not.
+        return designLeaves().filter(leaf -> !liveWithDesignValue(leaf));
+    }
+
+    /** The design leaves whose key is available in this version. */
+    static Stream<List<String>> liveDesignLeaves() throws Exception {
+        return designLeaves().filter(DocumentsConfigValidatorTest::liveWithDesignValue);
+    }
+
+    private static boolean liveWithDesignValue(List<String> leaf) {
+        try {
+            return DocumentsConfigValidator.isLive(leaf.get(0), MAPPER.readTree(leaf.get(1)), DocumentsConfigValidator.LIVE_KEYS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /**
      * Every property Jackson would accept on the class, as dotted leaf paths:
      * nested {@code DocumentsConfig} types are walked, {@code bridge} is a leaf.
@@ -99,10 +119,75 @@ class DocumentsConfigValidatorTest {
         }
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("ai.labs.eddi.modules.llm.model.DocumentsConfigValidatorTest#liveDesignLeaves")
+    @DisplayName("every live key saves at its design default, within the deployment's built-in bounds")
+    void liveLeafSavesAtItsDefault(List<String> leaf) throws Exception {
+        var config = parse(DocumentsDesignJson.withOnly(leaf.get(0), leaf.get(1)));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH));
+    }
+
     @Test
-    @DisplayName("nothing is live in this version")
-    void nothingIsLiveYet() {
-        assertTrue(DocumentsConfigValidator.LIVE_KEYS.isEmpty(), DocumentsConfigValidator.LIVE_KEYS.toString());
+    @DisplayName("WP-1.2: a sharing count above its built-in bound is refused at save, naming the property")
+    void sharingAboveTheBuiltInBoundIsRefused() throws Exception {
+        var config = parse("{\"sharing\":{\"maxDepth\":4}}");
+        var e = assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(config, PATH));
+        assertEquals(PATH + ".sharing.maxDepth is 4, above the operator bound of 3 (eddi.documents.sharing.max-depth)", e.getMessage());
+    }
+
+    @Test
+    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; handoff stays unavailable")
+    void delegationSharingKeysAreLive() {
+        // containsAll, not equals: LIVE_KEYS is append-only, and later packages add to
+        // it.
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live; page rendering stays unavailable")
+    void embeddedImageKeysAreLive() {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.pageRender"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.3 makes structure=AUTO_EXPAND and unitForm live; both save")
+    void autoExpandAndUnitFormAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("structure=AUTO_EXPAND", "unitForm")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"structure\":\"AUTO_EXPAND\",\"unitForm\":\"BLOCKS\"}"), PATH);
+        DocumentsConfigValidator.validate(parse("{\"unitForm\":\"AUTO\"}"), PATH);
+        assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(parse("{\"unitForm\":\"NATIVE\"}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-5a.2 makes library.enabled, library.promote and the scopes self and global live; team and the card keys stay unavailable")
+    void libraryKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.memoryCard", "library.maxCardsRecalled",
+                "library.retentionDays")) {
+            assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
+        }
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"promote\":\"NEVER\",\"scopes\":[\"self\",\"global\"]}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"TOOL\"}}"), PATH));
+        var team = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
+        assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
+        var card = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"memoryCard\":false}}"), PATH));
+        assertEquals(PATH + ".library.memoryCard is not available in this version", card.getMessage());
+        var promote = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
+        assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
     }
 
     @Nested
@@ -110,8 +195,8 @@ class DocumentsConfigValidatorTest {
     class NotLive {
 
         @ParameterizedTest(name = "{0}")
-        @MethodSource("ai.labs.eddi.modules.llm.model.DocumentsConfigValidatorTest#designLeaves")
-        @DisplayName("every leaf key is refused when set, even to its default")
+        @MethodSource("ai.labs.eddi.modules.llm.model.DocumentsConfigValidatorTest#nonLiveDesignLeaves")
+        @DisplayName("every leaf key that is not live is refused when set, even to its default")
         void everyLeafIsRefused(List<String> leaf) throws Exception {
             var config = parse(DocumentsDesignJson.withOnly(leaf.get(0), leaf.get(1)));
             var e = assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(config, PATH));
@@ -123,7 +208,9 @@ class DocumentsConfigValidatorTest {
         @DisplayName("every leaf key is accepted once live")
         void everyLeafIsAcceptedOnceLive(List<String> leaf) throws Exception {
             var config = parse(DocumentsDesignJson.withOnly(leaf.get(0), leaf.get(1)));
-            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH, Set.of(leaf.get(0)), DocumentBounds.none()));
+            // index.rag, once live, must also name an eligible document index.
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH, Set.of(leaf.get(0)), DocumentBounds.none(),
+                    () -> reference -> eligibleIndex()));
         }
 
         @ParameterizedTest
@@ -249,6 +336,85 @@ class DocumentsConfigValidatorTest {
             var e = assertThrows(IllegalArgumentException.class,
                     () -> DocumentsConfigValidator.validate(parse("{\"sharing\":{\"maxDepth\":99}}"), PATH, Set.of(), bounds));
             assertTrue(e.getMessage().endsWith("is not available in this version"), e.getMessage());
+        }
+    }
+
+    // --- WP-6.1 ---
+
+    static RagConfiguration eligibleIndex() {
+        var config = new RagConfiguration();
+        config.setName("documents");
+        config.setStoreType("pgvector");
+        config.setStoreNamespace("id");
+        config.setDocumentIndex(true);
+        return config;
+    }
+
+    @Nested
+    @DisplayName("index.rag (WP-6.1): names an eligible document index")
+    class IndexReference {
+
+        private static final String INDEX_ID = "65f0aa11bb22cc33dd44ee77";
+        private static final String INDEX_URI = "eddi://ai.labs.rag/ragstore/rags/" + INDEX_ID + "?version=2";
+        private final Set<String> live = Set.of("index.rag");
+
+        private DocumentsConfig withIndex(String reference) throws Exception {
+            return parse("{\"index\":{\"rag\":\"" + reference + "\"}}");
+        }
+
+        @Test
+        @DisplayName("not live in this version: refused before any lookup")
+        void notLiveYet() throws Exception {
+            var config = withIndex(INDEX_URI);
+            var e = assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(config, PATH, Set.of(),
+                    DocumentBounds.none(), () -> {
+                        throw new AssertionError("no lookup for a key that is not available");
+                    }));
+            assertEquals(PATH + ".index.rag is not available in this version", e.getMessage());
+        }
+
+        @Test
+        void eligibleIndexIsAccepted() throws Exception {
+            var config = withIndex(INDEX_URI);
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none(),
+                    () -> reference -> INDEX_ID.equals(reference.id()) && Integer.valueOf(2).equals(reference.version())
+                            ? eligibleIndex()
+                            : null));
+        }
+
+        @Test
+        @DisplayName("an ordinary knowledge base is refused — users' documents never go into an agent's knowledge base")
+        void ordinaryKnowledgeBaseIsRefused() throws Exception {
+            var config = withIndex(INDEX_URI);
+            var ordinary = eligibleIndex();
+            ordinary.setDocumentIndex(null);
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none(), () -> reference -> ordinary));
+            assertTrue(e.getMessage().startsWith(PATH + ".index.rag must name a document index"), e.getMessage());
+        }
+
+        @Test
+        void ineligibleIndexIsRefused() throws Exception {
+            var config = withIndex(INDEX_URI);
+            var nameLayout = eligibleIndex();
+            nameLayout.setStoreNamespace("name");
+            assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none(), () -> reference -> nameLayout));
+        }
+
+        @Test
+        void missingOrMalformedReferenceIsRefused() throws Exception {
+            assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(withIndex(INDEX_URI), PATH, live, DocumentBounds.none(), () -> reference -> null));
+            assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(withIndex("not a reference"), PATH, live,
+                    DocumentBounds.none(), () -> reference -> eligibleIndex()));
+        }
+
+        @Test
+        @DisplayName("without a container the reference cannot be checked, so the save is refused")
+        void noContainerRefuses() throws Exception {
+            var config = withIndex(INDEX_URI);
+            assertThrows(IllegalStateException.class, () -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none()));
         }
     }
 }

@@ -4,14 +4,17 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import dev.langchain4j.mcp.client.McpCallContext;
 import dev.langchain4j.invocation.InvocationContext;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallMarker;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.secrets.SecretResolver;
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.mcp.client.McpClient;
 import dev.langchain4j.service.tool.ToolExecutor;
@@ -21,6 +24,8 @@ import org.mockito.Mock;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -63,10 +68,16 @@ class McpToolProviderManagerAdditionalTest {
      * close/shutdown.
      */
     @SuppressWarnings("unchecked")
-    private Map<String, McpClient> getClientCache() throws Exception {
+    private ClientSeeder getClientCache() throws Exception {
         Field cacheField = McpToolProviderManager.class.getDeclaredField("clientCache");
         cacheField.setAccessible(true);
-        return (Map<String, McpClient>) cacheField.get(manager);
+        var cache = (AsyncCache<String, McpClient>) cacheField.get(manager);
+        return (key, client) -> cache.put(key, CompletableFuture.completedFuture(client));
+    }
+
+    /** Seeds an already-built client under a cache key. */
+    private interface ClientSeeder {
+        void put(String key, McpClient client);
     }
 
     // ==================== closeClient ====================
@@ -234,6 +245,34 @@ class McpToolProviderManagerAdditionalTest {
         }
 
         @Test
+        @DisplayName("a tool call that carries the caller's token is marked as an agent's call")
+        void toolCallCarryingTheTokenIsMarked() throws Exception {
+            context.bind(new CallerIdentity("alice-token", "alice", "https://eddi.example:443"));
+            assertEquals(AgentCallMarker.VALUE, headersFor(callerBoundServer(), toolCall()).get(AgentCallMarker.HEADER));
+        }
+
+        @Test
+        @DisplayName("a request to this deployment is marked whatever the credential: static key, connection or none")
+        void selfTargetIsMarkedWhateverTheCredential() {
+            // An agent holding a static or connection credential with the HITL role must
+            // not reach this deployment's decision tools unmarked: McpHitlTools refuses a
+            // marked resume / approve / human-input with AGENT_ORIGINATED.
+            var manager = new McpToolProviderManager(globalVariableResolver, secretResolver, new CallerIdentityResolver(context, true), context,
+                    false, 1024, 300000L);
+            manager.agentCallMarker = new AgentCallMarker(Set.of("eddi.example"));
+
+            Map<String, String> staticKey = manager.withAgentCallMarker(Map.of("Authorization", "Bearer static"), "https://eddi.example:443/mcp");
+            assertEquals(AgentCallMarker.VALUE, staticKey.get(AgentCallMarker.HEADER));
+            assertEquals("Bearer static", staticKey.get("Authorization"));
+            assertEquals(AgentCallMarker.VALUE, manager.withAgentCallMarker(Map.of(), "http://127.0.0.1:7070/mcp").get(AgentCallMarker.HEADER));
+            assertNull(manager.withAgentCallMarker(Map.of("Authorization", "Bearer static"), "https://mcp.third-party.example/mcp")
+                    .get(AgentCallMarker.HEADER), "a third-party server gets no EDDI header");
+            manager.agentCallMarker = null;
+            assertNull(manager.withAgentCallMarker(Map.of(), "https://eddi.example/mcp").get(AgentCallMarker.HEADER),
+                    "without the bean only loopback is marked");
+        }
+
+        @Test
         @DisplayName("discovery does not, even on a thread that is bound")
         void discoveryNeverCarriesTheCaller() throws Exception {
             // The client is cached: a session established with alice's token would be
@@ -340,7 +379,7 @@ class McpToolProviderManagerAdditionalTest {
             var config = new McpServerConfig();
             config.setUrl("http://unreachable-metrics-test:9999/mcp");
             config.setApiKey("super-secret-literal-key");
-            spied.discoverTools(List.of(config));
+            spied.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
 
             var tagValues = registry.getMeters().stream().flatMap(m -> m.getId().getTags().stream())
                     .map(Tag::getValue).toList();
@@ -404,7 +443,7 @@ class McpToolProviderManagerAdditionalTest {
             config.setTimeoutMs(500L);
 
             // This will fail to connect but exercises the name==null branch
-            var result = manager.discoverTools(List.of(config));
+            var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
             assertTrue(result.toolSpecs().isEmpty());
         }
@@ -418,7 +457,7 @@ class McpToolProviderManagerAdditionalTest {
             config.setTransport("http");
             config.setTimeoutMs(500L);
 
-            var result = manager.discoverTools(List.of(config));
+            var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
         }
 
@@ -431,7 +470,7 @@ class McpToolProviderManagerAdditionalTest {
             config.setTransport("http");
             config.setTimeoutMs(null); // null timeout — triggers default branch
 
-            var result = manager.discoverTools(List.of(config));
+            var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
         }
     }
@@ -453,13 +492,15 @@ class McpToolProviderManagerAdditionalTest {
             config.setApiKey("{{vault.my-key}}");
 
             doReturn("vault-resolved").when(globalVariableResolver).resolveValue("{{vault.my-key}}");
-            doReturn("final-key").when(secretResolver).resolveValue("vault-resolved");
+            doReturn("final-key").when(secretResolver).resolveValue(eq("vault-resolved"), any());
 
-            var result = manager.discoverTools(List.of(config));
+            var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
 
-            verify(globalVariableResolver).resolveValue("{{vault.my-key}}");
-            verify(secretResolver).resolveValue("vault-resolved");
+            // At least once: the agent-grant check expands it too, before the client cache
+            // (#1179).
+            verify(globalVariableResolver, atLeastOnce()).resolveValue("{{vault.my-key}}");
+            verify(secretResolver).resolveValue(eq("vault-resolved"), any());
         }
 
         @Test
@@ -472,7 +513,7 @@ class McpToolProviderManagerAdditionalTest {
             config.setTimeoutMs(500L);
             config.setApiKey(null);
 
-            var result = manager.discoverTools(List.of(config));
+            var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
 
             verifyNoInteractions(globalVariableResolver);
@@ -489,7 +530,7 @@ class McpToolProviderManagerAdditionalTest {
             config.setTimeoutMs(500L);
             config.setApiKey("");
 
-            var result = manager.discoverTools(List.of(config));
+            var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
 
             verifyNoInteractions(globalVariableResolver);
@@ -516,7 +557,7 @@ class McpToolProviderManagerAdditionalTest {
             validConfig.setTransport("http");
             validConfig.setTimeoutMs(500L);
 
-            var result = manager.discoverTools(List.of(emptyConfig, validConfig));
+            var result = manager.discoverTools(List.of(emptyConfig, validConfig), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
         }
 
@@ -528,7 +569,7 @@ class McpToolProviderManagerAdditionalTest {
             var config2 = new McpServerConfig();
             config2.setUrl(null);
 
-            var result = manager.discoverTools(List.of(config1, config2));
+            var result = manager.discoverTools(List.of(config1, config2), SecretAccess.outsideAgentGrants("test"));
             assertNotNull(result);
             assertTrue(result.toolSpecs().isEmpty());
             assertTrue(result.executors().isEmpty());
@@ -608,7 +649,7 @@ class McpToolProviderManagerAdditionalTest {
                     McpToolProviderManager.DEFAULT_MAX_DESCRIPTION_CHARS, McpToolProviderManager.DEFAULT_TOOL_CACHE_TTL_MILLIS);
             seedToolCache(target, System.currentTimeMillis());
 
-            var result = target.discoverTools(List.of(config()));
+            var result = target.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, result.toolSpecs().size(), "the cached tool list must be returned");
             assertEquals("cached_tool", result.toolSpecs().get(0).name());
@@ -623,7 +664,7 @@ class McpToolProviderManagerAdditionalTest {
             var target = sealedManager();
             seedToolCache(target, System.currentTimeMillis() - (2 * McpToolProviderManager.DEFAULT_TOOL_CACHE_TTL_MILLIS));
 
-            var result = target.discoverTools(List.of(config()));
+            var result = target.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
             assertTrue(result.toolSpecs().isEmpty(),
                     "a stale entry must not be served; discovery re-contacted the (rejected) server instead");

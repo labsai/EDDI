@@ -123,6 +123,8 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
                     (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::drifted));
             cases.add(Arguments.of(backend, "ERROR with a task error and no spend",
                     (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::errored));
+            cases.add(Arguments.of(backend, "spend only delegated, live and undone",
+                    (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::delegatedSpendOnly));
         }
         return cases.stream();
     }
@@ -161,6 +163,13 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         assertEquals(reference.outputCount(), tail.outputCount(), "outputCount");
         assertEquals(reference.redoCount(), tail.redoCount(), "redoCount");
         assertEquals(reference.conversationCost(), tail.conversationCost(), "conversationCost (bit-identical)");
+        if (shape.startsWith("spend only delegated")) {
+            // Parity alone passes when a store drops audit:delegated_cost on write (both
+            // reads then total nothing): the four live charges and the undone one.
+            double delegated = 4 * 0.07 + 0.0000137 * (0 + 1 + 2 + 3) + 0.0311;
+            assertNotNull(tail.conversationCost(), "the delegated spend is stored and read");
+            assertEquals(delegated, tail.conversationCost(), 1e-9, "the delegated total");
+        }
         assertTrue(tail.snapshot().getRedoCache().isEmpty(), "redo cache is not transferred");
         assertTrue(tail.snapshot().getConversationSteps().size() <= 1, "at most the last step is transferred");
 
@@ -435,6 +444,29 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         for (int turn = 0; turn < 4; turn++) {
             addTurn(snapshot, turn, 0.5, List.of("answer"), turn < 3);
         }
+        return snapshot;
+    }
+
+    /**
+     * Every cost is {@code audit:delegated_cost} (a delegation's charge-back), on
+     * live steps and on an undone one: a cost selector missing that key, in the
+     * live or the redo read, makes the tail total differ from the full read's.
+     */
+    private static ConversationMemorySnapshot delegatedSpendOnly() {
+        var snapshot = base(ConversationState.READY);
+        for (int turn = 0; turn < 4; turn++) {
+            addTurn(snapshot, turn, null, List.of("answer"), true);
+            snapshot.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks().add(new ResultSnapshot(
+                    MemoryKeys.AUDIT_DELEGATED_COST, 0.07 + turn * 0.0000137, null, new Date(1_760_000_000_000L + turn * 1000L), "wf-2", false));
+        }
+        var undone = new ConversationStepSnapshot();
+        var run = new WorkflowRunSnapshot();
+        run.getLifecycleTasks().add(new ResultSnapshot(MemoryKeys.AUDIT_DELEGATED_COST, 0.0311, null, new Date(1_760_000_100_000L), "wf-2", false));
+        undone.getWorkflows().add(run);
+        var undoneOutput = new ConversationOutput();
+        undoneOutput.put("input", "undone");
+        undone.setConversationOutput(undoneOutput);
+        snapshot.getRedoCache().push(undone);
         return snapshot;
     }
 

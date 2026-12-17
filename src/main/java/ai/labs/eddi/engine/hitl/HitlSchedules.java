@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.hitl;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -40,6 +41,13 @@ public final class HitlSchedules {
      * before.
      */
     public static final String METADATA_PAUSE_ID_KEY = "pauseId";
+
+    /**
+     * Metadata key set (to {@code true}) only when an agent test applies a pause's
+     * timeout policy directly, without a schedule. Never on a stored schedule; it
+     * keeps such a timeout out of the production timeout metric.
+     */
+    public static final String METADATA_AGENT_TEST_KEY = "agentTest";
 
     public static final String SURFACE_REGULAR = "regular";
     public static final String SURFACE_GROUP = "group";
@@ -82,6 +90,17 @@ public final class HitlSchedules {
             metadata.put(METADATA_PAUSE_ID_KEY, pauseId);
         }
         return metadata;
+    }
+
+    /**
+     * True for a name in the timeout namespace ({@code hitl-timeout-...}; the group
+     * prefix {@code hitl-timeout-group-} starts with it). The server finds a
+     * pause's timeout by this name and, on resume and cancel, deletes every row
+     * under it, so only the server may write one: the schedule REST API (and the
+     * MCP tools and the import, which write through it) refuse such a name.
+     */
+    public static boolean isReservedTimeoutName(String name) {
+        return name != null && name.trim().toLowerCase(Locale.ROOT).startsWith(NAME_PREFIX_REGULAR);
     }
 
     /** True if the metadata marks a HITL timeout schedule. */

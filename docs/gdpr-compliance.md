@@ -39,6 +39,7 @@ the cascade actually finished:
   "autoVaultedSecretsDeleted": 0,
   "additionalDeleted": {},
   "failedSteps": [],
+  "notices": [],
   "complete": true,
   "completedAt": "2026-04-02T15:30:00Z"
 }
@@ -52,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -67,13 +68,79 @@ the cascade actually finished:
 > sweeps ran over nothing and their zero counts mean "not attempted", not
 > "nothing to do".
 
+> **Read `notices` too.** A notice is data a step deliberately did not reach,
+> with the remedy; it is not a failure, so it changes neither `complete` nor the
+> status code. Each starts with the participant's name and a stable code. EDDI
+> emits two today. `emailLedger: unverifiedDirectoryEmail: …` — the user
+> directory records an e-mail address for the user that the identity provider has
+> not marked verified, so the email ledger rows, the suppression entries and the
+> email channel identities (`email:<integrationId>:<address>`, with their
+> conversations and memories) under it were not erased (see step 15 for why).
+> Many identity providers never set `email_verified`, so for a genuine user this is
+> common. `emailLedger: unverifiedUserIdAddress: …` — the user id is itself an
+> address, but a user account has that id and its directory entry does not record
+> that address as verified, so the same three were left in place: the id may be a
+> username the account holder chose after somebody else's address. **Second-erasure
+> caveat:** this erasure deletes the account's directory entry, so a second erasure
+> under the same id finds no account and *does* reach the address — run one only
+> once the address is confirmed as the data subject's. A retry of an *incomplete*
+> erasure is not such a second erasure: while any other step failed, the directory
+> entry is kept (and `userDirectory` is listed in `failedSteps`), so the retry still
+> finds the account and keeps the address out as the first run did. Neither notice repeats the
+> address. **A notice can be missing.** The notices, the compliance basis and the
+> erasure itself each read the user directory separately, so if the identity provider
+> changes an address's verification while the request runs, an address can be
+> skipped with no notice (or a notice can name a skip that did not happen). When you
+> know a directory entry changed during an erasure, treat its address as skipped and
+> follow the procedure below; re-running the same request does not help, because the
+> erasure removed the directory entry the address was read from. The procedure:
+>
+> 1. Get the address. The erasure that raised `unverifiedDirectoryEmail` has already
+>    deleted the directory entry it was read from, and the notice does not repeat it
+>    (a notice is written to the audit ledger with the erasure, and an unverified
+>    address may be another person's), so afterwards the directory no longer has it:
+>    take it from your identity provider's own record of the user, or ask the data
+>    subject. To have it from EDDI, look the user up in the user directory **before**
+>    the erasure: `GET /admin/gdpr/{userId}/export` raises the same notice without
+>    erasing anything, so export first, and read the address from the directory when
+>    the export carries the notice.
+> 2. Confirm out of band that the address is theirs — for example a reply from that
+>    mailbox to a message you sent it.
+> 3. Check that **no user account uses the address itself as its user id** (search
+>    the user directory for that principal). A request under the bare address is the
+>    whole cascade for whatever principal that string names, so if an account is
+>    signed in under that address, `DELETE /admin/gdpr/{address}` would erase that
+>    account's data too.
+> 4. If no account uses it, run the erasure again with the **address** as the user
+>    id: `DELETE /admin/gdpr/{address}`. That reaches the email ledger rows and
+>    suppression entries of the address and what the email channel stored under it
+>    (step 15, email identities). If an account does use it, do not erase under the
+>    address. Erase under the address's **email identities** instead, once per email
+>    integration: `DELETE /admin/gdpr/email:<integrationId>:<address>`, with the
+>    address lower-cased and the ids from `GET /channelstore/channels/descriptors`.
+>    Each run erases what that integration stored under the identity (conversations,
+>    memories, properties) and, matched through the identity's address, the address's
+>    email ledger rows and suppression entries — every one of the address, whichever
+>    conversation wrote it — and leaves the account whose id is the address alone. An integration deleted since is not listed there; its id is named
+>    only by the address's inbound ledger rows at the database layer, so read it there
+>    before the first of these runs deletes those rows. To clear only the suppression entries, use
+>    `POST /channelstore/channels/{id}/email-suppressions/clear` (body
+>    `{"address": "…"}`) per email integration.
+>
+> Exports carry the same field. The same check comes first there: an export under the
+> address (`GET /admin/gdpr/{address}/export`) returns everything keyed by that user
+> id, so if an account uses the address as its id it would hand that account's data
+> to the requester.
+
 **Via MCP:** Use the `delete_user_data` tool with `confirmation="CONFIRM"`. It
 reports the same outcome: `status` is `"completed"` only when every step
 succeeded and `"partially_completed"` otherwise, alongside the same `complete`
 and `failedSteps`.
 
 `__service__` (the owner of service-bound connection grants) is a reserved system
-principal, not a user: erasing or exporting it is refused with 400.
+principal, not a user: erasing or exporting it is refused with 400. So is
+`gdpr-erased`, the id a replica writes into its in-memory log store for an erasure
+it hears of only by hash; no account may sign in under that name either.
 
 **What happens:**
 
@@ -112,6 +179,22 @@ each of their conversations, and every node drains its asynchronous writers — 
    queued — do not land raw after step 14. In cluster mode every replica that
    answers the stop does the same before it replies, so its late entries are
    pseudonymised and redacted too; see [Clustering](clustering.md#residual-limitations).
+   The in-memory log store is treated the same way (step `logBuffer`): the user id
+   is replaced in the ring buffer the log endpoints serve and in the entries still
+   waiting for the database writer, and for an hour in new log entries of that
+   user (counted from when each replica marks the user, not from when the erasure
+   completes), so a queued entry cannot reach the database behind step 13 with the
+   raw id. Only the id is replaced; message and exception text stay. The marks
+   are held in memory only and nothing re-marks the user on startup: a replica
+   that restarts during the hour (or was not running when the cluster stop went
+   out) has no mark, so a log entry it writes for that user afterward reaches the
+   database with the raw id. Re-run the erasure if a replica restarted within the
+   hour; the persisted-log sweep (step 13) pseudonymises what reached the database.
+   Every replica lists its stop steps (`stopSteps`, a failed one included and
+   reported as an error) in its `gdpr-stop` reply; a reply that lacks one of the erasing node's steps — a replica of an
+   older release, which has no `logBuffer` step — fails `clusterStop`, even when it
+   is otherwise clean. Re-run such an erasure once every node is upgraded. On the erasing node the replacement is the same keyed pseudonym step 13
+   writes; a replica that hears of the erasure by hash writes `gdpr-erased`.
 1. User memories — **permanently deleted**
 2. Binary attachments of the user's conversations — **permanently deleted**. This
    includes the files shared in the user's group discussions (stored under the group
@@ -142,6 +225,30 @@ each of their conversations, and every node drains its asynchronous writers — 
    because no conversation has that id any more. To clear the id sooner, delete the
    rows whose `conversationId` (`conversation_id` on PostgreSQL) is the erased id from
    `attachment_grants`
+
+   **Derived files** (views EDDI stores of an uploaded file: its structure, page text,
+   images, slices) belong to the uploaded file's owner and are stored under its
+   conversation, so the same per-conversation delete removes every view of the user's
+   files. A view the user's conversation produced of *someone else's* file — one it was
+   granted — belongs to that file's owner and stays; the user's grant on it goes, and
+   with it the user's access. `attachmentsDeleted` counts uploaded files; their
+   views are deleted with them and not counted.
+
+   **Quota reservations** (`attachment_reservations`: quota held by a write still in
+   flight, with the conversation and user it counts against) go with the same
+   per-conversation delete, so an erasure during an upload leaves nothing reserved.
+   They are deleted before the files, under the conversation's quota lock, which
+   taking and completing a reservation also need: a write still in flight can no
+   longer convert its reservation and has to delete its file, and a reservation
+   cannot be taken between that delete and the scan for the conversation's files.
+   One taken after the erasure belongs to a write that started after it, like any
+   upload after it. Reservations are not counted in `attachmentsDeleted`.
+
+   An expired reservation stops counting toward the quotas at once. Its row is
+   removed later: on PostgreSQL in batches of at most 100 by each later reservation
+   anywhere on the deployment and by each conversation erasure, so a backlog can take
+   several of those calls to clear; on MongoDB by the same sweep on each reservation,
+   with the TTL index as a backstop.
 3. HITL tool execution journal entries — **permanently deleted**
 4. Conversation descriptors — **permanently deleted**
 5. Conversation memory checkpoints — **permanently deleted**
@@ -183,7 +290,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     principal), the **email ledger** (HITL notification rows and conversation-mode
     reply rows addressed to the person, and inbound mail rows sent by them — matched
     through the user id when it is an address or an `email:<integrationId>:<address>`
-    identity, and the email the user directory recorded; it runs before the
+    identity, and the email the user directory recorded when the identity provider
+    marked it verified (`email_verified`); it runs before the
     directory is erased), the **email suppression list** (the addresses a reply
     bounced from permanently, stored as hashes, matched the same way — erasure
     deletes the entry rather than keeping a hash to honour "never mail me again":
@@ -196,18 +304,72 @@ each of their conversations, and every node drains its asynchronous writers — 
     the address's inbound ledger rows name. Export collects the same
     identities. A nested erasure that is incomplete fails the step. The one-off
     `email-anon:` identities of unauthenticated senders hold no memory and are not
-    linked to an address. All of it is
+    linked to an address. A thread conversation (`replyAudience: thread`, an
+    `email-thread:` identity shared by the thread) is reached per conversation
+    id, through the ledger rows of the address: export gives only its own mails
+    and the replies it was sent; erasure deletes the conversation whole, audited
+    per conversation id, never through the shared identity (provisional; see
+    [email-integration.md](email-integration.md#personal-data)). While one cannot
+    be deleted, the email ledger step keeps the rows that point at it. The reply
+    copies themselves (`email_reply_recipients`) go with the ledger rows. All of it is
     **permanently deleted**. Each reports under its own step name
     (`userDirectory`, `workspaceNotifications`, `a2aTasks`, `emailLedger`, `emailSuppressions`, `emailIdentities`).
     The exception is the `groupOutcomes` participant: team outcome events describe a team's work, so
-    they are **kept** and the principal that posted one is replaced by the ledger's pseudonym
+    they are **kept** and the principal that posted one is replaced by the ledger's pseudonym.
+    **An unverified directory email is not used.** Its address is whatever the account
+    holder typed into their identity-provider profile, so matching on it let one
+    user's erasure delete — and their export disclose — the ledger and suppression
+    rows of somebody else's address. Such an address is skipped; the response says so
+    in `notices` (see the procedure above) and the compliance entry records it (below).
+    **Nor is a user id that is an address, when an account holds it unverified.** The
+    id owns its address — the ledger rows, suppression entries and email identities
+    above — only when no user account has that id (the operator named an address) or
+    the account's directory entry records that address as verified. An account id is
+    whatever the identity provider used as the principal, often a username the holder
+    chose, so an account named after somebody else's address would otherwise erase and
+    export that person's mail data. A user directory that cannot be read fails the
+    steps rather than counting as "no account". The `email:<integrationId>:<address>`
+    identities need no such check: an email integration mints one only for a sender
+    whose mail passed DKIM-aligned authentication, and the address expansion runs
+    only for an id the operator named.
+    The `GDPR_ERASURE` and `GDPR_EXPORT` entries in the audit ledger record the basis
+    on which the email participants matched, as `emailLedgerBasis`: how many
+    addresses (`emailAddresses`), where each came from (`emailAddressSources`:
+    `userId`, `emailIdentity`, `directoryVerified`), whether an unverified
+    directory email was skipped (`unverifiedDirectoryEmailSkipped`) and whether an
+    address-shaped user id was (`unverifiedUserIdAddressSkipped`) — never the
+    addresses themselves. The field is absent when nothing was matched by address,
+    and entries written by earlier releases do not have it. Both entries also carry
+    `notices` when there were any, and the `GDPR_EXPORT` entry an `outcome`:
+    `completed` when the bundle was handed out, `aborted` when assembling it failed
+    after it had started reading — the entry is written either way, with what was
+    gathered up to that point
 16. **Conversation ratings** the user gave (score, tags, comment) — **permanently
     deleted** by the `conversationRatings` participant, which also forgets the user
     as the *reviewer* of ratings they triaged as a maintainer (those ratings are
     other people's data and stay). Ratings deliberately outlive retention purges
     of transcripts, so no conversation sweep reaches them. See
     [Conversation Ratings](conversation-ratings.md). The `hitlOversight` participant deletes the audit samples of the user's
-    conversations and keeps their approval-decision facts without them ([HITL Oversight](hitl-oversight.md#gdpr))
+    conversations and keeps their approval-decision facts without them ([HITL Oversight](hitl-oversight.md#gdpr)).
+    Before any of the steps above, erasure records the person in **`gdpr_erased_subjects`** (MongoDB collection or
+    PostgreSQL table): a keyed one-way token (HMAC under the per-deployment pseudonym salt, never the raw id) and the
+    time of the latest erasure, written again just before the participants run and once more after them, so a
+    decision stamped while they ran is covered too. Without the salt the step fails
+    closed rather than falling back to the unsalted hash. Projections rebuilt from the audit ledger consult
+    it, so a rebuild of approval analytics cannot re-insert a row naming an erased decider from a ledger entry filed
+    under someone else. The write is idempotent; a failure reports the step `erasedSubjectRecord` and the erasure as
+    incomplete. People erased by a release that kept no such record yet are found through the
+    `GDPR_ERASURE` compliance entry their erasure wrote to the audit ledger: the first time such a person is asked
+    about and the table has no row, the ledger is searched under their pseudonyms and the erasure's time is
+    recorded, so the first approval-analytics backfill or rebuild after the upgrade pseudonymises their decisions
+    as well. The one case this cannot find is an entry written under an audit signing key the deployment no longer
+    holds as a verification key; keep retired keys configured, or erase such a person again. A rebuild covers the
+    decisions it writes, not rows already stored: a decision an earlier rebuild settled keeps the id it was stored
+    with, so a completed rebuild is not a reason to retire a key. Erase such a person again to scrub those rows, and
+    retire a key only once no entry filed under it can still matter.
+    Rows are kept indefinitely — a few bytes each, no content. The token is derived with the pseudonym
+    salt held in the vault's metadata store, so back up and restore that store together with
+    `gdpr_erased_subjects`: a record restored without its salt (a new salt is then created) no longer matches anyone
 17. **Tool quota counters** (`toolQuotas`) — **permanently deleted** by the `toolQuotas`
     participant: every counter whose subject equals the erased user id. A counter holds a subject
     identifier and a count, no content, and expires on its own an hour after its window ends. When an
@@ -226,9 +388,100 @@ each of their conversations, and every node drains its asynchronous writers — 
     worker is an async writer (`agentHealthTurns`) — its queue is drained, every write is guarded,
     and the participant verifies that no row, discard marker or pending removal of the user is left;
     otherwise the step `agentHealthTurns` fails and a re-run finishes it
-    ([details](agent-health.md#gdpr)). The export
+    ([details](agent-health.md#gdpr)). The days of the deleted rows are marked dirty so the
+    daily aggregates are recomputed without the user (the cascade erases the rows of the user's
+    conversations with each conversation's agent known; should their days be unreadable, that
+    agent's daily aggregates are recomputed in full — they hold no personal data). Daily aggregates older than `eddi.health.facts-retention` (90 days) cannot be
+    recomputed: the user's contribution to their counts stays until `eddi.health.daily-retention`
+    (730 days) removes them; they hold no user id or content. The export
     carries them under `turns` in the `agentHealthTurns` section of `additionalData`, newest first,
     at most 10,000; past that the section says `"truncated": true`. See [Agent Health](agent-health.md#gdpr)
+19. **Configuration change history** (`configChanges`) — **pseudonymized**, not deleted, by the
+    `configChanges` participant: every row whose actor is the erased user names the keyed pseudonym
+    instead, and loses its note, the text the person wrote. What was changed, when and how stays,
+    because it describes the configuration, not the person. The rows `system` and `anonymous` wrote
+    name no person and are never touched. A configuration write that was already under way when the
+    erasure ran checks the erased-subject record after it stores its row and pseudonymizes that row
+    itself. The check is measured from when the write was admitted (its request, or its MCP or dynamic-agent tool
+    call, carried into the cascade and across EDDI's internal calls), not from the row's own time,
+    so a write admitted before the erasure is scrubbed even when its row lands after the erasure
+    finished; a write admitted after the time the erasure records just before its participants run
+    is the user acting again and its check keeps it — though the participant's pass has no time
+    cutoff, so such a row that lands before the pass reaches it is pseudonymized and loses its note
+    all the same. A dynamic agent's writes are admitted when its tool call begins, before it reads
+    anything. The check compares times to the millisecond with no skew allowance (see Clocks
+    below). One row escapes and keeps the name and the note until the
+    erasure is run again: a row whose rewrite failed (counted in
+    `eddi_config_changes_erasure_check_failures_total` and logged at error with the row's id).
+    Re-run the erasure once the store has recovered: it rewrites every row the user wrote. The export carries the rows the user wrote
+    under `changes` in the `configChanges` section of `additionalData`, newest first, at most
+    10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
+    previous release has no `configChanges` participant: re-run such an erasure once every node is
+    upgraded. See [Configuration change history](config-change-history.md)
+20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
+    `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
+    the conversation id, session number, agent and version, origin, times, counts, the session's
+    outcome and its evidence, and the action names of its last turn — no text. Rows also go when
+    their conversation is deleted, together with the conversation's pending rating mark (a
+    conversation id and a time a graceful shutdown kept for the next outcome pass), which the
+    delete's verification counts too; a shutdown never keeps a mark of a tombstoned conversation,
+    and its write is drained like an evaluation. Rows expire with the turn rows
+    (`eddi.health.facts-retention`).
+    They are derived from turn rows, which the erasure deletes too, and are guarded by
+    [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data) as rows of
+    the same async writer (`agentHealthTurns`): the outcome evaluations in flight are drained,
+    every write is guarded, and the participant verifies that no session or pending removal of the
+    user is left; otherwise the step `agentHealthOutcomes` fails and a re-run finishes it. The export carries
+    them under `sessions` in the `agentHealthOutcomes` section of `additionalData`, newest first, at
+    most 10,000; past that the section says `"truncated": true`. Turn and session rows also carry the
+    agent's **business references** (`refs`, e.g. `orderId=A-123`, or a salted hash when the agent sets
+    `healthConfig.hashRefs`), exported with them
+20. **Agent Health business events** (`agentHealthEvents`) — **permanently deleted** by the
+    `agentHealthEvents` participant: every event an external system reported through a
+    `health-outcomes` webhook target that was **matched** to one of the user's sessions (a matched
+    event carries the session's user). An event holds the integration id, agent, event type, the
+    business reference in its stored form (plain, or a salted hash), an optional number and times — no
+    text. An event that matched nothing names no user; it can no longer match once the erasure deleted
+    the user's conversations and sessions, and is deleted when `eddi.health.event-match-window` (72 h)
+    passes. Events are rows of the `agentHealthTurns` async writer of the
+    [erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data): the erasure waits
+    for the matches and ingests in flight, a match is not written for a tombstoned user or
+    conversation, a match written while the erasure starts is deleted again, and the step verifies
+    with a committed count that no event of the user is left. Events naming a deleted conversation
+    (pending ones too) go with it, verified the same way. A pending event that names only a business
+    reference names no user and is **not** removed by the erasure: with an agent that does not hash
+    references, its plain value (e.g. an order id) stays stored until it matches — it can no longer
+    match the erased user's sessions — or the 72 h match window ends. A sessions export of Agent
+    Health checks each row against the tombstones at most 1 second before handing it to the response
+    stream, so it withholds the rows of an erased user it read before the erasure; a row handed on
+    within that second after the erasure began, or still in the response buffer, is not recalled.
+    Events expire with the turn rows. The export carries them under `events` in
+    the `agentHealthEvents` section, newest first, at most 10,000 ([details](agent-health.md#business-outcomes))
+21. **Document spend counters** (`documentSpend`) — **permanently deleted** by the `documentSpend`
+    participant: every daily bucket of document spend (UTC day, dollars, number of calls) kept under the
+    erased user id, the id exactly as the conversation carries it. A bucket holds no content. Old
+    buckets are deleted when the store next writes a charge, after
+    `eddi.documents.spend.retention-days` (35); MongoDB also has a TTL index that removes them on its
+    own, PostgreSQL has none, so while no charge is written an old bucket stays and is still exported.
+    Team buckets hold a team space id
+    and amounts, no user id, and are kept. The participant has no in-flight work of its own to stop.
+    Nothing charges the buckets yet; once the background document jobs do, a job still running when the
+    user is erased could write a new bucket for the erased id, so those jobs ship with their own
+    participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
+    buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
+    section says `"truncated": true`
+20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
+    `documentJobs` participant. A job holds the owner snapshot it acts as (user id, teams, tenant) and
+    the id of the user who requested it. Before the cascade, the participant's in-flight stop cancels
+    every queued and running job the user acts as or requested; the cancel is a write to the shared job
+    record, so a runner on **any** node stops at its next heartbeat, which only succeeds while the job is
+    still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
+    job row the user acts as or requested — finished ones included — and returns their number. Jobs on
+    the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
+    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
+    job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
+    or an owner key; at most 1,000, past that the section says `"truncated": true`
 
 #### The erasure guarantee for asynchronously written data
 
@@ -268,7 +521,7 @@ How it holds:
    delete's to remove). A tombstone
    that cannot be written fails the step `erasureTombstone`. On MongoDB every read
    and write of these collections goes to the primary with majority read and write
-   concern, whatever the client's `nearest()` default: a lagging secondary must never
+   concern, named explicitly rather than left to the client default: a lagging secondary must never
    answer "not erased".
 2. **Guarded writes.** A writer asks before writing (`beforeWrite`) and does not store
    the row — an alert then fires without its value or excerpt — when the row's
@@ -296,11 +549,13 @@ How it holds:
    answering the cluster stop (`gdpr-stop`) and confirms it with `drained: true` — a
    node that does not answer, reports a timeout, or answers without that
    confirmation (a node of an older release during a rolling upgrade) fails
-   `clusterStop`.
+   `clusterStop`. So does a reply whose `stopSteps` lack one of the erasing node's
+   own stop steps.
 4. **Delete, then verify.** The writer's participant deletes the user's rows and then
    checks — on MongoDB again from the primary — that none is left and no pending
    removal of the user remains; otherwise its step fails (`alerts` for alert events,
-   `agentHealthTurns` for Agent Health turn rows).
+   `agentHealthTurns` for Agent Health turn rows, `agentHealthOutcomes` for their session
+   outcomes).
    Two checks do not depend on a participant at all. Before the conversations are
    deleted, every writer's rows *of the user's conversations* are deleted and counted
    (`asyncWriteConversations`), which reaches a row that names a conversation but not
@@ -445,19 +700,59 @@ consequence of a deployment condition the guarantee states it relies on:
    is used as well, so a single slow erasing node cannot move the cut-off back; a
    *writer* whose clock runs more than the skew ahead could still stamp content
    captured before the erasure as after it. Conversation tombstones have no time
-   component and do not depend on clocks at all.
-4. **Rolling upgrades.** A node of an older release does not drain, and the erasing
-   node then reports `clusterStop` failed — a failure, re-run after the rollout. An
+   component and do not depend on clocks at all. The configuration change history's
+   own check (a write under way during the erasure scrubbing its row) allows **no**
+   skew: it compares the write's admission time with the erasure time to the
+   millisecond, so a writer whose clock runs ahead of the erasing node can leave the
+   person's name and note on that row until the erasure is run again.
+4. **Rolling upgrades.** A node of an older release does not drain, or does not run
+   every stop step the erasing node runs (it does not list it in `stopSteps`), and
+   the erasing node then reports `clusterStop` failed — a failure, re-run after the
+   rollout. An
    erasure **coordinated** by an older node writes no tombstones at all, so the late
    writes of the new nodes are not guarded; the new nodes still stop and drain, but
    answer that `gdpr-stop` with an error (and a WARN), which the older coordinator
    records as an incomplete cluster stop — so it is reported failed, not complete.
+   Likewise an erasure coordinated by a node that writes tombstones but lacks one of
+   the new nodes' stop steps (a release before `logBuffer`): the `gdpr-stop` request
+   lists the erasing node's own steps, and a node that runs one the list lacks answers
+   with an error, because the erasing node's own copy (its log buffer) is not rewritten.
    What stays unguarded is the window between such an erasure and its re-run.
-   **Upgrade every node before relying on the guarantee**, and re-run erasures made
-   during the rollout.
+   A store the older release does not know is a gap of its own: an erasure or
+   permanent delete coordinated by a release without Agent Health session outcomes
+   (`agentHealthOutcomes`) does not run their participant, so the outcome rows the
+   new nodes wrote are not deleted or counted by it — and that erasure can still
+   report complete. The same holds after a rollback to such a release with the new
+   data left in place. **Upgraded nodes complete it on their own:** the erasure
+   and the permanent delete both delete the conversations, and the daily Agent
+   Health orphan sweep's full scan walks every conversation that has session
+   outcomes, from a position kept in the database and shared by the cluster, and
+   removes the rows (sessions, turn rows, pending rating marks) of every
+   conversation that no longer exists — idempotently, at most
+   `eddi.health.orphan-sweep-max` per run, and never on an unanswered existence
+   check (see [Agent Health → Retention](agent-health.md#retention)). It needs no
+   record from the older node: the erased-subject record keeps one-way tokens and
+   cannot be listed, and a returning user's newer conversations still exist, so
+   they are never touched. What remains is the delay: the rows stay until the scan
+   reaches them — about (conversations with sessions ÷
+   `eddi.health.orphan-sweep-max`) days. That is an estimate, not a deadline: the
+   scan runs once a day, a failed run or an unanswered existence check delays it
+   further, and the retention, which is the outer bound, deletes only rows whose
+   UTC day is *before* its cutoff, so a row can outlive
+   `eddi.health.facts-retention` by a day or two even when every run succeeds,
+   and longer when the retention run fails. The older node's "complete" was premature
+   for that long. Re-running such an erasure on an upgraded node removes the
+   user's sessions and turn rows at once. A pending rating mark is the exception:
+   it carries no user id, so the re-run cannot find it, and once the
+   conversation's last session is gone the scan cannot either. It is removed when
+   a later outcome pass replays it — which marks no session, since the
+   conversation is gone — and it holds only the conversation id and a time.
+   **Upgrade every node before relying on the guarantee**, and re-run erasures
+   made during the rollout (or after such a rollback) on an upgraded node where
+   they must complete immediately.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
-turn rows are the two so far), the contract is:
+are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every
@@ -547,10 +842,15 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
 - Agent Health turn rows of the user's conversations (`agentHealthTurns`: conversation, step,
   agent and version, origin, time, cost, tokens, duration, outcome, LLM failure classes, tool and
   guardrail counts, actions; capped at 10,000)
+- Agent Health session outcomes of the user's conversations (`agentHealthOutcomes`: conversation,
+  session number, agent and version, origin, start and end, turns, cost, failed turns, outcome,
+  evidence, the last turn's actions; capped at 10,000)
 - Conversation ratings the user gave (`conversationRatings`: conversation and step,
   agent and version, score, tags, comment, triage status and note — without the
   reviewing maintainer's identity; capped at 10,000). Processing restriction (Art. 18)
   blocks new ratings
+- Configuration changes the user made (`configChanges`: resource, version, kind, time,
+  origin, client, note and changeset, under `changes`; capped at 10,000)
 - HITL oversight (`hitlOversight`): audit samples of the user's conversations (redacted tool arguments) and the approval-decision
   facts of their conversations and decisions (capped at 10,000 each)
 - Alerting (`alerts`): for a user who runs agents, the alert rules they created or last
@@ -568,6 +868,42 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   revision history; capped at 1,000, `sharedArtifactsTruncated`). The attachment
   metadata above includes the discussions' files and those of their member
   conversations. A store that fails is named in `failedCategories`
+
+**Other people's identifiers are masked in the fields below** (Art. 15(4)). A record reached by the
+subject's id can name someone else, and the bundle keeps the fact that another
+person was involved but not who: their id becomes `[other person]`. That covers the
+approver (`decidedBy`) of a decision in the subject's conversation, the owner
+(`userId`) of a conversation the subject decided in, the reviewer (`reviewedBy`) of an
+audit sample, the other party of a workspace notification (the `actor` and `actorLabel`
+of one the subject received, the `recipient` of one they caused), and the other human
+members of a group discussion the subject started (speaker and target id and display
+name in `transcript`). The subject's own id and `system:*` principals are kept, and in
+a transcript so are the engine's own speakers, `system` and `user` (the starter's
+question), unless a human member was recorded under that id. Where the engine wrote a
+member's name into its own entry — a timed-out human turn's skip reason, a human task's
+*"Not reworked: … is assigned to a human (…)"* note, the display name of a note about a
+member's failed task — the name is masked with that member. In a transcript the rule fails closed: an id stays
+only if the stored discussion itself recorded it as an agent at the time — it started
+a member conversation for it, recruited or created it, or added it as a dynamic
+member of a non-human type — and every other id is masked. The group's *current*
+configuration can only add masks (its `HUMAN` members are always masked); it is never
+taken as proof that an id is an agent, because an id that was a human member during
+the discussion may be listed as an agent today. Human evidence wins over agent
+evidence in every entry: an id is masked throughout if the configuration lists it as
+human, the discussion recorded a human turn for it (paused for one or skipped one),
+or one of its entries is a human contribution or a timed-out human turn — even if a
+later continuation started a member conversation for the same id. So an agent that
+never got a member conversation (one that was only ever skipped, say) reads
+`[other person]` too. **Exports of discussions created before this version show their
+agents as `[other person]` as well:** those discussions carry no record of their human
+members, and a human turn written as an opinion or a vote left no other trace, so agent
+evidence is not trusted for them and every id except the subject's own (and
+`system:*` and the engine's own speakers) is masked. **Free text is not masked by this
+rule:** the `message` of a workspace access request (written by the requester) and a
+notification's `resourceName`, the subject's conversation outputs and memories, and what
+another person *wrote* in a discussion the subject started are exported as stored and can
+name other people; review them before handing the bundle over.
+(Earlier releases exported those identifiers as stored.)
 
 > **Check `complete` before handing the bundle to the data subject.** The endpoint
 > answers **200** only when the bundle covers everything EDDI holds on the user,
@@ -630,7 +966,21 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
 **What happens when restricted:**
 - New conversation creation is blocked → returns **403 Forbidden**
 - Message processing (`say`) is blocked → returns **403 Forbidden**
+- Scheduled [Dream](user-memory.md#dream-consolidation) cycles for the user are
+  skipped: no prune, no consolidation, no LLM call over their memories. The fire
+  completes, so the schedule resumes once the restriction is lifted. A restriction
+  status that cannot be read skips the cycle too (nothing is processed); it is not
+  a failed fire, so a store outage cannot dead-letter the schedule. The status is
+  checked when a cycle is admitted: a restriction placed while a cycle runs does
+  not stop that cycle, it stops the next one
 - Existing data is preserved (not deleted)
+- Ratings are refused (403), and **Agent Health business events** about the user's sessions are
+  dropped when they are matched: nothing new is derived from a restricted user's conversations
+  (counted as `eddi_health_events_total{outcome="restricted"}`; a restriction that cannot be read
+  keeps the event pending — fail closed)
+- Background document jobs acting as the user are not started (a request is refused), and a running
+  one is cancelled at its next write, before it stores anything more
+  ([scheduling.md](scheduling.md#document-job-sweeper))
 - Restriction status is stored as a user memory entry under the reserved key
   `_gdpr_processing_restricted` (category `gdpr`). Keys starting with `_gdpr_` are
   reserved for this bookkeeping: agents (`rememberFact`/`forgetFact`), property
@@ -720,6 +1070,13 @@ simply be retried, and the sweep tries again on its next run. (The sweep used to
 skip checkpoints and tool-journal entries entirely, and both paths used to delete
 the memory after a failed attachment or checkpoint delete, which left those copies
 with nothing pointing at them.)
+
+**A turn still running is stopped.** A conversation that has not ended yet is
+ended through the conversation service before anything is deleted, which signals
+its running turn (on this node or on the one holding its lease) to stop before its
+next tool call, and the checkpoints are deleted once more after the memory, for a
+turn that had just passed that check. The delete does not wait for the turn: a tool
+call already executing finishes.
 
 **Ending idle conversations does not restart the retention clock.** Both the
 daily idle sweep and the admin bulk end
@@ -812,6 +1169,8 @@ should name them and the measure that bounds each one.
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |
 | **Telemetry exports** (OpenTelemetry spans, Micrometer metrics) | Spans carry conversation and agent ids and timings, never message content or user ids; metrics are aggregates. Once exported they are the collector's data, outside EDDI's reach | Retention is set on the collector or metrics backend |
 | **Approver identity in other users' HITL tool journals** | The journal is deleted by conversation id, so an approver's `decidedBy` entry inside another user's journal survives the approver's own erasure | Treat approver ids as pseudonymous staff data and bound them with the journal's retention |
+| **Approver identity in other users' `hitl.approval` ledger entries** | The ledger is redacted by the entry's `userId`, which is the conversation owner; an approver named in `output.decidedBy` of another user's entry keeps that entry as it was (record-keeping duty) | The approval analytics derived from those entries do not re-expose them: a rebuild consults `gdpr_erased_subjects` and stores the pseudonym ([HITL Oversight](hitl-oversight.md#gdpr)). Bound the ledger itself by its access controls |
+| **An approval-decision row caught mid-settlement by an erasure** | A projected decision row is stored masked and pending, then settled: its identities are written back and confirmed by a second check against `gdpr_erased_subjects`. A failure or crash exactly between that write-back and the confirming check, when the erasure's own pass ran before the write-back, leaves the raw owner or decider id at rest in that one row. For a decider this is no stronger than the ledger entry the row came from; for a conversation owner the ledger entry itself was already redacted, so the row briefly holds what its source no longer does. Closing it would need one transaction across the decision store and the erased-subject store, which the store abstraction does not offer | The row stays pending, so no analytics query, count or GDPR export returns it. `reconcilePending` (hourly HITL maintenance, at most 1,000 rows per run; a rebuild also settles the pending rows of its own window) reverts it to the masked form; a row whose ledger entry is not found within the lookup bound stays pending and hidden until a later run finds it. A node of an earlier release does not know the pending mark and would return the row, so upgrade every node first; before a rollback, stop every node of this release and then delete what is still pending ([HITL Oversight](hitl-oversight.md#gdpr)) |
 | **Group discussions the user took part in but did not start** | The group store matches the discussion's owner, so only discussions the user started are erased or exported | Handle shared transcripts in your DSAR process |
 | **LLM-provider retention** | Every LLM call sends the message and its context to the configured provider, a processor under its own DPA; EDDI cannot recall what the provider has logged | Choose providers with zero-retention terms, or self-host (Ollama, jlama); see [LLM Provider Data Flow](#llm-provider-data-flow) |
 

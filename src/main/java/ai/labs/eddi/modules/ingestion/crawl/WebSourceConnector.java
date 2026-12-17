@@ -44,8 +44,13 @@ import java.util.Map;
 @ApplicationScoped
 public class WebSourceConnector implements SourceConnector {
 
-    /** Logged when a crawl reports coverage its sitemaps did not deliver. */
-    static final String INCOMPLETE_SITEMAPS = "incomplete sitemap discovery";
+    /**
+     * Logged when a crawl's discovery was not the whole source: a sitemap was cut
+     * short or left unread, or a page the source had ingested before, and whose
+     * links the crawl follows, could not be read.
+     */
+    static final String INCOMPLETE_SITEMAPS = "incomplete discovery (a sitemap was cut short or unread, or a known page that links "
+            + "to others could not be read)";
 
     private final WebCrawler crawler;
 
@@ -123,8 +128,15 @@ public class WebSourceConnector implements SourceConnector {
         metadata.put(SourceMetadataKeys.PROVIDER, provider);
         // No version token: an ETag is not reliably tied to the content, so the
         // hash of the converted text decides whether the page changed.
-        return new SourceDocument(page.documentId(), new Content.HtmlPage(page.html()), null,
-                new ResponseValidators(page.etag(), page.lastModified()), page.truncated(), metadata);
+        // A page cut at the size cap keeps no validators: sent back, they would earn a
+        // 304 that preserves the fragment after the cap is raised. Replaced by none,
+        // the next run requests it again without conditional headers
+        // (still capped at maxBytesPerPage, so a page still too large is cut again).
+        ResponseValidators validators = page.truncated()
+                ? new ResponseValidators(null, null)
+                : new ResponseValidators(page.etag(), page.lastModified());
+        return new SourceDocument(page.documentId(), new Content.HtmlPage(page.html()), null, validators, page.truncated(),
+                metadata);
     }
 
     static CrawlRequest toCrawlRequest(IngestionSource source) {
@@ -166,6 +178,13 @@ public class WebSourceConnector implements SourceConnector {
             return context.knownVersion(documentId)
                     .map(known -> new ConditionalHeaders(known.etag(), known.lastModified()))
                     .orElseGet(ConditionalHeaders::none);
+        }
+
+        @Override
+        public boolean isKnown(String documentId) {
+            // Not knownVersion: a rebuild empties that, and a stored hub that cannot be
+            // read must still stop deletions from being reconciled.
+            return context.storedByEarlierRun(documentId);
         }
 
         @Override

@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.groups.mongo;
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
 import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.configs.groups.ArtifactValidators;
+import ai.labs.eddi.configs.groups.DocumentSplitConfigValidator;
 import ai.labs.eddi.configs.groups.HandoffConfigValidator;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.TeamBudgetConfigValidator;
@@ -22,6 +23,8 @@ import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.documents.SelectorException;
+import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -102,11 +105,13 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         HitlConfigValidation.validate(groupConfiguration.getHitlConfig());
         validateMembersAndLimits(groupConfiguration);
         validateServiceJudgeGrants(groupConfiguration);
+        validateConsolidationCredentials(null, null, groupConfiguration);
         validateApprovedResultActions(groupConfiguration);
         validateVotePhases(groupConfiguration);
         validateHumanMembers(groupConfiguration);
         validateFacilitator(groupConfiguration);
         HandoffConfigValidator.validate(groupConfiguration);
+        DocumentSplitConfigValidator.validate(groupConfiguration);
         ArtifactValidators.requireValidSpecs(groupConfiguration.getArtifactConfig());
         normalizeNonPositiveCostCeiling(groupConfiguration);
         repairNegotiationArbitration(groupConfiguration);
@@ -128,12 +133,14 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         HitlConfigValidation.validate(groupConfiguration.getHitlConfig());
         validateMembersAndLimits(groupConfiguration);
         validateServiceJudgeGrants(groupConfiguration);
+        validateConsolidationCredentials(id, version, groupConfiguration);
         rejectNestingCycle(id, groupConfiguration);
         validateApprovedResultActions(groupConfiguration);
         validateVotePhases(groupConfiguration);
         validateHumanMembers(groupConfiguration);
         validateFacilitator(groupConfiguration);
         HandoffConfigValidator.validate(groupConfiguration);
+        DocumentSplitConfigValidator.validate(groupConfiguration);
         ArtifactValidators.requireValidSpecs(groupConfiguration.getArtifactConfig());
         normalizeNonPositiveCostCeiling(groupConfiguration);
         repairNegotiationArbitration(groupConfiguration);
@@ -191,6 +198,38 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
     }
 
     /**
+     * A NEW plaintext credential or {@code ${connection:...}} reference in
+     * {@code lessonConfig.consolidation.parameters} is refused, as a SERVICE
+     * judge's is: a group config must not become a plaintext key store, editors
+     * read a redacted copy of it, and the model registry refuses connection
+     * references for model parameters. A value the version being replaced already
+     * holds under the same key is carried over and kept, so a group stored before
+     * this rule still saves. The stored version is read only when there is
+     * something to judge; one that cannot be read counts as holding none (fail
+     * closed).
+     */
+    void validateConsolidationCredentials(String id, Integer version, AgentGroupConfiguration config) {
+        Map<String, String> parameters = consolidationParameters(config);
+        if (parameters.isEmpty() || ServiceJudgeValidation.newModelParameterProblems("", parameters, Map.of()).isEmpty()) {
+            return;
+        }
+        Map<String, String> stored = Map.of();
+        if (id != null && version != null) {
+            try {
+                stored = consolidationParameters(read(id, version));
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+                LOGGER.debugf("Could not read group %s v%s to compare its consolidation parameters: %s", LogSanitizer.sanitize(id),
+                        version, LogSanitizer.sanitize(e.getMessage()));
+            }
+        }
+        List<String> problems = ServiceJudgeValidation.newModelParameterProblems("lessonConfig.consolidation.parameters", parameters,
+                stored);
+        if (!problems.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", problems));
+        }
+    }
+
+    /**
      * A phase's {@code onApproved} must sit on an approval-gated EXECUTE phase of a
      * TASK-granularity group and name an existing, single-request httpcalls call
      * whose secrets are granted to all agents
@@ -203,6 +242,12 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         if (!problems.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", problems));
         }
+    }
+
+    private static Map<String, String> consolidationParameters(AgentGroupConfiguration config) {
+        var lessonConfig = config == null ? null : config.getLessonConfig();
+        var consolidation = lessonConfig == null ? null : lessonConfig.consolidation();
+        return consolidation == null || consolidation.parameters() == null ? Map.of() : consolidation.parameters();
     }
 
     /** The assertable half of {@link #validateMembersAndLimits}. Empty = valid. */
@@ -286,6 +331,61 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
             problems.addAll(ServiceJudgeValidation.problems("phases[" + i + "].convergence", convergence, config.getName()));
         }
         problems.addAll(presetRoleProblems(config));
+        problems.addAll(taskAttachmentProblems(config));
+        return problems;
+    }
+
+    /**
+     * Ceiling on a task's file parts at save time; the deployment cap applies at
+     * run time.
+     */
+    static final int MAX_TASK_ATTACHMENTS = 20;
+
+    /**
+     * A configured task's file parts (WP 3.1): an attachment index of 0 or more, a
+     * page range written {@code first-last}, a chapter id written {@code u3} or
+     * {@code u3.1}. Whether the index names a stored PDF, the chapter exists or the
+     * pages lie inside the document can only be known when a discussion has its
+     * files; a task whose parts fail then fails with the reason, before it runs. A
+     * unit and pages given together are checked against each other at that point
+     * too: they must name the same pages.
+     */
+    static List<String> taskAttachmentProblems(AgentGroupConfiguration config) {
+        List<String> problems = new ArrayList<>();
+        List<AgentGroupConfiguration.TaskDefinition> tasks = config.getTasks() != null ? config.getTasks() : List.of();
+        for (int t = 0; t < tasks.size(); t++) {
+            var task = tasks.get(t);
+            if (task == null) {
+                continue;
+            }
+            var refs = task.attachments();
+            if (refs.size() > MAX_TASK_ATTACHMENTS) {
+                problems.add("tasks[" + t + "].attachments may name at most " + MAX_TASK_ATTACHMENTS + " file parts, got " + refs.size());
+            }
+            for (int a = 0; a < refs.size(); a++) {
+                String path = "tasks[" + t + "].attachments[" + a + "]";
+                var ref = refs.get(a);
+                if (ref == null) {
+                    problems.add(path + " is null");
+                    continue;
+                }
+                if (ref.attachmentIndex() == null) {
+                    problems.add(path + ".attachmentIndex is required (the 0-based position of the file among the discussion's attachments)");
+                } else if (ref.attachmentIndex() < 0) {
+                    problems.add(path + ".attachmentIndex must be 0 or more, got " + ref.attachmentIndex());
+                }
+                if (ref.pages() != null && !ref.pages().isBlank()) {
+                    try {
+                        SelectorResolver.parsePages(ref.pages());
+                    } catch (SelectorException e) {
+                        problems.add(path + ".pages: " + e.getMessage());
+                    }
+                }
+                if (ref.unit() != null && !ref.unit().isBlank() && !SelectorResolver.isUnitLabel(ref.unit().strip())) {
+                    problems.add(path + ".unit must be a chapter id such as u3 or u3.1");
+                }
+            }
+        }
         return problems;
     }
 

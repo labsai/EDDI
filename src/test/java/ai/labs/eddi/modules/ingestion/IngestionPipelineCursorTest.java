@@ -36,8 +36,8 @@ import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import io.micrometer.prometheus.PrometheusConfig;
-import io.micrometer.prometheus.PrometheusMeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -75,6 +75,15 @@ class IngestionPipelineCursorTest {
     private static class FaultyStore extends InMemoryIngestionStateStore {
         boolean failMarkTombstoned;
         boolean failActiveRun;
+        /** The outstanding work rows of the source at each cursor save, in order. */
+        final List<Long> outstandingAtSave = new ArrayList<>();
+
+        @Override
+        public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                                               String runId) {
+            outstandingAtSave.add(workCounts(sourceId, Instant.now()).outstanding());
+            return super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
+        }
 
         @Override
         public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
@@ -120,10 +129,10 @@ class IngestionPipelineCursorTest {
         modelFactory = mock(EmbeddingModelFactory.class);
         meters = new SimpleMeterRegistry();
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class)))
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any()))
                 .thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class)))
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any()))
                 .thenReturn(embeddingModel);
         when(embeddingModel.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
@@ -253,9 +262,18 @@ class IngestionPipelineCursorTest {
         }
     }
 
+    /**
+     * Whether listing queues what it finds for the drain (the default) or processes
+     * each document where it was found — the path a preview and an item too large
+     * to queue still take, and the one a held cursor is about.
+     */
+    private boolean queueWork = true;
+
     private IngestionPipeline pipeline(SourceConnector connector) {
-        return new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
+        IngestionPipeline pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory, meters);
+        pipeline.queueWork = queueWork;
+        return pipeline;
     }
 
     private static RagConfiguration knowledgeBase() {
@@ -342,8 +360,9 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
-    @DisplayName("a transient failure holds the cursor at the page before it, for the rest of the run")
+    @DisplayName("a transient failure where the document was found holds the cursor at the page before it")
     void transientFailureHoldsTheCursor() {
+        queueWork = false;
         var feed = new Feed().page("default", Entry.upsert("a"))
                 .page("default", Entry.upsert("b"))
                 .page("default", Entry.upsert("c"));
@@ -365,8 +384,9 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
-    @DisplayName("a document deferred by the segment budget holds the cursor; the backfill resumes next run")
+    @DisplayName("a document deferred by the segment budget where it was found holds the cursor")
     void budgetDeferralHoldsTheCursor() {
+        queueWork = false;
         var feed = new Feed().page("default", Entry.upsert("a"), Entry.upsert("b"))
                 .page("default", Entry.upsert("c"));
 
@@ -675,6 +695,9 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a throttled download stops the run: nothing more is fetched, the cursor holds, nothing is deleted")
     void throttledFetchStopsTheRun() {
+        // A download where the document was found: a preview, or an item too large to
+        // queue. Queued downloads are the drain's; see the test below.
+        queueWork = false;
         var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("z"));
         feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
         run(feed);
@@ -692,6 +715,58 @@ class IngestionPipelineCursorTest {
         assertEquals(List.of("p1=1"), feed.cursorsSeen, "p2 is not asked either");
         assertFalse(tombstoned("z"));
         assertTrue(report.tombstoningSkipped());
+    }
+
+    @Test
+    @DisplayName("a checkpoint writes the work its page queued before the cursor passes it")
+    void checkpointWritesQueuedWorkFirst() {
+        var feed = new Feed().page("default", Entry.upsert("a"), Entry.upsert("b"))
+                .page("default", Entry.upsert("c"));
+
+        run(feed);
+
+        // Written in pages of up to 1,000 otherwise: a crash after the first checkpoint
+        // would leave a cursor past a and b with nothing queued for them, and a change
+        // feed never reports them again.
+        assertEquals(2L, stateStore.outstandingAtSave.get(0), "a and b are in the work table at the first checkpoint");
+        assertEquals("2", storedCursor("default"));
+        assertFalse(embeddingStore.segmentsOf("c").isEmpty(), "the drain then embedded them");
+    }
+
+    @Test
+    @DisplayName("a queued document that fails transiently does not hold the cursor; the work table retries it")
+    void queuedTransientFailureLeavesTheCursorToTheWorkTable() {
+        var feed = new Feed().page("default", Entry.upsert("a"))
+                .page("default", Entry.upsert("b"))
+                .page("default", Entry.upsert("c"));
+        feed.transientIds.add("b");
+
+        run(feed);
+
+        assertEquals("3", storedCursor("default"), "b is durable in the work table, so the cursor moves on");
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "b waits for its retry");
+        assertNull(meters.find("eddi.ingestion.cursor.held").counter());
+        assertTrue(embeddingStore.segmentsOf("b").isEmpty());
+        assertFalse(embeddingStore.segmentsOf("c").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a queued download the source throttles is deferred, and the drain stops")
+    void queuedThrottledDownloadIsDeferred() {
+        var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("z"));
+        feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
+        run(feed);
+        feed.page("p1", Entry.upsert("b"), Entry.upsert("c"), Entry.upsert("d")).page("p1", Entry.upsert("e"));
+        feed.throttledIds.add("c");
+        feed.fetched.clear();
+
+        IngestionReport report = run(feed);
+
+        assertEquals(List.of("b", "c"), feed.fetched, "nothing more is asked of a source that answered 429");
+        assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason());
+        assertEquals("3", storedCursor("p1"), "the listing queued c, d and e; the cursor does not wait for the drain");
+        assertEquals(3, stateStore.workCounts(key(), Instant.now()).outstanding(), "c deferred, d and e still queued");
+        assertFalse(tombstoned("z"));
     }
 
     @Test

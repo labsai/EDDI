@@ -126,6 +126,21 @@ export function parseRouteTree(source: string): ParsedRoute[] {
   return roots;
 }
 
+/**
+ * The routes the data router declares BESIDE the app's catch-all in
+ * app-router.tsx (`{ path: "…", element: … }`): pages rendered outside the app's
+ * providers, such as the Manager's public owner report page. They are real
+ * routes, so a link to one is not dead. The catch-all itself (`"*"`) is the
+ * route `<App />` hands on to app.tsx's table, and is skipped.
+ */
+export function parseRouterTable(source: string): ParsedRoute[] {
+  const routes: ParsedRoute[] = [];
+  for (const m of source.matchAll(/\bpath:\s*["'`]([^"'`]+)["'`]/g)) {
+    if (m[1] !== "*") routes.push({ path: m[1] });
+  }
+  return routes;
+}
+
 // ─── Which files an app ships ────────────────────────────────────
 
 const KIT_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -308,12 +323,31 @@ export function elementBefore(text: string, index: number): string {
   return m?.[1] ?? "";
 }
 
+/**
+ * Drop the regions a source file fences off with
+ * `// route-integrity:ignore-start` ... `// route-integrity:ignore-end`.
+ *
+ * The only user is the permission map's SCREENS table in lib/roles.ts: its
+ * paths are gate PREFIXES matched with startsWith (`/manage/studio` gates
+ * `/manage/studio/:agentId`), not places a link goes to, so they match no route
+ * by design. Fencing exactly that table keeps every real link in the same file
+ * (`homePathForRoles`) checked, which excluding the whole file would not.
+ */
+export function withoutIgnoredRegions(src: string): string {
+  // Blanked, not cut: the region's line breaks stay, so a target after it is
+  // still reported at its own line.
+  return src.replace(
+    /\/\/ route-integrity:ignore-start[^\n]*\n[\s\S]*?\/\/ route-integrity:ignore-end[^\n]*\n/g,
+    (region) => region.replace(/[^\n]/g, ""),
+  );
+}
+
 export function collectTargets(files: string[]): { checkable: Target[]; unresolvable: Target[] } {
   const checkable: Target[] = [];
   const unresolvable: Target[] = [];
   const seen = new Set<string>();
   for (const file of files) {
-    const text = stripComments(readFileSync(file, "utf8"));
+    const text = stripComments(withoutIgnoredRegions(readFileSync(file, "utf8")));
     const appNavigate = /\bnavigate\s*=\s*useAppNavigate\(\)/.test(text);
     for (const pattern of [TARGET, APP_PATH]) {
       pattern.lastIndex = 0;
@@ -379,7 +413,11 @@ export function describeRouteIntegrity(options: RouteIntegrityOptions): ParsedRo
   // a live route, so retiring a page by commenting it out (or writing a JSDoc
   // example containing a <Route>) kept every link to it passing while the link
   // was already dead at runtime.
-  const routes = parseRouteTree(stripComments(readFileSync(appFile, "utf8")));
+  const routerFile = join(srcDir, "app-router.tsx");
+  const routes = [
+    ...(existsSync(routerFile) ? parseRouterTable(stripComments(readFileSync(routerFile, "utf8"))) : []),
+    ...parseRouteTree(stripComments(readFileSync(appFile, "utf8"))),
+  ];
   const files = appSourceFiles(srcDir);
   const { checkable, unresolvable } = collectTargets(files);
   const inApp = checkable.filter((t) => {

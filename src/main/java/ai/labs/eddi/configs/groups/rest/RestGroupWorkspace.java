@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import ai.labs.eddi.engine.org.OrgBound;
 import java.util.List;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
@@ -22,11 +23,13 @@ import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import java.time.DateTimeException;
 import org.jboss.logging.Logger;
 
@@ -48,6 +51,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * @author ginccc
  */
 @ApplicationScoped
+@OrgBound
 public class RestGroupWorkspace implements IRestGroupWorkspace {
 
     private static final Logger LOG = Logger.getLogger(RestGroupWorkspace.class);
@@ -65,6 +69,14 @@ public class RestGroupWorkspace implements IRestGroupWorkspace {
     private final TeamCadenceService teamCadenceService;
     private final SecurityIdentity identity;
     private final ResourceAccessGuard accessGuard;
+
+    /**
+     * The minimum cron interval every schedule must keep (shared with
+     * {@code RestScheduleStore} and {@code RestGroupLessons}); field-injected so
+     * the constructor stays as it was.
+     */
+    @ConfigProperty(name = "eddi.schedule.min-interval-seconds", defaultValue = "60")
+    long minIntervalSeconds = 60;
 
     @Inject
     public RestGroupWorkspace(IGroupWorkspaceStore workspaceStore, IAgentGroupStore groupStore,
@@ -264,6 +276,16 @@ public class RestGroupWorkspace implements IRestGroupWorkspace {
             // Validate the cron by computing the first fire — an unparseable
             // expression must fail HERE, not silently never fire.
             Instant firstFire = CronParser.computeNextFire(request.cronExpression().trim(), Instant.now(), zone);
+            // The same floor RestScheduleStore.validateSchedule applies to every
+            // schedule. A cadence is created straight in the store, so without this an
+            // operator's higher floor did not apply to scheduled team discussions.
+            long intervalSeconds = CronParser.computeMinIntervalSeconds(request.cronExpression().trim(), zone);
+            if (intervalSeconds < minIntervalSeconds) {
+                return Response.status(Response.Status.BAD_REQUEST)
+                        .entity(Map.of("error", String.format("Invalid cadence definition: the cron interval (%ds) is below the minimum allowed "
+                                + "(%ds, eddi.schedule.min-interval-seconds)", intervalSeconds, minIntervalSeconds)))
+                        .build();
+            }
 
             GroupWorkspace workspace = workspaceStore.readOrCreate(groupId);
             if (workspace.getCadences().size() >= MAX_CADENCES_PER_WORKSPACE) {
@@ -296,12 +318,21 @@ public class RestGroupWorkspace implements IRestGroupWorkspace {
             schedule.setEnabled(true);
             schedule.setUserId(principal);
             schedule.setCreatedBy(principal);
+            // The creator's access, as every other schedule records it: each fire checks
+            // that the creator may still use the group (ScheduleFireExecutor), and
+            // disables the cadence once they may not.
+            if (accessGuard != null) {
+                schedule.setCreatorTeams(accessGuard.currentTeamSubjects());
+                schedule.setCreatorAdmin(accessGuard.isAdmin());
+            }
             schedule.setNextFire(firstFire);
             schedule.setCreatedAt(Instant.now());
-            schedule.setMetadata(Map.of(
+            // A cadence a mail-started turn adds runs its discussions tainted (email plan
+            // v3 §5.3): ScheduleFireExecutor binds the taint around every fire.
+            schedule.setMetadata(TurnOrigin.stampMetadata(Map.of(
                     TeamCadenceService.METADATA_TYPE_KEY, TeamCadenceService.METADATA_TYPE_CADENCE,
                     TeamCadenceService.METADATA_GROUP_ID_KEY, groupId,
-                    TeamCadenceService.METADATA_CADENCE_ID_KEY, cadenceId));
+                    TeamCadenceService.METADATA_CADENCE_ID_KEY, cadenceId), TurnOrigin.current()));
             String scheduleId = scheduleStore.createSchedule(schedule);
 
             var cadence = new Cadence(cadenceId, scheduleId, request.inputTemplate(),

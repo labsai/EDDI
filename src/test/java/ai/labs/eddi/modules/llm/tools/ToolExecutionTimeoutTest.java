@@ -5,6 +5,8 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -148,6 +150,22 @@ class ToolExecutionTimeoutTest {
         assertEquals("ok", result);
         assertEquals(Boolean.TRUE, seenOnWorker.get(),
                 "without propagation the dispatch-time check silently stops applying on the worker thread");
+    }
+
+    @Test
+    @DisplayName("a mandatory approval's attribution follows the call onto the timeout executor's thread (EgressGate reads it there)")
+    void mandatoryAttributionIsCarriedOntoTheExecutorThread() {
+        var attribution = new MandatoryApprovalAttribution("approver-1", null, MandatoryApprovalAttribution.ActingAs.APPROVER);
+        var seenOnWorker = new AtomicReference<MandatoryApprovalAttribution>();
+        String result = ApprovedCallScope.run(SelfUngatingGuard.Protection.ofAgent("agent-1"), "conv-1", attribution,
+                () -> runBounded("egressTool", () -> {
+                    seenOnWorker.set(ApprovedCallScope.attribution().orElse(null));
+                    return "ok";
+                }, 5_000));
+
+        assertEquals("ok", result);
+        assertSame(attribution, seenOnWorker.get(),
+                "without it, an approved file egress would be refused as unapproved on the worker thread");
     }
 
     // ==================== expiry ====================

@@ -39,7 +39,10 @@ public interface IAgentTestRunStore {
 
     AgentTestRun read(String runId) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
-    /** Runs of one agent, newest first. */
+    /**
+     * One page of an agent's runs, newest first; {@code index} is the 0-based page
+     * number, so page {@code index} starts at row {@code index * limit}.
+     */
     List<AgentTestRun> listByAgent(String agentId, int index, int limit) throws IResourceStore.ResourceStoreException;
 
     /** Runs in {@code status}, newest first, at most {@code limit}. */

@@ -484,15 +484,46 @@ export function revokeAgentSigningKey(
   );
 }
 
+/**
+ * Delete an agent.
+ *
+ * A deployed agent with active conversations is refused with `409`
+ * {@link AGENT_HAS_OPEN_CONVERSATIONS} unless `endAllActiveConversations` is
+ * set, which ends those conversations (irreversibly; conversations waiting for a
+ * human approval are left alone). Send it only after the user confirmed exactly
+ * that — {@link openConversationsRefusal} recognises the refusal to ask about.
+ */
 export function deleteAgent(
   id: string,
   version: number,
-  options?: { cascade?: boolean; permanent?: boolean }
+  options?: { cascade?: boolean; permanent?: boolean; endAllActiveConversations?: boolean }
 ): Promise<void> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.cascade) params.set("cascade", "true");
   if (options?.permanent) params.set("permanent", "true");
+  if (options?.endAllActiveConversations) params.set("endAllActiveConversations", "true");
   return api.delete(`/agentstore/agents/${seg(id)}?${params}`);
+}
+
+/** The code of the `409` a delete of a deployed agent with active conversations gets. */
+export const AGENT_HAS_OPEN_CONVERSATIONS = "AGENT_HAS_OPEN_CONVERSATIONS";
+
+/**
+ * Whether `err` is the backend refusing an agent delete because the agent is
+ * deployed and has active conversations, and how many (`null` when the body
+ * does not say).
+ *
+ * The body is `{error, code, resource, openConversations, openConversationsCount,
+ * override}` — `error` is the sentence, `code` the machine code — so this reads
+ * `body.code`, not `ApiClientError.code` (that one is only set for an
+ * `{error: <code>, message}` envelope).
+ */
+export function openConversationsRefusal(err: unknown): { count: number | null } | null {
+  const e = err as { status?: unknown; body?: unknown } | null;
+  if (!e || e.status !== 409) return null;
+  const body = e.body as { code?: unknown; openConversationsCount?: unknown } | null | undefined;
+  if (!body || typeof body !== "object" || body.code !== AGENT_HAS_OPEN_CONVERSATIONS) return null;
+  return { count: typeof body.openConversationsCount === "number" ? body.openConversationsCount : null };
 }
 
 export function duplicateAgent(

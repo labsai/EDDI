@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanRequestDetail;
+import ai.labs.eddi.configs.groups.model.HumanTaskNotes;
 import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.configs.hitl.HitlGranularity;
@@ -153,9 +154,8 @@ public final class GroupHumanTasks {
             } else if (alreadyNoted.add(task.id())) {
                 synchronized (gc.getTranscript()) {
                     gc.getTranscript().add(new TranscriptEntry("system", "System",
-                            "Not reworked: " + task.subject() + " is assigned to a human ("
-                                    + (task.assignedDisplayName() != null ? task.assignedDisplayName() : task.assignedAgentId())
-                                    + ") — it stays FAILED with the verifier's feedback",
+                            HumanTaskNotes.notReworked(task.subject(),
+                                    task.assignedDisplayName() != null ? task.assignedDisplayName() : task.assignedAgentId()),
                             phaseIdx, phase.name(), TranscriptEntryType.VERIFICATION, Instant.now(), null, null));
                 }
             }

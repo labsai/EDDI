@@ -8,10 +8,10 @@
    ────────────────────────────────────────────── */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type ConversationSnapshot, type SSEEvent, type ToolActivity } from "@eddi/core";
+import { ApiError, stepIndexes, type ConversationSnapshot, type SSEEvent, type ToolActivity } from "@eddi/core";
 import { toolResultListener, type ToolResultEvent } from "@eddi/core/tool-events";
-import { AgentConversation, SECRET_BUBBLE } from "./agent-conversation";
-import { initialConversationState } from "./state";
+import { AgentConversation, SECRET_BUBBLE, STOP_VERIFY_DELAYS_MS } from "./agent-conversation";
+import { conversationReducer, initialConversationState } from "./state";
 import type { AgentTransport } from "./transport";
 
 type Snap = Partial<ConversationSnapshot>;
@@ -233,6 +233,119 @@ describe("send — streaming", () => {
     expect(c.getSnapshot().isEscalating).toBe(false);
   });
 
+  it("clears the streamed text on stream_retracted and shows the replacement", async () => {
+    const seen: string[] = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "first "),
+          ev("token", "draft"),
+          ev("stream_retracted", { reason: "retry", taskId: "llm", chars: 11 }),
+          ev("llm_retry", { reason: "invalid_json", attempt: 1 }),
+          ev("token", "Fixed"),
+          done({ conversationState: "READY", conversationOutputs: [output("Fixed answer")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => seen.push(c.getSnapshot().messages.slice(-1)[0]?.content ?? ""));
+    await c.send("hi");
+    // The retracted draft is gone before the replacement starts.
+    expect(seen).toContain("first draft");
+    expect(seen.lastIndexOf("")).toBeGreaterThan(seen.indexOf("first draft"));
+    expect(seen.lastIndexOf("")).toBeLessThan(seen.indexOf("Fixed"));
+    expect(seen).toContain("Fixed");
+    expect(texts(c)).toEqual(["hi", "Fixed answer"]);
+  });
+
+  it("removes only the retracting task's characters: an earlier task's text stays", async () => {
+    const seen: string[] = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "Task one. "),
+          // the second task streamed "🎉 draft" — 8 UTF-16 code units, the emoji is two
+          ev("token", "🎉 draft"),
+          ev("stream_retracted", { reason: "guardrail", taskId: "second", chars: 8 }),
+          ev("token", "fixed"),
+          done({ conversationState: "READY", conversationOutputs: [output("Task one. fixed")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => seen.push(c.getSnapshot().messages.slice(-1)[0]?.content ?? ""));
+    await c.send("hi");
+    expect(seen).toContain("Task one. 🎉 draft");
+    const afterDraft = seen.slice(seen.indexOf("Task one. 🎉 draft"));
+    expect(afterDraft).toContain("Task one. ");
+    expect(afterDraft).not.toContain("");
+    expect(seen).toContain("Task one. fixed");
+  });
+
+  it("raises the thinking indicator only when the retraction empties the reply", async () => {
+    const thinking: Array<[string, boolean]> = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "Task one. "),
+          ev("token", "draft"),
+          ev("stream_retracted", { reason: "retry", taskId: "second", chars: 5 }),
+          ev("token", "x"),
+          ev("stream_retracted", { reason: "retry", taskId: "second", chars: 99 }),
+          done({ conversationState: "READY", conversationOutputs: [output("Task one. x")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => {
+      const s = c.getSnapshot();
+      thinking.push([s.messages.slice(-1)[0]?.content ?? "", s.isThinking]);
+    });
+    await c.send("hi");
+    // partly removed: the earlier task's text is still there, so not "thinking"
+    expect(thinking).toContainEqual(["Task one. ", false]);
+    expect(thinking).not.toContainEqual(["Task one. ", true]);
+    // emptied: thinking again
+    expect(thinking).toContainEqual(["", true]);
+  });
+
+  it("a retraction without chars (an older server) clears the whole reply", async () => {
+    const seen: string[] = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "abc"),
+          ev("stream_retracted", { reason: "retry", taskId: "llm" }),
+          ev("token", "x"),
+          done({ conversationState: "READY", conversationOutputs: [output("x")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => seen.push(c.getSnapshot().messages.slice(-1)[0]?.content ?? ""));
+    await c.send("hi");
+    expect(seen.lastIndexOf("")).toBeGreaterThan(seen.indexOf("abc"));
+    expect(texts(c)).toEqual(["hi", "x"]);
+  });
+
+  it("a retraction with no new token rebuilds the reply from done", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "leaked text"),
+          ev("guardrail_triggered", { type: "regex-filter", phase: "output", action: "block" }),
+          ev("stream_retracted", { reason: "guardrail", taskId: "llm", chars: 11 }),
+          done({ conversationState: "READY", conversationOutputs: [output("Blocked.")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    await c.send("x");
+    expect(texts(c)).toEqual(["x", "Blocked."]);
+    expect(texts(c).join()).not.toContain("leaked");
+    expect(c.getSnapshot().messages.slice(-1)[0]?.guardrails).toEqual([{ type: "regex-filter", phase: "output", action: "block" }]);
+  });
+
   it("records a guardrail on the reply it explains", async () => {
     const transport = fakeTransport({
       stream: vi.fn(() =>
@@ -425,10 +538,13 @@ describe("send — refusals and failures", () => {
     expect(texts(c).slice(-1)[0]).toContain(phrase);
   });
 
-  it("a dropped connection before any token withdraws; after one it keeps the partial reply", async () => {
+  it("a dropped connection before any token keeps the message (the server may have it); after one it keeps the partial reply", async () => {
     const c = await opened(failing(new TypeError("network")));
     await c.send("one");
-    expect(c.getSnapshot().restoreDraft).toBe("one");
+    // Accepted-but-outcome-unknown: the message stays and is not handed back.
+    expect(c.getSnapshot().restoreDraft).toBeNull();
+    expect(texts(c)).toContain("one");
+    expect(texts(c).slice(-1)[0]).toContain("No answer has arrived yet");
 
     const partial = fakeTransport({
       stream: vi.fn(async function* () {
@@ -508,6 +624,64 @@ describe("send — reconnecting after a dropped stream", () => {
     expect(c.getSnapshot().reconnecting).toBe(false);
   });
 
+  it("a turn the server cancelled when the stream dropped is discarded: retry sends it again, no rerun", async () => {
+    const transport = dropping();
+    const c = await opened(transport, { reconnectDelaysMs: [0, 0, 0] });
+    transport.read
+      .mockReset()
+      .mockResolvedValueOnce(previousStep()) // the baseline, read as the turn is sent
+      // A dropped stream cancels the turn on the server (the default): it stores
+      // nothing and settles EXECUTION_INTERRUPTED over the step before it.
+      .mockResolvedValue(previousStep("EXECUTION_INTERRUPTED"));
+    const result = await c.send("question");
+    expect(result).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: true }) });
+    expect(c.getSnapshot().conversationState).toBe("EXECUTION_INTERRUPTED");
+    expect(c.discardedTurn).toMatchObject({ text: "question" });
+    expect(c.getSnapshot().messages.filter((m) => m.discarded).map((m) => m.content)).toEqual([
+      "question",
+      expect.stringContaining("Part of"),
+    ]);
+    // The notice is its own line, after what the dropped connection appended.
+    expect(texts(c).slice(-1)[0]).toContain("were not saved");
+
+    const again = vi.fn(() => events(done({ conversationState: "READY", conversationOutputs: [output("Whole answer")] })));
+    transport.stream = again;
+    await c.retry();
+    expect(transport.rerun).not.toHaveBeenCalled();
+    expect(again).toHaveBeenCalledWith("c1", "question", expect.anything());
+    expect(texts(c)).toEqual(["question", "Whole answer"]);
+  });
+
+  it("a turn the server cancelled before any of its reply arrived is discarded, not left as still running", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(async function* () {
+        yield* [];
+        throw new TypeError("network");
+      }),
+    });
+    const c = await opened(transport, { reconnectDelaysMs: [0, 0, 0] });
+    transport.read
+      .mockReset()
+      .mockResolvedValueOnce(previousStep()) // the baseline, read as the turn is sent
+      .mockResolvedValue(previousStep("EXECUTION_INTERRUPTED"));
+    const result = await c.send("question");
+    expect(result).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: false }) });
+    expect(c.discardedTurn).toMatchObject({ text: "question" });
+    // One account of the turn: it was not saved. Not "the agent may still be working".
+    expect(texts(c).slice(-1)[0]).toContain("were not saved");
+    expect(texts(c).some((m) => m.includes("No answer has arrived yet"))).toBe(false);
+    expect(c.getSnapshot().isProcessing).toBe(false);
+  });
+
+  it("an interrupted state the turn was already sent in proves nothing about the turn", async () => {
+    const transport = dropping();
+    const c = await opened(transport, { reconnectDelaysMs: [0] });
+    c.dispatch({ type: "SET_CONVERSATION_STATE", state: "EXECUTION_INTERRUPTED" });
+    transport.read.mockReset().mockResolvedValue(previousStep("EXECUTION_INTERRUPTED"));
+    await c.send("question");
+    expect(c.discardedTurn).toBeNull();
+  });
+
   it("trusts no read when the step before the turn is unknown", async () => {
     const transport = dropping();
     const c = await opened(transport, { reconnectDelaysMs: [0, 0] });
@@ -533,6 +707,50 @@ describe("send — reconnecting after a dropped stream", () => {
     expect(await d.send("question")).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: true }) });
     expect(texts(d).slice(-1)[0]).toContain("Part of\n\n⚠️ Connection lost");
     expect(d.getSnapshot().isProcessing).toBe(false);
+  });
+
+  it("follows a turn whose streamed text was all retracted before the connection dropped: the message was consumed", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(async function* () {
+        yield ev("token", "draft");
+        yield ev("stream_retracted", { reason: "retry", taskId: "llm", chars: 5 });
+        throw new TypeError("network");
+      }),
+    });
+    const c = await opened(transport, { reconnectDelaysMs: [0, 0] });
+    transport.read.mockReset().mockResolvedValueOnce(previousStep()).mockResolvedValue(ownStep("The real answer"));
+    expect(await c.send("question")).toEqual({ outcome: "sent", recovered: true });
+    // Not withdrawn and handed back to the composer: tokens arrived, so the turn ran.
+    expect(texts(c)).toEqual(["question", "The real answer"]);
+  });
+
+  it("reports a turn whose streamed text was all retracted as partial when it then fails: the question was consumed", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(async function* () {
+        yield ev("token", "draft");
+        yield ev("stream_retracted", { reason: "retry", taskId: "llm", chars: 5 });
+        throw new TypeError("network");
+      }),
+    });
+    const c = await opened(transport);
+    const result = await c.send("question");
+    expect(result).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: true }) });
+    expect(texts(c)[0]).toBe("question");
+  });
+
+  it("does not report as sent a turn whose streamed text was all retracted before the stream closed without its done", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(ev("token", "draft"), ev("stream_retracted", { reason: "guardrail", taskId: "llm", chars: 5 })),
+      ),
+    });
+    const c = await opened(transport);
+    const result = await c.send("question");
+    // Nothing of the answer is on screen and no `done` said how the turn ended.
+    expect(result).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: true }) });
+    // Tokens arrived, so the turn ran: the question stays consumed.
+    expect(texts(c)[0]).toBe("question");
+    expect(c.getSnapshot().isProcessing).toBe(false);
   });
 
   it("does not reconnect without the option, or before any of the reply arrived", async () => {
@@ -644,7 +862,8 @@ describe("pause, cancel, stop", () => {
     await turn;
     expect(signal.aborted).toBe(true);
     expect(transport.cancel).toHaveBeenCalledWith("c1");
-    expect(c.getSnapshot().messages.map((m) => m.content)).toEqual(["long"]);
+    // The question stays on screen, with a line saying the server kept nothing of it.
+    expect(c.getSnapshot().messages.map((m) => m.content)).toEqual(["long", expect.stringContaining("were not saved")]);
     expect(c.getSnapshot().conversationState).toBe("EXECUTION_INTERRUPTED");
   });
 
@@ -678,14 +897,254 @@ describe("pause, cancel, stop", () => {
 
     const notices = (c: AgentConversation) => c.getSnapshot().messages.filter((m) => m.kind === "notice").map((m) => m.content);
 
-    it("says nothing when the cancel settles as interrupted over the step before the turn", async () => {
+    it("says the turn was not saved when the cancel settles as interrupted over the step before the turn", async () => {
       const transport = stoppable();
       const c = await stopMidTurn(transport, () => previousStep("EXECUTION_INTERRUPTED"));
       // The baseline, the turn's own re-read after its stream, then one check settles it.
       expect(transport.read).toHaveBeenCalledTimes(3);
-      expect(notices(c)).toEqual([]);
-      expect(texts(c)).toEqual(["long", "Half a re"]);
+      expect(notices(c)).toEqual([expect.stringContaining("were not saved")]);
+      expect(texts(c).slice(0, 2)).toEqual(["long", "Half a re"]);
       expect(c.getSnapshot().conversationState).toBe("EXECUTION_INTERRUPTED");
+    });
+
+    describe("a stopped turn the server did not store", () => {
+      const flagged = (c: AgentConversation) =>
+        c
+          .getSnapshot()
+          .messages.filter((m) => m.discarded)
+          .map((m) => m.content);
+      const stopThatTook = (transport: ReturnType<typeof stoppable>) =>
+        stopMidTurn(transport, () => previousStep("EXECUTION_INTERRUPTED"));
+
+      it("marks its question and the partial reply as discarded, and no other line", async () => {
+        const c = await stopThatTook(stoppable());
+        expect(flagged(c)).toEqual(["long", "Half a re"]);
+        expect(c.discardedTurn).toMatchObject({ text: "long", isSecret: false });
+      });
+
+      it("is no step: the reply to the next message is numbered as the server stored it", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        transport.stream = vi.fn(() => events(done({ conversationState: "READY", conversationOutputs: [output("next")] })));
+        await c.send("again");
+        const messages = c.getSnapshot().messages;
+        const steps = stepIndexes(messages);
+        // Nothing was stored for "long", so "again" is step 1, as on the server.
+        expect(steps[messages.findIndex((m) => m.content === "next")]).toBe(1);
+        expect(steps[messages.findIndex((m) => m.content === "Half a re")]).toBeNull();
+        // What was sent after it is the last step now.
+        expect(c.discardedTurn).toBeNull();
+      });
+
+      it("retry sends the stopped message again instead of rerunning the step before it", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        const again = vi.fn(() => events(done({ conversationState: "READY", conversationOutputs: [output("Whole reply")] })));
+        transport.stream = again;
+        await c.retry();
+        expect(transport.rerun).not.toHaveBeenCalled();
+        expect(again).toHaveBeenCalledWith("c1", "long", expect.anything());
+        // Once on screen, with its answer: the stopped attempt and its notice are gone.
+        expect(texts(c)).toEqual(["long", "Whole reply"]);
+        expect(flagged(c)).toEqual([]);
+      });
+
+      it("retry sends a stopped secret again as a secret", async () => {
+        const transport = stoppable();
+        const c = await opened(transport, { stopVerifyDelaysMs: [0] });
+        let n = 0;
+        transport.read.mockReset().mockImplementation(async () => (n++ === 0 ? previousStep() : previousStep("EXECUTION_INTERRUPTED")));
+        const turn = c.send("hunter2", true);
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        await c.stop();
+        await turn;
+        const again = vi.fn(() => events(done({ conversationState: "READY", conversationOutputs: [output("ok")] })));
+        transport.stream = again;
+        await c.retry();
+        expect(again).toHaveBeenCalledWith(
+          "c1",
+          "hunter2",
+          expect.objectContaining({ context: expect.objectContaining({ secretInput: { type: "string", value: "true" } }) }),
+        );
+        expect(texts(c)).toEqual([SECRET_BUBBLE, "ok"]);
+      });
+
+      it("undo takes it off the screen and leaves the stored turn before it alone", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        await c.undo();
+        expect(transport.undo).not.toHaveBeenCalled();
+        expect(texts(c)).toEqual([]);
+        expect(c.discardedTurn).toBeNull();
+      });
+
+      it("hands its text back to the composer without an undo on the server", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        expect(c.withdrawDiscardedTurn()).toEqual({ text: "long", isSecret: false });
+        expect(transport.undo).not.toHaveBeenCalled();
+        expect(c.getSnapshot().restoreDraft).toBe("long");
+        expect(texts(c)).toEqual([]);
+      });
+
+      it("dropping the latest stopped turn leaves an earlier stopped turn on screen", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        let n = 0;
+        transport.read.mockReset().mockImplementation(async () => (n++ === 0 ? previousStep() : previousStep("EXECUTION_INTERRUPTED")));
+        const second = c.send("second");
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        await c.stop();
+        await second;
+        expect(c.dropDiscardedTurn()).toBe(true);
+        expect(texts(c)).not.toContain("second");
+        expect(texts(c)).toContain("long");
+        // The earlier stopped turn ends the transcript again: still discarded, so undo must not reach the server.
+        expect(c.discardedTurn).not.toBeNull();
+        expect(c.dropDiscardedTurn()).toBe(true);
+        expect(texts(c)).not.toContain("long");
+        expect(transport.undo).not.toHaveBeenCalled();
+      });
+
+      it("does not confirm a discard when the step before the turn is unknown", async () => {
+        const transport = stoppable();
+        const c = await opened(transport, { stopVerifyDelaysMs: [0, 0] });
+        let n = 0;
+        transport.read.mockReset().mockImplementation(async () => {
+          if (n++ === 0) throw new TypeError("offline"); // the baseline
+          return previousStep("EXECUTION_INTERRUPTED");
+        });
+        const turn = c.send("long");
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        await c.stop();
+        await turn;
+        expect(c.discardedTurn).toBeNull();
+        expect(notices(c).some((t) => t.includes("were not saved"))).toBe(false);
+      });
+
+      it("a turn that finished on the server after all is a step: nothing stays marked, and retry reruns it", async () => {
+        const transport = stoppable();
+        const c = await stopMidTurn(transport, () => ownStep("Half a reply, finished on pod B"));
+        expect(flagged(c)).toEqual([]);
+        expect(c.discardedTurn).toBeNull();
+        await c.retry();
+        expect(transport.rerun).toHaveBeenCalledWith("c1");
+      });
+
+      it("a turn still running after the checks is not called discarded", async () => {
+        const c = await stopMidTurn(stoppable(), () => previousStep());
+        expect(flagged(c)).toEqual([]);
+        expect(c.discardedTurn).toBeNull();
+      });
+
+      it("a cancel that never reached the server leaves the turn unmarked: it may still be stored", async () => {
+        const transport = stoppable({ cancel: vi.fn(async () => Promise.reject(new TypeError("offline"))) });
+        const c = await stopMidTurn(transport);
+        expect(flagged(c)).toEqual([]);
+        expect(c.discardedTurn).toBeNull();
+        expect(texts(c).slice(-1)[0]).toContain("Stop could not reach the server");
+      });
+
+      it("a 409 from the cancel (it had already finished) takes the mark back at once", async () => {
+        const transport = stoppable({ cancel: vi.fn(async () => Promise.reject(new ApiError(409, "nothing", "test"))) });
+        const c = await stopMidTurn(transport, () => previousStep());
+        expect(flagged(c)).toEqual([]);
+        expect(c.discardedTurn).toBeNull();
+      });
+
+      it("keeps the mark while a cancel takes half a minute to settle, as a model call that does not see the flag makes it", async () => {
+        // The backend: /cancel raises a flag; the streaming model call runs on
+        // and the turn settles EXECUTION_INTERRUPTED over the step before it
+        // only when that call returns. Until then every read answers READY over
+        // the step before the turn.
+        const transport = stoppable();
+        const c = await opened(transport, { stopVerifyDelaysMs: STOP_VERIFY_DELAYS_MS });
+        let stoppedAt: number | null = null;
+        transport.read
+          .mockReset()
+          .mockImplementation(async () =>
+            stoppedAt !== null && Date.now() - stoppedAt >= 30_000 ? previousStep("EXECUTION_INTERRUPTED") : previousStep(),
+          );
+        const turn = c.send("long");
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        vi.useFakeTimers();
+        try {
+          stoppedAt = Date.now();
+          let settled = false;
+          const stopping = c.stop().then(() => (settled = true));
+          // In small steps: each sleep is scheduled only after the reads before it.
+          for (let ms = 0; ms < 60_000 && !settled; ms += 500) await vi.advanceTimersByTimeAsync(500);
+          await stopping;
+          await turn;
+        } finally {
+          vi.useRealTimers();
+        }
+        expect(flagged(c)).toEqual(["long", "Half a re"]);
+        expect(c.discardedTurn).toMatchObject({ text: "long" });
+        expect(notices(c)).toEqual([expect.stringContaining("were not saved")]);
+        transport.stream = vi.fn(() => events(done({ conversationState: "READY", conversationOutputs: [output("Whole reply")] })));
+        await c.retry();
+        expect(transport.rerun).not.toHaveBeenCalled();
+        expect(transport.stream).toHaveBeenCalledWith("c1", "long", expect.anything());
+      });
+
+      it("stops following once the stopped turn is taken off the screen: a later undo is not taken for the turn finishing", async () => {
+        // The cancel has not settled when the user undoes the stopped turn (off the
+        // screen) and then the stored turn before it (/undo). The step mark then
+        // differs from the one before the stopped turn, which the follow would
+        // otherwise read as the stopped turn having been stored.
+        let undone = false;
+        const transport = stoppable({
+          undo: vi.fn(async () => {
+            undone = true;
+          }),
+        });
+        const c = await opened(transport, { stopVerifyDelaysMs: [0, 60, 60] });
+        let n = 0;
+        transport.read
+          .mockReset()
+          .mockImplementation(async () => (n++ === 0 ? previousStep() : undone ? storedStep("t0", "Welcome") : previousStep()));
+        const turn = c.send("long");
+        await vi.waitFor(() => expect(texts(c).slice(-1)[0]).toBe("Half a re"));
+        const stopping = c.stop();
+        await turn;
+        await c.undo();
+        await c.undo();
+        await stopping;
+        expect(transport.undo).toHaveBeenCalledTimes(1);
+        expect(notices(c).filter((t) => t.includes("Stop came too late") || t.includes("still running"))).toEqual([]);
+        expect(texts(c)).toEqual(["Welcome"]);
+      });
+
+      it("a send refused after it leaves it the end of the transcript: undo and retry still ask nothing of the server for it", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        transport.stream = vi.fn(async function* () {
+          yield* [];
+          throw new ApiError(409, "busy", "test");
+        });
+        await c.send("refused");
+        expect(texts(c)).not.toContain("refused");
+        expect(c.discardedTurn).toMatchObject({ text: "long" });
+        await c.undo();
+        expect(transport.undo).not.toHaveBeenCalled();
+        expect(texts(c)).not.toContain("long");
+      });
+
+      it("a send refused after it, then retried: the stopped message is sent again, not the step before rerun", async () => {
+        const transport = stoppable();
+        const c = await stopThatTook(transport);
+        transport.stream = vi.fn(async function* () {
+          yield* [];
+          throw new ApiError(409, "busy", "test");
+        });
+        await c.send("refused");
+        const again = vi.fn(() => events(done({ conversationState: "READY", conversationOutputs: [output("Whole reply")] })));
+        transport.stream = again;
+        await c.retry();
+        expect(transport.rerun).not.toHaveBeenCalled();
+        expect(again).toHaveBeenCalledWith("c1", "long", expect.anything());
+      });
     });
 
     it("does not take the previous step, still READY while the turn runs, for a finished turn", async () => {
@@ -770,6 +1229,37 @@ describe("pause, cancel, stop", () => {
       await stopping;
       expect(texts(c).some((t) => t.includes("Stop came too late"))).toBe(false);
     });
+  });
+
+  it("follows a pause decided elsewhere until the resumed turn settles, holding the composer", async () => {
+    const transport = fakeTransport();
+    const c = await opened(transport);
+    let n = 0;
+    transport.read.mockReset().mockImplementation(async () =>
+      n++ < 2
+        ? ({ conversationState: "IN_PROGRESS", conversationOutputs: [] } as unknown as ConversationSnapshot)
+        : ({ conversationState: "READY", conversationOutputs: [output("Refund issued")] } as unknown as ConversationSnapshot),
+    );
+    const seen: boolean[] = [];
+    c.subscribe(() => seen.push(c.getSnapshot().isProcessing));
+    c.pauseResolved();
+    await c.followResolvedPause(() => false, [0, 0, 0]);
+    expect(seen).toContain(true);
+    expect(transport.read).toHaveBeenCalledTimes(3);
+    expect(texts(c).slice(-1)[0]).toBe("Refund issued");
+    expect(c.getSnapshot().isProcessing).toBe(false);
+    expect(c.getSnapshot().conversationState).toBe("READY");
+  });
+
+  it("writes nothing once the host replaced the conversation", async () => {
+    const transport = fakeTransport();
+    const c = await opened(transport);
+    transport.read.mockReset().mockResolvedValue({ conversationState: "READY", conversationOutputs: [output("Late")] });
+    let stale = false;
+    const following = c.followResolvedPause(() => stale, [0]);
+    stale = true;
+    await following;
+    expect(texts(c)).not.toContain("Late");
   });
 
   it("the refresh after a pause re-reads without duplicating the shown placeholder", async () => {
@@ -1032,6 +1522,31 @@ describe("host hooks (a host with its own store and its own copy)", () => {
     }
     await sending;
     expect(texts(c)).toEqual([]);
+  });
+
+  it("says a conversation's turn is still draining after the conversation was left, until its stream ends", async () => {
+    let finish!: () => void;
+    const finished = new Promise<void>((r) => (finish = r));
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        (async function* () {
+          yield ev("token", "A");
+          await finished;
+          yield done({ conversationState: "READY", conversationOutputs: [output("A")] });
+        })(),
+      ),
+    });
+    const c = await opened(transport, { detachedGraceMs: 60_000 });
+    const sending = c.send("hi");
+    await vi.waitFor(() => expect(texts(c)).toContain("A"));
+    expect(c.isDraining("c1")).toBe(false); // still on screen: not detached
+
+    c.reset(); // the user moved to another conversation
+    expect(c.isDraining("c1")).toBe(true);
+
+    finish();
+    await sending;
+    expect(c.isDraining("c1")).toBe(false);
   });
 
   it("hands a refusal to the host, which presents it; the turn still ends", async () => {
@@ -1309,3 +1824,24 @@ describe("local transport (the demo)", () => {
     expect(texts(c)).toEqual(["Welcome"]);
   });
 });
+
+describe("CLEAR_LAST_AGENT_TEXT", () => {
+  const withBubble = (content: string) => ({
+    ...initialConversationState,
+    messages: [{ id: "a", role: "agent" as const, content, isStreaming: true, timestamp: 0 }],
+  });
+
+  it("removes the last chars, clamped at the start, and keeps the bubble streaming", () => {
+    const trimmed = conversationReducer(withBubble("keep|drop"), { type: "CLEAR_LAST_AGENT_TEXT", chars: 4 });
+    expect(trimmed.messages[0]).toMatchObject({ content: "keep|", isStreaming: true });
+    const clamped = conversationReducer(withBubble("abc"), { type: "CLEAR_LAST_AGENT_TEXT", chars: 99 });
+    expect(clamped.messages[0]?.content).toBe("");
+  });
+
+  it("clears everything without chars, and ignores a bubble that is already empty", () => {
+    expect(conversationReducer(withBubble("abc"), { type: "CLEAR_LAST_AGENT_TEXT" }).messages[0]?.content).toBe("");
+    const empty = withBubble("");
+    expect(conversationReducer(empty, { type: "CLEAR_LAST_AGENT_TEXT", chars: 2 })).toBe(empty);
+  });
+});
+

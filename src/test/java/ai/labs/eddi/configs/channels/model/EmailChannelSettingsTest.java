@@ -105,7 +105,9 @@ class EmailChannelSettingsTest {
             assertNull(settings.fromName());
             assertTrue(settings.requireAuthentication());
             assertTrue(settings.correlateThreads(), "a conversation always keeps its thread");
-            assertEquals(List.of(), EmailChannelSettings.warnings(settings));
+            // Signing is on by default; without a certificate the save says mail goes out
+            // unsigned.
+            assertEquals(List.of(EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE), EmailChannelSettings.warnings(settings));
         }
 
         @Test
@@ -141,10 +143,12 @@ class EmailChannelSettingsTest {
         void warnings() {
             var noDisclosure = EmailChannelSettings.from(conversationWith("aiDisclosure", ""));
             assertEquals("", noDisclosure.aiDisclosure());
-            assertEquals(List.of(EmailChannelSettings.WARNING_AI_DISCLOSURE_DISABLED), EmailChannelSettings.warnings(noDisclosure));
+            assertEquals(List.of(EmailChannelSettings.WARNING_AI_DISCLOSURE_DISABLED, EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE),
+                    EmailChannelSettings.warnings(noDisclosure));
             var replyTo = EmailChannelSettings.from(conversationWith("honorReplyTo", "true"));
             assertTrue(replyTo.honorReplyTo());
-            assertEquals(List.of(EmailChannelSettings.WARNING_HONOR_REPLY_TO), EmailChannelSettings.warnings(replyTo));
+            assertEquals(List.of(EmailChannelSettings.WARNING_HONOR_REPLY_TO, EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE),
+                    EmailChannelSettings.warnings(replyTo));
             assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(with("aiDisclosure", ""))),
                     "trigger mode has nothing to disclose");
         }
@@ -174,7 +178,9 @@ class EmailChannelSettingsTest {
         void conversationKeysInTriggerMode() {
             assertTrue(refused(with("replyTemplate", "{output}"), "conversation mode"));
             assertTrue(refused(with("aiDisclosure", "x"), "conversation mode"));
-            assertTrue(refused(with("smtpHost", "smtp.office365.com"), "conversation mode"));
+            // smtpHost is a common key since v3 C2: trigger mode uses it for the self-test
+            // only.
+            assertEquals(List.of(), EmailChannelSettings.validate(with("smtpHost", "smtp.office365.com")));
             assertTrue(refused(with("honorReplyTo", "true"), "conversation mode"));
             assertEquals(List.of(), EmailChannelSettings.validate(with("aiDisclosure", "")));
             assertFalse(EmailChannelSettings.from(minimal()).replies(), "trigger mode never replies");
@@ -259,13 +265,192 @@ class EmailChannelSettingsTest {
         }
     }
 
+    @Nested
+    @DisplayName("actWhen and aliases (email v2 plan §7.1)")
+    class Addressing {
+
+        @Test
+        @DisplayName("defaults: actWhen always (upgrades unchanged), no aliases; both are common keys")
+        void defaults() {
+            var settings = EmailChannelSettings.from(minimal());
+            assertEquals(EmailChannelSettings.ActWhen.ALWAYS, settings.actWhen());
+            assertEquals(List.of(), settings.aliases());
+            Map<String, String> conversation = with("mode", "conversation");
+            conversation.put("smtpHost", "smtp.office365.com");
+            conversation.put("actWhen", "addressed");
+            conversation.put("aliases", "ap@contoso.com");
+            assertEquals(List.of(), EmailChannelSettings.validate(conversation), "valid in conversation mode too");
+            assertEquals(List.of(), EmailChannelSettings.validate(with("actWhen", "Addressed")));
+            assertEquals(EmailChannelSettings.ActWhen.ADDRESSED, EmailChannelSettings.from(with("actWhen", "addressed")).actWhen());
+        }
+
+        @Test
+        @DisplayName("an unknown actWhen is refused, and reads as the quieter 'addressed' if it is stored anyway")
+        void unknownActWhen() {
+            assertTrue(refused(with("actWhen", "sometimes"), "Unknown platformConfig.actWhen 'sometimes'"));
+            assertEquals(EmailChannelSettings.ActWhen.ADDRESSED, EmailChannelSettings.from(with("actWhen", "sometimes")).actWhen());
+        }
+
+        @Test
+        @DisplayName("aliases are normalised plain addresses, at most 20, never the address itself")
+        void aliases() {
+            var settings = EmailChannelSettings.from(with("aliases", " AP@Contoso.com, finance-list@contoso.com, ap@contoso.com"));
+            assertEquals(List.of("ap@contoso.com", "finance-list@contoso.com"), settings.aliases());
+            assertTrue(settings.isOwnAddress("ap@contoso.com"));
+            assertTrue(settings.isOwnAddress("invoices@contoso.com"));
+            assertFalse(settings.isOwnAddress("invoices+x@contoso.com"), "a plus-address is received, not sent from");
+
+            assertTrue(refused(with("aliases", "not an address"), "aliases entry 1 is not a plain email address"));
+            assertTrue(refused(with("aliases", "invoices@contoso.com"), "is platformConfig.address itself"));
+            StringBuilder many = new StringBuilder();
+            for (int i = 0; i <= EmailChannelSettings.MAX_ALIASES; i++) {
+                many.append("a").append(i).append("@contoso.com,");
+            }
+            assertTrue(refused(with("aliases", many.toString()), "at most 20"));
+        }
+
+        @Test
+        @DisplayName("plus-addresses: same mailbox and domain, a non-empty tag")
+        void plusAddresses() {
+            assertTrue(EmailChannelSettings.isPlusAddressOf("invoices+urgent@contoso.com", "invoices@contoso.com"));
+            assertTrue(EmailChannelSettings.isPlusAddressOf("Invoices+Urgent@Contoso.com", "invoices@contoso.com"));
+            assertFalse(EmailChannelSettings.isPlusAddressOf("invoices+@contoso.com", "invoices@contoso.com"));
+            assertFalse(EmailChannelSettings.isPlusAddressOf("invoices+urgent@other.com", "invoices@contoso.com"));
+            assertFalse(EmailChannelSettings.isPlusAddressOf("sales+invoices@contoso.com", "invoices@contoso.com"));
+            assertFalse(EmailChannelSettings.isPlusAddressOf(null, "invoices@contoso.com"));
+            assertFalse(EmailChannelSettings.isPlusAddressOf("invoices+x@contoso.com", null));
+        }
+    }
+
+    @Nested
+    @DisplayName("replyAudience and its keys (email v2 plan §9.1)")
+    class Audience {
+
+        private Map<String, String> thread() {
+            Map<String, String> pc = conversation();
+            pc.put("actWhen", "addressed");
+            pc.put("replyAudience", "thread");
+            pc.put("replyAllowedRecipients", "*@contoso.com, *@*.contoso.com");
+            return pc;
+        }
+
+        @Test
+        @DisplayName("defaults: the sender only, 10 Cc at most, no patterns; nothing changes for existing integrations")
+        void defaults() {
+            var settings = EmailChannelSettings.from(conversation());
+            assertEquals(EmailChannelSettings.ReplyAudience.SENDER, settings.replyAudience());
+            assertFalse(settings.repliesToThread());
+            assertEquals(10, settings.maxReplyRecipients());
+            assertEquals(List.of(), settings.replyAllowedRecipients());
+            assertEquals(List.of(), settings.listAddresses());
+            assertFalse(EmailChannelSettings.warnings(settings).contains(EmailChannelSettings.WARNING_REPLY_AUDIENCE_THREAD));
+        }
+
+        @Test
+        @DisplayName("a thread audience validates with actWhen addressed and an allowlist, and warns")
+        void threadAudience() {
+            Map<String, String> pc = thread();
+            pc.put("maxReplyRecipients", "5");
+            pc.put("listAddresses", "all-staff@contoso.com");
+            assertEquals(List.of(), EmailChannelSettings.validate(pc));
+            var settings = EmailChannelSettings.from(pc);
+            assertTrue(settings.repliesToThread());
+            assertEquals(5, settings.maxReplyRecipients());
+            assertEquals(List.of("*@contoso.com", "*@*.contoso.com"), settings.replyAllowedRecipients());
+            assertEquals(List.of("all-staff@contoso.com"), settings.listAddresses());
+            assertTrue(EmailChannelSettings.warnings(settings).contains(EmailChannelSettings.WARNING_REPLY_AUDIENCE_THREAD));
+        }
+
+        @Test
+        @DisplayName("a thread audience needs actWhen addressed, an allowlist and the default identityMode")
+        void threadPreconditions() {
+            Map<String, String> always = thread();
+            always.remove("actWhen");
+            assertTrue(refused(always, "requires platformConfig.actWhen 'addressed'"));
+            Map<String, String> open = thread();
+            open.remove("replyAllowedRecipients");
+            assertTrue(refused(open, "requires platformConfig.replyAllowedRecipients"));
+            Map<String, String> shared = thread();
+            shared.put("identityMode", "integration");
+            assertTrue(refused(shared, "identityMode must stay perSender"));
+            Map<String, String> explicitDefault = thread();
+            explicitDefault.put("identityMode", "perSender");
+            assertEquals(List.of(), EmailChannelSettings.validate(explicitDefault), "the default spelled out is fine");
+        }
+
+        @Test
+        @DisplayName("patterns use the sender-list syntax (no *@*), at most 50; the cap is 1 to 50")
+        void patterns() {
+            Map<String, String> everyone = thread();
+            everyone.put("replyAllowedRecipients", "*@*");
+            assertTrue(refused(everyone, "replyAllowedRecipients entry 1 must be"));
+            Map<String, String> badList = thread();
+            badList.put("listAddresses", "lists");
+            assertTrue(refused(badList, "listAddresses entry 1 must be"));
+            StringBuilder many = new StringBuilder();
+            for (int i = 0; i <= EmailChannelSettings.MAX_REPLY_RECIPIENT_PATTERNS; i++) {
+                many.append("u").append(i).append("@contoso.com,");
+            }
+            Map<String, String> tooMany = thread();
+            tooMany.put("replyAllowedRecipients", many.toString());
+            assertTrue(refused(tooMany, "has more than 50 entries"));
+            for (String cap : List.of("0", "51", "x")) {
+                Map<String, String> pc = thread();
+                pc.put("maxReplyRecipients", cap);
+                assertTrue(refused(pc, "maxReplyRecipients must be a whole number from 1 to 50"), cap);
+            }
+        }
+
+        @Test
+        @DisplayName("the audience keys belong to conversation mode, and to the thread audience")
+        void scope() {
+            assertTrue(refused(with("replyAudience", "thread"), "belongs to email conversation mode"));
+            assertTrue(refused(conversationWith("replyAllowedRecipients", "*@contoso.com"), "only applies with platformConfig.replyAudience"));
+            assertTrue(refused(conversationWith("maxReplyRecipients", "3"), "only applies with platformConfig.replyAudience"));
+            assertTrue(refused(conversationWith("listAddresses", "all@contoso.com"), "only applies with platformConfig.replyAudience"));
+            assertFalse(EmailChannelSettings.from(with("replyAudience", "thread")).repliesToThread(), "trigger mode never replies");
+        }
+
+        @Test
+        @DisplayName("stored around the validation, a thread audience missing what it needs reads as the sender; the cap is clamped")
+        void readTimeGates() {
+            Map<String, String> always = thread();
+            always.put("actWhen", "always");
+            assertFalse(EmailChannelSettings.from(always).repliesToThread());
+            Map<String, String> open = thread();
+            open.remove("replyAllowedRecipients");
+            assertFalse(EmailChannelSettings.from(open).repliesToThread());
+            Map<String, String> shared = thread();
+            shared.put("identityMode", "integration");
+            assertFalse(EmailChannelSettings.from(shared).repliesToThread());
+            Map<String, String> huge = thread();
+            huge.put("maxReplyRecipients", "5000");
+            assertEquals(50, EmailChannelSettings.from(huge).maxReplyRecipients());
+            huge.put("maxReplyRecipients", "-3");
+            assertEquals(1, EmailChannelSettings.from(huge).maxReplyRecipients());
+        }
+
+        @Test
+        @DisplayName("an unknown audience is refused, and reads as the narrower 'sender' if it is stored anyway")
+        void unknownAudience() {
+            Map<String, String> pc = thread();
+            pc.put("replyAudience", "everyone");
+            assertTrue(refused(pc, "Unknown platformConfig.replyAudience 'everyone'"));
+            assertEquals(EmailChannelSettings.ReplyAudience.SENDER, EmailChannelSettings.from(pc).replyAudience());
+            assertFalse(EmailChannelSettings.from(pc).repliesToThread());
+        }
+    }
+
     @Test
     @DisplayName("the open-trigger warning: no allowlist and no authentication requirement")
     void openTriggerWarning() {
         assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(minimal())));
         Map<String, String> open = with("requireAuthentication", "false");
-        assertEquals(List.of(EmailChannelSettings.WARNING_OPEN_TRIGGER), EmailChannelSettings.warnings(EmailChannelSettings.from(open)));
+        assertEquals(List.of(EmailChannelSettings.WARNING_OPEN_TRIGGER, EmailChannelSettings.WARNING_ANONYMOUS_TOOLS),
+                EmailChannelSettings.warnings(EmailChannelSettings.from(open)));
         open.put("senderAllowlist", "*@supplier.com");
-        assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(open)));
+        // Unauthenticated mail from an allowed domain still runs with every tool (v3
+        // §7.3).
+        assertEquals(List.of(EmailChannelSettings.WARNING_ANONYMOUS_TOOLS), EmailChannelSettings.warnings(EmailChannelSettings.from(open)));
     }
 }

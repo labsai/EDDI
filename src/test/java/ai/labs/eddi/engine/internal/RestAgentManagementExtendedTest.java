@@ -6,7 +6,9 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.api.IConversationService.InputTooLargeException;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
+import ai.labs.eddi.engine.exception.InputTooLargeExceptionMapper;
 import ai.labs.eddi.engine.exception.SneakyThrow;
 import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -19,10 +21,12 @@ import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import io.quarkus.security.UnauthorizedException;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.AsyncResponse;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -62,6 +66,9 @@ class RestAgentManagementExtendedTest {
         // The claim is the store's default method over createUserConversation and
         // readUserConversation; let the mock run it so those stubs decide.
         when(userConversationStore.createOrAdopt(any())).thenCallRealMethod();
+        // The claim path's primary read defaults to readUserConversation, so the
+        // stubs of that read decide it too.
+        doCallRealMethod().when(userConversationStore).readUserConversationFromPrimary(any(), any());
     }
 
     private RestAgentManagement create(boolean checkAuth) throws Exception {
@@ -853,6 +860,178 @@ class RestAgentManagementExtendedTest {
         }
     }
 
+    /**
+     * A failed claim is ambiguous (the insert may have committed), and an adopted
+     * conversation was created by the other request.
+     */
+    @Nested
+    @DisplayName("Claim outcome and ambiguous claim failures")
+    class ClaimOutcome {
+
+        private static final String OWN_CONV_ID = "aabbccddee112233aabbccdd";
+        private static final String WINNER_CONV_ID = "ffeeddccbbaa998877665544";
+
+        private final UserConversation own = new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1",
+                OWN_CONV_ID);
+        private final UserConversation winner = new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1",
+                WINNER_CONV_ID);
+
+        private void givenOwnStartSucceeds() {
+            when(agentTriggerStore.readAgentTrigger("intent-1")).thenReturn(triggerWithDeployment("agent-1"));
+            var location = URI.create("eddi://ai.labs.conversation/conversationstore/conversations/" + OWN_CONV_ID + "?version=1");
+            when(restAgentEngine.startConversationWithContext(eq("agent-1"), any(), eq("user-1"), anyMap()))
+                    .thenReturn(Response.status(201).header("location", location.toString()).build());
+        }
+
+        private SimpleConversationMemorySnapshot snapshotWithLang(String lang) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            var properties = new ConversationProperties(null);
+            properties.put("lang", new Property("lang", lang, Property.Scope.conversation));
+            snapshot.setConversationProperties(properties);
+            return snapshot;
+        }
+
+        @Test
+        @DisplayName("adopted conversation in another language: the last step is rerun in the requested one")
+        void adoptedConversationStillGetsTheLanguageRerun() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null).thenReturn(winner);
+            givenOwnStartSucceeds();
+            doThrow(new IResourceStore.ResourceAlreadyExistsException("duplicate key"))
+                    .when(userConversationStore).createUserConversation(any());
+            when(restAgentEngine.readConversation(eq(WINNER_CONV_ID), any(), any(), any())).thenReturn(snapshotWithLang("en"));
+
+            mgmt.loadConversationMemory("intent-1", "user-1", "fr", false, false, List.of(), asyncResponse);
+
+            verify(restAgentEngine).rerunLastConversationStep(eq(WINNER_CONV_ID), eq("fr"), any(), any(), any(), eq(asyncResponse));
+            verify(restAgentEngine).endConversation(OWN_CONV_ID);
+        }
+
+        @Test
+        @DisplayName("ended conversation replaced by an adopted one in another language: the last step is rerun")
+        void adoptedReplacementStillGetsTheLanguageRerun() throws Exception {
+            var mgmt = create(false);
+            String endedConvId = "112233445566778899aabbcc";
+            when(userConversationStore.readUserConversation("intent-1", "user-1"))
+                    .thenReturn(new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1", endedConvId))
+                    .thenReturn(winner);
+            when(restAgentEngine.getConversationState(endedConvId)).thenReturn(ConversationState.ENDED);
+            when(userConversationStore.deleteUserConversationIfMatches("intent-1", "user-1", endedConvId)).thenReturn(false);
+            givenOwnStartSucceeds();
+            doThrow(new IResourceStore.ResourceAlreadyExistsException("duplicate key"))
+                    .when(userConversationStore).createUserConversation(any());
+            when(restAgentEngine.readConversation(eq(WINNER_CONV_ID), any(), any(), any())).thenReturn(snapshotWithLang("en"));
+
+            mgmt.loadConversationMemory("intent-1", "user-1", "fr", false, false, List.of(), asyncResponse);
+
+            verify(restAgentEngine).rerunLastConversationStep(eq(WINNER_CONV_ID), eq("fr"), any(), any(), any(), eq(asyncResponse));
+            verify(restAgentEngine).endConversation(OWN_CONV_ID);
+        }
+
+        @Test
+        @DisplayName("ended conversation replaced by one this request stored: no language rerun")
+        void ownReplacementSkipsTheLanguageRerun() throws Exception {
+            var mgmt = create(false);
+            String endedConvId = "112233445566778899aabbcc";
+            when(userConversationStore.readUserConversation("intent-1", "user-1"))
+                    .thenReturn(new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1", endedConvId));
+            when(restAgentEngine.getConversationState(endedConvId)).thenReturn(ConversationState.ENDED);
+            when(userConversationStore.deleteUserConversationIfMatches("intent-1", "user-1", endedConvId)).thenReturn(true);
+            givenOwnStartSucceeds();
+            var snapshot = snapshotWithLang("en");
+            when(restAgentEngine.readConversation(eq(OWN_CONV_ID), any(), any(), any())).thenReturn(snapshot);
+
+            mgmt.loadConversationMemory("intent-1", "user-1", "fr", false, false, List.of(), asyncResponse);
+
+            verify(restAgentEngine, never()).rerunLastConversationStep(any(), any(), any(), any(), any(), any());
+            verify(asyncResponse).resume(snapshot);
+        }
+
+        @Test
+        @DisplayName("conversation stored by this request: no language rerun")
+        void ownConversationSkipsTheLanguageRerun() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null);
+            givenOwnStartSucceeds();
+            var snapshot = snapshotWithLang("en");
+            when(restAgentEngine.readConversation(eq(OWN_CONV_ID), any(), any(), any())).thenReturn(snapshot);
+
+            mgmt.loadConversationMemory("intent-1", "user-1", "fr", false, false, List.of(), asyncResponse);
+
+            verify(restAgentEngine, never()).rerunLastConversationStep(any(), any(), any(), any(), any(), any());
+            verify(asyncResponse).resume(snapshot);
+            verify(restAgentEngine, never()).endConversation(anyString());
+        }
+
+        @Test
+        @DisplayName("claim fails but the mapping names the own conversation: it is left running")
+        void claimFailureWithOwnMappingLeavesTheConversation() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null).thenReturn(own);
+            givenOwnStartSucceeds();
+            doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                    .when(userConversationStore).createUserConversation(any());
+
+            assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> mgmt.loadConversationMemory("intent-1", "user-1", "en", false, false, List.of(), asyncResponse));
+
+            verify(restAgentEngine, never()).endConversation(anyString());
+        }
+
+        @Test
+        @DisplayName("claim fails, the mapping is only visible on the primary: the own conversation is left running")
+        void claimFailureReReadsThePrimary() throws Exception {
+            var mgmt = create(false);
+            // A lagging secondary still sees no mapping; the primary holds the committed
+            // one.
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null);
+            // doReturn: when(...) would run the real default, and the stub would bind to
+            // the readUserConversation call inside it.
+            doReturn(own).when(userConversationStore).readUserConversationFromPrimary("intent-1", "user-1");
+            givenOwnStartSucceeds();
+            doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                    .when(userConversationStore).createUserConversation(any());
+
+            assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> mgmt.loadConversationMemory("intent-1", "user-1", "en", false, false, List.of(), asyncResponse));
+
+            verify(restAgentEngine, never()).endConversation(anyString());
+        }
+
+        @Test
+        @DisplayName("claim fails and the mapping names another conversation: the own one is ended")
+        void claimFailureWithOtherMappingEndsTheConversation() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null).thenReturn(winner);
+            givenOwnStartSucceeds();
+            doThrow(new IResourceStore.ResourceStoreException("write timeout"))
+                    .when(userConversationStore).createUserConversation(any());
+
+            assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> mgmt.loadConversationMemory("intent-1", "user-1", "en", false, false, List.of(), asyncResponse));
+
+            verify(restAgentEngine).endConversation(OWN_CONV_ID);
+            verify(restAgentEngine, never()).endConversation(WINNER_CONV_ID);
+        }
+
+        @Test
+        @DisplayName("claim fails and the mapping cannot be re-read: the own conversation is left running")
+        void claimFailureWithUnreadableMappingLeavesTheConversation() throws Exception {
+            var mgmt = create(false);
+            var claimFailure = new IResourceStore.ResourceStoreException("write timeout");
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null)
+                    .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+            givenOwnStartSucceeds();
+            doThrow(claimFailure).when(userConversationStore).createUserConversation(any());
+
+            var thrown = assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> mgmt.loadConversationMemory("intent-1", "user-1", "en", false, false, List.of(), asyncResponse));
+
+            assertSame(claimFailure, thrown);
+            verify(restAgentEngine, never()).endConversation(anyString());
+        }
+    }
+
     // ─── sayWithinContext error wrapping ─────────────────────────
 
     @Nested
@@ -903,6 +1082,47 @@ class RestAgentManagementExtendedTest {
 
             // Verify asyncResponse.resume was called with a Response (error wrapped)
             verify(asyncResponse).resume(any(Response.class));
+        }
+
+        /**
+         * The engine refuses oversized client context with InputTooLargeException
+         * before the turn runs. Through the managed endpoint it used to fall into the
+         * generic branch: an opaque text/plain 500 and an ERROR log.
+         */
+        @Test
+        @DisplayName("oversized context: the 413 input_too_large body, not a 500")
+        void oversizedContextIs413() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1"))
+                    .thenReturn(new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1", "conv-1"));
+            doThrow(new InputTooLargeException("Context entry 'notes' is too long", 5_000_000, 200_000))
+                    .when(restAgentEngine).sayWithinContext(eq("conv-1"), any(), any(), any(), any(), any());
+
+            mgmt.sayWithinContext("intent-1", "user-1", false, false, List.of(), new InputData("Hello", Map.of()), asyncResponse);
+
+            var captor = ArgumentCaptor.forClass(Response.class);
+            verify(asyncResponse).resume(captor.capture());
+            assertEquals(413, captor.getValue().getStatus());
+            assertEquals(MediaType.APPLICATION_JSON_TYPE, captor.getValue().getMediaType());
+            assertEquals(InputTooLargeExceptionMapper.ERROR_CODE, ((Map<?, ?>) captor.getValue().getEntity()).get("error"));
+        }
+
+        @Test
+        @DisplayName("an INVALID_CONTEXT refusal keeps its JSON body")
+        void invalidContextKeepsItsBody() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1"))
+                    .thenReturn(new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1", "conv-1"));
+            var refusal = new BadRequestException("inputFiles",
+                    Response.status(400).type(MediaType.APPLICATION_JSON).entity(Map.of("error", "INVALID_CONTEXT")).build());
+            doThrow(refusal).when(restAgentEngine).sayWithinContext(eq("conv-1"), any(), any(), any(), any(), any());
+
+            mgmt.sayWithinContext("intent-1", "user-1", false, false, List.of(), new InputData("Hello", Map.of()), asyncResponse);
+
+            var captor = ArgumentCaptor.forClass(Response.class);
+            verify(asyncResponse).resume(captor.capture());
+            assertEquals(400, captor.getValue().getStatus());
+            assertEquals(Map.of("error", "INVALID_CONTEXT"), captor.getValue().getEntity());
         }
 
         /**

@@ -248,6 +248,25 @@ public final class MimeValidator {
     }
 
     /**
+     * Whether a client's content type says nothing about the content: absent,
+     * blank, or {@code application/octet-stream}, which is what a multipart client
+     * sends for a part it has no type for (Go's {@code CreateFormFile}, curl for an
+     * extension it does not know, a browser for a file with an empty type).
+     */
+    public static boolean isUndeclared(String declaredMime) {
+        return declaredMime == null || declaredMime.isBlank() || "application/octet-stream".equals(normalize(declaredMime));
+    }
+
+    /**
+     * The declared type to hand to the attachment store: {@code null} when the
+     * client declared none ({@link #isUndeclared}), so that the store records the
+     * type it detects from the content, and the declared type otherwise.
+     */
+    public static String declaredOrNull(String declaredMime) {
+        return isUndeclared(declaredMime) ? null : declaredMime;
+    }
+
+    /**
      * Validate an upload: the declared type must be compatible with the content.
      * <p>
      * Content that reads as text ({@link #looksLikeText}) and is declared as a text
@@ -283,6 +302,13 @@ public final class MimeValidator {
      * @return true if compatible
      */
     public static boolean isCompatible(String declaredMime, String detectedMime) {
+        if (detectedMime != null && isUndeclared(declaredMime)) {
+            // No type, or the generic one a client sends when it does not know the
+            // type, is not a claim the content could contradict: there is nothing to
+            // mislabel. It used to be compared like a specific type, so a PNG sent as
+            // application/octet-stream was refused as a "MIME type mismatch".
+            return true;
+        }
         if (declaredMime == null || detectedMime == null) {
             LOGGER.warnf("MIME validation skipped — declared='%s', detected='%s'. " +
                     "This is lenient but may mask upload issues.", declaredMime, detectedMime);

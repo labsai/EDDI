@@ -2,6 +2,13 @@ import { useEffect, useRef, useCallback, useId, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+/**
+ * The open dialogs, oldest first. Escape closes the top-most one only: every
+ * dialog listens on `window`, so two stacked dialogs (a picker's create dialog
+ * over the form that hosts it) used to close together on one key press.
+ */
+const openDialogs: string[] = [];
+
 interface AccessibleDialogProps {
   /** Whether the dialog is open */
   open: boolean;
@@ -22,6 +29,8 @@ interface AccessibleDialogProps {
   maxWidth?: string;
   /** Whether to show the close button (default: true) */
   showClose?: boolean;
+  /** Optional data-testid of the close button. */
+  closeTestId?: string;
 }
 
 /**
@@ -31,7 +40,8 @@ interface AccessibleDialogProps {
  * - Focus trapping (Tab cycles within dialog)
  * - Escape key to close
  * - Return focus to trigger element on close
- * - Backdrop click to close
+ * - Backdrop click to close, until a field in it was edited: a click beside a
+ *   half-filled form must not throw the input away (Escape and Close still close)
  */
 export function AccessibleDialog({
   open,
@@ -41,6 +51,7 @@ export function AccessibleDialog({
   testId,
   maxWidth = "max-w-md",
   showClose = true,
+  closeTestId,
 }: AccessibleDialogProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -52,8 +63,11 @@ export function AccessibleDialog({
   // "returning" focus to it after close sends it to <body>.
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  /** A field inside was edited since the dialog opened: an outside click no longer closes it. */
+  const editedRef = useRef(false);
   if (open && !wasOpenRef.current) {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    editedRef.current = false;
   }
   wasOpenRef.current = open;
 
@@ -85,20 +99,47 @@ export function AccessibleDialog({
     };
   }, [open]);
 
-  // Escape key handler
+  // The latest close callback, read when Escape or the backdrop fires. Kept out
+  // of the stack effect below: a parent handing a new `onClose` to a LOWER
+  // dialog re-ran that effect, which took the dialog off the stack and pushed it
+  // back on top — Escape then closed it underneath the one the user was in.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // Escape key handler. Stack membership changes only when the dialog opens or closes.
   useEffect(() => {
     if (!open) return;
+    openDialogs.push(titleId);
     const handleKeyDown = (e: KeyboardEvent) => {
       // A dialog stacked on top (the unsaved-changes prompt) handles Escape in
-      // the capture phase and marks it handled — leave that one to it.
+      // the capture phase and marks it handled — leave that one to it. Among
+      // AccessibleDialogs only the top-most one answers.
+      if (openDialogs[openDialogs.length - 1] !== titleId) return;
       if (e.key === "Escape" && !e.defaultPrevented) {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      const index = openDialogs.lastIndexOf(titleId);
+      if (index >= 0) openDialogs.splice(index, 1);
+    };
+  }, [open, titleId]);
+
+  // A click on the area around the panel closes the dialog like the backdrop
+  // under it — but only a click that also STARTED there: a text selection
+  // dragged out of a field ends its click on this container, and must not
+  // close the dialog and lose what was typed. Nor does any outside click once a
+  // field was edited: a half-filled form is closed on purpose (Escape, Close,
+  // Cancel), not by a click that missed the panel.
+  const pressStartedOutsideRef = useRef(false);
+  const markEdited = useCallback(() => {
+    editedRef.current = true;
+  }, []);
 
   // Focus trap
   const handleKeyDown = useCallback(
@@ -107,9 +148,11 @@ export function AccessibleDialog({
       const dialog = dialogRef.current;
       if (!dialog) return;
 
-      const focusable = dialog.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
+      // Only what Tab can actually reach: a disabled Save as the "last" stop let
+      // Tab out of the dialog and sent Shift+Tab to a control that cannot take focus.
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+      ).filter((el) => !el.matches(":disabled") && el.tabIndex >= 0 && !el.closest("[inert], [aria-hidden='true']"));
       if (focusable.length === 0) return;
 
       const first = focusable[0]!;
@@ -133,12 +176,25 @@ export function AccessibleDialog({
       {/* Backdrop */}
       <div
         className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
-        onClick={onClose}
+        onClick={() => {
+          if (!editedRef.current) onCloseRef.current();
+        }}
         aria-hidden="true"
       />
 
       {/* Dialog */}
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        onMouseDown={(e) => {
+          pressStartedOutsideRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          const outside = e.target === e.currentTarget && pressStartedOutsideRef.current;
+          pressStartedOutsideRef.current = false;
+          if (outside && !editedRef.current) onCloseRef.current();
+        }}
+        data-testid={testId ? `${testId}-overlay` : undefined}
+      >
         {/* Capped at the viewport and scrolled in the body, not the box: a
             dialog taller than the window was centred and then clipped at BOTH
             ends, so its title and close button sat off-screen with nothing to
@@ -153,6 +209,8 @@ export function AccessibleDialog({
           className={`flex max-h-[calc(100dvh-2rem)] w-full ${maxWidth} flex-col rounded-xl border bg-card shadow-2xl`}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleKeyDown}
+          onInput={markEdited}
+          onChange={markEdited}
           data-testid={testId}
         >
           {/* Header */}
@@ -168,6 +226,7 @@ export function AccessibleDialog({
                 onClick={onClose}
                 aria-label={t("common.close", "Close")}
                 className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                data-testid={closeTestId}
               >
                 <X className="h-5 w-5" />
               </button>

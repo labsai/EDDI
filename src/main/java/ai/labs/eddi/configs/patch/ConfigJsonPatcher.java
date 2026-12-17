@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.patch;
 
 import ai.labs.eddi.configs.rest.StrictConfigurationParser;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.CredentialDestinations;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -39,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Applies an RFC 6902 JSON Patch to a stored configuration document and hands
@@ -189,8 +192,9 @@ public class ConfigJsonPatcher {
 
         String json = patched.toString();
         List<String> shifted = new ArrayList<>();
+        List<CredentialMask.Restored> restored = new ArrayList<>();
         if (mask != null) {
-            json = mask.restore(json, shifted);
+            json = mask.restore(json, shifted, restored);
         }
         T result;
         try {
@@ -201,7 +205,189 @@ public class ConfigJsonPatcher {
         if (!shifted.isEmpty()) {
             requireStillRedacted(result, type, shifted, skipped);
         }
+        if (!restored.isEmpty()) {
+            requireDestinationsUnchanged(current, result, mask, restored);
+        }
         return result;
+    }
+
+    /**
+     * A hidden credential the patch keeps must keep the destination it was stored
+     * next to.
+     * <p>
+     * Masking stops a caller from reading or relocating a credential, but nothing
+     * else stopped them changing the fields <em>around</em> it: an {@code add} of
+     * {@code /tasks/0/parameters/baseUrl} beside a literal {@code apiKey}, or a new
+     * {@code targetServerUrl} on an httpcalls config whose {@code Authorization}
+     * header is a literal, kept the administrator's key and paired it with the
+     * editor's endpoint — the next turn sent it there. So for every place a hidden
+     * literal was put back, each enclosing object is compared with the object that
+     * enclosed it in the stored document, by
+     * {@link CredentialDestinations#changedDestinationField}, the rule agent
+     * upgrade applies to the same situation. A vault reference is not hidden and so
+     * is not checked: where its secret may go is decided by the vault entry's
+     * {@code allowedHosts}.
+     * <p>
+     * The two documents are paired through the credential's token, not by index: an
+     * {@code add} earlier in an array moves the credential to another index, and
+     * comparing raw positions would compare it with a neighbour. A credential found
+     * at a different depth, or under an ancestor of a different kind, cannot be
+     * paired and is refused (fail closed).
+     */
+    private <T> void requireDestinationsUnchanged(T current, T result, CredentialMask mask, List<CredentialMask.Restored> restored) {
+        JsonNode before = mapper.valueToTree(current);
+        JsonNode after = mapper.valueToTree(result);
+        List<String> changed = new ArrayList<>();
+        for (CredentialMask.Restored occurrence : restored) {
+            CredentialMask.Hidden hidden = mask.hidden().get(occurrence.token());
+            String field = changedDestinationAround(before, hidden.pointer(), after, occurrence.pointer());
+            if (field == null) {
+                field = changedCascadeDestination(before, hidden.pointer(), after, occurrence.pointer());
+            }
+            if (field != null) {
+                changed.add(field + " (beside the credential at " + occurrence.pointer() + ")");
+            }
+        }
+        if (!changed.isEmpty()) {
+            throw badRequest("The patch changes where a stored credential is sent: " + String.join(", ", changed)
+                    + ". Credentials are redacted for you, so you cannot point one at another endpoint, provider or host. "
+                    + "Replace or remove the credential in the same patch, or ask an eddi-admin to make this change.");
+        }
+    }
+
+    /**
+     * The pointer of the destination field that differs between an enclosing object
+     * of {@code fromPointer} in {@code before} and the matching enclosing object of
+     * {@code toPointer} in {@code after}, or {@code null} when every one sends to
+     * the same place. When the two cannot be paired, the credential's own pointer.
+     */
+    private static String changedDestinationAround(JsonNode before, String fromPointer, JsonNode after, String toPointer) {
+        List<String> from = segments(fromPointer);
+        List<String> to = segments(toPointer);
+        if (from.size() != to.size()) {
+            return toPointer;
+        }
+        // Nearest enclosing object first, up to the document root (depth 0).
+        for (int depth = from.size() - 1; depth >= 0; depth--) {
+            String beforePointer = join(from, depth);
+            String afterPointer = join(to, depth);
+            JsonNode beforeNode = before.at(beforePointer);
+            JsonNode afterNode = after.at(afterPointer);
+            if (beforeNode.isArray() && afterNode.isArray()) {
+                continue;
+            }
+            if (!beforeNode.isObject() || !afterNode.isObject()) {
+                return toPointer;
+            }
+            String key = CredentialDestinations.changedDestinationField(fieldsOf(afterNode), fieldsOf(beforeNode), (source, target) -> false);
+            if (key != null) {
+                return afterPointer + "/" + CredentialMask.escape(key);
+            }
+        }
+        return null;
+    }
+
+    /** A credential in an LLM task's own parameters. */
+    private static final Pattern TASK_PARAMETER = Pattern.compile("^/tasks/(\\d+)/parameters/([^/]+)$");
+
+    /** A credential in the parameters of one of an LLM task's cascade steps. */
+    private static final Pattern STEP_PARAMETER = Pattern.compile("^/tasks/(\\d+)/modelCascade/steps/(\\d+)/parameters/([^/]+)$");
+
+    /**
+     * The destination a hidden credential reaches through a sibling subtree that
+     * {@link #changedDestinationAround} does not see: an LLM task's
+     * {@code modelCascade} steps are built from the task's parameters with the
+     * step's merged over them, and the task's type when a step names none. So a
+     * credential in the task's parameters goes wherever any step points — a patch
+     * adding a step with its own {@code baseUrl} or {@code type} re-pointed the
+     * hidden key without touching one field around it — and a credential in a
+     * step's parameters goes wherever the task's parameters point. Judged by
+     * {@link CredentialDestinations}, on the merged model each step really builds.
+     */
+    private String changedCascadeDestination(JsonNode before, String fromPointer, JsonNode after, String toPointer) {
+        Matcher fromTask = TASK_PARAMETER.matcher(fromPointer);
+        Matcher toTask = TASK_PARAMETER.matcher(toPointer);
+        if (fromTask.matches() && toTask.matches()) {
+            Map<?, ?> beforeTask = asMap(before.at("/tasks/" + fromTask.group(1)));
+            Map<?, ?> afterTask = asMap(after.at("/tasks/" + toTask.group(1)));
+            String key = unescape(toTask.group(2));
+            String step = CredentialDestinations.changedCascadeDestination(afterTask, beforeTask, Set.of(key), (source, target) -> false);
+            return step == null ? null : "/tasks/" + toTask.group(1) + "/" + step;
+        }
+        Matcher fromStep = STEP_PARAMETER.matcher(fromPointer);
+        Matcher toStep = STEP_PARAMETER.matcher(toPointer);
+        if (fromStep.matches() && toStep.matches()) {
+            Map<?, ?> beforeTask = asMap(before.at("/tasks/" + fromStep.group(1)));
+            Map<?, ?> afterTask = asMap(after.at("/tasks/" + toStep.group(1)));
+            Map<?, ?> beforeStep = asMap(before.at("/tasks/" + fromStep.group(1) + "/modelCascade/steps/" + fromStep.group(2)));
+            Map<?, ?> afterStep = asMap(after.at("/tasks/" + toStep.group(1) + "/modelCascade/steps/" + toStep.group(2)));
+            String field = CredentialDestinations.changedDestinationField(CredentialDestinations.cascadeStepModel(afterTask, afterStep),
+                    CredentialDestinations.cascadeStepModel(beforeTask, beforeStep), (source, target) -> false);
+            if (field == null) {
+                return null;
+            }
+            // The step's own fields were compared by changedDestinationAround, so the
+            // change is one the step inherits from its task.
+            return "/tasks/" + toStep.group(1) + ("type".equals(field) ? "/type" : "/parameters/" + CredentialMask.escape(field));
+        }
+        return null;
+    }
+
+    private Map<?, ?> asMap(JsonNode node) {
+        return node.isObject() ? mapper.convertValue(node, Map.class) : Map.of();
+    }
+
+    private static String unescape(String segment) {
+        return segment.replace("~1", "/").replace("~0", "~");
+    }
+
+    /**
+     * The direct fields of one object, without converting what lies below them: a
+     * scalar as its Java value, a nested object or array as the node itself (only
+     * compared, by structural equality, if it sits under a destination-named key).
+     * Converting each ancestor whole repeated a walk of the entire document for
+     * every restored credential.
+     */
+    private static Map<String, Object> fieldsOf(JsonNode object) {
+        Map<String, Object> fields = new HashMap<>();
+        for (Map.Entry<String, JsonNode> field : object.properties()) {
+            JsonNode value = field.getValue();
+            Object plain;
+            if (value.isTextual()) {
+                plain = value.asText();
+            } else if (value.isNumber()) {
+                plain = value.numberValue();
+            } else if (value.isBoolean()) {
+                plain = value.booleanValue();
+            } else if (value.isNull() || value.isMissingNode()) {
+                plain = null;
+            } else {
+                plain = value;
+            }
+            fields.put(field.getKey(), plain);
+        }
+        return fields;
+    }
+
+    /** The reference tokens of a JSON pointer, still escaped. */
+    private static List<String> segments(String pointer) {
+        List<String> segments = new ArrayList<>();
+        if (pointer == null || pointer.isEmpty()) {
+            return segments;
+        }
+        for (String segment : pointer.substring(1).split("/", -1)) {
+            segments.add(segment);
+        }
+        return segments;
+    }
+
+    /** The pointer made of the first {@code count} segments. */
+    private static String join(List<String> segments, int count) {
+        StringBuilder pointer = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            pointer.append('/').append(segments.get(i));
+        }
+        return pointer.toString();
     }
 
     /**
@@ -328,6 +514,10 @@ public class ConfigJsonPatcher {
         private record Hidden(String pointer, JsonNode value) {
         }
 
+        /** One place a token was put back as its credential. */
+        private record Restored(String token, String pointer) {
+        }
+
         static <T> CredentialMask of(ObjectMapper mapper, T current, Class<T> type, Set<String> readSkippedPaths) {
             JsonNode original = mapper.valueToTree(current);
             JsonNode redacted = mapper.valueToTree(ConfigSecretRedactor.redact(current, type, readSkippedPaths));
@@ -383,7 +573,7 @@ public class ConfigJsonPatcher {
          * in a larger string is refused outright, as no redaction rule matches it
          * there.
          */
-        String restore(String patchedJson, List<String> shifted) {
+        String restore(String patchedJson, List<String> shifted, List<Restored> restored) {
             JsonNode tree;
             try {
                 tree = PLAIN.readTree(patchedJson);
@@ -391,7 +581,7 @@ public class ConfigJsonPatcher {
                 throw new IllegalStateException("The patched document could not be re-read", e);
             }
             List<String> relocated = new ArrayList<>();
-            restore(tree, "", relocated, shifted);
+            restore(tree, "", relocated, shifted, restored);
             if (!relocated.isEmpty()) {
                 throw badRequest(relocationMessage(relocated));
             }
@@ -402,31 +592,31 @@ public class ConfigJsonPatcher {
             }
         }
 
-        private void restore(JsonNode node, String pointer, List<String> relocated, List<String> shifted) {
+        private void restore(JsonNode node, String pointer, List<String> relocated, List<String> shifted, List<Restored> restored) {
             if (node instanceof ObjectNode object) {
                 for (Map.Entry<String, JsonNode> field : object.properties()) {
                     String childPointer = pointer + "/" + escape(field.getKey());
-                    JsonNode replacement = restoredLeaf(field.getValue(), childPointer, relocated, shifted);
+                    JsonNode replacement = restoredLeaf(field.getValue(), childPointer, relocated, shifted, restored);
                     if (replacement != null) {
                         field.setValue(replacement);
                     } else {
-                        restore(field.getValue(), childPointer, relocated, shifted);
+                        restore(field.getValue(), childPointer, relocated, shifted, restored);
                     }
                 }
             } else if (node instanceof ArrayNode array) {
                 for (int i = 0; i < array.size(); i++) {
                     String childPointer = pointer + "/" + i;
-                    JsonNode replacement = restoredLeaf(array.get(i), childPointer, relocated, shifted);
+                    JsonNode replacement = restoredLeaf(array.get(i), childPointer, relocated, shifted, restored);
                     if (replacement != null) {
                         array.set(i, replacement);
                     } else {
-                        restore(array.get(i), childPointer, relocated, shifted);
+                        restore(array.get(i), childPointer, relocated, shifted, restored);
                     }
                 }
             }
         }
 
-        private JsonNode restoredLeaf(JsonNode value, String pointer, List<String> relocated, List<String> shifted) {
+        private JsonNode restoredLeaf(JsonNode value, String pointer, List<String> relocated, List<String> shifted, List<Restored> restored) {
             if (!value.isTextual()) {
                 return null;
             }
@@ -436,6 +626,7 @@ public class ConfigJsonPatcher {
                 if (!original.pointer().equals(pointer)) {
                     shifted.add(pointer);
                 }
+                restored.add(new Restored(text, pointer));
                 return original.value();
             }
             for (String token : hidden.keySet()) {
