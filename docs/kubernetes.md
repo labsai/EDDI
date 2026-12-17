@@ -755,6 +755,15 @@ against the image's setting:
 > (`JAVA_MAX_MEM_RATIO`) — leaving the JVM's own defaults (G1 only on 2 or more CPUs and
 > at least 1792 MB, the serial collector below that, and a heap of 25 % of memory).
 
+> **Set the two heap-free ratios as a pair.** The JVM refuses to start when the minimum is
+> above the maximum: `MinHeapFreeRatio (40) must be less than or equal to MaxHeapFreeRatio (30)`,
+> then `Error: Could not create the Java Virtual Machine.` The image now sets
+> `GC_MIN_HEAP_FREE_RATIO=40` and `GC_MAX_HEAP_FREE_RATIO=70`, so a deployment that
+> overrides only one of them can now fail where it started before: `GC_MAX_HEAP_FREE_RATIO`
+> alone below 40 (it used to be paired with 10). `GC_MIN_HEAP_FREE_RATIO` alone above 70
+> fails too, as one above 20 did before. Set both, with the minimum not above the maximum.
+> `GC_TIME_RATIO` alone is safe.
+
 **Measured locally, on one workload.** The product image built from this repository's
 Dockerfile, a three-member MongoDB replica set and a mock LLM that answers instantly,
 90 s warm-up and 90 s measured; G1 with the base image's ratios (4 / 10 / 20) against G1's
@@ -769,14 +778,19 @@ own (12 / 40 / 70). Median, with the range over the rounds in parentheses:
 
 What this establishes and what it does not:
 
-- **Established:** G1's own ratios collect far less often and spend less time paused in
-  total, for 15–80 MB more container memory at the median (80 MB on the busiest setup). The small containers were not worse:
-  no errors and no out-of-memory exit, also at 512 MB. On the busiest setup the longest
-  single pause was longer (141 ms against 94 ms median).
-- **Not established:** CPU per turn and throughput. Other jobs loaded the host during most
-  rounds and the same variant swung by up to 2x between rounds; the medians favour G1's
-  ratios, but the difference is within that noise. GC statistics and memory peaks are not
-  affected by the contention.
+- **What the numbers show.** Every round was measured on a host that other jobs loaded,
+  so these are observations from a contended host, not clean figures; a GC worker thread
+  that is descheduled during a pause makes that pause longer, so the pause share and the
+  longest pause are affected by the contention too. Two things still read reasonably well:
+  the number of collections per second, which follows the allocation rate and the heap
+  sizing far more than scheduling, fell in every setup, to between about a quarter and under half; and the
+  direction of the pause-share difference was the same in every round, every round with
+  G1's own ratios below every round with the base image's. Container memory was 15–80 MB
+  higher at the median (80 MB on the busiest setup). The small containers were not
+  worse: no errors and no out-of-memory exit, also at 512 MB. On the busiest setup the
+  longest single pause was longer (141 ms against 94 ms median).
+- **Not established:** CPU per turn and throughput. The same variant swung by up to 2x
+  between rounds; the medians favour G1's ratios, but the difference is within that noise.
 - The mock LLM answers at once, so the allocation rate per second is far above what a
   deployment that waits on real models sees; the share of time in GC pauses will be lower
   in production with either setting. Confirm on a production-like setup before relying
