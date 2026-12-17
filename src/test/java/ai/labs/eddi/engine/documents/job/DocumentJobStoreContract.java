@@ -490,7 +490,10 @@ public interface DocumentJobStoreContract {
         assertEquals(State.QUEUED, store().read(snapshot.id()).orElseThrow().state());
 
         assertTrue(store().cancel(snapshot.id(), "first"));
-        DocumentJob successor = store().reopen(snapshot.id(), ActingAs.NOBODY, "u2", Instant.now().plusSeconds(5)).orElseThrow();
+        store().reopen(snapshot.id(), ActingAs.NOBODY, "u2", Instant.now().plusSeconds(5)).orElseThrow();
+        // Read back, as the sweeper does: the stored updatedAt is at the backend's
+        // precision.
+        DocumentJob successor = store().read(snapshot.id()).orElseThrow();
         assertFalse(store().cancelQueued(snapshot.id(), snapshot.updatedAt(), "x"), "the snapshot belongs to the cancelled generation");
         assertEquals(State.QUEUED, store().read(snapshot.id()).orElseThrow().state());
 
