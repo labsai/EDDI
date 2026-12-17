@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.utils.PageBounds;
@@ -60,6 +61,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -255,6 +261,15 @@ class RestDocumentLibraryTest {
         }
 
         @Test
+        @DisplayName("a turn still running may be deciding on the file: 503, and nothing moves")
+        void turnRunning() {
+            conversations.get(ALICE_CONV).setConversationState(ConversationState.IN_PROGRESS);
+
+            assertEquals(503, status(() -> add(ALICE_CONV, PDF, null, null)));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
         @DisplayName("global has no agent; a blank title takes the file name")
         void globalAndFileName() {
             var view = (LibraryDocumentView) add(ALICE_CONV, PDF, "global", "  ").getEntity();
@@ -416,6 +431,34 @@ class RestDocumentLibraryTest {
             assertEquals(3, huge.items().size());
             assertEquals(IRestDocumentLibrary.DEFAULT_LIMIT, rest.listDocuments(null, null, null, null, null).limit());
             assertEquals(IRestDocumentLibrary.DEFAULT_LIMIT, rest.listDocuments(null, null, null, null, 0).limit());
+        }
+
+        @Test
+        @DisplayName("a search over a library longer than the scan bound says it was truncated")
+        void truncatedScan() throws Exception {
+            IAttachmentStore big = mock(IAttachmentStore.class);
+            when(big.listByOwner(any(), any(), anyBoolean(), anyInt(), anyInt())).thenAnswer(inv -> {
+                int offset = inv.getArgument(3);
+                int count = inv.getArgument(4);
+                List<LibraryEntry> page = new ArrayList<>();
+                for (int i = offset; i < Math.min(offset + count, RestDocumentLibrary.MAX_SCANNED + 5); i++) {
+                    page.add(new LibraryEntry("ref" + i, "Title " + i, "slug-" + i, OwnerScope.USER, "key", null, null, "f" + i + ".pdf",
+                            "application/pdf", 1, null, Instant.now(), Instant.now(), null, null));
+                }
+                return page;
+            });
+            @SuppressWarnings("unchecked")
+            Instance<IAttachmentStore> stores = mock(Instance.class);
+            when(stores.isResolvable()).thenReturn(true);
+            when(stores.get()).thenReturn(big);
+            var bigRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+                    DocumentSettings.of(Map.of(), null), jobs);
+
+            var page = bigRest.listDocuments(null, "no-such-title", null, null, null);
+
+            assertEquals(0, page.total());
+            assertTrue(page.truncated(), "the search covered only what was scanned");
+            assertFalse(rest.listDocuments(null, null, null, null, null).truncated());
         }
 
         @Test
@@ -584,13 +627,29 @@ class RestDocumentLibraryTest {
         }
 
         @ParameterizedTest(name = "{0}")
-        @ValueSource(strings = {"bytes=0-1,4-5", "items=0-3", "bytes=5-2", "bytes=abc", "bytes=", "bytes=1"})
+        @ValueSource(strings = {"bytes=0-1,4-5", "items=0-3", "bytes=5-2", "bytes=9223372036854775809-9223372036854775808", "bytes=abc", "bytes=",
+                "bytes=1"})
         @DisplayName("several ranges or a malformed header: the whole document")
         void ignored(String header) throws Exception {
             Response response = rest.downloadDocument(PDF, header);
             assertEquals(200, response.getStatus());
             assertSafeHeaders(response, "annual-report.pdf");
             assertArrayEquals(PDF_BYTES, body(response));
+        }
+
+        @Test
+        @DisplayName("a document purged after the lookup is the uniform 404, not a failure after the status")
+        void purgedMeanwhile() throws Exception {
+            IAttachmentStore gone = spy(store);
+            doThrow(new IAttachmentStore.AttachmentNotFoundException("gone")).when(gone).openLibraryRange(any(), any(), anyLong(), anyLong());
+            @SuppressWarnings("unchecked")
+            Instance<IAttachmentStore> stores = mock(Instance.class);
+            when(stores.isResolvable()).thenReturn(true);
+            when(stores.get()).thenReturn(gone);
+            var goneRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+                    DocumentSettings.of(Map.of(), null), jobs);
+
+            assertEquals(404, status(() -> goneRest.downloadDocument(PDF, null)));
         }
 
         @Test
@@ -612,9 +671,9 @@ class RestDocumentLibraryTest {
 
         @Test
         @DisplayName("a download is not an opening: retention does not restart")
-        void doesNotTouch() {
+        void doesNotTouch() throws Exception {
             Instant before = store.libraryEntries().get(PDF).lastAccessedAt();
-            rest.downloadDocument(PDF, null);
+            body(rest.downloadDocument(PDF, null));
             assertEquals(before, store.libraryEntries().get(PDF).lastAccessedAt());
         }
 
@@ -670,7 +729,7 @@ class RestDocumentLibraryTest {
             JsonNode one = mapper.valueToTree(rest.readDocument(PDF));
             assertTrue(VIEW_KEYS.containsAll(keys(one)), keys(one).toString());
             JsonNode page = mapper.valueToTree(rest.listDocuments(null, null, null, null, null));
-            assertEquals(Set.of("items", "offset", "limit", "total"), keys(page));
+            assertEquals(Set.of("items", "offset", "limit", "total", "truncated"), keys(page));
             for (JsonNode item : page.get("items")) {
                 assertTrue(VIEW_KEYS.containsAll(keys(item)), keys(item).toString());
             }

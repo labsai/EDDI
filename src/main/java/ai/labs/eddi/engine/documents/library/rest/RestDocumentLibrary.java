@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -38,7 +39,6 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.jboss.logging.Logger;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -129,12 +129,15 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             scopeFilter = parseScope(scope);
         }
         int from = offset == null || offset < 0 ? 0 : offset;
-        int size = limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, PageBounds.maxLimit());
+        // The default is clamped too: a deployment with a lower maximum than 50 never
+        // gets a larger page by leaving the limit out.
+        int size = Math.min(limit == null || limit <= 0 ? DEFAULT_LIMIT : limit, PageBounds.maxLimit());
         String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         IAttachmentStore store = requireStore();
 
         List<LibraryEntry> matched = new ArrayList<>();
-        for (LibraryEntry entry : scan(store, user.ownerKey(), Boolean.TRUE.equals(includeRemoved))) {
+        Scan scanned = scan(store, user.ownerKey(), Boolean.TRUE.equals(includeRemoved));
+        for (LibraryEntry entry : scanned.entries()) {
             if (scopeFilter != null && DocumentLibraryService.scopeOf(entry) != scopeFilter) {
                 continue;
             }
@@ -148,7 +151,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         for (int i = from; i < matched.size() && items.size() < size; i++) {
             items.add(view(matched.get(i)));
         }
-        return new LibraryDocumentPage(items, from, size, matched.size());
+        return new LibraryDocumentPage(items, from, size, matched.size(), scanned.truncated());
     }
 
     /**
@@ -156,9 +159,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * (the store may clamp a page below {@link #PAGE}), at most
      * {@link #MAX_SCANNED}, most recently opened first.
      */
-    private static List<LibraryEntry> scan(IAttachmentStore store, String ownerKey, boolean includeRemoved) {
+    private static Scan scan(IAttachmentStore store, String ownerKey, boolean includeRemoved) {
         Map<String, LibraryEntry> unique = new LinkedHashMap<>();
         int read = 0;
+        boolean truncated = false;
         try {
             while (read < MAX_SCANNED) {
                 List<LibraryEntry> page = store.listByOwner(ownerKey, null, includeRemoved, read, Math.min(PAGE, MAX_SCANNED - read));
@@ -172,11 +176,21 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
                 }
                 read += page.size();
             }
+            if (read >= MAX_SCANNED) {
+                // Whether the library goes on past the bound: a search over what was read
+                // is then not a search of the whole library, and the page says so.
+                List<LibraryEntry> more = store.listByOwner(ownerKey, null, includeRemoved, read, 1);
+                truncated = more != null && !more.isEmpty();
+            }
         } catch (RuntimeException e) {
             LOGGER.warnf("Listing a document library failed: %s", e.getClass().getSimpleName());
             throw unavailable("The document library could not be read right now.");
         }
-        return List.copyOf(unique.values());
+        return new Scan(List.copyOf(unique.values()), truncated);
+    }
+
+    /** What a scan read, and whether the library has more than it read. */
+    private record Scan(List<LibraryEntry> entries, boolean truncated) {
     }
 
     // ------------------------------------------------------------------ add
@@ -200,6 +214,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         String agentId = memory.getAgentId();
         if (isBlank(agentId)) {
             throw notFound();
+        }
+        // A turn that is still running may be deciding whether this file is withheld
+        // (its refusal is recorded when it ends): a save now could move the file ahead
+        // of that decision. The caller retries once the turn is over.
+        if (memory.getConversationState() == ConversationState.IN_PROGRESS) {
+            library.countRefusal(Reason.UNAVAILABLE);
+            throw unavailable("A turn of this conversation is still running; try saving the file again when it has finished.");
         }
 
         // Before the listing: a withheld root is not in it, and must answer 409, not
@@ -379,13 +400,21 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         long offset = requested == null ? 0 : requested.first();
         long length = requested == null ? size : requested.last() - requested.first() + 1;
-        // Opened when the body is written, so a response that is never sent leaves no
-        // stream open. The owner key is checked again by that read.
+        // Opened before the status is chosen, so a document purged since the lookup
+        // is the uniform 404 and not a failure after a 200 was promised. The owner key
+        // is checked again by that read; the body closes the stream.
+        InputStream opened;
+        try {
+            opened = store.openLibraryRange(ownerKey, storageRef, offset, length);
+        } catch (IAttachmentStore.AttachmentNotFoundException e) {
+            throw notFound();
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Opening a library document failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The document could not be read right now.");
+        }
         StreamingOutput body = out -> {
-            try (InputStream in = store.openLibraryRange(ownerKey, storageRef, offset, length)) {
+            try (InputStream in = opened) {
                 in.transferTo(out);
-            } catch (IAttachmentStore.AttachmentStoreException e) {
-                throw new IOException("The library document could not be read", e);
             }
         };
         Response.ResponseBuilder builder = requested == null
@@ -484,7 +513,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             }
             long first = parseOrMax(start);
             long last = end.isEmpty() ? Long.MAX_VALUE : parseOrMax(end);
-            if (last < first) {
+            // Compared as written: two numbers past Long.MAX_VALUE both read as it, and
+            // would hide that the end comes before the start.
+            if (!end.isEmpty() && compareDecimal(end, start) < 0) {
                 // Not a valid range at all (RFC 9110 §14.1.1): the whole document.
                 return null;
             }
@@ -492,6 +523,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
                 return UNSATISFIABLE;
             }
             return new ByteRange(first, Math.min(last, size - 1));
+        }
+
+        /** Two digit strings as numbers, whatever their length. */
+        private static int compareDecimal(String a, String b) {
+            String x = a.replaceFirst("^0+(?=.)", "");
+            String y = b.replaceFirst("^0+(?=.)", "");
+            return x.length() != y.length() ? Integer.compare(x.length(), y.length()) : x.compareTo(y);
         }
 
         /** Digits as a number; too many of them read as "past any end". */

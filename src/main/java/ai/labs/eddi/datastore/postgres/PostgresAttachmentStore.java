@@ -2824,15 +2824,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         byte[] inline = null;
         // The owner predicate is the authorization: a library root of this owner key,
         // nothing else. An inline row's range is cut in the database.
-        String sql = "SELECT blob_backend, blob_key, size_bytes, CASE WHEN blob_key IS NULL THEN substring(data FROM ? FOR ?) END AS part "
+        // An inline row above the memory guard (lowered since it was stored) comes back
+        // without its bytes and is streamed in bounded slices, as open() does.
+        String sql = "SELECT blob_backend, blob_key, size_bytes, "
+                + "CASE WHEN blob_key IS NULL AND size_bytes <= ? THEN substring(data FROM ? FOR ?) END AS part "
                 + "FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             // An inline row is far below 2 GiB (bytea), so the int arithmetic is exact
             // for every row that can be inline; a larger offset reads as past the end.
-            ps.setInt(1, (int) Math.min(offset, Integer.MAX_VALUE - 1L) + 1);
-            ps.setInt(2, (int) Math.min(length, Integer.MAX_VALUE));
-            ps.setString(3, storageRef);
-            ps.setString(4, ownerKey);
+            ps.setLong(1, maxSizeBytes);
+            ps.setInt(2, (int) Math.min(offset, Integer.MAX_VALUE - 1L) + 1);
+            ps.setInt(3, length < 0 ? Integer.MAX_VALUE : (int) Math.min(length, Integer.MAX_VALUE));
+            ps.setString(4, storageRef);
+            ps.setString(5, ownerKey);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
@@ -2848,6 +2852,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new AttachmentStoreException("Failed to read a library document", e);
         }
         if (locator == null) {
+            if (inline == null && size > maxSizeBytes) {
+                long from = Math.min(offset, size);
+                long count = length < 0 ? size - from : Math.min(length, size - from);
+                return count <= 0 ? new ByteArrayInputStream(new byte[0]) : new InlineSliceInputStream(storageRef, from, count);
+            }
             return new ByteArrayInputStream(inline != null && offset < size ? inline : new byte[0]);
         }
         try {

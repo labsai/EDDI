@@ -19,9 +19,13 @@ import java.util.List;
  *            {@code eddi.rest.listing.max-limit})
  * @param total
  *            how many documents match in all
+ * @param truncated
+ *            {@code true} when the library holds more documents than were read
+ *            to answer (the scan stops at a fixed bound): a search then covers
+ *            only the most recently opened ones and {@code total} counts those
  * @since 6.8.0
  */
-public record LibraryDocumentPage(List<LibraryDocumentView> items, int offset, int limit, long total) {
+public record LibraryDocumentPage(List<LibraryDocumentView> items, int offset, int limit, long total, boolean truncated) {
 
     public LibraryDocumentPage {
         items = items == null ? List.of() : List.copyOf(items);
