@@ -1762,6 +1762,10 @@ public class ChannelTargetRouter {
         copy.setName(src.getName());
         copy.setChannelType(src.getChannelType());
         copy.setDefaultTargetName(src.getDefaultTargetName());
+        // The proof a save recorded: without it a saved binding would be re-proven
+        // after
+        // every restart.
+        copy.setKeyProof(src.getKeyProof());
         copy.setPlatformConfig(new HashMap<>(src.getPlatformConfig()));
         if (src.getEmailControl() != null) {
             copy.setEmailControl(src.getEmailControl().copy());

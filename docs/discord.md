@@ -326,8 +326,7 @@ incomplete (`outcome="erasure_failed"`): an unavailable GDPR service logs the us
 and runs no step, so there is no failed-step list; an incomplete cascade logs the user id and its
 failed steps as an error. Neither is retried — Discord
 does not resend the event — so a non-zero count of either means the user's data may remain: run the
-erasure yourself with `DELETE /admin/gdpr/discord:<userId>`; the user id is in the warning EDDI
-logs for each of these two outcomes (see the
+erasure yourself with `DELETE /admin/gdpr/discord:<userId>`; the user id is in the log line EDDI writes for each of these two outcomes (a warning when the GDPR service is unavailable, an error for an incomplete cascade) (see the
 [GDPR guide](gdpr-compliance.md)) and check its `failedSteps` when the cascade ran. The same holds
 for a deauthorization dropped by a key disagreement (`eddi_discord_key_disagreement_total`, above):
 the warning for that ignored event names the user too, and the event is not resent.
@@ -350,9 +349,8 @@ so one application's deauthorization would erase what the user keeps with anothe
 
 `discord:` is a reserved principal namespace, like `slack:` and `teams:`: a login whose principal
 starts with it is refused with 401, because it could otherwise sign in as a Discord user and read
-that user's conversations. Before enabling the first Discord integration on an upgraded deployment,
-check your identity provider for usernames that start with `discord:` (case-insensitive) **before
-upgrading**: the refusal applies to every authenticated request from the upgrade on, whether or not
+that user's conversations. On an upgraded deployment, check your identity provider for usernames
+that start with `discord:` (case-insensitive) **before upgrading**: the refusal applies to every authenticated request from the upgrade on, whether or not
 a Discord integration is ever enabled. EDDI
 does not rename them or move their data: a conversation or memory entry belongs to the exact
 principal string, so renaming the account makes it a new owner and what the old name owned stays
