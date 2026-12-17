@@ -105,7 +105,7 @@ A part of a PDF (a `pages`/`unit` selector, from a client, a `readDocumentUnit` 
 |---|---|
 | `unitForm: BLOCKS` | Text and figures in reading order, whatever the model reads |
 | The model reads PDFs and a PDF of the pages fits the per-file limit and what is left of the request's budget | A header, then a PDF of only those pages |
-| Otherwise, with `images.mode` set | Text and figures in reading order |
+| Otherwise, with `images.mode` set or `audio.extract` on | Text and figures (and embedded audio) in reading order |
 | Otherwise | A header, then those pages' text |
 
 **Text and figures in reading order** is one user message whose contents alternate text and images the way the pages show them:
@@ -134,6 +134,31 @@ Adjacent text is one text part. Each figure is announced, with its caption, at t
 | `eddi.attachments.max-forward-aggregate-bytes` (20 MB) | Per request, shared with every other file of it: figures are admitted until the next would not fit; it and every later figure become captioned placeholders, and a closing note counts them |
 
 A placeholder names the page and the caption and why the figure is missing — never a storage reference.
+
+### Embedded audio files
+
+With `documents.audio.extract: true`, the audio files a PDF embeds join a part's text and figures. Off by default; with it off, no embedded file is even looked at.
+
+```json
+"documents": {
+  "audio": { "extract": true, "maxFiles": 10, "maxPerUnit": 2, "maxDurationSeconds": 600 }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `audio.extract` | `false` | Take the PDF's embedded audio files into its parts |
+| `audio.maxFiles` | `10` | Most audio files stored from one document; the rest are placeholders |
+| `audio.maxPerUnit` | `2` | Most audio files sent with one part; the rest are announced, not sent |
+| `audio.maxDurationSeconds` | `600` | Longest audio file taken; a longer one is a placeholder |
+
+- **Where they come from.** Files attached by a page's file-attachment annotation stand at the annotation, between the page's text above and below it. Files of the document's `EmbeddedFiles` list belong to no page: they trail a part that starts on page 1 (the first unit, or the whole file).
+- **What counts as audio.** The file's own first bytes, never its name or the type the PDF declares: MP3, WAV, Ogg (Vorbis, Opus) and FLAC. A file is taken only when its duration can be read from its headers and is within `maxDurationSeconds`.
+- **Everything else is listed, never stored.** An executable, an archive, a nested PDF, a web page — any embedded file that is not audio by its bytes — appears in the document's manifest (name, type by signature, declared size, page) and nothing more: it is not decoded beyond its first 64 KB, not stored, not expanded, not opened. A nested PDF's own attachments are never looked at.
+- **How a model gets it.** A model that hears audio (by its capability, or the task's `audio` capability override, exactly as for an uploaded audio file) gets the clip as an audio part right after its announcement: `…text [Audio 'ceo-statement.mp3', 2:14]`. Any other model reads `[Audio 'ceo-statement.mp3', 2:14, not transcribed]`. The file's name is document data: fenced with the text, its brackets and quote marks replaced. Each clip counts against `eddi.attachments.max-forward-bytes` (it is never shrunk: a larger one is announced, not sent) and the request's aggregate budget, like a figure.
+- **Only in the text-and-figures form.** A model that reads PDFs gets a PDF of the pages, which carries no embedded audio; set `unitForm: BLOCKS` for such an agent to hear the files.
+- **Stored once.** Each audio file taken is a derived `AUDIO` file of the PDF, owned by the PDF's owner, found again by a later read, counted against the PDF's derived-file caps and its owner's quota; a refusal there becomes a placeholder and an entry in `attachments:errors`.
+- **Bounds.** At most `eddi.documents.embedded-files.max-enumerated` (50) embedded files are looked at per read. A file is read through the document's decode budget, never more than the per-stream bound (64 MB) nor what the budget has left: a compressed file that expands without end (a Flate bomb) becomes a placeholder, not a failed read. Only uncompressed and Flate-compressed embedded files are read; any other encoding is listed with an unknown type.
 
 ## AUTO_EXPAND
 
@@ -252,6 +277,8 @@ When the server refuses a save, for example with "… is not available in this v
 | `eddi.documents.tools.max-image-extractions-per-turn` | `3` | Most `extractDocumentImages` calls per LLM task and turn |
 | `eddi.documents.max-images-per-request.<provider>` | unset | Most figures one request to that provider carries from documents |
 | `eddi.documents.estimate.tokens-per-image` | `1600` | What a figure counts for when units are fitted into an expansion |
+| `eddi.documents.estimate.tokens-per-audio-second` | `32` | What a second of embedded audio counts for when units are fitted into an expansion, for a model that hears audio |
+| `eddi.documents.embedded-files.max-enumerated` | `50` | Most embedded files one read looks at, and the manifest lists |
 | `eddi.attachments.extraction.max-chars` | `50000` | Characters of text one read returns |
 | `eddi.documents.defaults.structure`, `eddi.documents.defaults.split.*`, `eddi.documents.defaults.library.*` | unset | Deployment defaults for agents that leave the keys unset |
 | `eddi.documents.library.allow-self-asserted` | `false` | Whether a self-asserted user id may have a library |

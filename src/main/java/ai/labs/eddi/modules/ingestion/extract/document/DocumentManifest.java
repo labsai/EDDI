@@ -26,7 +26,9 @@ import java.util.stream.Collectors;
  * @param units
  *            parents before their children, in document order
  * @param embeddedFiles
- *            files embedded in the document; empty until those are read
+ *            files embedded in the document, in document order: annotation
+ *            attachments by page, then the name tree's; empty until they are
+ *            listed
  * @param warnings
  *            what a reader of the manifest should know, in plain language.
  *            Never text taken from the document
@@ -36,10 +38,15 @@ import java.util.stream.Collectors;
  *            left out of its units' blocks; {@code null} while the document's
  *            images have not been counted. Counting them also fills each unit's
  *            {@link DocumentUnit#imageCount()}. Hashes of bytes, never bytes
+ * @param embeddedFilesListed
+ *            whether {@code embeddedFiles} has been filled — the first time an
+ *            agent that takes audio reads the document. Listing them also fills
+ *            each unit's {@link DocumentUnit#audioCount()}. False in a manifest
+ *            stored before files were listed
  */
 public record DocumentManifest(String rootRef, String sha256, int pageCount, SplitStrategy splitUsed,
         List<DocumentUnit> units, List<EmbeddedFileInfo> embeddedFiles, List<String> warnings,
-        List<String> repeatedImages) {
+        List<String> repeatedImages, boolean embeddedFilesListed) {
 
     public DocumentManifest {
         units = units == null ? List.of() : List.copyOf(units);
@@ -48,10 +55,10 @@ public record DocumentManifest(String rootRef, String sha256, int pageCount, Spl
         repeatedImages = repeatedImages == null ? null : List.copyOf(repeatedImages);
     }
 
-    /** A manifest whose images have not been counted. */
+    /** A manifest whose images have not been counted nor its files listed. */
     public DocumentManifest(String rootRef, String sha256, int pageCount, SplitStrategy splitUsed,
             List<DocumentUnit> units, List<EmbeddedFileInfo> embeddedFiles, List<String> warnings) {
-        this(rootRef, sha256, pageCount, splitUsed, units, embeddedFiles, warnings, null);
+        this(rootRef, sha256, pageCount, splitUsed, units, embeddedFiles, warnings, null, false);
     }
 
     /** Whether the document's images have been counted. */

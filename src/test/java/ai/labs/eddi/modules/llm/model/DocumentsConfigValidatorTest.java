@@ -157,6 +157,16 @@ class DocumentsConfigValidatorTest {
     }
 
     @Test
+    @DisplayName("WP-8.1 makes the four audio keys live; embedded-file extraction stays unavailable")
+    void audioKeysAreLive() {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("embeddedFiles.extract"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("embeddedFiles.mimeTypes"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
     @DisplayName("WP-2b.3 makes structure=AUTO_EXPAND and unitForm live; both save")
     void autoExpandAndUnitFormAreLive() throws Exception {
         assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("structure=AUTO_EXPAND", "unitForm")),

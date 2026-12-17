@@ -684,6 +684,8 @@ How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([doc
 |---|---|---|
 | `eddi.documents.max-images-per-request.<provider>` | unset | Most figures one request to `<provider>` — an LLM task's `type`, e.g. `eddi.documents.max-images-per-request.anthropic=20` — may carry from documents, across every part of the request; past it the rest are captioned placeholders. Unset, or not a positive number: no such cap, and `documents.images.maxPerUnit` and the forward byte limits alone apply. The lever for a provider whose own request limits are tighter than EDDI's |
 | `eddi.documents.estimate.tokens-per-image` | `1600` | What one figure counts for, in tokens, when `AUTO_EXPAND` fits a document's units into one message (only for a model that sees images, with `images.mode` set). A negative value or one that is not a number means the default |
+| `eddi.documents.estimate.tokens-per-audio-second` | `32` | What one second of embedded audio counts for, in tokens, when `AUTO_EXPAND` fits a document's units into one message (only for a model that hears audio, with `audio.extract` on; an audio file whose length is unknown counts as `audio.maxDurationSeconds`). 32 is the figure Google publishes for Gemini; no other provider publishes one. A negative value or one that is not a number means the default |
+| `eddi.documents.embedded-files.max-enumerated` | `50` | Most files a PDF embeds — `EmbeddedFiles` name-tree entries and file-attachment annotations together — that one read looks at and that the document's manifest lists. Only read for an agent with `documents.audio.extract` on. Not a positive number means the default |
 
 | Property | Default | Description |
 | --- | --- | --- |

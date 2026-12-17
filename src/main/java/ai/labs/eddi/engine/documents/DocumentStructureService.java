@@ -20,10 +20,13 @@ import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
+import ai.labs.eddi.modules.ingestion.extract.document.AudioSink;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.EmbeddedFileInfo;
+import ai.labs.eddi.modules.ingestion.extract.document.ExtractedAudio;
 import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
@@ -177,10 +180,30 @@ public class DocumentStructureService {
      *             file, {@link Reason#NOT_PDF}, or {@link Reason#UNREADABLE}
      */
     public DocumentManifest manifest(String storageRef, String conversationId, SplitConfig split) {
+        return manifest(storageRef, conversationId, split, false);
+    }
+
+    /**
+     * {@link #manifest(String, String, SplitConfig)}, with the document's embedded
+     * files listed first when {@code listEmbeddedFiles} is set and they have not
+     * been: what an agent that takes audio needs to estimate a unit, and what no
+     * other agent pays for.
+     */
+    public DocumentManifest manifest(String storageRef, String conversationId, SplitConfig split, boolean listEmbeddedFiles) {
         SplitConfig config = split != null ? split : SplitConfig.defaults();
         IAttachmentStore store = requireStore();
         String root = rootOf(store, storageRef, conversationId);
-        return manifestOfRoot(store, root, conversationId, config);
+        DocumentManifest manifest = manifestOfRoot(store, root, conversationId, config);
+        if (listEmbeddedFiles && !manifest.embeddedFilesListed()) {
+            byte[] bytes;
+            try {
+                bytes = store.load(root, conversationId);
+            } catch (AttachmentStoreException e) {
+                throw notFound(e);
+            }
+            manifest = listEmbeddedFiles(store, root, conversationId, config, manifest, bytes);
+        }
+        return manifest;
     }
 
     /**
@@ -329,6 +352,26 @@ public class DocumentStructureService {
      */
     public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
                              EffectiveDocumentsConfig.Images images, ExtractionLimits limits) {
+        return blocks(selector, conversationId, split, images, null, limits);
+    }
+
+    /**
+     * {@link #blocks(AttachmentSelector, String, SplitConfig, EffectiveDocumentsConfig.Images, ExtractionLimits)}
+     * with the part's embedded audio files too, when {@code audio.extract} is set:
+     * each stored once as a derived {@link Derivation.Kind#AUDIO} blob of the file,
+     * keyed {@code audio:<audioId>}, and at most {@code audio.maxFiles} per
+     * document. The first such call lists the document's embedded files into its
+     * manifest and fills each unit's {@code audioCount}; a call without audio never
+     * enumerates an embedded file. Only files whose bytes are audio are ever
+     * stored: an executable, archive, nested PDF or any other file is listed in the
+     * manifest and nothing more.
+     *
+     * @param audio
+     *            the agent's effective {@code audio} block; {@code null}, or
+     *            {@code extract} false, takes no audio
+     */
+    public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
+                             EffectiveDocumentsConfig.Images images, EffectiveDocumentsConfig.Audio audio, ExtractionLimits limits) {
         if (selector == null) {
             throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
         }
@@ -351,12 +394,22 @@ public class DocumentStructureService {
         if (withImages && !manifest.imagesCounted()) {
             manifest = countImages(store, root, conversationId, config, manifest, bytes);
         }
-        StoringSink sink = withImages ? new StoringSink(store, root, conversationId, fileName(store, root, conversationId), images) : null;
+        boolean withAudio = audio != null && audio.extract();
+        if (withAudio && !manifest.embeddedFilesListed()) {
+            manifest = listEmbeddedFiles(store, root, conversationId, config, manifest, bytes);
+        }
+        String name = withImages || withAudio ? fileName(store, root, conversationId) : null;
+        StoringSink sink = withImages ? new StoringSink(store, root, conversationId, name, images) : null;
         BlockOptions options = sink == null
                 ? BlockOptions.textOnly()
                 : BlockOptions.withImages(new BlockOptions.Images(sink.maxPerUnit, sink.maxEdgePx, Math.max(0, images.minEdgePx()),
                         settings.imagesMaxPixels(), Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()),
                         sink));
+        AudioStoringSink audioSink = withAudio ? new AudioStoringSink(store, root, conversationId, name, audio) : null;
+        if (audioSink != null) {
+            options = options.withAudio(new BlockOptions.Audio(settings.embeddedFilesMaxEnumerated(), Math.max(0, audio.maxDurationSeconds()),
+                    audioSink));
+        }
         List<Block> blocks;
         try {
             blocks = extractor.blocks(bytes, unit, options, limits != null ? limits : ExtractionLimits.defaults());
@@ -364,7 +417,14 @@ public class DocumentStructureService {
             // The extractor's messages describe the file, never quote it.
             throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
         }
-        return sink == null ? new UnitBlocks(blocks, Map.of(), List.of()) : new UnitBlocks(blocks, sink.refs, sink.errors);
+        List<String> errors = new ArrayList<>();
+        if (sink != null) {
+            errors.addAll(sink.errors);
+        }
+        if (audioSink != null) {
+            errors.addAll(audioSink.errors);
+        }
+        return new UnitBlocks(blocks, sink != null ? sink.refs : Map.of(), audioSink != null ? audioSink.refs : Map.of(), errors);
     }
 
     /**
@@ -424,9 +484,18 @@ public class DocumentStructureService {
             warnings.add(warning);
         }
         DocumentManifest counted = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), units,
-                manifest.embeddedFiles(), warnings, census.repeatedImages());
+                manifest.embeddedFiles(), warnings, census.repeatedImages(), manifest.embeddedFilesListed());
+        keep(store, root, conversationId, config, counted);
+        return counted;
+    }
+
+    /**
+     * Persists an enriched manifest under its split and refreshes the cache entry,
+     * so the enrichment is paid for once.
+     */
+    private void keep(IAttachmentStore store, String root, String conversationId, SplitConfig config, DocumentManifest manifest) {
         String hash = config.hash();
-        persist(store, root, conversationId, MANIFEST_UNIT_PREFIX + hash, hash, counted);
+        persist(store, root, conversationId, MANIFEST_UNIT_PREFIX + hash, hash, manifest);
         OwnerRef owner;
         try {
             owner = store.ownerOf(root, conversationId);
@@ -434,10 +503,81 @@ public class DocumentStructureService {
             throw notFound(e);
         }
         if (owner != null) {
-            cache.put(new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash), withRoot(counted, null));
+            cache.put(new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash), withRoot(manifest, null));
         }
-        return counted;
     }
+
+    /**
+     * Lists the document's embedded files once and keeps the list in its manifest,
+     * with each unit's {@code audioCount}: a file an annotation attaches counts in
+     * the units holding its page, a name-tree file in the units holding page 1,
+     * which it trails. A document whose files cannot be listed is recorded as
+     * listed with none and a warning, so a file that defeats the listing costs it
+     * once, not on every read.
+     */
+    private DocumentManifest listEmbeddedFiles(IAttachmentStore store, String root, String conversationId, SplitConfig config,
+                                               DocumentManifest manifest, byte[] bytes) {
+        List<EmbeddedFileInfo> files;
+        String warning = null;
+        try {
+            PdfStructureExtractor.EmbeddedFiles listed = extractor.embeddedFiles(bytes, ExtractionLimits.defaults(),
+                    settings.embeddedFilesMaxEnumerated());
+            files = listed.files();
+            warning = listed.truncated() ? WARNING_FILES_PARTLY_LISTED : null;
+        } catch (UnreadableDocumentException e) {
+            LOGGER.debugf("The embedded files of a stored PDF could not be listed: %s", LogSanitizer.sanitize(e.getMessage()));
+            files = List.of();
+            warning = WARNING_FILES_NOT_LISTED;
+        }
+        List<DocumentUnit> units = new ArrayList<>(manifest.units().size());
+        for (DocumentUnit u : manifest.units()) {
+            units.add(new DocumentUnit(u.id(), u.title(), u.level(), u.parentId(), u.firstPage(), u.lastPage(), u.estimatedTokens(),
+                    u.imageCount(), u.tableCount(), audioIn(files, u.firstPage(), u.lastPage())));
+        }
+        List<String> warnings = new ArrayList<>(manifest.warnings());
+        if (warning != null) {
+            warnings.add(warning);
+        }
+        DocumentManifest listed = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), units, files,
+                warnings, manifest.repeatedImages(), true);
+        keep(store, root, conversationId, config, listed);
+        return listed;
+    }
+
+    /**
+     * The audio files anchored on pages {@code first..last}; a name-tree file is
+     * anchored on page 1.
+     */
+    public static int audioIn(List<EmbeddedFileInfo> files, int first, int last) {
+        int count = 0;
+        for (EmbeddedFileInfo file : files) {
+            int page = file.page() != null ? file.page() : 1;
+            if (file.audio() && page >= first && page <= last) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * The seconds of audio anchored on pages {@code first..last}; a file whose
+     * duration is unknown counts as {@code unknownSeconds}.
+     */
+    public static double audioSecondsIn(List<EmbeddedFileInfo> files, int first, int last, double unknownSeconds) {
+        double seconds = 0;
+        for (EmbeddedFileInfo file : files) {
+            int page = file.page() != null ? file.page() : 1;
+            if (file.audio() && page >= first && page <= last) {
+                seconds += file.seconds() != null ? file.seconds() : unknownSeconds;
+            }
+        }
+        return seconds;
+    }
+
+    static final String WARNING_FILES_PARTLY_LISTED = "This PDF embeds more files than are listed: the list of embedded files "
+            + "and the audio counts are incomplete.";
+
+    static final String WARNING_FILES_NOT_LISTED = "This PDF's embedded files could not be listed: audio counts are 0.";
 
     static final String WARNING_IMAGES_PARTLY_COUNTED = "Only part of this PDF's images were looked at when its images were "
             + "counted: image counts are low, and an image repeated only further on is not recognised as repeated.";
@@ -538,6 +678,114 @@ public class DocumentStructureService {
                 return 0;
             }
         }
+    }
+
+    /**
+     * The {@code unitId} prefix of a stored audio file: {@code audio:<audioId>}.
+     */
+    public static final String AUDIO_UNIT_PREFIX = "audio:";
+
+    /**
+     * The {@code origin} tag {@value #METER_IMAGES_EXTRACTED} counts a stored audio
+     * file under: one meter for media taken from documents, so the dashboards need
+     * no new series.
+     */
+    static final String ORIGIN_EMBEDDED_AUDIO = "EMBEDDED_AUDIO";
+
+    /**
+     * Stores each audio file the extractor hands over as an {@code AUDIO} blob of
+     * the root, keyed {@code audio:<audioId>}: found again rather than stored
+     * twice, refused past {@code audio.maxFiles} per document, and degraded to a
+     * placeholder with an error when the store refuses it. The blob's name is
+     * generated, never the name the document gives. One per call.
+     */
+    private final class AudioStoringSink implements AudioSink {
+        private final IAttachmentStore store;
+        private final String root;
+        private final String conversationId;
+        private final String fileName;
+        private final int maxFiles;
+        private int stored = -1;
+        final Map<String, String> refs = new LinkedHashMap<>();
+        final List<String> errors = new ArrayList<>();
+
+        AudioStoringSink(IAttachmentStore store, String root, String conversationId, String fileName, EffectiveDocumentsConfig.Audio audio) {
+            this.store = store;
+            this.root = root;
+            this.conversationId = conversationId;
+            this.fileName = fileName;
+            this.maxFiles = Math.max(0, audio.maxFiles());
+        }
+
+        @Override
+        public ImageSink.Kept accept(ExtractedAudio audio) {
+            String key = AUDIO_UNIT_PREFIX + audio.audioId();
+            try {
+                Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.AUDIO, key, conversationId);
+                if (existing.isPresent()) {
+                    refs.put(audio.audioId(), existing.get().storageRef());
+                    return ImageSink.Kept.KEPT;
+                }
+            } catch (AttachmentStoreException | RuntimeException e) {
+                // not found again: stored again, and the store de-duplicates the bytes
+            }
+            if (stored < 0) {
+                stored = storedAudio();
+            }
+            if (stored >= maxFiles) {
+                return refused(audio, "AUDIO_PER_DOCUMENT_CAP", "this agent takes at most " + maxFiles
+                        + (maxFiles == 1 ? " audio file" : " audio files") + " from one document");
+            }
+            try {
+                IAttachmentStore.Attachment kept = store.storeDerived(audio.bytes(), audio.mimeType(),
+                        "audio-" + audio.audioId() + extension(audio.mimeType()),
+                        Derivation.of(root, Derivation.Kind.AUDIO, key).withPage(Math.max(1, audio.page())), conversationId);
+                stored++;
+                refs.put(audio.audioId(), kept.storageRef());
+                meterRegistry.counter(METER_IMAGES_EXTRACTED, "origin", ORIGIN_EMBEDDED_AUDIO).increment();
+                return ImageSink.Kept.KEPT;
+            } catch (AttachmentDerivedCapException e) {
+                return refused(audio, "AUDIO_DERIVED_CAP", "the file has reached its limit of stored views (" + e.getCap() + ")");
+            } catch (AttachmentQuotaExceededException e) {
+                return refused(audio, "AUDIO_QUOTA", "the storage quota of the file's owner is full");
+            } catch (AttachmentStoreException | RuntimeException e) {
+                LOGGER.debugf("An audio file of a stored PDF could not be stored: %s", LogSanitizer.sanitize(e.getMessage()));
+                return refused(audio, "AUDIO_NOT_STORED", "it could not be stored");
+            }
+        }
+
+        @Override
+        public void notExtracted(int page, String reason) {
+            meterRegistry.counter(METER_REFUSED, "reason", "AUDIO_" + reason).increment();
+        }
+
+        private ImageSink.Kept refused(ExtractedAudio audio, String reason, String why) {
+            meterRegistry.counter(METER_REFUSED, "reason", reason).increment();
+            errors.add("An audio file " + (audio.page() > 0 ? "on page " + audio.page() + " of '" : "attached to '") + fileName
+                    + "' was not included: " + why + ".");
+            return ImageSink.Kept.refused(why);
+        }
+
+        /**
+         * Audio files of the file stored so far, by any agent; unknown counts as none.
+         */
+        private int storedAudio() {
+            try {
+                return store.listDerived(root, Derivation.Kind.AUDIO, conversationId).size();
+            } catch (AttachmentStoreException | RuntimeException e) {
+                return 0;
+            }
+        }
+    }
+
+    private static String extension(String mimeType) {
+        return switch (mimeType) {
+            case "audio/mpeg" -> ".mp3";
+            case "audio/wav" -> ".wav";
+            case "audio/ogg" -> ".ogg";
+            case "audio/flac" -> ".flac";
+            default -> ".bin";
+        };
     }
 
     /**
@@ -694,7 +942,7 @@ public class DocumentStructureService {
 
     private static DocumentManifest withRoot(DocumentManifest m, String root) {
         return new DocumentManifest(root, m.sha256(), m.pageCount(), m.splitUsed(), m.units(), m.embeddedFiles(), m.warnings(),
-                m.repeatedImages());
+                m.repeatedImages(), m.embeddedFilesListed());
     }
 
     private IAttachmentStore requireStore() {

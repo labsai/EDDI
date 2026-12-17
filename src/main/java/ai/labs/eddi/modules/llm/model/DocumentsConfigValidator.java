@@ -62,8 +62,11 @@ public final class DocumentsConfigValidator {
             // --- end WP-2b.3 ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
-            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
-    // --- end WP-5a.2 ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
+            // --- end WP-5a.2 ---
+            // --- WP-8.1: embedded audio files in a unit's blocks ---
+            "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds"
+    // --- end WP-8.1 ---
     );
 
     /**

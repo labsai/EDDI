@@ -5,10 +5,12 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.modules.ingestion.extract.PageLayout.Line;
+import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.EmbeddedFileInfo;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
@@ -43,6 +45,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -735,6 +738,48 @@ public class PdfStructureExtractor {
     }
 
     /**
+     * The files a document embeds, as the manifest lists them.
+     *
+     * @param files
+     *            annotation attachments by page, then the name tree's
+     * @param truncated
+     *            whether a cap stopped the listing, or only the first
+     *            {@link ExtractionLimits#maxParts()} pages were looked at
+     */
+    public record EmbeddedFiles(List<EmbeddedFileInfo> files, boolean truncated) {
+
+        public EmbeddedFiles {
+            files = List.copyOf(files);
+        }
+    }
+
+    /**
+     * Lists the files the document embeds — {@code FileAttachment} annotations on
+     * its first {@link ExtractionLimits#maxParts()} pages, then its
+     * {@code EmbeddedFiles} name tree — under the same bounds as {@link #manifest},
+     * reading only each file's first bytes to recognise its type
+     * ({@link PdfEmbeddedFileCollector}). Nothing is extracted.
+     *
+     * @param maxEnumerated
+     *            most files listed
+     * @throws UnreadableDocumentException
+     *             as {@link #manifest} does
+     */
+    public EmbeddedFiles embeddedFiles(byte[] pdf, ExtractionLimits limits, int maxEnumerated) {
+        if (pdf == null) {
+            throw new UnreadableDocumentException("This file could not be read as a PDF.");
+        }
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        return guarded(pdf, bounds, true, (document, pageNumbers, deadline) -> {
+            int pageCount = pageNumbers.size();
+            int looked = Math.min(pageCount, bounds.maxParts());
+            var listing = PdfEmbeddedFileCollector.collect(document, 1, looked, true, looked, maxEnumerated, deadline);
+            return new EmbeddedFiles(PdfEmbeddedFileCollector.describe(listing.files(), deadline),
+                    listing.truncated() || looked < pageCount);
+        });
+    }
+
+    /**
      * What reading the document found: the sections to fit and the page estimates.
      */
     private record Structure(List<Section> sections, int[] tokens, SplitStrategy used, Set<String> warnings) {
@@ -1248,6 +1293,16 @@ public class PdfStructureExtractor {
         private boolean imagesTruncated;
         /** The unit's image caps, spent across all of its windows. */
         private final UnitImages.Allowance imageAllowance;
+        private final int pageCount;
+        /** What the unit's audio has used of the decode allowance, across windows. */
+        private final PdfEmbeddedFileCollector.Allowance audioAllowance;
+        /** Embedded files looked at so far, across windows. */
+        private int filesEnumerated;
+        /** The window's audio blocks by page, merged when the page ends. */
+        private final Map<Integer, List<Block>> pageAudio = new HashMap<>();
+        /** The name tree's audio, which trails a unit that starts on page 1. */
+        private final List<Block> trailingAudio = new ArrayList<>();
+        private boolean filesTruncated;
 
         /**
          * @throws UnreadableDocumentException
@@ -1266,6 +1321,8 @@ public class PdfStructureExtractor {
             // One decode allowance for the unit's images, the whole read's, however
             // many windows it is read in.
             this.imageAllowance = new UnitImages.Allowance(limits.maxDecodedBytes());
+            this.pageCount = pageCount;
+            this.audioAllowance = new PdfEmbeddedFileCollector.Allowance(limits.maxDecodedBytes());
         }
 
         /** The last page that may be read: the unit's, or the page cap's. */
@@ -1293,6 +1350,7 @@ public class PdfStructureExtractor {
             UnitImages images = options.images() == null
                     ? null
                     : new UnitImages(document, from, to, options.images(), deadline, normalizer, imageAllowance);
+            int windowStart = blocks.size();
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
             stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
@@ -1318,9 +1376,73 @@ public class PdfStructureExtractor {
             if (!stopped) {
                 read = to;
             }
+            // Audio after the text: what the text needs of the decode budget comes first,
+            // and audio takes only what is left, so it can never make the document
+            // unreadable. Only the pages read.
+            if (options.audio() != null) {
+                takeAudio(document, from, read, deadline);
+                mergeAudio(windowStart, from, read);
+            }
             if (images != null && images.truncated()) {
                 imagesTruncated = true;
             }
+        }
+
+        /**
+         * Takes the audio files of pages {@code from..to} — and, in the window that
+         * opens a unit starting on page 1, the name tree's — after the pages' text:
+         * each page's are merged into its blocks in reading order, the name tree's go
+         * at the end of the unit.
+         */
+        private void takeAudio(PDDocument document, int from, int to, Instant deadline) throws IOException {
+            BlockOptions.Audio audio = options.audio();
+            boolean nameTree = unit.firstPage() == 1 && from == 1;
+            int left = audio.maxEnumerated() - filesEnumerated;
+            if (left <= 0) {
+                return;
+            }
+            var listing = PdfEmbeddedFileCollector.collect(document, from, to, nameTree,
+                    Math.min(pageCount, limits.maxParts()), left, deadline);
+            filesEnumerated += listing.files().size();
+            filesTruncated |= listing.truncated();
+            for (Block block : PdfEmbeddedFileCollector.takeAudio(listing.files(), audio, audioAllowance,
+                    limits.maxUncompressedBytes(), last, deadline)) {
+                if (block instanceof AudioBlock taken && taken.y() == Float.MAX_VALUE
+                        || block instanceof TextBlock note && note.y() == Float.MAX_VALUE) {
+                    trailingAudio.add(block);
+                } else {
+                    pageAudio.computeIfAbsent(block.page(), page -> new ArrayList<>()).add(block);
+                }
+            }
+        }
+
+        /**
+         * Merges each page's audio into the blocks this window added, from
+         * {@code windowStart}, page by page in reading order; a page without blocks of
+         * its own (no content stream) gets its audio alone.
+         */
+        private void mergeAudio(int windowStart, int from, int to) {
+            if (pageAudio.isEmpty()) {
+                return;
+            }
+            List<Block> window = new ArrayList<>(blocks.subList(windowStart, blocks.size()));
+            blocks.subList(windowStart, blocks.size()).clear();
+            Map<Integer, List<Block>> byPage = new LinkedHashMap<>();
+            for (Block block : window) {
+                byPage.computeIfAbsent(block.page(), page -> new ArrayList<>()).add(block);
+            }
+            for (int page = from; page <= to; page++) {
+                List<Block> text = byPage.remove(page);
+                List<Block> audio = pageAudio.remove(page);
+                if (audio == null) {
+                    blocks.addAll(text == null ? List.of() : text);
+                } else {
+                    blocks.addAll(UnitImages.merge(text == null ? List.of() : text, audio));
+                }
+            }
+            // Blocks of any other page keep their place after the window's pages.
+            byPage.values().forEach(blocks::addAll);
+            pageAudio.clear();
         }
 
         /** Takes one page's blocks; false once the character allowance is spent. */
@@ -1348,6 +1470,14 @@ public class PdfStructureExtractor {
         /** The blocks read, with a note at the end when the read stopped early. */
         List<Block> finish() {
             List<Block> result = new ArrayList<>(blocks);
+            int order = result.isEmpty() ? 0 : result.getLast().order() + 1;
+            for (Block audio : trailingAudio) {
+                result.add(UnitImages.withOrder(audio, order++));
+            }
+            if (filesTruncated) {
+                result.add(endNote(result, read, "[This document embeds more files than are looked at in one read; "
+                        + "audio files past that point are not included.]"));
+            }
             if (cut) {
                 result.add(endNote(result, read, "[The text of this part stops here: it is longer than the "
                         + limits.maxCharacters() + " characters one read may take. Ask for fewer pages to read the "
@@ -1389,6 +1519,8 @@ public class PdfStructureExtractor {
         return switch (block) {
             case TextBlock text -> text.text().length();
             case NoteBlock note -> note.text().length();
+            // Media count no characters: an audio file's name is not text of the page.
+            case AudioBlock audio -> 0;
             default -> 0;
         };
     }

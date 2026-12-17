@@ -13,10 +13,18 @@ import java.util.Set;
  * @param images
  *            how to take the unit's embedded images, or null for none: then
  *            nothing is collected and nothing decoded
+ * @param audio
+ *            how to take the unit's embedded audio files, or null for none:
+ *            then no embedded file is even enumerated
  */
-public record BlockOptions(Images images) {
+public record BlockOptions(Images images, Audio audio) {
 
-    private static final BlockOptions TEXT_ONLY = new BlockOptions(null);
+    private static final BlockOptions TEXT_ONLY = new BlockOptions(null, null);
+
+    /** Text and, when {@code images} is set, embedded images; no audio. */
+    public BlockOptions(Images images) {
+        this(images, null);
+    }
 
     /** Text blocks only. */
     public static BlockOptions textOnly() {
@@ -25,7 +33,12 @@ public record BlockOptions(Images images) {
 
     /** Text, and the embedded images {@code images} allows. */
     public static BlockOptions withImages(Images images) {
-        return new BlockOptions(Objects.requireNonNull(images, "images"));
+        return new BlockOptions(Objects.requireNonNull(images, "images"), null);
+    }
+
+    /** These options, plus the embedded audio files {@code audio} allows. */
+    public BlockOptions withAudio(Audio audio) {
+        return new BlockOptions(images, Objects.requireNonNull(audio, "audio"));
     }
 
     /**
@@ -57,6 +70,33 @@ public record BlockOptions(Images images) {
 
         public Images {
             repeatedImages = repeatedImages == null ? Set.of() : Set.copyOf(repeatedImages);
+            Objects.requireNonNull(sink, "sink");
+        }
+    }
+
+    /**
+     * Which embedded audio files a unit's blocks include, and where they go.
+     *
+     * <p>
+     * Files attached by a page's {@code FileAttachment} annotations stand at the
+     * annotation; files of the document's {@code EmbeddedFiles} name tree trail a
+     * unit that starts on page 1. A file is audio when its own first bytes say so
+     * ({@code MimeValidator}); every other embedded file is passed over and never
+     * decoded beyond its first bytes. An audio file is read whole only within the
+     * read's decode allowance and the per-stream bound of its limits; one that does
+     * not fit, whose duration cannot be read, or that plays longer than
+     * {@code maxDurationSeconds} becomes a placeholder.
+     *
+     * @param maxEnumerated
+     *            most embedded files looked at in one read
+     * @param maxDurationSeconds
+     *            longest audio file taken, in seconds
+     * @param sink
+     *            where each taken file goes
+     */
+    public record Audio(int maxEnumerated, int maxDurationSeconds, AudioSink sink) {
+
+        public Audio {
             Objects.requireNonNull(sink, "sink");
         }
     }
