@@ -59,7 +59,7 @@ public final class AppendEncodingBenchmark {
         Codec<RawBsonDocument> rawCodec = registry.get(RawBsonDocument.class);
         Codec<ConversationMemorySnapshot> snapshotCodec = registry.get(ConversationMemorySnapshot.class);
 
-        int rounds = args.length > 0 ? Integer.parseInt(args[0]) : 7;
+        int rounds = BenchmarkArgs.rounds(args, 7, AppendEncodingBenchmark.class);
         for (int steps : new int[]{10, 80}) {
             ConversationMemorySnapshot snapshot = convertConversationMemory(ConversationCorpus.memory(steps, 42));
             int baseline = steps - 1;

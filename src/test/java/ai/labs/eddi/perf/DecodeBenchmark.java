@@ -40,7 +40,7 @@ public final class DecodeBenchmark {
         ObjectReader std = configure(new ObjectMapper(bsonFactory(new BsonFactory())), false).readerFor(ConversationMemorySnapshot.class);
         ObjectReader date = production.readerFor(ConversationMemorySnapshot.class);
 
-        int rounds = args.length > 0 ? Integer.parseInt(args[0]) : 7;
+        int rounds = BenchmarkArgs.rounds(args, 7, DecodeBenchmark.class);
         for (int steps : new int[]{10, 80}) {
             byte[] bytes = production.writeValueAsBytes(convertConversationMemory(ConversationCorpus.memory(steps, 42)));
             System.out.printf("%d steps, document %d bytes%n", steps, bytes.length);
