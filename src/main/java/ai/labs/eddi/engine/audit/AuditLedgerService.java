@@ -217,7 +217,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      * as this service always did.
      */
     private AuditKeyring keyring;
-    private final ConcurrentLinkedQueue<AuditEntry> queue = new ConcurrentLinkedQueue<>();
+    // package-private: the eviction ordering test moves an entry the way a flush
+    // does
+    final ConcurrentLinkedQueue<AuditEntry> queue = new ConcurrentLinkedQueue<>();
     /**
      * Tracks {@link #queue}'s length. {@link ConcurrentLinkedQueue#size()} is an
      * O(n) traversal, so it cannot be consulted on every submit to enforce the
@@ -262,7 +264,15 @@ public class AuditLedgerService implements UserErasureParticipant {
      * Those entries own chain positions that are in neither the queue nor the
      * store, so eviction has to treat their conversations as live.
      */
-    private volatile List<AuditEntry> inFlightBatch = List.of();
+    // package-private: see queue
+    volatile List<AuditEntry> inFlightBatch = List.of();
+
+    /** Test seam: runs once between the first and second eviction scan. */
+    volatile Runnable evictionScanHook;
+
+    boolean tracksSequenceFor(String conversationId) {
+        return conversationSequences.containsKey(conversationId);
+    }
     /**
      * Bumped once per completed {@link #flush()}. The only event that can change
      * whether a counter is evictable, so it is what
@@ -816,9 +826,23 @@ public class AuditLedgerService implements UserErasureParticipant {
             }
             long generation = flushGeneration.get();
 
-            Set<String> retain = new HashSet<>(undelivered.keySet());
-            collectConversationIds(queue, retain);
+            // ORDER MATTERS. A failed flush moves its entries in this order: re-queue (or
+            // record in `undelivered`), THEN clear `inFlightBatch`; it does not take this
+            // lock. So read the in-flight batch FIRST: if it is still set, its
+            // conversations are retained; if it is already clear, the re-queue before the
+            // clear is visible to the scans that follow (volatile read), and the queue is
+            // read next, `undelivered` last. Scanning the queue first let an entry be
+            // re-queued after that scan and the batch cleared before this read, so a
+            // counter whose retry still owned its position was evicted and re-seeded from
+            // an empty store, duplicating the position.
+            Set<String> retain = new HashSet<>();
             collectConversationIds(inFlightBatch, retain);
+            Runnable hook = evictionScanHook;
+            if (hook != null) {
+                hook.run();
+            }
+            collectConversationIds(queue, retain);
+            retain.addAll(undelivered.keySet());
 
             evictionEpoch.incrementAndGet();
             int before = conversationSequences.size();

@@ -305,6 +305,35 @@ class AuditLedgerServiceTest {
     }
 
     @Test
+    @DisplayName("eviction keeps a counter whose entry a failed flush re-queues between the two scans")
+    void evictionKeepsCounterOfEntryRequeuedMidScan() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        service = createService(true, null);
+
+        // the victim's entry owns position 0 and is taken off the queue, as a flush
+        // does
+        service.submit(entry("victim-0", "victim", "agent1"));
+        AuditEntry victim = service.queue.poll();
+        service.inFlightBatch = List.of(victim);
+        for (int i = 0; i < AuditLedgerService.MAX_TRACKED_CONVERSATIONS + 5; i++) {
+            service.submit(entry("fill-" + i, "filler-" + i, "agent1"));
+        }
+        service.flush(); // the fillers are persisted, so they are evictable
+        assertTrue(service.tracksSequenceFor("victim"));
+
+        // the flush that took the victim's entry fails: it is in flight, then the flush
+        // re-queues it and clears the in-flight batch, all while eviction is scanning
+        service.inFlightBatch = List.of(victim); // the fillers' flush reset it
+        service.evictionScanHook = () -> {
+            service.queue.offer(victim);
+            service.inFlightBatch = List.of();
+        };
+        service.submit(entry("trigger", "trigger-conv", "agent1"));
+
+        assertTrue(service.tracksSequenceFor("victim"), "the counter stays owned until the retry is accounted for");
+    }
+
+    @Test
     @DisplayName("a seed read before an eviction is not installed after it: no position is handed out twice")
     void staleSeedIsNotInstalledAfterEviction() {
         when(auditStore.supportsSequence()).thenReturn(true);

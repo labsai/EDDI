@@ -113,6 +113,7 @@
     the in-lock path of `nextSequence` seeds it). Test: `staleSeedIsNotInstalledAfterEviction`.
   - The default `IAuditStore.maxSequenceOrNoEntries` now maps every negative maximum to `UNSEQUENCED` itself, as its
     Javadoc says, instead of forwarding a stored -2 as `NO_ENTRIES`.
+  - Eviction reads the in-flight batch before the queue (and `undelivered` last). A failed flush re-queues and then clears the batch without the eviction lock, so scanning the queue first could miss an entry re-queued after that scan, evict its counter and re-seed it from an empty store, duplicating its position. Test: `evictionKeepsCounterOfEntryRequeuedMidScan`.
   - Test and benchmark only: the literal lexer in the redaction test ends a text block only after an even run of
     backslashes; the benchmark times the hand scan against the `Pattern` only where both give the same answer.
 
