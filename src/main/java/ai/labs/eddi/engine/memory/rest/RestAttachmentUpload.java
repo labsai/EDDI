@@ -15,6 +15,8 @@ import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -100,6 +102,14 @@ public class RestAttachmentUpload {
     /** Where a document's processing stands; {@code null}: unknown. */
     @Inject
     DocumentProcessing documentProcessing;
+
+    /**
+     * Counts the pages of an uploaded PDF, so the card rule can compare them with
+     * {@code large.thresholdPages} before the file is ever loaded again.
+     * {@code null} (direct construction): no count is recorded.
+     */
+    @Inject
+    AttachmentTextExtractor pageCounter;
 
     @Inject
     public RestAttachmentUpload(IAttachmentStore attachmentStore,
@@ -239,6 +249,7 @@ public class RestAttachmentUpload {
 
                 Attachment attachment = attachmentStore.store(
                         bytes, mimeType, fileName, conversationId, safeTenantId, ownerUserId);
+                recordPageCount(attachment, bytes);
 
                 LOGGER.infof("Attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s",
                         sanitize(conversationId), sanitize(fileName), attachment.mimeType(),
@@ -395,6 +406,28 @@ public class RestAttachmentUpload {
                 }
             }
         }, managedExecutor);
+    }
+
+    /**
+     * Records the page count of an uploaded PDF (WP-4.4a): the card rule compares
+     * it with {@code large.thresholdPages} without loading the file, and an unknown
+     * count leaves only the size to decide. The bytes are already in memory and
+     * within {@code eddi.attachments.max-size-bytes}; the bounded extractor reads
+     * them. Never fails the upload.
+     */
+    private void recordPageCount(Attachment attachment, byte[] bytes) {
+        if (pageCounter == null || attachment == null || attachment.storageRef() == null || attachment.mimeType() == null
+                || !attachment.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
+            return;
+        }
+        try {
+            int pages = pageCounter.extractPdfInfo(bytes).numberOfPages();
+            if (pages > 0) {
+                attachmentStore.setPageCount(attachment.storageRef(), pages);
+            }
+        } catch (AttachmentExtractionException | RuntimeException e) {
+            LOGGER.debugf("The page count of an uploaded PDF could not be recorded: %s", e.getClass().getSimpleName());
+        }
     }
 
     /**

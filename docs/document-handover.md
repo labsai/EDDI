@@ -248,7 +248,7 @@ A document too large to send whole reaches the model as a **card** — a short l
 | Opted in | `structure` is not `OFF`, and the PDF has more pages than `large.thresholdPages` (when its page count is recorded) or more bytes than `large.thresholdBytes` | Name, size, pages, where its background reading stands, the top-level outline once one is stored, and the document tools |
 | Too large to load | The blob is larger than `eddi.attachments.max-size-bytes`, **whatever the configuration** | The same for an agent with the document tools; for an agent without them a fixed note — name, size, "this document is too large to be read in this conversation" — that names no tool |
 
-**Otherwise nothing changes.** An agent with no `documents` block that receives an 81-page, 3 MB PDF sends it natively, exactly as before; for such an agent the page count is not even looked up. A PDF whose page count is not recorded (stored before page counts were kept) is decided by its size alone. A part of a PDF (a page range) is never a card.
+**Otherwise nothing changes.** An agent with no `documents` block that receives an 81-page, 3 MB PDF sends it natively, exactly as before; for such an agent the page count is not even looked up. The page count is recorded when a PDF is uploaded through `POST /conversations/{conversationId}/attachments` (and by a background job); a PDF whose count is not recorded (stored earlier, or through another path) is decided by its size alone. A part of a PDF (a page range) is never a card.
 
 ```
 [Document card: manual.pdf (application/pdf, 31457280 bytes, 1200 pages). The document is too large to send whole, so its content is not in this message; read it with the tools below.]

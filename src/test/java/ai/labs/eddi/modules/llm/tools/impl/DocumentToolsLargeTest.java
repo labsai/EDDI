@@ -26,6 +26,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.WindowPart;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import org.junit.jupiter.api.BeforeEach;
@@ -127,13 +128,15 @@ class DocumentToolsLargeTest {
     void readFromTextParts() throws Exception {
         store.setPageCount(BOOK, 12);
         var window = new WindowPart(1, 4, new int[4], List.of(), false, List.of(),
-                List.of(new TextBlock(1, 10f, 0, "Stored text of page one", false), new TextBlock(2, 10f, 0, "and of page two", false)), false);
+                List.of(new TextBlock(1, 10f, 0, "Stored text of page one", false), new TextBlock(2, 10f, 0, "and of page two", false),
+                        new NoteBlock(2, 20f, 1, "[read stopped at page 2]")),
+                false);
         store.storeDerived(DocumentParts.encodeText(window), DocumentParts.MIME, DocumentParts.textFileName(1, 4),
                 Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 4)), CONV);
 
         String answer = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p1-2");
 
-        assertTrue(answer.contains("Stored text of page one\nand of page two"), answer);
+        assertTrue(answer.contains("Stored text of page one\nand of page two\n[read stopped at page 2]"), answer);
         verify(store, never()).load(eq(BOOK), any());
     }
 

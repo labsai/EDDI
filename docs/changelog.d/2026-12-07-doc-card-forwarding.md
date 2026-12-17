@@ -21,8 +21,9 @@ A document too large to send whole now reaches a model as a **card**, and nothin
 - **Unset thresholds take the operator's value.** The bound property doubles as the default, so raising it to 200 raises it for every agent that sets nothing, and lowering it does not log a clamp warning for a value nobody wrote.
 - **Over-threshold but loadable documents** are described from stored structure or by requesting the job, as the design asks (no large document is processed inside a turn); their unit text is still read in the turn when no job has stored it, since that read is bounded by `max-chars`.
 - **`attachments:processing` rows carry the root's `storageRef`**, which `attachments` already names, so a later turn can look the job up; the REST response carries none.
+- **The page count is recorded at upload.** `RestAttachmentUpload` counts the pages of an uploaded PDF with the bounded `AttachmentTextExtractor` (the bytes are already in memory and within `eddi.attachments.max-size-bytes`) and stores them with `setPageCount`; a PDF it cannot read is stored without a count and the upload still succeeds. Without this the page threshold had nothing to compare until a job ran. Other intake paths record no count yet, so their PDFs are decided by size until a job runs.
 - **A file an input guardrail withheld gets no card.** The card carries outline titles (text from the document) and may start processing, so the forwarder checks the withheld set once a card is decided, as the part and `AUTO_EXPAND` paths do, and sends the withheld note instead.
-- **`readDocumentUnit` shows text blocks only** from the stored parts, which now hold ordered `Block`s (WP-2b.3); figures are not in a text result, as the tool says.
+- **`readDocumentUnit` shows text and notes** from the stored parts, which now hold ordered `Block`s (WP-2b.3; a text part stores `TextBlock`s and the extractor's `NoteBlock`s, such as "read stopped at page N").
 
 ### Open / next
 

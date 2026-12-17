@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -383,14 +384,16 @@ public class DocumentTools {
         }
         StringBuilder text = new StringBuilder();
         for (Block stored : blocks.get()) {
-            // Text parts hold text blocks; anything else carries no page text.
-            if (!(stored instanceof TextBlock block) || block.text() == null || block.text().isBlank()) {
+            // Text parts hold text blocks and the extractor's notes ("read stopped at
+            // page N"): without a note the text would end early without saying so.
+            String blockText = stored instanceof TextBlock block ? block.text() : stored instanceof NoteBlock note ? note.text() : null;
+            if (blockText == null || blockText.isBlank()) {
                 continue;
             }
             if (!text.isEmpty()) {
                 text.append('\n');
             }
-            text.append(block.text());
+            text.append(blockText);
             if (text.length() > maxChars) {
                 return text.substring(0, maxChars + 1);
             }
