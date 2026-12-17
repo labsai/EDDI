@@ -161,6 +161,8 @@ class InputParserTaskQualityTest {
         assertEquals("日本語", InputParserTask.generateExpression("日本語"));
         assertEquals("👍", InputParserTask.generateExpression("👍"));
         assertEquals("?!", InputParserTask.generateExpression("(?!)"));
+        assertEquals("", InputParserTask.generateExpression("*"), "a value of * never generates the wildcard");
+        assertEquals("", InputParserTask.generateExpression(" ( * ) "));
     }
 
     @Nested

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -19,12 +20,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Unit tests for {@link AttachmentContextExtractor}.
@@ -244,6 +247,129 @@ class AttachmentContextExtractorTest {
             assertEquals("application/pdf", resolved.getMimeType());
             assertEquals("doc.pdf", resolved.getFileName());
             assertEquals(2048, resolved.getSizeBytes());
+        }
+
+        private static IAttachmentStore storeHolding(String ref, String root, boolean view) throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq(ref), any())).thenReturn(new IAttachmentStore.Attachment(ref, "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq(ref), any())).thenReturn(root);
+            when(store.getDerivation(eq(ref), any()))
+                    .thenReturn(view ? Optional.of(new Derivation(root, null, Derivation.Kind.TEXT_PART, "u1", null, null)) : Optional.empty());
+            return store;
+        }
+
+        private static Attachment storedRef(String ref) {
+            var stored = new Attachment();
+            stored.setStorageRef(ref);
+            return stored;
+        }
+
+        @Test
+        void recordsTheRootTheStoreNamesForAView() throws Exception {
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-slice")), storeHolding("ref-slice", "ref-root", true),
+                    "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertEquals("ref-root", metadata.get(AttachmentSelector.META_STORE_ROOT));
+            assertEquals("true", metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void recordsTheStoresSpellingOfARoot() throws Exception {
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("REF-A")), storeHolding("REF-A", "ref-a", false), "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertEquals("ref-a", metadata.get(AttachmentSelector.META_STORE_ROOT));
+            assertNull(metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void aLineageTheClientSendsIsIgnored() throws Exception {
+            Map<String, Context> contexts = new HashMap<>();
+            contexts.put("attachment_0", createContext(Map.of("storageRef", "ref-slice", AttachmentSelector.META_STORE_ROOT, "ref-other",
+                    AttachmentSelector.META_STORE_VIEW, "true",
+                    "metadata", Map.of(AttachmentSelector.META_STORE_ROOT, "ref-other", AttachmentSelector.META_STORE_VIEW, "true"))));
+
+            var parsed = AttachmentContextExtractor.extractAttachments(contexts);
+            var result = AttachmentContextExtractor.resolveAndGuard(parsed, storeHolding("ref-slice", "ref-root", false), "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertEquals("ref-root", metadata.get(AttachmentSelector.META_STORE_ROOT), "the store's answer, not the client's");
+            assertNull(metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void aRecordAlreadyOnTheAttachmentIsReplacedByTheStoresAnswer() throws Exception {
+            Attachment stored = storedRef("ref-slice");
+            stored.setMetadata(new HashMap<>(Map.of(AttachmentSelector.META_STORE_ROOT, "ref-other", AttachmentSelector.META_STORE_VIEW, "true")));
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-slice"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-slice", "doc.pdf", "application/pdf", 10, "conv-1"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(stored), store, "conv-1", 5);
+
+            Map<String, String> metadata = result.attachments().get(0).getMetadata();
+            assertNull(metadata.get(AttachmentSelector.META_STORE_ROOT), "a store that names no root records none");
+            assertNull(metadata.get(AttachmentSelector.META_STORE_VIEW));
+        }
+
+        @Test
+        void aStoreThatCannotNameTheLineageKeepsTheAttachmentWithoutARecord() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-1"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-1", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-1"), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-1")), store, "conv-1", 5);
+
+            assertTrue(result.errors().isEmpty());
+            assertEquals(1, result.attachments().size(), "dropped, a refused turn would have nothing to withhold it by");
+            assertNull(AttachmentContextExtractor.recordedIdentity(result.attachments().get(0)));
+        }
+
+        @Test
+        void aDerivationReadThatFailsRecordsNoRootEither() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-slice"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-slice", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-slice"), any())).thenReturn("ref-root");
+            when(store.getDerivation(eq("ref-slice"), any())).thenThrow(new IllegalStateException("down"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-slice")), store, "conv-1", 5);
+
+            assertEquals(1, result.attachments().size());
+            assertNull(AttachmentContextExtractor.recordedIdentity(result.attachments().get(0)),
+                    "a root without the view flag would withhold the slice as if it were the root");
+        }
+
+        @Test
+        void aBlobGoneBetweenTheTwoReadsIsStillRefused() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-1"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-1", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-1"), any())).thenThrow(new IAttachmentStore.AttachmentNotFoundException("ref-1"));
+
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-1")), store, "conv-1", 5);
+
+            assertTrue(result.attachments().isEmpty());
+            assertEquals(1, result.errors().size());
+        }
+
+        @Test
+        void aFileTakenInWhileTheLineageReadFailedIsWithheldOnceTheStoreAnswers() throws Exception {
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq("ref-slice"), any()))
+                    .thenReturn(new IAttachmentStore.Attachment("ref-slice", "doc.pdf", "application/pdf", 10, "conv-1"));
+            when(store.rootOf(eq("ref-slice"), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down")).thenReturn("ref-root");
+            when(store.getDerivation(eq("ref-slice"), any()))
+                    .thenReturn(Optional.of(new Derivation("ref-root", null, Derivation.Kind.TEXT_PART, "u1", null, null)));
+
+            var taken = AttachmentContextExtractor.resolveAndGuard(List.of(storedRef("ref-slice")), store, "conv-1", 5).attachments();
+            IConversationMemory memory = AttachmentsFromPreviousTurns.memoryWithSteps(List.<Object>copyOf(taken));
+            when(memory.getConversationId()).thenReturn("conv-1");
+            AttachmentsFromPreviousTurns.withhold(memory, 0);
+
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
         }
 
         @Test
@@ -712,6 +838,178 @@ class AttachmentContextExtractorTest {
             Attachment att = new Attachment("application/pdf", fileName, 0, ref);
             att.getMetadata().putAll(new AttachmentSelector(ref, pages, null, null).toMetadata());
             return att;
+        }
+
+        private static IAttachmentStore storeWhere(Map<String, String> rootOf, Set<String> views) throws Exception {
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            for (Map.Entry<String, String> entry : rootOf.entrySet()) {
+                when(store.rootOf(eq(entry.getKey()), any())).thenReturn(entry.getValue());
+                when(store.getDerivation(eq(entry.getKey()), any())).thenReturn(views.contains(entry.getKey())
+                        ? Optional.of(new Derivation(entry.getValue(), null, Derivation.Kind.TEXT_PART, "u1", null, null))
+                        : Optional.empty());
+            }
+            return store;
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedViewNamedByItsBareReferenceWithholdsItsRoot() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root"), Set.of("ref-slice"));
+
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedViewDoesNotWithholdARootAcceptedBefore() throws Exception {
+            // Most recent first: the root was accepted, then a bare view of it refused.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-root", "report.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root", "ref-root", "ref-root"), Set.of("ref-slice"));
+
+            assertEquals(Set.of("ref-slice"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_anAcceptedViewDoesNotReleaseItsRoot() throws Exception {
+            // Most recent first: a bare view was accepted, then the root refused.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-root", "report.pdf")), List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root", "ref-root", "ref-root"), Set.of("ref-slice"));
+
+            assertEquals(Set.of("ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedSpellingWithholdsTheStoresSpellingToo() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("REF-A", "a.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a"), Set.of());
+
+            assertEquals(Set.of("REF-A", "ref-a"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldStorageRefs_aFileAcceptedUnderOneSpellingIsNotWithheldUnderAnother() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-a", "a.pdf")), List.of(stored("REF-A", "a.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a", "ref-a", "ref-a"), Set.of());
+
+            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+        }
+
+        private static Attachment taken(String ref, String storeRoot, boolean view) {
+            Attachment att = stored(ref, "file.pdf");
+            Map<String, String> metadata = new HashMap<>();
+            metadata.put(AttachmentSelector.META_STORE_ROOT, storeRoot);
+            if (view) {
+                metadata.put(AttachmentSelector.META_STORE_VIEW, "true");
+            }
+            att.setMetadata(metadata);
+            return att;
+        }
+
+        @Test
+        void withheldStorageRefs_aRefusedViewWithholdsTheRootIntakeRecorded_withoutTheStore() {
+            IConversationMemory memory = memoryWithSteps(List.of(taken("ref-slice", "ref-root", true)));
+            withhold(memory, 0);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory),
+                    "the record is enough: a slice the store no longer holds still withholds its root");
+            verifyNoInteractions(store);
+        }
+
+        @Test
+        void withheldStorageRefs_theRecordedLineageKeepsTheOldestFirstRule() {
+            // Most recent first: the root was accepted, then a view of it refused.
+            IConversationMemory memory = memoryWithSteps(List.of(taken("ref-slice", "ref-root", true)),
+                    List.of(taken("ref-root", "ref-root", false)));
+            withhold(memory, 0);
+
+            assertEquals(Set.of("ref-slice"), AttachmentContextExtractor.withheldStorageRefs(memory));
+        }
+
+        @Test
+        void withheldStorageRefs_theStoreIsNotAskedWhenNoTurnWasRefused() {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-ok", "a.pdf")));
+            IAttachmentStore store = mock(IAttachmentStore.class);
+
+            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+            verifyNoInteractions(store);
+        }
+
+        @Test
+        void withheldStorageRefs_aStoreThatFailsLeavesTheRecordedReferences() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-blocked", "payload.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+        }
+
+        @Test
+        void withheldFiles_saysWhenTheStoreCouldNotResolveARefusedReference() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore down = mock(IAttachmentStore.class);
+            when(down.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, down);
+
+            assertEquals(Set.of("ref-slice"), files.refs());
+            assertTrue(files.unresolved(), "a miss against this set does not clear a file");
+        }
+
+        @Test
+        void withheldFiles_aFailedLookupOfAnAcceptedFileDoesNotMakeTheSetUnresolved() throws Exception {
+            // Most recent first: a refused file the store resolves, after an accepted
+            // one it cannot.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-refused", "b.pdf")), List.of(stored("ref-accepted", "a.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.rootOf(eq("ref-refused"), any())).thenReturn("ref-refused");
+            when(store.getDerivation(eq("ref-refused"), any())).thenReturn(Optional.empty());
+            when(store.rootOf(eq("ref-accepted"), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, store);
+
+            assertEquals(Set.of("ref-refused"), files.refs());
+            assertFalse(files.unresolved(), "only a refused reference the store could not resolve counts");
+        }
+
+        @Test
+        void withheldFiles_aRefusedReferenceAcceptedBeforeStillMakesTheSetUnresolved() throws Exception {
+            // Accepted, then refused: its own reference stays clear, and the failed
+            // lookup was cached by the accepted step. The root is unknown all the same.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore down = mock(IAttachmentStore.class);
+            when(down.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, down);
+
+            assertTrue(files.refs().isEmpty());
+            assertTrue(files.unresolved());
+        }
+
+        @Test
+        void withheldFiles_isResolvedWhenTheStoreAnswersOrTheBlobIsGone() throws Exception {
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-gone", "old.pdf")));
+            withhold(memory, 0);
+            withhold(memory, 1);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.rootOf(eq("ref-slice"), any())).thenReturn("ref-root");
+            when(store.getDerivation(eq("ref-slice"), any()))
+                    .thenReturn(Optional.of(new Derivation("ref-root", null, Derivation.Kind.TEXT_PART, "u1", null, null)));
+            when(store.rootOf(eq("ref-gone"), any())).thenThrow(new IAttachmentStore.AttachmentNotFoundException("ref-gone"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, store);
+
+            assertEquals(Set.of("ref-slice", "ref-root", "ref-gone"), files.refs());
+            assertFalse(files.unresolved());
         }
 
         @Test

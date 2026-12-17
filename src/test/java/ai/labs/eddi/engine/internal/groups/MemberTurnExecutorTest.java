@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.MemberUnavailablePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
@@ -887,11 +888,12 @@ class MemberTurnExecutorTest {
         var groupConversationService = Mockito.mock(GroupConversationService.class);
         var subConversation = new GroupConversation();
         subConversation.setId("sub-gc-1");
+        subConversation.setState(GroupConversationState.COMPLETED);
         subConversation.setSynthesizedAnswer("Nested answer");
         when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
                 .thenReturn(subConversation);
         // A child that cannot be closed must not fail the parent's turn.
-        when(groupConversationService.closeGroupConversation("sub-gc-1")).thenThrow(new RuntimeException("store down"));
+        when(groupConversationService.closeNestedGroupConversation(eq("sub-gc-1"), any(), any())).thenThrow(new RuntimeException("store down"));
 
         var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
                 new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
@@ -907,7 +909,38 @@ class MemberTurnExecutorTest {
         assertEquals("Nested answer", entry.content());
         // Nothing else ever closed a nested child: its dynamic agents stayed deployed,
         // and it stayed open to a continuation outside the team budget.
-        verify(groupConversationService).closeGroupConversation("sub-gc-1");
+        // The automatic close carries the child's artifacts to this, the live
+        // parent, named after the GROUP member; the REST and MCP close deletes them.
+        verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", gc, "Sub Group");
+        verify(groupConversationService, never()).closeGroupConversation("sub-gc-1");
+    }
+
+    /**
+     * Only a child that completed hands its artifacts up: a failed one is closed
+     * with no parent, so its partial work is removed with it instead of appearing
+     * as an ordinary artifact of the parent.
+     */
+    @Test
+    void executeGroupMemberTurn_aFailedChildCarriesNoArtifactsUp() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setState(GroupConversationState.FAILED);
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        executor.executeAgentTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", null, "Sub Group");
+        verify(groupConversationService, never()).closeNestedGroupConversation(any(), eq(gc), any());
     }
 
     /**

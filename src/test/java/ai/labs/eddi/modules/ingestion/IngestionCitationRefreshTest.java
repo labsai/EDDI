@@ -111,6 +111,11 @@ class IngestionCitationRefreshTest {
         }
 
         @Override
+        public boolean reportsCitationAtDiscovery() {
+            return true;
+        }
+
+        @Override
         public List<Partition> listPartitions(SourceContext context) {
             return List.of(Partition.IMPLICIT);
         }
@@ -502,6 +507,105 @@ class IngestionCitationRefreshTest {
         assertEquals(0, second.documentsIngested());
         assertEquals(1, embedCalls.get());
         assertEquals("A page with a new <title>", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    /**
+     * A crawled page: its title and URL are read from the fetch, not reported at
+     * discovery.
+     */
+    private static class Crawled extends Versioned {
+        @Override
+        public boolean reportsCitationAtDiscovery() {
+            return false;
+        }
+
+        @Override
+        public DiscoveryResult discover(DiscoveryContext context) {
+            context.accept(WorkItem.prefetched(new SourceDocument("f1", new Content.Text("Same body"), null, null, false,
+                    Map.of(SourceMetadataKeys.TITLE, name, SourceMetadataKeys.CITATION_URL, link)), context.partition()));
+            return new DiscoveryResult(StopReason.COMPLETED, Coverage.FULL_LISTING, null, null, null);
+        }
+    }
+
+    @Test
+    @DisplayName("an unchanged crawled page whose title varies is not embedded again where the store cannot update metadata")
+    void crawledPageKeepsItsCitationWithoutMetadataUpdates() {
+        embeddingStore.withoutMetadataUpdates();
+        var page = new Crawled();
+        run(page, Mode.INGEST);
+        page.name = "Travel — updated 2026-12-08";
+        page.link = "https://example.com/travel?utm=1";
+
+        IngestionReport second = run(page, Mode.INGEST);
+        IngestionReport third = run(page, Mode.INGEST);
+
+        assertEquals(0, second.documentsIngested());
+        assertEquals(1, second.documentsUnchanged());
+        assertEquals(1, third.documentsUnchanged());
+        assertEquals(1, embedCalls.get(), "the unchanged page is not embedded on every run");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE),
+                "it keeps the citation it was embedded with");
+        assertEquals(ContentHashes.citation("notes.txt", "https://drive.example/notes"),
+                stateStore.lookup(key(), "f1").orElseThrow().citationHash(), "the chunks' fingerprint is kept");
+    }
+
+    @Test
+    @DisplayName("a restore of the old fingerprint that lands and then throws embeds nothing in that run")
+    void restoreThatLandsAndThrowsDoesNotLeaveTheOldFingerprintOverNewChunks() {
+        embeddingStore.withoutMetadataUpdates();
+        var page = new Crawled();
+        run(page, Mode.INGEST);
+        page.name = "Travel — updated 2026-12-08";
+        // The restore is applied and its acknowledgement lost; a re-embedding in
+        // the same run would then replace the chunks and fail to record them.
+        stateStore.loseFingerprintAcknowledgement = true;
+        stateStore.failRecordIngested = true;
+
+        IngestionReport second = run(page, Mode.INGEST);
+
+        assertEquals(1, embedCalls.get(), "nothing is embedded while the row's state is unknown");
+        assertEquals(1, second.documentsFailed(), "and the document is reported, not counted as settled");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+
+        stateStore.loseFingerprintAcknowledgement = false;
+        stateStore.failRecordIngested = false;
+        page.name = "notes.txt";
+        assertEquals(1, run(page, Mode.INGEST).documentsUnchanged(), "the old title matches chunks that still carry it");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    @Test
+    @DisplayName("a crawled page whose citation was left pending is embedded again, not kept, where the store cannot update metadata")
+    void crawledPageWithAPendingCitationIsEmbeddedAgain() {
+        var page = new Crawled();
+        run(page, Mode.INGEST);
+        page.name = "Travel booking";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run(page, Mode.INGEST);
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+        embeddingStore.withoutMetadataUpdates();
+
+        IngestionReport next = run(page, Mode.INGEST);
+
+        assertEquals(1, next.documentsIngested(), "the pending row vouches for nothing");
+        assertNotEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "the re-embedding settles the pending mark");
+        page.name = "Travel booking — updated";
+        assertEquals(1, run(page, Mode.INGEST).documentsUnchanged(), "and then the page rests");
+    }
+
+    @Test
+    @DisplayName("a preview counts an unchanged crawled page with another title as unchanged where the store cannot update metadata")
+    void previewOfACrawledPageWithoutMetadataUpdates() {
+        var page = new Crawled();
+        run(page, Mode.INGEST);
+        page.name = "Travel — updated 2026-12-08";
+        when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(false);
+
+        IngestionReport preview = run(page, Mode.PREVIEW);
+
+        assertEquals(0, preview.documentsIngested());
+        assertEquals(1, preview.documentsUnchanged());
     }
 
     @Test

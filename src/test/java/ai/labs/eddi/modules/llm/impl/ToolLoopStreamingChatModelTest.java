@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -237,6 +238,42 @@ class ToolLoopStreamingChatModelTest {
 
         handlerRef.get().onPartialResponse("late token");
         verify(eventSink, never()).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("an interrupted (deadline-abandoned) call writes nothing to the conversation; its caller reads the fragment instead")
+    void interruptedCallLeavesThePartialToItsCaller() {
+        var recorded = new CopyOnWriteArrayList<String>();
+        StreamingChatModel startsThenStalls = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                handler.onPartialResponse("The capital of Fr");
+            }
+        };
+        var policy = new StreamPolicy(30, 0, false, () -> false, recorded::add, false);
+        var bridge = new ToolLoopStreamingChatModel(startsThenStalls, eventSink, policy, "openai", StreamingLegacyChatExecutor.PATH_LEGACY)
+                .leavingInterruptedPartialToCaller();
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(RuntimeException.class, () -> bridge.chat(request()));
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertTrue(recorded.isEmpty(), "the abandoned attempt's thread must not write to the step the pipeline thread is handling");
+        assertEquals("The capital of Fr", bridge.textOfLatestCall());
+
+        // A caller that does not record the fragment itself (the tool loop, the
+        // cascade's capturing call) still gets it recorded by the bridge.
+        var recording = new ToolLoopStreamingChatModel(startsThenStalls, eventSink, policy, "openai", StreamingLegacyChatExecutor.PATH_LEGACY);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(RuntimeException.class, () -> recording.chat(request()));
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(List.of("The capital of Fr"), recorded);
     }
 
     @Test

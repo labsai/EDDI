@@ -50,6 +50,19 @@ import static org.bson.codecs.configuration.CodecRegistries.*;
  * Annotated {@code @DefaultBean} so it yields to the PostgreSQL datastore layer
  * when the {@code postgres} profile is active. CDI lazy initialization ensures
  * {@code MongoDatabase} is never created if no active bean injects it.
+ * <p>
+ * <b>Every read goes to the replica-set primary</b>
+ * ({@link ReadPreference#primary()}), whatever the connection string says. The
+ * client used to read from the nearest member, and on a replica set with
+ * readable secondaries any read could land on a member that had not yet applied
+ * a write made a moment earlier: a conversation created a moment ago resolved
+ * as soft-deleted and was ended (HTTP 410), and the vault refused to start
+ * because its own salt upsert read back as absent. Dozens of stores had opted
+ * into primary reads one at a time; reading one's own writes is the rule in
+ * EDDI, not the exception, so it is the default. A read that may be stale and
+ * is worth taking off the primary names its read preference explicitly, and
+ * {@code MongoReadPreferenceGuardTest} requires that to be allow-listed with
+ * the reason.
  *
  * @author ginccc
  */
@@ -77,7 +90,7 @@ public class PersistenceModule {
     public MongoDatabase provideMongoDB(@ConfigProperty(name = "mongodb.connectionString") String connectionString,
                                         @ConfigProperty(name = "mongodb.database") String database,
                                         MeterRegistry meterRegistry) {
-        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.nearest(), connectionString, meterRegistry),
+        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.primary(), connectionString, meterRegistry),
                 DRIVER_INFO);
         this.mongoClient = client;
 

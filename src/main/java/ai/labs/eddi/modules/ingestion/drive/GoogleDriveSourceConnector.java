@@ -210,6 +210,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return IngestionSource.TYPE_GOOGLE_DRIVE;
     }
 
+    /** A file's name and link come from the listing. */
+    @Override
+    public boolean reportsCitationAtDiscovery() {
+        return true;
+    }
+
     @Override
     public List<Partition> listPartitions(SourceContext context) {
         return List.of(new Partition(drive(context).getSharedDriveId(), null));
@@ -250,6 +256,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         Set<String> visited = new HashSet<>();
         // Shortcut targets whose empty listing was dismissed as out of the drive.
         Set<String> outOfScope = new HashSet<>();
+        // Folders an empty-listing confirmation read as present during this run.
+        Set<String> confirmedPresent = new HashSet<>();
         for (DriveScope.Root root : scope.roots()) {
             if (visited.add(root.id())) {
                 queue.add(new Folder(root.id(), "", true, true, false, realChain(scope, root.id())));
@@ -308,7 +316,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // The listing made after the confirmation ended empty too, on a later
                     // page: access is checked once more rather than the listing restarted
                     // again, which a Drive that keeps answering this shape never ends.
-                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    String unconfirmed = confirmEmpty(api, drive, folder, outOfScope, scope, confirmedPresent);
                     if (unconfirmed != null) {
                         complete = false;
                         incompleteReason = unconfirmed;
@@ -319,7 +327,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // indexed from the folder. So access is confirmed, the folder listed
                     // again, and a second empty answer confirmed once more: only an
                     // empty listing made between two confirmations counts.
-                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    String unconfirmed = confirmEmpty(api, drive, folder, outOfScope, scope, confirmedPresent);
                     if (unconfirmed == null) {
                         if (context.isCancelled()) {
                             stopReason = StopReason.CANCELLED;
@@ -352,7 +360,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         if (unconfirmed == null && page.files().isEmpty() && page.nextPageToken() == null) {
                             // Empty again: access lost after the confirmation would list
                             // this way too, and is still lost now if so.
-                            unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                            unconfirmed = confirmEmpty(api, drive, folder, outOfScope, scope, confirmedPresent);
                         }
                     }
                     if (unconfirmed != null) {
@@ -364,7 +372,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // An empty last page after listed files: access lost mid-listing answers
                     // this way, and the unread pages would count as absent. Access is
                     // confirmed before the listing may stand as full.
-                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope, false);
                     if (unconfirmed != null) {
                         complete = false;
                         incompleteReason = unconfirmed;
@@ -423,7 +431,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
         return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null, null,
-                listing.summary(visited.size(), api.requests(), scope.warnings()), scope.signature());
+                listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), scope.signature());
     }
 
     /**
@@ -996,11 +1004,29 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * so a well-formed answer without one is a target in someone's My Drive. A
      * folder listed directly in the drive must carry the drive's id.
      */
+    /**
+     * {@link #unconfirmedEmpty} for a folder that has listed nothing so far. A
+     * shortcut's target may be dismissed as absent only when this run never read it
+     * as present: not when the shortcut was met, and not in an earlier confirmation
+     * of the same listing. Read once and gone afterwards, it was deleted or its
+     * access was lost during the run.
+     */
+    private static String confirmEmpty(DriveApi api, GoogleDriveSource drive, Folder folder, Set<String> outOfScope,
+                                       DriveScope scope, Set<String> confirmedPresent)
+            throws SourceException {
+        boolean mayBeAbsent = !scope.sawUntrashed(folder.id()) && !confirmedPresent.contains(folder.id());
+        String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope, mayBeAbsent);
+        if (unconfirmed == null && !outOfScope.contains(folder.id())) {
+            confirmedPresent.add(folder.id());
+        }
+        return unconfirmed;
+    }
+
     private static String unconfirmedEmpty(DriveApi api, GoogleDriveSource drive, Folder folder,
-                                           Set<String> outOfScope)
+                                           Set<String> outOfScope, boolean mayBeAbsent)
             throws SourceException {
         if (!folder.root()) {
-            return unconfirmedEmptyFolder(api, drive, folder, outOfScope);
+            return unconfirmedEmptyFolder(api, drive, folder, outOfScope, mayBeAbsent);
         }
         // A root whose access is gone fails the run, so the operator sees it.
         if (folder.id().equals(drive.getSharedDriveId())) {
@@ -1012,7 +1038,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     }
 
     private static String unconfirmedEmptyFolder(DriveApi api, GoogleDriveSource drive, Folder folder,
-                                                 Set<String> outOfScope)
+                                                 Set<String> outOfScope, boolean mayBeAbsent)
             throws SourceException {
         JsonNode meta;
         try {
@@ -1020,6 +1046,21 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         } catch (SourceException e) {
             if (e.error().kind() == SourceError.Kind.AUTH) {
                 throw e;
+            }
+            if (e.error().kind() == SourceError.Kind.NOT_FOUND && folder.verify() && mayBeAbsent) {
+                // A shortcut whose target is deleted, or one the service account cannot
+                // see. Neither lists a file of this source: a folder of the drive the
+                // account can no longer see is missing from the drive's own listing
+                // too, and is reconciled like one, after tombstoneAfterMissedRuns
+                // complete runs. Counted against coverage, one dangling shortcut would
+                // turn off deletion reconciliation for the whole source on every run.
+                // Only a target that listed nothing from the start: one that listed files
+                // and then stopped answering lost its access during the listing, and its
+                // unread pages must not count as absent.
+                // Nor a target this run read as present when it met the shortcut: gone by
+                // the time it is listed, it was deleted or its access was lost in between,
+                // and only the next run, which no longer finds it, can tell.
+                return outOfScope(folder, outOfScope);
             }
             return "could not confirm access to " + folder.label();
         }
@@ -1038,6 +1079,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             // A shortcut into another Shared Drive is out of scope and lists as nothing.
             // A folder listed directly in this drive that now answers from another one
             // was moved out while the run listed it, and its emptiness says nothing.
+            return outOfScope(folder, outOfScope);
+        }
+        if (meta.path("trashed").asBoolean(false) && folder.verify() && mayBeAbsent) {
+            // A shortcut into the trash: every listing excludes trashed items, so the
+            // target lists nothing whatever it held, as a target outside the drive
+            // does. A folder listed directly and trashed during the run is not
+            // dismissed: it falls to the check below.
             return outOfScope(folder, outOfScope);
         }
         if (!meta.path("capabilities").path("canListChildren").isBoolean()
@@ -1441,7 +1489,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         }
 
         /** One line for a preview's message and a run's log. */
-        String summary(int folders, int requests, List<String> warnings) {
+        String summary(int folders, int requests, int shortcutsOutOfScope, List<String> warnings) {
             StringBuilder text = new StringBuilder("Google Drive listing: ").append(accepted).append(" file(s) to read");
             if (!acceptedByFormat.isEmpty()) {
                 text.append(" (");
@@ -1468,6 +1516,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             if (repeatedFolders > 0) {
                 text.append(". ").append(repeatedFolders).append(" shortcut(s) to an already listed folder not followed");
+            }
+            if (shortcutsOutOfScope > 0) {
+                text.append(". ").append(shortcutsOutOfScope)
+                        .append(" shortcut(s) to a folder outside the drive, trashed or deleted listed nothing");
             }
             if (excludedFolders > 0) {
                 text.append(". ").append(excludedFolders).append(" folder(s) not read: in googleDrive.excludeFolders");

@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
+import ai.labs.eddi.modules.llm.tools.impl.DocumentImageTools;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -129,16 +130,18 @@ class DocumentToolsProviderGateTest {
     }
 
     @Test
-    @DisplayName("AUTO_EXPAND is not available yet: a stored value is ignored, so no tools")
-    void autoExpandIsIgnored() {
+    @DisplayName("AUTO_EXPAND (WP-2b.3) opens the gate like ON_DEMAND, and saves")
+    void autoExpandOpensTheGate() {
         attach("application/pdf", "book.pdf", BOOK);
 
-        assertTrue(assemble(provider(DocumentSettings.none()), task("AUTO_EXPAND")).isEmpty());
-        // And refused at save, while OFF, ON_DEMAND and the split keys are accepted.
+        List<Object> tools = assemble(provider(DocumentSettings.none()), task("AUTO_EXPAND"));
+
+        assertEquals(1, tools.size());
+        assertInstanceOf(DocumentTools.class, tools.get(0));
         var expand = new DocumentsConfig();
         expand.setStructure("AUTO_EXPAND");
-        var e = assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(expand, "task.documents"));
-        assertEquals("task.documents.structure is not available in this version", e.getMessage());
+        expand.setUnitForm("BLOCKS");
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(expand, "task.documents"));
         var onDemand = new DocumentsConfig();
         onDemand.setStructure("ON_DEMAND");
         var split = new DocumentsConfig.Split();
@@ -149,6 +152,27 @@ class DocumentToolsProviderGateTest {
         split.setMaxUnits(30);
         onDemand.setSplit(split);
         assertDoesNotThrow(() -> DocumentsConfigValidator.validate(onDemand, "task.documents"));
+    }
+
+    @Test
+    @DisplayName("images.mode set: extractDocumentImages joins the document tools; without it the tool is absent")
+    void imageToolOnlyWithImages() {
+        attach("application/pdf", "book.pdf", BOOK);
+        var withImages = task("ON_DEMAND");
+        var images = new DocumentsConfig.Images();
+        images.setMode("EMBEDDED");
+        withImages.getDocuments().setImages(images);
+
+        ToolContribution contribution = provider(DocumentSettings.none())
+                .contribute(new ToolAssemblyContext(memory, withImages, null, null, "user-1", "agent-a", null));
+
+        assertEquals(List.of("describeDocument", "extractDocumentImages", "readDocumentUnit"),
+                contribution.specs().stream().map(ToolSpecification::name).sorted().toList());
+        assertEquals("builtin", contribution.toolSources().get("extractDocumentImages"));
+        List<Object> tools = assemble(provider(DocumentSettings.none()), withImages);
+        assertInstanceOf(DocumentImageTools.class, tools.get(1));
+        assertEquals(1, assemble(provider(DocumentSettings.none()), task("ON_DEMAND")).size(), "no image tool without images.mode");
+        verifyNoInteractions(store, structure);
     }
 
     @Test

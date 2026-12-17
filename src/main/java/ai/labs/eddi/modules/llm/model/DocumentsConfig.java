@@ -451,7 +451,7 @@ public class DocumentsConfig {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class Library {
         private Boolean enabled;
-        /** {@code TOOL}. */
+        /** {@code TOOL} | {@code NEVER}. */
         private String promote;
         /** Each of {@code self} | {@code global} | {@code team}. */
         private List<String> scopes;

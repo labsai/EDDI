@@ -200,6 +200,37 @@ class CascadingModelExecutorCoverageTest {
     }
 
     @Test
+    @DisplayName("agent mode + structured_output with a judge that has no type — downgraded to the heuristic, not to a judge that never exists")
+    void agentMode_structuredOutputWithATypelessJudge_usesTheHeuristic() throws Exception {
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("structured_output");
+        // Only prices, no type: no judge can be built from this.
+        cascade.setJudgeModel(new LlmConfiguration.JudgeModelConfig());
+        var step1 = new CascadeStep();
+        step1.setType("openai");
+        step1.setConfidenceThreshold(0.5);
+        var step2 = new CascadeStep();
+        step2.setType("openai");
+        cascade.setSteps(List.of(step1, step2));
+
+        var task = task();
+        task.setEnableBuiltInTools(true);
+
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(mock(ChatModel.class));
+
+        AgentOrchestrator orchestrator = mock(AgentOrchestrator.class);
+        when(orchestrator.executeIfToolsEnabled(any(), anyString(), anyList(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(new AgentOrchestrator.ExecutionResult("The capital of France is Paris.", List.of()));
+
+        var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task, memory(null), orchestrator,
+                Map.of(), false, false, false);
+
+        assertEquals(0, result.stepUsed(), "a confident answer is accepted by the heuristic, not escalated at confidence 0.0");
+    }
+
+    @Test
     @DisplayName("agent mode with no tools active — falls back to legacy execution")
     void agentMode_noToolsFallsBackToLegacy() throws Exception {
         var cascade = new ModelCascadeConfig();

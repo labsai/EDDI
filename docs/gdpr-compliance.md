@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -470,6 +470,18 @@ each of their conversations, and every node drains its asynchronous writers — 
     participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
+20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
+    `documentJobs` participant. A job holds the owner snapshot it acts as (user id, teams, tenant) and
+    the id of the user who requested it. Before the cascade, the participant's in-flight stop cancels
+    every queued and running job the user acts as or requested; the cancel is a write to the shared job
+    record, so a runner on **any** node stops at its next heartbeat, which only succeeds while the job is
+    still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
+    job row the user acts as or requested — finished ones included — and returns their number. Jobs on
+    the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
+    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
+    job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
+    or an owner key; at most 1,000, past that the section says `"truncated": true`
 
 #### The erasure guarantee for asynchronously written data
 
@@ -509,7 +521,7 @@ How it holds:
    delete's to remove). A tombstone
    that cannot be written fails the step `erasureTombstone`. On MongoDB every read
    and write of these collections goes to the primary with majority read and write
-   concern, whatever the client's `nearest()` default: a lagging secondary must never
+   concern, named explicitly rather than left to the client default: a lagging secondary must never
    answer "not erased".
 2. **Guarded writes.** A writer asks before writing (`beforeWrite`) and does not store
    the row — an alert then fires without its value or excerpt — when the row's
@@ -966,6 +978,9 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
   dropped when they are matched: nothing new is derived from a restricted user's conversations
   (counted as `eddi_health_events_total{outcome="restricted"}`; a restriction that cannot be read
   keeps the event pending — fail closed)
+- Background document jobs acting as the user are not started (a request is refused), and a running
+  one is cancelled at its next write, before it stores anything more
+  ([scheduling.md](scheduling.md#document-job-sweeper))
 - Restriction status is stored as a user memory entry under the reserved key
   `_gdpr_processing_restricted` (category `gdpr`). Keys starting with `_gdpr_` are
   reserved for this bookkeeping: agents (`rememberFact`/`forgetFact`), property

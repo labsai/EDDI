@@ -88,6 +88,7 @@ import java.net.URI;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -1202,7 +1203,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     revisionToolTranscript = true;
                 } else {
                     var chatResult = executePlain(retryPolicy, chatModel, messages, task, jsonPolicy, contextShrinker, retryListener, currentStep,
-                            circuitGate, memory.getTurnDeadline());
+                            circuitGate, memory.getTurnDeadline(), memory::isCancelled);
                     responseContent = chatResult.response();
                     responseMetadata = chatResult.responseMetadata();
                     // Forward the buffered response to the stream so an SSE client is not left
@@ -1272,7 +1273,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         // Streaming not supported by this builder (or buffered for R5) — fall back
                         // to sync, emit as single chunk
                         var chatResult = executePlain(retryPolicy, chatModel, messages, task, jsonPolicy, contextShrinker, retryListener,
-                                currentStep, circuitGate, memory.getTurnDeadline());
+                                currentStep, circuitGate, memory.getTurnDeadline(), memory::isCancelled);
                         responseContent = chatResult.response();
                         responseMetadata = chatResult.responseMetadata();
                         if (!bufferOutput) {
@@ -1282,7 +1283,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 } else {
                     // Standard non-streaming legacy mode
                     var chatResult = executePlain(retryPolicy, chatModel, messages, task, jsonPolicy, contextShrinker, retryListener, currentStep,
-                            circuitGate, memory.getTurnDeadline());
+                            circuitGate, memory.getTurnDeadline(), memory::isCancelled);
                     responseContent = chatResult.response();
                     responseMetadata = chatResult.responseMetadata();
                 }
@@ -1735,13 +1736,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                                        Task task, JsonResponseFormatPolicy jsonPolicy,
                                                        FormatRetryRunner.ContextShrinker shrinker, FormatRetryRunner.ReaskListener listener,
                                                        IWritableConversationStep currentStep, FormatRetryRunner.ReaskGate gate,
-                                                       TurnDeadline deadline)
+                                                       TurnDeadline deadline, BooleanSupplier cancelled)
             throws LifecycleException {
+        // The turn's cancel flag goes to every attempt: a cancelled turn starts no
+        // further attempt and waits out no backoff (as on the streamed paths).
         if (policy == null) {
-            return legacyChatExecutor.execute(chatModel, messages, task, jsonPolicy, deadline);
+            return legacyChatExecutor.execute(chatModel, messages, task, jsonPolicy, null, deadline, cancelled);
         }
         var outcome = formatRetryRunner.run(policy, messages, (msgs, maxTokens) -> {
-            var result = legacyChatExecutor.execute(chatModel, msgs, task, jsonPolicy, maxTokens, deadline);
+            var result = legacyChatExecutor.execute(chatModel, msgs, task, jsonPolicy, maxTokens, deadline, cancelled);
             return new FormatRetryRunner.Attempt(result.response(), result.responseMetadata());
         }, shrinker, turnBudget(deadline), gate, listener);
         recordRetry(currentStep, task, outcome);
@@ -1881,7 +1884,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         var documents = mm != null ? ModelCapabilityService.Support.parse(mm.getDocuments()) : ModelCapabilityService.Support.AUTO;
         var audio = mm != null ? ModelCapabilityService.Support.parse(mm.getAudio()) : ModelCapabilityService.Support.AUTO;
         String model = resolveModelNameOf(processedParams, resolvedType);
-        attachmentForwarder.forward(messages, memory, resolvedType, model, vision, documents, audio, record);
+        attachmentForwarder.forward(messages, memory, resolvedType, model, vision, documents, audio, record, effectiveDocuments(task));
+    }
+
+    /**
+     * The task's effective {@code documents} block, its split clamped to the task's
+     * {@code maxContextTokens} — the same one the document tools and sharing use.
+     * {@code null} (today's forms) when it cannot be resolved; never throws.
+     */
+    private EffectiveDocumentsConfig effectiveDocuments(Task task) {
+        try {
+            return EffectiveDocumentsConfig.resolve(task.getDocuments(), documentSettings != null ? documentSettings : DocumentSettings.none())
+                    .withContextLimit(task.getMaxContextTokens());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The documents block of LLM task '%s' could not be resolved (%s); its PDFs are sent as before",
+                    sanitize(String.valueOf(task.getId())), e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**
@@ -3269,7 +3288,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     return new FormatRetryRunner.Attempt(reply.response() != null ? reply.response() : "", reply.responseMetadata());
                 }
                 : (msgs, maxTokens) -> {
-                    var reply = legacyChatExecutor.execute(chatModel, msgs, task, jsonPolicy, maxTokens, memory.getTurnDeadline());
+                    var reply = legacyChatExecutor.execute(chatModel, msgs, task, jsonPolicy, maxTokens, memory.getTurnDeadline(),
+                            memory::isCancelled);
                     return new FormatRetryRunner.Attempt(reply.response(), reply.responseMetadata());
                 };
         // The revision, and any guardrail reprompt of it, ran on the cascade step the
@@ -4150,7 +4170,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     private Reprompter plainReprompter(ChatModel chatModel, List<ChatMessage> requestMessages, Task task, IConversationMemory memory,
                                        JsonResponseFormatPolicy jsonPolicy, RepromptCircuit circuit) {
         return reprompter(requestMessages, (msgs, maxTokens) -> {
-            var result = legacyChatExecutor.execute(chatModel, msgs, task, jsonPolicy, maxTokens, memory.getTurnDeadline());
+            var result = legacyChatExecutor.execute(chatModel, msgs, task, jsonPolicy, maxTokens, memory.getTurnDeadline(), memory::isCancelled);
             return new FormatRetryRunner.Attempt(result.response(), result.responseMetadata());
         }, memory, task, circuit);
     }
@@ -4235,7 +4255,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 text = reply.response() != null ? reply.response() : "";
                 metadata = reply.responseMetadata();
             } else {
-                var result = legacyChatExecutor.execute(stepChat, msgs, task, stepPolicy, maxTokens, memory.getTurnDeadline());
+                var result = legacyChatExecutor.execute(stepChat, msgs, task, stepPolicy, maxTokens, memory.getTurnDeadline(), memory::isCancelled);
                 text = result.response();
                 metadata = result.responseMetadata();
             }

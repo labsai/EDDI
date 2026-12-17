@@ -125,6 +125,14 @@ public class AgentSetupService {
     boolean logConversationContent;
 
     /**
+     * Whether the LLM configurations this service writes turn content logging on
+     * ({@link #logConversationContent}).
+     */
+    public boolean logsConversationContent() {
+        return logConversationContent;
+    }
+
+    /**
      * {@link #vaultKeyReuse} value: reuse a vault entry that already holds the same
      * value.
      */

@@ -709,6 +709,62 @@ class DynamicAgentToolsTest {
         }
 
         @Test
+        @DisplayName("the parent's own restricted provider is refused up front when the LLM store would refuse the turn's caller")
+        void createSubAgent_parentsRestrictedProviderNeedsAnAdminTurn() throws Exception {
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("bedrock", "big-model", null));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+            tool.withAuthoringCheck(new CreateSubAgentTool.AuthoringCheck() {
+                @Override
+                public boolean refusesProvider(String provider) {
+                    return "bedrock".equals(provider);
+                }
+
+                @Override
+                public boolean refusesContentLogging() {
+                    return false;
+                }
+            });
+
+            String refused = tool.createSubAgent("Test", "prompt", null, null, null, null);
+
+            assertTrue(refused.contains("⚠️"), refused);
+            assertTrue(refused.contains("administrator"), refused);
+            verify(agentSetupService, never()).setupAgent(any(), any());
+        }
+
+        @Test
+        @DisplayName("with content logging in setup, a caller who may not set it is refused up front; one who may is not")
+        void createSubAgent_contentLoggingNeedsAnAdminTurn() throws Exception {
+            when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
+                    .thenReturn(new AgentSetupService.ParentLlmProfile("anthropic", "claude-sonnet-4-6", "${vault:parent.apiKey}"));
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").build());
+            when(agentSetupService.logsConversationContent()).thenReturn(true);
+            AtomicBoolean refuses = new AtomicBoolean(true);
+            tool.withAuthoringCheck(new CreateSubAgentTool.AuthoringCheck() {
+                @Override
+                public boolean refusesProvider(String provider) {
+                    return false;
+                }
+
+                @Override
+                public boolean refusesContentLogging() {
+                    return refuses.get();
+                }
+            });
+
+            String refused = tool.createSubAgent("Test", "prompt", null, null, null, null);
+            assertTrue(refused.contains("content logging"), refused);
+            verify(agentSetupService, never()).setupAgent(any(), any());
+
+            refuses.set(false);
+            String created = tool.createSubAgent("Test", "prompt", null, null, null, null);
+            assertTrue(created.contains("✅"), created);
+        }
+
+        @Test
         @DisplayName("an explicit allowedModels entry still permits another model")
         void createSubAgent_explicitAllowListStillWorks() throws Exception {
             when(agentSetupService.resolveParentLlmProfile("parent-agent-1"))
@@ -2321,6 +2377,22 @@ class DynamicAgentToolsTest {
             assertTrue(result.contains("not created during this discussion"), result);
             verifyNoInteractions(agentFactory);
             verify(agentStore, never()).deleteAllPermanently(any());
+        }
+
+        @Test
+        @DisplayName("a teardown frees its discussion-wide slot at once, so a replacement can be created in the same turn")
+        void teardownAgent_freesTheLiveDiscussionSlotImmediately() throws Exception {
+            var live = new GroupConversation();
+            live.setCreatedAgentIds(new ArrayList<>(List.of("created-1")));
+            assertFalse(live.tryReserveAgentCreation(1), "at the cap of 1 before the teardown");
+            var memberTool = new TeardownAgentTool(agentFactory, agentStore, deploymentStore, createdAgentIds, retainedAgentIds,
+                    ConcurrentHashMap.newKeySet(), TEARDOWN_CONVERSATION_ID, null).withLiveDiscussion(live);
+
+            String result = memberTool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("✅"), result);
+            assertFalse(live.getCreatedAgentIds().contains("created-1"));
+            assertTrue(live.tryReserveAgentCreation(1), "the slot is free before the member's turn ends");
         }
 
         @Test

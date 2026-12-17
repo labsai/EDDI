@@ -409,8 +409,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
             return;
         }
         String conversationId = memory.getConversationId();
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
         IAttachmentStore store = attachmentStore;
+        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory, store);
         // Built per listAttachments call: a part readDocumentUnit records later in
         // this turn is listed too.
         var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,

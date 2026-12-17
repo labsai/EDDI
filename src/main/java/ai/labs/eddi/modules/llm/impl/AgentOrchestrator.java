@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -37,6 +38,7 @@ import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
@@ -49,6 +51,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
+import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -81,6 +84,7 @@ import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Executes the tool-calling agent loop against a ChatModel.
@@ -334,6 +338,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile DocumentStructureService documentStructureService;
 
     /**
+     * The personal document library, for the library tools
+     * ({@link LibraryToolsProvider}). Field-injected for the same reason as the
+     * stores above; null under direct construction, where the library tools are
+     * never assembled.
+     */
+    @Inject
+    volatile DocumentLibraryService documentLibraryService;
+
+    /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
      * so a share is capped at it; non-positive means no cap, as for the turn. The
      * initializer is the built-in default for direct construction, where nothing
@@ -409,6 +422,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile StandaloneDynamicAgents standaloneDynamicAgents;
+
+    /**
+     * Lets {@code create_sub_agent} refuse up front what the LLM store would refuse
+     * from the turn's caller. Field-injected for the same reason as the fields
+     * above; null under direct construction, where nothing is refused.
+     */
+    @Inject
+    volatile LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     /**
      * Re-applies a task's input guardrails to the earlier turns the recall tool
@@ -784,8 +805,11 @@ class AgentOrchestrator implements IAgentOrchestrator {
             requestBuilder.maxOutputTokens(maxOutputTokens);
         }
         ChatRequest request = requestBuilder.build();
+        // The turn's cancel flag: a cancelled turn starts no further re-ask attempt and
+        // waits out no backoff.
+        BooleanSupplier cancelled = memory != null ? memory::isCancelled : null;
         ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> toolChoiceGuard.chat(chatModel, request), task,
-                "Agent final-answer re-ask");
+                "Agent final-answer re-ask", new long[1], null, cancelled);
         // A tool request is never executed here (that is the point): an answer that
         // asks for one is simply an unusable reply.
         AiMessage answer = response.aiMessage();
@@ -963,7 +987,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // Phase 1 — the object-producing sources, in the order collectAllBuiltInTools
         // adds its share of them: the nine plain beans, then user memory and
         // conversation recall, then the dynamic-agent block, then the group-task,
-        // team-handoff and artifact sources, then the document tools and readAttachment
+        // team-handoff and artifact sources, then the document tools, the library tools
+        // and readAttachment
         // (the optional
         // agent-ops provider is appended after it). That late position is why
         // AttachmentToolsProvider exists separately from ContextualToolsProvider. Every
@@ -974,7 +999,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
-                documentToolsProvider(), new AttachmentToolsProvider(contextual)));
+                documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
         }
@@ -1284,6 +1309,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // it. The document tools are part of the same support and come just
             // before it, as in buildToolSetup.
             documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
+            libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
             addReadAttachmentToolIfEnabled(tools, memory);
             return tools;
         }
@@ -1372,8 +1398,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // existing whitelisted agent.
         //
         // The document tools (documents.structure) are part of the same support and
-        // come just before it, as in buildToolSetup.
+        // come just before it, as in buildToolSetup, and so do the library tools.
         documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
+        libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
         addReadAttachmentToolIfEnabled(tools, memory);
 
         return tools;
@@ -1443,6 +1470,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
         return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings);
     }
 
+    /**
+     * The library tools ({@code documents.library.enabled} and a verified user).
+     * Constructed per call for the same reason as {@link #documentToolsProvider()}.
+     */
+    private LibraryToolsProvider libraryToolsProvider() {
+        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings);
+    }
+
     // Kept as declared delegators (not inlined) — each has two call sites in
     // collectAllBuiltInTools' whitelist/no-whitelist branches. Logic extracted to
     // ContextualToolsProvider (R2 step 2).
@@ -1481,9 +1516,54 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         : null,
                 new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
                 .withDescriptorStore(documentDescriptorStore)
-                .withChangeContext(configChangeContext);
+                .withChangeContext(configChangeContext)
+                .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext));
         provider.standaloneAgents = standaloneDynamicAgents;
         return provider;
+    }
+
+    /**
+     * The author check {@code create_sub_agent} applies before setup, or
+     * {@code null} without a policy. Asked when the tool runs, as the identity
+     * whose token {@code LoopbackCallerAuthFilter} would forward to the LLM store
+     * then — on a replayed approved call, the approver.
+     */
+    static CreateSubAgentTool.AuthoringCheck subAgentAuthoringCheck(LlmProviderAuthorPolicy policy, CallerIdentityContext identityContext) {
+        if (policy == null) {
+            return null;
+        }
+        return new CreateSubAgentTool.AuthoringCheck() {
+            @Override
+            public boolean refusesProvider(String provider) {
+                return policy.refusesNewProvider(provider, forwardedCallerIsAdmin(identityContext));
+            }
+
+            @Override
+            public boolean refusesContentLogging() {
+                return policy.refusesNewContentLogging(forwardedCallerIsAdmin(identityContext));
+            }
+        };
+    }
+
+    /**
+     * Whether the credential a loopback write would carry now is an
+     * administrator's: the bound caller's when it has a token, else the current
+     * request's, as {@code LoopbackCallerAuthFilter} picks it.
+     */
+    static boolean forwardedCallerIsAdmin(CallerIdentityContext identityContext) {
+        if (identityContext == null) {
+            return false;
+        }
+        try {
+            CallerIdentity bound = identityContext.current();
+            if (bound != null && bound.hasToken()) {
+                return bound.admin();
+            }
+            CallerIdentity captured = identityContext.capture();
+            return captured != null && captured.hasToken() && captured.admin();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by

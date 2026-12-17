@@ -178,7 +178,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Inject
     public ConversationMemoryStore(MongoDatabase database) {
-        // Read from the primary. The client reads from the nearest member, and every
+        // Read from the primary, named explicitly whatever the client default: every
         // turn loads the conversation it is about to write: a load from a lagging
         // secondary missed the turn just before it, so a conversation just created
         // was "not found", or a turn ran on a snapshot without the previous turn and
@@ -1795,7 +1795,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        // From the primary: the client reads from the nearest member, and a lagging
+        // From the primary, named explicitly whatever the client default: a lagging
         // secondary could still show a record that a cancel or a newer turn already
         // removed or replaced — which a recovery would then take as still pending.
         Document document = conversationCollectionDocument.withReadPreference(ReadPreference.primary())

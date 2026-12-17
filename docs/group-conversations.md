@@ -830,7 +830,9 @@ so a member with `security.requirePeerVerification` (or whose setting cannot be
 read) is not given the artifact tools: they would hand it any member's text as
 stored ([Signed contributions](#signed-contributions)). Artifacts are deleted
 with their discussion (close/delete cascade) and by GDPR erasure; the durable
-trace of the work is the transcript.
+trace of the work is the transcript. The exception is a nested child's automatic
+close, which moves its artifacts to the parent instead
+([Nested groups](#nested-groups-group-of-groups)).
 
 People read artifacts in Workforce's side panel on the team board, with each
 version the `history` still holds (current first, then up to
@@ -893,7 +895,7 @@ Inline `data` is stored in the blob store owned by the group conversation, so it
 **Bounds worth knowing:**
 
 - The per-turn forwarding cap (`eddi.attachments.max-per-turn`, default 5) applies to each member turn. A discussion sharing more than that will have the surplus dropped for that turn, reported in the member's `attachments:errors` — visible in that member's conversation, **not** in the group transcript.
-- `url`-only attachments are not blob-backed and are not re-hydrated after a HITL resume; blob-backed ones are.
+- `url`-only attachments are not blob-backed and are not re-hydrated after a HITL resume; blob-backed ones are — the discussion's own uploads and the files passed to it by reference, each with its part (`pages`, `unit`, `split`), from the list the group conversation document keeps (`attachmentSelectors`). A discussion stored before that list existed rebuilds only its own uploads.
 - Inline files are held to the 1:1 limits — `eddi.attachments.max-size-bytes` per file, `max-per-conversation` and `max-total-bytes-per-conversation` per discussion, and the owner's per-user quotas — and a refusal answers `400` before the discussion runs. Deleting the discussion deletes its blobs.
 
 ## Nested Groups (Group-of-Groups)
@@ -930,15 +932,28 @@ member answering, is a `FAILED` turn of its GROUP member — not an answer.
 Each GROUP-member turn runs a fresh child discussion, which is **closed** as soon
 as its answer has been read: its member conversations end and the agents its
 members created are cleaned up under its `lifecyclePolicy`, as for any closed
-discussion. Its shared artifacts are deleted with it, as on any close: what the
-parent keeps is the child's answer text, and the child's transcript stays as the
-trace. A child stays readable, but it cannot be driven on its own — `continue`
-and `followup` on a discussion with `depth > 0` are refused with `409 Conflict`
-by the plain REST endpoints, and refused by the MCP tools too. The streaming
-`continue/stream` endpoint has already opened its SSE stream when it checks, so
-it answers `200` and ends the stream with a single `group_error` event carrying
-the same refusal text. If the discussion cannot be read to check its depth, the
-request fails rather than running. A child is held to its parent's budget only while the parent runs
+discussion. Its shared artifacts are **not** deleted, as they would be by a close
+over REST or MCP: they move to the parent, so a sub-group whose deliverable is an
+artifact hands it over along with its answer. Each keeps its id, content and
+history, takes the next version (so a member's write that began before the close fails
+its version check rather than moving the artifact back), and records where it came from in `carriedFromGroupConversationId`;
+the parent's listeners get an `artifact_updated` event for it. An artifact whose
+name the parent already uses (names are unique per discussion, case-insensitive)
+takes the GROUP member's display name as a suffix — `Plan (Research Team)`, then
+`Plan (Research Team 2)`. Carried artifacts do not count against the parent's
+`maxArtifactsPerDiscussion`, which bounds what its own members create, and they
+are listed, edited and deleted with the parent like its own; with artifact tools
+enabled in the parent, its members can read and update them. Carrying stops once
+the parent holds 1000 artifacts in all; an artifact that cannot be moved (that
+cap, or a store error) stays on the closed child, as all of them do if the child
+cannot be closed. A child's transcript and answer
+stay readable, but it cannot be driven on its own —
+`continue` and `followup` on a discussion with `depth > 0` are refused with
+`409 Conflict` by the plain REST endpoints, and refused by the MCP tools too.
+The streaming `continue/stream` endpoint has already opened its SSE stream when
+it checks, so it answers `200` and ends the stream with a single `group_error`
+event carrying the same refusal text. If the discussion cannot be read to check
+its depth, the request fails rather than running. A child is held to its parent's budget only while the parent runs
 it (the team budget admits and charges the root discussion), so a continuation of
 the child would have spent outside it. Continue the parent instead.
 
@@ -1280,7 +1295,7 @@ by its **position** among the discussion's attachments and, optionally, which pa
 |---|---|
 | `attachmentIndex` | Required. 0-based position of the file among the discussion's `attachments`, in the order they were sent. It must be a stored file (inline `data`, or a stored file a nested group passed down); a hosted `url` cannot be sent in parts. |
 | `pages` | `"<from>-<to>"`, 1-based and inclusive. Authoritative. |
-| `unit` | A chapter id such as `u3` or `u3.1`, as the document's structure numbers it under the group's split. A group has no split setting yet, so this is the default split every agent gets (one unit per outline chapter where the PDF has an outline). It is turned into pages when the task is created. |
+| `unit` | A chapter id such as `u3` or `u3.1`, as the document's structure numbers it under the group's split: its [`documentSplit.split`](#chapter-tasks-from-one-document-documentsplit) when the group has that block, else the default split every agent gets (one unit per outline chapter where the PDF has an outline). It is turned into pages when the task is created. |
 
 Neither `unit` nor `pages` sends the whole file. Both must name the same pages. A file part is only for a
 PDF.
@@ -1313,6 +1328,93 @@ not what the member could read with `readAttachment`. A part is given only when 
 read the file. If the discussion is resumed before its tasks are created, the attachment list is rebuilt
 from the store, which holds stored files only — so name stored files first if a group also takes `url`
 attachments.
+
+#### Chapter tasks from one document (`documentSplit`)
+
+A group can file **one task per chapter** of the PDF a discussion is started with, in document order, with
+no LLM planning: a fan-out over a long report, each member summarizing its chapters. `documentSplit` is a
+task source beside `tasks`, at the top level of the group:
+
+```json
+{
+  "name": "Report Readers",
+  "style": "TASK_FORCE",
+  "moderatorAgentId": "moderator-id",
+  "members": [
+    {"agentId": "reader-a", "displayName": "Reader A"},
+    {"agentId": "reader-b", "displayName": "Reader B"},
+    {"agentId": "reader-c", "displayName": "Reader C"}
+  ],
+  "documentSplit": {
+    "enabled": true,
+    "split": {"strategy": "AUTO", "maxUnitTokens": 12000, "maxUnits": 40},
+    "perUnitInstruction": "Summarize '{unit.title}' (pages {unit.pages}) of {document.name} in at most 200 words.",
+    "assign": "ROUND_ROBIN",
+    "maxUnitsPerMember": 6,
+    "maxParallelUnits": 4,
+    "waitForStructure": true
+  },
+  "protocol": {"maxCostPerDiscussion": 5.00}
+}
+```
+
+**What `null` means.** `documentSplit` is a **switch, not a defaults block**: absent, or present with
+`enabled` other than `true`, the split does not run — no structure is read, no task filed, no estimate
+made. An enabled block, or one that sets `split`, gives the group its own split, which the [file parts](#task-file-parts-tasksattachments)
+of its configured `tasks` are resolved under; otherwise they keep the deployment's split.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | — | `true` turns the split on |
+| `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | `AUTO`, 10, 12000, 500, **40** | How the document is cut into chapters — the keys of an agent's [`documents.split`](document-handover.md#split-strategies). Unset values come from the operator defaults `eddi.documents.defaults.split.*`, else these; the operator bounds of `split.*` apply |
+| `perUnitInstruction` | the instruction above | The task description. Exactly three placeholders: `{unit.title}`, `{unit.pages}`, `{document.name}`; any other expression is refused at save |
+| `assign` | `ROUND_ROBIN` | `ROUND_ROBIN` over the members that are not HUMAN (and not the moderator, unless no one else is left), in member order; `ROLE:<name>` over the non-HUMAN members of that role |
+| `maxUnitsPerMember` | 6 | Most chapter tasks one member takes (1–50) |
+| `maxParallelUnits` | 4 | Most members working on chapters at the same time (1–100): an EXECUTE wave runs at most this many members, the others' tasks wait for the next wave |
+| `waitForStructure` | `true` | Wait for a document structure that is still being computed. Today the structure is always computed on the spot, so there is nothing to wait for |
+
+Not available yet, and refused at save: `assign: "BID"`, `merge.*` (`strategy`, `maxInputTokens`),
+`maxCostPerUnit`, `onUnitFailure` and `retryOnOtherMember`. The model accepts the keys, so a client may send
+the full shape; they become available with the ordered merge and the unit failure policy.
+
+**How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
+
+1. The discussion must hold **exactly one stored PDF** among its attachments. With none or several, a `PLAN`
+   transcript note says so and the split contributes nothing — the group behaves as if it had no
+   `documentSplit` (with no configured `tasks` either, the moderator plans as usual).
+2. The document's chapters are read under the group's `split` (the [document structure](document-handover.md)).
+3. **Chapters are fitted to the team, never refused for their number.** The team takes
+   `members × maxUnitsPerMember` tasks (counting the members `assign` hands chapters to). With more chapters,
+   adjacent ones are merged — the pair with the fewest tokens first, preferring a pair that still fits
+   `maxUnitTokens`, whole pages only — and a note says "merged 40 chapters into 18 tasks". A merged task
+   covers its chapters' pages and has no chapter id. The run is refused only when fitting would put more than
+   one member's share (`maxUnitsPerMember × maxUnitTokens` tokens) into one task, with the numbers.
+4. One task per chapter (or merged run of chapters), in document order: subject `u3 — <title>`, priority the
+   chapter's position, description the rendered `perUnitInstruction`, and as its [file part](#task-file-parts-tasksattachments)
+   the chapter's pages. The member's turn carries exactly those pages. The tasks are assigned when they are
+   created, even in a group whose task default is `BID`.
+5. **The cost is estimated before any model call.** Per chapter: its tokens, the instruction and some prompt
+   around it at the assignee's input price, plus an expected 1,000 output tokens at its output price —
+   priced like every model call (the task's own prices, else the price catalog). When the estimate plus what
+   the discussion already spent exceeds `protocol.maxCostPerDiscussion` (for a nested group, the tighter of its own
+   and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
+   transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
+   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. A member whose model has no price
+   makes the estimate "unknown" for it; the run proceeds and the note says so. Only the chapter turns are
+   estimated, not a synthesis or verification turn after them; and the estimate is made at the PLAN phase, so in a
+   `CUSTOM` group, phases before it have already run. The split may file more tasks than `protocol.maxTurns`
+   leaves turns for; the tasks beyond it do not run.
+
+**HUMAN members.** A document in a personal library is refused when the group has a HUMAN member who is not
+its owner; a document in a team library is refused when the group has any HUMAN member, until team
+membership can be verified. A document the discussion itself owns (uploaded to it) has no such rule.
+
+**Template safety.** The chapter title comes from the PDF and the file name from the uploader: both are
+values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
+A title is stripped of control characters and cut at 200 characters.
+
+The chapter results go to the synthesis like any task's; merging them in document order with named gaps
+comes with the ordered merge.
 
 #### Task Dependencies
 
@@ -1617,7 +1719,19 @@ conversation creates no further sub-agents, and neither does a conversation's op
 origin could name: the tool refuses there and works from the next turn. A user may
 have at most `eddi.dynamic-agents.standalone.max-live-per-user` (default 20)
 such agents deployed at once, across all their conversations; at the cap the
-tool refuses with a message naming `teardown_agent`.
+tool refuses with a message naming `teardown_agent`. A non-retained agent whose
+conversation is stored as ended is not counted: the end tears such agents down,
+so one still deployed is a leftover (created before this cleanup existed, or one
+whose teardown failed), not one the user keeps. Retained agents count, and so does
+an agent whose conversation is gone (permanently deleted) or cannot be read: the
+cap fails closed.
+
+The origin search reads every deployed agent, so a single end runs it only when it
+can find something: when the conversation has recorded a sub-agent it created or
+tore down, or when its agent can create one — an LLM task with
+`enableBuiltInTools` whose `builtInToolsWhitelist` names `create_sub_agent` or is
+omitted, or a configuration that cannot be read. A bulk end and the deployment
+sweeps read the deployed agents once for all their conversations.
 
 Retaining and tearing down are coordinated **cluster-wide**: the teardown holds
 the agent's lease (`subagent.<agentId>`, in the same lease store that serialises
@@ -1652,9 +1766,14 @@ lock does the same job. The per-user cap, by contrast, stays
 best-effort across nodes (see `eddi.dynamic-agents.standalone.max-live-per-user`
 in the [configuration reference](configuration-reference.md)).
 
-A teardown skipped at purge time (the lease could not be taken) is not retried: the purge deletes the memory snapshot
-the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
-until an administrator undeploys and deletes it.
+A teardown skipped at purge time (the lease could not be taken) leaves the agent deployed after its conversation is
+gone, and the purge also deletes the memory snapshot the retention check reads. Such an agent keeps counting against its
+owner's cap. When that owner's next `create_sub_agent` finds them at the cap, every such agent whose own retain flag
+says it was not retained is torn down through the ordinary teardown (under its lease, re-reading the flag), and the cap
+is counted again. An agent created before the retain flag existed has no flag, and its retention was recorded only in
+the deleted conversation, so it is never torn down automatically: it counts until an administrator undeploys it and
+deletes it permanently (from the Manager, or through the deployment and agent-store endpoints), or until the owner's
+cap is raised.
 
 A permanent delete can also succeed only in part, or not at all, or stop
 half-way. On MongoDB it removes the agent's current version and then its
@@ -1805,6 +1924,26 @@ every ordinary write replaces the whole record and drops the token.
 ### Tenant Quota Enforcement
 
 If tenant quotas are enabled, `QuotaExceededException` is propagated regardless of the group's `onAgentFailure` policy — quota violations always abort the discussion to prevent runaway resource consumption.
+
+### Team budget: how the cap is applied
+
+A group's `teamBudget` (`monthlyBudgetUsd`, `onExhausted`, `oversight.teams`) caps a standing team's spend.
+Absent means no team cap: the group is neither metered nor gated. Changing it needs eddi-admin unless
+`eddi.groups.team-budget.admin-only-edits` is false.
+
+- **Window.** The UTC calendar month. The cap is the base plus this month's adjustment; next month starts at the base again.
+- **Who pays.** The ROOT discussion's group: ad-hoc discussions, cadence runs, follow-ups and continuations included. A nested
+  child charges its parent, is closed once its answer is read, and cannot be continued or followed up itself (409). Only priced
+  spend counts (an unpriced model is $0). Metering never fails a discussion.
+- **At the cap.** A new discussion, follow-up or continuation is refused (409, naming the team, what it spent, its budget, the
+  month and when it resets). A cadence fire is skipped, not failed. A cross-team handoff INTO the team is refused with the same
+  text. A budget that cannot be read refuses (reason `unavailable`, fail closed). A running discussion is not cut by the gate: it
+  stops at its team ceiling with the transcript entry "Team budget reached (YYYY-MM)" and the `onExhausted` policy (default: the
+  group's `protocol.onCostExceeded`, else SYNTHESIZE_NOW). A resume after a pause is not gated.
+- **Tenant budget.** It applies as well; `limitedBy` (TEAM or TENANT) says which binds first. With tenant quotas disabled the
+  tenant counter is 0.
+- **Metrics.** `eddi_team_budget_metering_total`, `eddi_team_budget_refusals_total` (by surface and reason),
+  `eddi_team_budget_adjustments_total`.
 
 ## Protocol Configuration
 

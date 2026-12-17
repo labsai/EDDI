@@ -1013,8 +1013,8 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      * committed. For the reads whose answer decides what an erasure does: its
      * verification counts (a lagging secondary could answer "0 left" while a row is
      * still stored) and the orphan sweep's scan — and for a conversation's sessions
-     * ({@link #findByConversation}). The client default ({@code nearest}) may be a
-     * lagging secondary.
+     * ({@link #findByConversation}). Named explicitly whatever the client default:
+     * a lagging secondary must not answer these.
      */
     private MongoCollection<Document> committed() {
         return outcomes.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY);

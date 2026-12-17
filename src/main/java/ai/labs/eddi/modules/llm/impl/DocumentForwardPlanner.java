@@ -6,45 +6,70 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Decides in which form a PDF attachment reaches a model — the one place that
- * decision is made, so that later forms (ordered blocks, a card for a large
- * document) are one more branch here and one more dispatch case in
- * {@link AttachmentForwarder}, not another set of conditions spread through it.
+ * decision is made, so that each form is one branch here and one dispatch case
+ * in {@link AttachmentForwarder}, not another set of conditions spread through
+ * it.
  * <p>
  * Pure: no store, no memory, no I/O.
  * <table>
  * <caption>Forms, in the order they are tried</caption>
  * <tr>
  * <th>Attachment</th>
- * <th>Model reads PDFs</th>
+ * <th>Condition</th>
  * <th>Form</th>
  * </tr>
  * <tr>
  * <td>whole file (no selector, or a selector without a part)</td>
- * <td>yes</td>
+ * <td>the model reads PDFs and the file fits the per-file and the remaining
+ * per-request budget (or its size is not known)</td>
  * <td>{@link Form#WHOLE_NATIVE} — today's path</td>
  * </tr>
  * <tr>
  * <td>whole file</td>
- * <td>no</td>
- * <td>{@link Form#FLAT_TEXT} — today's path</td>
+ * <td>it cannot go natively, and {@code structure} is {@code AUTO_EXPAND}</td>
+ * <td>{@link Form#EXPAND}: the document's units as ordered blocks, within the
+ * budgets</td>
+ * </tr>
+ * <tr>
+ * <td>whole file</td>
+ * <td>otherwise</td>
+ * <td>{@link Form#WHOLE_NATIVE} for a model that reads PDFs (the forwarder's
+ * size note), else {@link Form#FLAT_TEXT} — today's paths</td>
  * </tr>
  * <tr>
  * <td>a page range</td>
- * <td>yes, and the slice fits the per-file and the remaining per-request budget
- * (or is not built yet)</td>
+ * <td>{@code unitForm} is {@code BLOCKS}</td>
+ * <td>{@link Form#BLOCKS}, whatever the model reads</td>
+ * </tr>
+ * <tr>
+ * <td>a page range</td>
+ * <td>the model reads PDFs, and the slice fits the per-file and the remaining
+ * per-request budget (or is not built yet)</td>
  * <td>{@link Form#SLICE_NATIVE}</td>
  * </tr>
  * <tr>
  * <td>a page range</td>
- * <td>no, or the slice does not fit</td>
+ * <td>otherwise, with {@code images.mode} set (there are figures to show)</td>
+ * <td>{@link Form#BLOCKS}</td>
+ * </tr>
+ * <tr>
+ * <td>a page range</td>
+ * <td>otherwise</td>
  * <td>{@link Form#RANGE_TEXT}</td>
  * </tr>
  * </table>
  * A part is never sent as the whole file: every outcome for a page range is the
- * range, as a PDF or as text.
+ * range, as a PDF, as blocks or as text. A task with no {@code documents} block
+ * (or {@code null} here) gets exactly the forms it got before blocks existed.
  *
  * @since 6.8.0
  */
@@ -62,7 +87,18 @@ public final class DocumentForwardPlanner {
         /** The selected pages' text, under the same header. */
         RANGE_TEXT,
         /** The whole file's text. */
-        FLAT_TEXT
+        FLAT_TEXT,
+        /**
+         * The selected pages as text and figures in reading order
+         * ({@link DocumentContentAssembler}).
+         */
+        BLOCKS,
+        /**
+         * A whole file that cannot go natively, as its units in {@link #BLOCKS} form:
+         * all of them when they fit the budgets, else the first ones and a note naming
+         * the rest.
+         */
+        EXPAND
     }
 
     /**
@@ -70,16 +106,24 @@ public final class DocumentForwardPlanner {
      *
      * @param documents
      *            whether it reads PDFs natively
+     * @param vision
+     *            whether it sees images; without it a figure is named, not sent
      */
-    public record Capabilities(boolean documents) {
+    public record Capabilities(boolean documents, boolean vision) {
+
+        /** A model that may read PDFs and sees no images. */
+        public Capabilities(boolean documents) {
+            this(documents, false);
+        }
     }
 
     /**
      * The sizes the decision depends on.
      *
      * @param sliceBytes
-     *            the size of the slice when it is known (built or cached), else
-     *            {@code null}
+     *            the size of the PDF that would be sent natively when it is known —
+     *            the slice once it is built or cached, the file for a whole file —
+     *            else {@code null}
      * @param maxForwardBytes
      *            the per-file forward limit
      * @param aggregateRemaining
@@ -98,44 +142,144 @@ public final class DocumentForwardPlanner {
         }
 
         /**
-         * The most a slice may be: the per-file limit, or what is left of the request
-         * budget when that is less.
+         * The most a slice (or a whole file) may be: the per-file limit, or what is
+         * left of the request budget when that is less.
          */
         public long sliceLimit() {
             return Math.max(0, Math.min(maxForwardBytes, aggregateRemaining));
+        }
+
+        /** Whether the native PDF is known to be larger than {@link #sliceLimit()}. */
+        boolean tooLarge() {
+            return sliceBytes != null && sliceBytes > sliceLimit();
         }
     }
 
     /**
      * @param selector
      *            the attachment's selector; {@code null} for an attachment that is
-     *            not blob-backed (inline, URL), which is always a whole file
+     *            not blob-backed (inline, URL), which is always a whole file and is
+     *            never expanded
      * @param capabilities
      *            what the model can take
      * @param sizes
      *            the sizes known so far
      * @param documents
      *            the task's effective {@code documents} configuration, or
-     *            {@code null} for the defaults. No key changes the outcome yet;
-     *            {@code unitForm} will
+     *            {@code null} for the defaults: {@code structure}, {@code unitForm}
+     *            and {@code images.mode} decide between the forms
      */
     public static Form plan(AttachmentSelector selector, Capabilities capabilities, Sizes sizes,
                             EffectiveDocumentsConfig documents) {
         boolean nativePdf = capabilities != null && capabilities.documents();
+        boolean tooLarge = sizes != null && sizes.tooLarge();
         if (!isPart(selector)) {
+            if (nativePdf && !tooLarge) {
+                return Form.WHOLE_NATIVE;
+            }
+            if (selector != null && documents != null && documents.structure() == EffectiveDocumentsConfig.Structure.AUTO_EXPAND) {
+                return Form.EXPAND;
+            }
             return nativePdf ? Form.WHOLE_NATIVE : Form.FLAT_TEXT;
         }
-        if (!nativePdf) {
-            return Form.RANGE_TEXT;
+        if (documents != null && documents.unitForm() == EffectiveDocumentsConfig.UnitForm.BLOCKS) {
+            return Form.BLOCKS;
         }
-        if (sizes != null && sizes.sliceBytes() != null && sizes.sliceBytes() > sizes.sliceLimit()) {
-            return Form.RANGE_TEXT;
+        if (nativePdf && !tooLarge) {
+            return Form.SLICE_NATIVE;
         }
-        return Form.SLICE_NATIVE;
+        return withImages(documents) ? Form.BLOCKS : Form.RANGE_TEXT;
     }
 
     /** Whether {@code selector} names part of a file rather than all of it. */
     public static boolean isPart(AttachmentSelector selector) {
         return selector != null && !selector.isWholeFile();
+    }
+
+    /**
+     * Which units of a document an {@link Form#EXPAND} sends, and which it only
+     * names.
+     *
+     * @param included
+     *            the units to send, in document order; together a run of pages from
+     *            the first page
+     * @param remaining
+     *            the units after them, in document order, for the note
+     */
+    public record Expansion(List<DocumentUnit> included, List<DocumentUnit> remaining) {
+
+        public Expansion {
+            included = List.copyOf(included);
+            remaining = List.copyOf(remaining);
+        }
+    }
+
+    /**
+     * The units of a document to expand, in reading order: the top-level units,
+     * each replaced by its parts when it is estimated above {@code maxUnitTokens}
+     * (and has parts), so that no unit sent is larger than a unit the split would
+     * cut. Units are taken while their estimates — tokens, plus
+     * {@code tokensPerImage} per counted figure — add up to at most
+     * {@code tokenBudget}; the first is always taken, so a document never expands
+     * to nothing. Everything after the first unit that does not fit is
+     * {@link Expansion#remaining()}.
+     *
+     * @param units
+     *            the manifest's units (a tree through {@code parentId})
+     */
+    public static Expansion expansion(List<DocumentUnit> units, long tokenBudget, int tokensPerImage, int maxUnitTokens) {
+        if (units == null || units.isEmpty()) {
+            return new Expansion(List.of(), List.of());
+        }
+        Map<String, List<DocumentUnit>> children = new HashMap<>();
+        List<DocumentUnit> top = new ArrayList<>();
+        for (DocumentUnit unit : units) {
+            if (unit.parentId() == null) {
+                top.add(unit);
+            } else {
+                children.computeIfAbsent(unit.parentId(), id -> new ArrayList<>()).add(unit);
+            }
+        }
+        List<DocumentUnit> flat = new ArrayList<>();
+        for (DocumentUnit unit : top) {
+            flatten(unit, children, tokensPerImage, maxUnitTokens, flat, 0);
+        }
+        List<DocumentUnit> included = new ArrayList<>();
+        List<DocumentUnit> remaining = new ArrayList<>();
+        long used = 0;
+        for (DocumentUnit unit : flat) {
+            long estimate = estimate(unit, tokensPerImage);
+            if (remaining.isEmpty() && (included.isEmpty() || used + estimate <= tokenBudget)) {
+                included.add(unit);
+                used += estimate;
+            } else {
+                remaining.add(unit);
+            }
+        }
+        return new Expansion(included, remaining);
+    }
+
+    /** Most levels descended; the extractor's trees are far shallower. */
+    private static final int MAX_DEPTH = 16;
+
+    private static void flatten(DocumentUnit unit, Map<String, List<DocumentUnit>> children, int tokensPerImage, int maxUnitTokens,
+                                List<DocumentUnit> out, int depth) {
+        List<DocumentUnit> parts = unit.id() == null ? List.of() : children.getOrDefault(unit.id(), List.of());
+        if (parts.isEmpty() || depth >= MAX_DEPTH || estimate(unit, tokensPerImage) <= maxUnitTokens) {
+            out.add(unit);
+            return;
+        }
+        for (DocumentUnit part : parts) {
+            flatten(part, children, tokensPerImage, maxUnitTokens, out, depth + 1);
+        }
+    }
+
+    private static long estimate(DocumentUnit unit, int tokensPerImage) {
+        return Math.max(0, unit.estimatedTokens()) + (long) Math.max(0, unit.imageCount()) * Math.max(0, tokensPerImage);
+    }
+
+    /** Whether the task takes images from documents. */
+    static boolean withImages(EffectiveDocumentsConfig documents) {
+        return documents != null && documents.images() != null && documents.images().mode() != null;
     }
 }

@@ -546,3 +546,18 @@ Two steps may need doing **before** a replica of this release serves traffic:
   under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
   access token is still valid. The queries that list them, and the rest of the cutover, are in
   [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
+
+The production image now sets `GC_TIME_RATIO=12`, `GC_MIN_HEAP_FREE_RATIO=40` and `GC_MAX_HEAP_FREE_RATIO=70` next to
+`GC_CONTAINER_OPTIONS=-XX:+UseG1GC`; the base image's entrypoint used to pass 4, 10 and 20. A deployment that overrides
+only **one** of the two heap-free ratios can now fail to start: `GC_MAX_HEAP_FREE_RATIO` set alone below 40 used to be
+paired with 10 and is now paired with 40, and the JVM stops with
+
+```
+MinHeapFreeRatio (40) must be less than or equal to MaxHeapFreeRatio (30)
+Error: Could not create the Java Virtual Machine.
+```
+
+With the `Recreate` strategy the old pod is already gone when that happens. Set both variables, with the minimum not
+above the maximum. `GC_TIME_RATIO` alone is safe. See [Garbage collector](kubernetes.md#garbage-collector).

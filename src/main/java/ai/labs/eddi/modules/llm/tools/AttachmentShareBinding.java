@@ -160,7 +160,7 @@ public final class AttachmentShareBinding {
         // The parts this conversation recorded (readDocumentUnit) are listed too, so
         // a part can be handed on by the name the tool reported.
         ConversationListing listing = ConversationListing.of(source, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory),
+                AttachmentContextExtractor.withheldStorageRefs(memory, store),
                 AttachmentContextExtractor.recordedDerived(memory));
         Resolution resolution = service.resolveNames(listing, requested);
         ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), targetAgentId, null);

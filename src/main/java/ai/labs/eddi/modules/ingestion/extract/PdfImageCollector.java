@@ -117,10 +117,18 @@ public final class PdfImageCollector {
      * @param truncated
      *            whether the operator or image cap stopped the collection before
      *            the last page was finished
+     * @param operators
+     *            the content-stream operators the collection ran, for a caller that
+     *            reads one document in several collections and carries the operator
+     *            allowance across them
      */
-    public record Collection(List<Placement> images, boolean truncated) {
+    public record Collection(List<Placement> images, boolean truncated, long operators) {
         public Collection {
             images = Collections.unmodifiableList(images);
+        }
+
+        public Collection(List<Placement> images, boolean truncated) {
+            this(images, truncated, 0L);
         }
     }
 
@@ -278,7 +286,7 @@ public final class PdfImageCollector {
         // The last page may have ended (or been cut by a cap) after the deadline: a
         // collection that came late is not returned
         requireBefore(deadline);
-        return new Collection(engine.images, engine.truncated);
+        return new Collection(engine.images, engine.truncated, engine.operators);
     }
 
     private static void requireBefore(Instant deadline) {

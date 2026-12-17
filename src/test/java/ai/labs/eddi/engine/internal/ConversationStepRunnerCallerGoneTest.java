@@ -43,6 +43,7 @@ class ConversationStepRunnerCallerGoneTest {
     private IConversationMemoryStore store;
     private IRuntime runtime;
     private ConversationStepRunner runner;
+    private ConcurrentHashMap<String, IConversationMemory> inFlight;
 
     private static void setFinal(Object target, String name, Object value) throws Exception {
         Field field = ConversationService.class.getDeclaredField(name);
@@ -60,8 +61,8 @@ class ConversationStepRunnerCallerGoneTest {
         @SuppressWarnings("unchecked")
         ICache<String, ConversationState> stateCache = mock(ICache.class);
         runtime = mock(IRuntime.class);
-        runner = new ConversationStepRunner(service, store, mock(IConversationDescriptorStore.class), runtime, stateCache,
-                new ConcurrentHashMap<>(), 60);
+        inFlight = new ConcurrentHashMap<>();
+        runner = new ConversationStepRunner(service, store, mock(IConversationDescriptorStore.class), runtime, stateCache, inFlight, 60);
     }
 
     private static ConversationService.ProcessingTurn turnWhoseCallerGivesUpAt(Long epochMs) {
@@ -88,6 +89,26 @@ class ConversationStepRunnerCallerGoneTest {
         verify(service).countTurnSkippedForCaller();
         verify(store, never()).getConversationState(ID);
         verify(runtime, never()).submitCallable(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a caller who gives up while the turn is being prepared: dropped once registered, before it runs, and unregistered")
+    void callerGoneDuringPreparationDropsTheTurnUnrun() throws Exception {
+        long givesUpAt = System.currentTimeMillis() + 150;
+        var turn = turnWhoseCallerGivesUpAt(givesUpAt);
+        // The state read between dequeue and registration outlasts the caller's wait.
+        when(store.getConversationState(ID)).thenAnswer(invocation -> {
+            while (System.currentTimeMillis() <= givesUpAt) {
+                Thread.sleep(20);
+            }
+            return ConversationState.READY;
+        });
+
+        assertTrue(run(turn), "the caller's handler must be told the turn was not run");
+        assertTrue(turn.wasDroppedForCaller());
+        verify(service).countTurnSkippedForCaller();
+        verify(runtime, never()).submitCallable(any(), any(), any());
+        assertTrue(inFlight.isEmpty(), "the dropped turn is unregistered");
     }
 
     @Test

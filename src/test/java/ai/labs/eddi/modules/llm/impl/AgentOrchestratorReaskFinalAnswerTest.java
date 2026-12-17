@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.shared.RetryConfiguration;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -25,11 +26,13 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The tool-mode half of R5: {@link AgentOrchestrator#reaskFinalAnswer} is one
@@ -72,5 +75,22 @@ class AgentOrchestratorReaskFinalAnswerTest {
         assertEquals(List.of(spec), request.toolSpecifications());
         assertEquals(4096, request.parameters().maxOutputTokens());
         assertTrue(result.trace().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a re-ask of a cancelled turn sends no request: the turn's cancel flag reaches the retry loop")
+    void cancelledTurnIsNotReasked() throws Exception {
+        var setup = new AgentOrchestrator.ToolSetup(List.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.of(), Map.of());
+        var orchestrator = mock(AgentOrchestrator.class, CALLS_REAL_METHODS);
+        doReturn(setup).when(orchestrator).buildToolSetup(any(), any());
+        var task = new LlmConfiguration.Task();
+        task.setId("t");
+        var memory = mock(IConversationMemory.class);
+        when(memory.isCancelled()).thenReturn(true);
+        var model = FaultInjectingChatModel.script(Step.text("{\"ok\":true}"));
+
+        assertThrows(LifecycleException.class, () -> orchestrator.reaskFinalAnswer(model, List.of(UserMessage.from("again")), null, task,
+                memory, JsonResponseFormatPolicy.DISABLED));
+        assertEquals(0, model.callCount(), "a cancelled turn must not be billed for another request");
     }
 }
