@@ -15,7 +15,7 @@ When you receive an erasure request:
 ```bash
 # Via REST API
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId} \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 The response carries a count for every store the cascade touches, plus whether
@@ -800,7 +800,7 @@ bounded queue, rows with the plain user id that are deleted) through all of it.
 
 ```bash
 curl https://your-eddi-instance/admin/gdpr/{userId}/export \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -o user-data.json
 ```
 
@@ -939,16 +939,16 @@ freeze their processing without deleting data:
 ```bash
 # Restrict processing
 curl -X POST https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Check restriction status
 curl https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 # Returns: true/false
 
 # Remove restriction
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ### User ids that cannot be put in a URL path
@@ -973,7 +973,7 @@ record (the ledger records the method and path, never the body):
 
 ```bash
 curl -X POST https://your-eddi-instance/admin/gdpr-subject/erase \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
   -d '{"userId": "DOMAIN\\user"}'
 ```
 
