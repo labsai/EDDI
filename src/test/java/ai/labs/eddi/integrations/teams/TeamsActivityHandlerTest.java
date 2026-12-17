@@ -630,9 +630,13 @@ class TeamsActivityHandlerTest {
         TeamsFileDownloader downloader = filesHandler(mock(IAttachmentStore.class));
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, "hello"), "a.pdf"));
-        integration("chan", APP, CHANNEL, "agent-chan", Map.of("files", "true"));
+        var channel = integration("chan", APP, CHANNEL, "agent-chan", Map.of("files", "true"));
         handler.handle(APP, withFiles(message(CHANNEL, "channel", TENANT, "<at>Bot</at> hello"), "a.pdf"));
         verify(downloader, never()).download(any(), any(), anyLong());
+        assertEquals(List.of(), handler.sentFiles(channel,
+                TeamsActivityHandler.parse(withFiles(message(CHANNEL, "channel", TENANT, "hello"), "a.pdf"))));
+        assertEquals(1, handler.sentFiles(channel,
+                TeamsActivityHandler.parse(withFiles(message("a:personal-1", "personal", TENANT, "hello"), "a.pdf"))).size());
     }
 
     @Test
