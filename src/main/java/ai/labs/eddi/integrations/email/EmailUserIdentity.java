@@ -176,7 +176,8 @@ public final class EmailUserIdentity {
 
     /**
      * The integration id of {@code email:<integrationId>[:<address>]} or
-     * {@code email-consult:<integrationId>:<random>}; empty for an anonymous sender
+     * {@code email-consult:<integrationId>:<hash>} or
+     * {@code email-thread:<integrationId>:<digest>}; empty for an anonymous sender
      * (whose id names no integration) and every other id.
      */
     public static Optional<String> integrationIdOf(String userId) {
@@ -186,6 +187,8 @@ public final class EmailUserIdentity {
         String rest;
         if (userId.startsWith(PREFIX)) {
             rest = userId.substring(PREFIX.length());
+        } else if (userId.startsWith(THREAD_PREFIX)) {
+            rest = userId.substring(THREAD_PREFIX.length());
         } else if (userId.startsWith(CONSULT_PREFIX)) {
             rest = userId.substring(CONSULT_PREFIX.length());
         } else {

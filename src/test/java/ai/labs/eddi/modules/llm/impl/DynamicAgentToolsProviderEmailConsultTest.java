@@ -123,6 +123,21 @@ class DynamicAgentToolsProviderEmailConsultTest {
     }
 
     @Test
+    @DisplayName("a turn of a thread-audience conversation (email-thread:) consults the agents its mail requested, as that integration's owner")
+    void threadAudienceConversationConsults() throws Exception {
+        String thread = EmailUserIdentity.thread("int1", "<root@example.com>");
+
+        String result = tool(turn(thread, LEGAL)).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
+
+        assertTrue(result.startsWith("✅"), result);
+        ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+        verify(conversations).startConversation(any(), eq(LEGAL), user.capture(), any());
+        assertTrue(user.getValue().startsWith("email-consult:int1:"), user.getValue());
+        assertEquals("owner-1", useChecks.get(0)[1]);
+        assertTrue(tool(turn(thread, LEGAL)).converseWithAgent(HR, "x", null).contains("cannot be consulted"), "only the requested agent");
+    }
+
+    @Test
     @DisplayName("a requested consultation starts the consulted agent as a fresh email-consult identity, never as the sender")
     void consultRunsAsConsultIdentity() throws Exception {
         String result = tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "Is clause 4 fine?", null);

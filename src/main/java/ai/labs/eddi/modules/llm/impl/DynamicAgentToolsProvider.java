@@ -699,7 +699,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         }
         String integrationId = EmailUserIdentity.integrationIdOf(userId).orElse(null);
         Set<String> only;
-        if (EmailUserIdentity.isConsultIdentity(userId) || !userId.startsWith(EmailUserIdentity.PREFIX)) {
+        if (EmailUserIdentity.isConsultIdentity(userId)
+                || !(userId.startsWith(EmailUserIdentity.PREFIX) || userId.startsWith(EmailUserIdentity.THREAD_PREFIX))) {
             only = Set.of();
         } else if (hasGroupPolicy(memory)) {
             only = null;
