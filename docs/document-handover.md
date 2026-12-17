@@ -223,11 +223,12 @@ group's cost ceiling. See [Chapter tasks from one document](group-conversations.
 
 Open the LLM configuration and expand **Documents (PDF)** on the task:
 
-- **Handling** sets `structure`: *Off* or *On demand*.
+- **Handling** sets `structure`: *Off*, *On demand* or *Auto expand* ([AUTO_EXPAND](#auto_expand)).
+- **Form** sets `unitForm`: *Auto* or *Blocks* ([How a part reaches the model](#how-a-part-reaches-the-model)). There is no "native" value: *Auto* already sends a PDF of the pages to a model that reads PDFs.
 - **May hand files to delegates** sets `sharing.delegation`.
-- **Advanced** holds the split strategy, the four `split.*` numbers and the three `sharing.*` caps. Each empty number shows its built-in default as a hint.
+- **Advanced** holds the split strategy and the four `split.*` numbers; under **Images**, `images.mode` (*Embedded images*, or the deployment default — leaving it there means no image is taken) and the `images.maxPerUnit`, `images.maxEdgePx` and `images.minEdgePx` numbers; and the three `sharing.*` caps. Each empty number shows its built-in default as a hint. The Images group also says that an image taken with `extractDocumentImages` is not visible to the model in the same turn.
 
-Every control has a *Deployment default* state, and that state leaves the key out of the JSON. The default can then come from `eddi.documents.defaults.<path>`, so the Manager never writes a default value itself. A task you do not touch is saved exactly as it was stored. Keys the section does not show, such as the image keys, are kept as they are, and you edit them in the JSON tab.
+Every control has a *Deployment default* state, and that state leaves the key out of the JSON. The default can then come from `eddi.documents.defaults.<path>`, so the Manager never writes a default value itself. A task you do not touch is saved exactly as it was stored. Keys the section does not show — the `library.*` keys, and keys this version does not accept yet such as `images.pageRender` and `tables.image` — are kept as they are, and you edit them in the JSON tab.
 
 When the server refuses a save, for example with "… is not available in this version" or "… above the operator bound of …", the message appears next to the field it names. It also appears at the top of the section if the section has no control for that key.
 

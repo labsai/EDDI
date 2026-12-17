@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DOCUMENTS_LIVE_KEYS, isLiveDocumentsKey } from "../live-keys";
-import { DOCUMENTS_BUILT_IN_DEFAULTS } from "../documents-config";
+import { DOCUMENTS_BUILT_IN_DEFAULTS, DOCUMENTS_PENDING_DEFAULTS } from "../documents-config";
 
 // Resolved from this file (`import.meta.url` is an http:// URL under vitest).
 const VALIDATOR_JAVA = resolve(
@@ -34,11 +34,27 @@ describe("documents live keys", () => {
     }
   });
 
+  it("keeps a pending default only for a key that is not live yet", () => {
+    // Once WP-2b.4 makes one live, its default moves to DOCUMENTS_BUILT_IN_DEFAULTS.
+    for (const path of Object.keys(DOCUMENTS_PENDING_DEFAULTS)) {
+      expect(isLiveDocumentsKey(path), path).toBe(false);
+    }
+  });
+
+  it("makes the WP-2b.5 keys available", () => {
+    for (const key of ["unitForm", "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"]) {
+      expect(isLiveDocumentsKey(key), key).toBe(true);
+    }
+    expect(isLiveDocumentsKey("structure", "AUTO_EXPAND")).toBe(true);
+  });
+
   it("reads path=VALUE entries as value restrictions", () => {
     expect(isLiveDocumentsKey("structure")).toBe(true);
     expect(isLiveDocumentsKey("structure", "ON_DEMAND")).toBe(true);
-    expect(isLiveDocumentsKey("structure", "AUTO_EXPAND")).toBe(false);
+    expect(isLiveDocumentsKey("structure", "SOMETHING_LATER")).toBe(false);
     expect(isLiveDocumentsKey("split.strategy", "HEADINGS")).toBe(true);
+    expect(isLiveDocumentsKey("images.pageRender")).toBe(false);
+    expect(isLiveDocumentsKey("tables.image")).toBe(false);
     expect(isLiveDocumentsKey("library.enabled")).toBe(false);
     expect(isLiveDocumentsKey("split")).toBe(false);
   });

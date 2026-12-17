@@ -1442,4 +1442,18 @@ describe("PDF documents", () => {
       expect(body, scope).toContain("`document-handover` page");
     }
   });
+
+  it("explains AUTO_EXPAND, the unit form, images, placeholders and why an extracted image is not seen this turn", () => {
+    const flat = defaultOperatorPromptBody("read_only").replace(/\s+/g, " ");
+    expect(flat).toContain("`AUTO_EXPAND` adds");
+    expect(flat).toContain("`unitForm`: `AUTO`");
+    expect(flat).toContain("`BLOCKS` (always text and figures in reading order");
+    expect(flat).toContain("`images.mode: EMBEDDED` (absent = no images; there is no OFF)");
+    expect(flat).toContain("becomes a bracketed placeholder with its page and caption");
+    expect(flat).toContain("NOT visible to the model in that turn (the tool loop is text only)");
+    // Page rendering is described only as conditional on this version accepting it.
+    expect(flat).toContain("only when this version accepts `images.pageRender` / `tables.image`");
+    // Keys that ship now are no longer named as unavailable.
+    expect(flat).not.toMatch(/not ship yet \([^)]*AUTO_EXPAND/);
+  });
 });
