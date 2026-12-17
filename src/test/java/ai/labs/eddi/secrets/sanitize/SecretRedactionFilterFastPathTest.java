@@ -128,6 +128,15 @@ class SecretRedactionFilterFastPathTest {
     }
 
     @Test
+    @DisplayName("the literal lexer ends a text block after an even run of backslashes")
+    void lexerTextBlockEndingInEscapedBackslash() {
+        String source = "String a = QQQ\n  one\\\\QQQ;\nString b = \"two\";\n".replace("QQQ", "\"\"\"");
+        List<String> literals = literalsOf(source);
+        assertTrue(literals.contains("one\\"), literals.toString());
+        assertTrue(literals.contains("two"), "the literal after the block is not swallowed: " + literals);
+    }
+
+    @Test
     @DisplayName("no anchor: the identical instance comes back, from redact and redactCredentialShapes")
     void noAnchorReturnsSameInstance() {
         String text = FILLER.repeat(30) + " 1234567890 " + "x".repeat(64) + " http://example.com/a?b=c " + DOTLESS_I + KELVIN;
@@ -552,7 +561,7 @@ class SecretRedactionFilterFastPathTest {
                 int end = i + 3;
                 while (true) {
                     end = source.indexOf("\"\"\"", end);
-                    if (end < 0 || source.charAt(end - 1) != '\\') {
+                    if (end < 0 || !escaped(source, end)) {
                         break;
                     }
                     end++;
@@ -590,6 +599,17 @@ class SecretRedactionFilterFastPathTest {
             out.add(joined.toString());
         }
         return out;
+    }
+
+    /**
+     * True when the character at {@code index} follows an odd run of backslashes.
+     */
+    private static boolean escaped(String source, int index) {
+        int backslashes = 0;
+        while (index - 1 - backslashes >= 0 && source.charAt(index - 1 - backslashes) == '\\') {
+            backslashes++;
+        }
+        return backslashes % 2 == 1;
     }
 
     private static StringBuilder append(StringBuilder joined, String value) {

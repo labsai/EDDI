@@ -67,8 +67,15 @@ public final class RedactionFastPathBenchmark {
             System.out.printf("%n== %s (%d chars, anchor=%s, redacts=%s) ==%n", input.getKey(), input.getValue().length(),
                     anchor(input.getValue()), !full(input.getValue()).equals(input.getValue()));
             run(variants, input.getValue(), rounds);
-            if (!anchor(input.getValue())) {
+            // The Pattern checks the anchor words alone; the production scan also needs the
+            // separators around some of them. The two are timed against each other only
+            // where they return the same answer, and a difference is reported, not timed.
+            boolean hand = anchor(input.getValue());
+            boolean pattern = COMBINED.matcher(input.getValue()).find();
+            if (hand == pattern) {
                 run(scans, input.getValue(), rounds);
+            } else {
+                System.out.printf("scans differ (hand=%s, Pattern=%s: it ignores the follower conditions); not timed%n", hand, pattern);
             }
         }
     }

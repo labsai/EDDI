@@ -141,6 +141,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     static final int MAX_TRACKED_CONVERSATIONS = 50_000;
 
+    /** Re-reads of a pre-warm seed when an eviction pass ran during the read. */
+    private static final int MAX_PREWARM_ATTEMPTS = 3;
+
     /**
      * Cap on how many chain positions are remembered as "consumed but never
      * persisted". Bounded so a permanently broken store cannot turn the attribution
@@ -229,6 +232,16 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     private final List<RejectedEntry> pendingDeadLetters = new ArrayList<>();
     private final ConcurrentHashMap<String, AtomicLong> conversationSequences = new ConcurrentHashMap<>();
+
+    /**
+     * Bumped (under the write lock) before every eviction pass that may drop
+     * counters. {@link #prewarmSequenceCounter} reads the store outside the lock,
+     * so a seed read before an eviction may be stale by the time it is installed:
+     * another submitter can have installed the counter, handed out and flushed
+     * position 0, and had the idle counter evicted in between. A seed is installed
+     * only if this value is unchanged since before the read.
+     */
+    private final AtomicLong evictionEpoch = new AtomicLong();
     /**
      * Chain positions that were handed out but never reached the store, keyed by
      * conversation. See {@link #undeliveredSequences(String)}.
@@ -807,6 +820,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             collectConversationIds(queue, retain);
             collectConversationIds(inFlightBatch, retain);
 
+            evictionEpoch.incrementAndGet();
             int before = conversationSequences.size();
             conversationSequences.keySet().removeIf(id -> !retain.contains(id));
             int evicted = before - conversationSequences.size();
@@ -921,9 +935,10 @@ public class AuditLedgerService implements UserErasureParticipant {
      * {@code ConcurrentHashMap} mapping function.
      * <p>
      * Two submitters racing here both compute the same seed and one insert wins, so
-     * the duplicate work is harmless. An eviction that drops the counter
-     * immediately afterwards is harmless too: nothing has been handed out yet, so
-     * the re-seed produces the same number.
+     * the duplicate work is harmless. An eviction that runs <em>between the read
+     * and the install</em> is not: the seed may predate a position another
+     * submitter handed out and flushed, so the install checks
+     * {@link #evictionEpoch} and re-reads when it moved.
      */
     private void prewarmSequenceCounter(String conversationId) {
         if (conversationId == null || conversationId.isBlank() || !auditStore.supportsSequence()) {
@@ -936,8 +951,26 @@ public class AuditLedgerService implements UserErasureParticipant {
             return;
         }
         try {
-            long seed = seedSequence(conversationId);
-            conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+            // The store read runs on no lock; the install runs under the read lock, which
+            // eviction's write lock excludes. If an eviction pass ran since before the
+            // read, the seed may predate a position another submitter handed out and had
+            // evicted, so it is read again. An absent counter with an unchanged epoch
+            // means nobody has allocated for this conversation since the read.
+            for (int attempt = 0; attempt < MAX_PREWARM_ATTEMPTS; attempt++) {
+                long epoch = evictionEpoch.get();
+                long seed = seedSequence(conversationId);
+                sequenceLock.readLock().lock();
+                try {
+                    if (evictionEpoch.get() == epoch) {
+                        conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+                        return;
+                    }
+                } finally {
+                    sequenceLock.readLock().unlock();
+                }
+            }
+            // Left unseeded: nextSequence re-seeds under the read lock, where no eviction
+            // can interleave.
         } catch (Exception e) {
             // Left unseeded on purpose: nextSequence retries and, if that fails too,
             // records the entry as UNSEQUENCED rather than guessing a position.

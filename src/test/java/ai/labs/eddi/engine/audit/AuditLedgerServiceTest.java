@@ -294,6 +294,70 @@ class AuditLedgerServiceTest {
     }
 
     @Test
+    @DisplayName("the default maxSequenceOrNoEntries answers UNSEQUENCED for any negative maximum, never NO_ENTRIES")
+    void defaultMaxSequenceOrNoEntriesNeverAnswersNoEntries() {
+        when(auditStore.maxSequence("c")).thenReturn(IAuditStore.NO_ENTRIES);
+        assertEquals(AuditEntry.UNSEQUENCED, auditStore.maxSequenceOrNoEntries("c"));
+        when(auditStore.maxSequence("c")).thenReturn(-5L);
+        assertEquals(AuditEntry.UNSEQUENCED, auditStore.maxSequenceOrNoEntries("c"));
+        when(auditStore.maxSequence("c")).thenReturn(3L);
+        assertEquals(3L, auditStore.maxSequenceOrNoEntries("c"));
+    }
+
+    @Test
+    @DisplayName("a seed read before an eviction is not installed after it: no position is handed out twice")
+    void staleSeedIsNotInstalledAfterEviction() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        service = createService(true, null);
+        AtomicBoolean interleaving = new AtomicBoolean();
+        AtomicBoolean interleaved = new AtomicBoolean();
+        List<Long> positions = new ArrayList<>();
+        // copy what is stored: the flush reuses its batch list
+        doAnswer(inv -> {
+            for (Object e : (List<?>) inv.getArgument(0)) {
+                if ("raced".equals(((AuditEntry) e).conversationId())) {
+                    positions.add(((AuditEntry) e).sequence());
+                }
+            }
+            return null;
+        }).when(auditStore).appendBatch(anyList());
+        // doAnswer, not when(): when() would run the real default method set up in
+        // setUp
+        doAnswer(inv -> {
+            if (!"raced".equals(inv.getArgument(0))) {
+                return IAuditStore.NO_ENTRIES;
+            }
+            if (interleaving.get()) {
+                return IAuditStore.NO_ENTRIES;
+            }
+            if (interleaved.compareAndSet(false, true)) {
+                interleaving.set(true);
+                try {
+                    // the slow first read has seen an empty store; meanwhile another
+                    // submitter takes position 0, it is flushed, and the idle counter evicted
+                    service.submit(entry("raced-0", "raced", "agent1"));
+                    service.flush();
+                    for (int i = 0; i < AuditLedgerService.MAX_TRACKED_CONVERSATIONS + 5; i++) {
+                        service.submit(entry("fill-" + i, "filler-" + i, "agent1"));
+                    }
+                    service.flush();
+                    service.submit(entry("trigger", "trigger-conv", "agent1"));
+                    service.flush();
+                } finally {
+                    interleaving.set(false);
+                }
+                return IAuditStore.NO_ENTRIES;
+            }
+            return 0L; // position 0 is now persisted
+        }).when(auditStore).maxSequenceOrNoEntries(anyString());
+
+        service.submit(entry("raced-1", "raced", "agent1"));
+        service.flush();
+
+        assertEquals(List.of(0L, 1L), positions, "the second entry continues the chain instead of reusing position 0");
+    }
+
+    @Test
     @DisplayName("sequence eviction — fully-persisted conversations are evicted so new ones still chain")
     void sequenceEvictionReclaimsPersistedConversations() {
         when(auditStore.supportsSequence()).thenReturn(true);

@@ -105,6 +105,16 @@
   - The generator gains supplementary characters, lone surrogates, Unicode whitespace that `\s` does not match,
     backslash runs up to 40 and keywords as the last characters of the string.
   - A linear-time guard runs the pre-scan on six 1 MB adversarial inputs, each under 2 s.
+- **Review follow-ups:**
+  - `AuditLedgerService.prewarmSequenceCounter` reads the seed outside the lock. An eviction between that read and the
+    install could drop a counter another submitter had allocated from (and flushed), so a stale seed of 0 was installed
+    and position 0 handed out twice. Evictions now bump an epoch under the write lock; the seed is installed under the
+    read lock only if the epoch is unchanged since before the read, and is read again otherwise (three attempts, then
+    the in-lock path of `nextSequence` seeds it). Test: `staleSeedIsNotInstalledAfterEviction`.
+  - The default `IAuditStore.maxSequenceOrNoEntries` now maps every negative maximum to `UNSEQUENCED` itself, as its
+    Javadoc says, instead of forwarding a stored -2 as `NO_ENTRIES`.
+  - Test and benchmark only: the literal lexer in the redaction test ends a text block only after an even run of
+    backslashes; the benchmark times the hand scan against the `Pattern` only where both give the same answer.
 
 **Files:** [`AuditStore.java`](../../src/main/java/ai/labs/eddi/engine/audit/AuditStore.java),
 [`PostgresAuditStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresAuditStore.java),

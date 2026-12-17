@@ -306,7 +306,8 @@ public interface IAuditStore {
      *         {@link #NO_ENTRIES} when there is no row
      */
     default long maxSequenceOrNoEntries(String conversationId) {
-        return maxSequence(conversationId);
+        long max = maxSequence(conversationId);
+        return max < 0 ? AuditEntry.UNSEQUENCED : max;
     }
 
     /**
