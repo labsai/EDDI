@@ -63,3 +63,18 @@ export async function deleteMemory(entryId: string): Promise<void> {
 export async function deleteAllForUser(userId: string): Promise<void> {
   return api.delete(`${BASE}/${nameSeg(userId)}`);
 }
+
+/**
+ * The signed-in user's own memories, addressed by the caller and not by an id.
+ * For a principal that cannot be a URL path segment (`userIdNeedsBodyRoute`);
+ * the backend binds `/usermemorystore/self/memories` to the authenticated
+ * principal, so it can never return anyone else's.
+ */
+export async function getOwnMemories(): Promise<UserMemoryEntry[]> {
+  return api.get<UserMemoryEntry[]>("/usermemorystore/self/memories");
+}
+
+/** The signed-in user's own memories, all but the reserved GDPR rows (see `deleteAllForUser`). */
+export async function deleteAllOwnMemories(): Promise<void> {
+  return api.delete("/usermemorystore/self/memories");
+}

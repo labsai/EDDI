@@ -99,8 +99,9 @@ rules below are worth knowing exactly, because guessing wrong yields a panel tha
 is silently empty rather than an error. They were verified against Micrometer
 1.17.0 with `micrometer-registry-prometheus-simpleclient`, the registry Quarkus 3
 pulled in. Quarkus 4 uses `micrometer-registry-prometheus` (Prometheus client
-1.x). The rules below still hold, and EDDI's own series kept their names. Measured
-on a live 4.0.1 scrape against 3.40:
+1.x). The rules below still hold, and EDDI's own series kept their names. What
+differs from 3.40, checked on a live scrape of Quarkus 4.0.2.1 (2026-12-16, HTTP/1.1
+and HTTP/2 requests):
 - **Number format:** the `_count` of a timer or summary renders as an integer (`1`, not
   `1.0`), while counters (`_total`) still render as `0.0`.
 - **Label sets:** these lost their trailing comma.
@@ -110,10 +111,16 @@ on a live 4.0.1 scrape against 3.40:
 - **`netty_allocator_pooled_*` and `netty_allocator_memory_pinned`** are gone (Netty 4.2's
   adaptive allocator).
 - **`worker_pool_rejected_total`** is no longer published.
-- **`tcp_*` connection series** are new.
+- **HTTP connection meters:** `http_server_connections_*`, `http_server_active_connections`
+  and `http_server_bytes_*` carry values, and no `tcp_*` series is published. (Quarkus 4.0.0
+  and 4.0.1 left the `http_server_*` series at 0 and published `tcp_*` instead,
+  [quarkus#58810](https://github.com/quarkusio/quarkus/issues/58810), fixed in 4.0.2.)
+- **HTTP/2 requests** are tagged with the path template (`uri="/agentstore/agents/{id}"`), like
+  HTTP/1.1 ones (4.0.0 and 4.0.1 used the raw path,
+  [quarkus#58978](https://github.com/quarkusio/quarkus/issues/58978), fixed in 4.0.2).
 - **Histogram plus percentiles:** a meter that asks for both now publishes only the
-  histogram.
-
+  histogram. This one was measured on 4.0.1; no meter in the 4.0.2.1 scrape published a
+  histogram, so it was not re-checked.
 No shipped dashboard or alert reads any of the changed series.
 
 | Meter | Source name | Prometheus series |
