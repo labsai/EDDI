@@ -67,11 +67,15 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
     static final long STAMP_MEMO_MAX_ENTRIES = 20_000;
 
     /**
-     * The conversations this node stamped within the interval; {@code null} when
-     * the interval is 0. An entry expires once the interval has passed since its
-     * stamp.
+     * The conversations this node stamped within the interval, each with the clock
+     * reading taken <em>before</em> its stamp was sent; {@code null} when the
+     * interval is 0. The interval is measured from that reading, not from the
+     * acknowledgment, so a slow write cannot stretch the lag past the interval. The
+     * cache's own expiry only bounds memory.
      */
-    private volatile Cache<String, Boolean> recentlyStamped;
+    private volatile Cache<String, Long> recentlyStamped;
+    private volatile Ticker stampTicker = Ticker.systemTicker();
+    private volatile long stampIntervalNanos;
 
     @Inject
     public ConversationDescriptorStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
@@ -85,6 +89,8 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
 
     /** Sets up (or, at {@code seconds <= 0}, switches off) the stamp throttle. */
     void configureStampThrottle(long seconds, Ticker ticker) {
+        stampTicker = ticker;
+        stampIntervalNanos = Duration.ofSeconds(Math.max(seconds, 0)).toNanos();
         recentlyStamped = seconds <= 0
                 ? null
                 : Caffeine.newBuilder().maximumSize(STAMP_MEMO_MAX_ENTRIES).expireAfterWrite(Duration.ofSeconds(seconds)).ticker(ticker)
@@ -97,12 +103,15 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
      * <p>
      * With {@code eddi.conversations.last-modified-min-interval-seconds} above 0, a
      * conversation this node stamped successfully less than that long ago is not
-     * stamped again. The stored value then trails the conversation's last turn by
-     * less than the interval: the first turn a node runs for a conversation always
-     * stamps, a failed stamp is not remembered (the next turn retries), and there
-     * is no trailing stamp, so the last turn before a pause can be up to the
-     * interval older than what is stored. Each node keeps its own record, so a
-     * conversation moving between nodes is stamped more often, never less.
+     * stamped again. The interval runs from the moment the earlier stamp was sent,
+     * so a slow write does not extend it, and the stored value then trails the
+     * conversation's last turn by less than the interval (unless a full descriptor
+     * write lowered it, which the throttle cannot see): the first turn a node runs
+     * for a conversation always stamps, a failed stamp is not remembered (the next
+     * turn retries), and there is no trailing stamp, so the last turn before a
+     * pause can be up to the interval older than what is stored. Each node keeps
+     * its own record, so a conversation moving between nodes is stamped more often,
+     * never less.
      * <p>
      * This used to be a read-modify-write: the current id, the descriptor read
      * twice over and a version-checked replace of the whole document — three reads
@@ -112,9 +121,14 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
      */
     @Override
     public void updateTimeStamp(String conversationId) {
-        Cache<String, Boolean> throttle = recentlyStamped;
-        if (throttle != null && conversationId != null && throttle.getIfPresent(conversationId) != null) {
-            return;
+        Cache<String, Long> throttle = recentlyStamped;
+        Ticker ticker = stampTicker;
+        long sampledAtNanos = ticker.read();
+        if (throttle != null && conversationId != null) {
+            Long lastSampled = throttle.getIfPresent(conversationId);
+            if (lastSampled != null && sampledAtNanos - lastSampled < stampIntervalNanos) {
+                return;
+            }
         }
         ConversationDescriptorMemo.forget(descriptorMemoInstance, conversationId);
         long now = System.currentTimeMillis();
@@ -131,7 +145,7 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
             stamped = false;
         }
         if (stamped && throttle != null && conversationId != null) {
-            throttle.put(conversationId, Boolean.TRUE);
+            throttle.put(conversationId, sampledAtNanos);
         }
     }
 

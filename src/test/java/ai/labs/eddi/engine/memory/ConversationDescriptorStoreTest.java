@@ -231,6 +231,22 @@ class ConversationDescriptorStoreTest {
         }
 
         @Test
+        @DisplayName("the interval runs from before the write, so a slow write does not stretch the lag")
+        void intervalStartsBeforeTheWrite() {
+            doAnswer(inv -> {
+                advanceSeconds(3); // the write takes 3 s to acknowledge
+                return true;
+            }).doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());
+            store.configureStampThrottle(4, nanos::get);
+
+            store.updateTimeStamp("conv-1"); // sampled at t0, acknowledged at t0+3
+            advanceSeconds(1); // t0+4: a full interval since the sampled stamp
+            store.updateTimeStamp("conv-1");
+
+            verify(internalStore, times(2)).touchLastModified(eq("conv-1"), anyLong());
+        }
+
+        @Test
         @DisplayName("a failed stamp does not start the interval: the next turn stamps")
         void failedStampIsRetried() {
             doThrow(new IllegalStateException("db down")).doReturn(true).when(internalStore).touchLastModified(eq("conv-1"), anyLong());

@@ -8,7 +8,7 @@
   every turn, as before). Every say turn stamps the conversation descriptor's
   `lastModifiedOn`, one database write per turn. Above 0, a conversation this instance
   stamped successfully within the interval is not stamped again: a bounded Caffeine
-  record (20,000 conversations, entries expire after the interval) in
+  record (20,000 conversations; the interval runs from the clock reading taken before the stamp was sent, so a slow write does not stretch it) in
   `ConversationDescriptorStore`, so both backends share it. A failed stamp, or one that
   found no live descriptor, is not recorded, so the next turn retries; the first turn an
   instance runs for a conversation always stamps. Bound: the stored value trails the
