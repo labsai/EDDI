@@ -483,6 +483,23 @@ public interface DocumentJobStoreContract {
     }
 
     @Test
+    @DisplayName("cancelQueued cancels only the QUEUED row that was read, not a successor of a cancel and reopen")
+    default void cancelQueuedNeedsTheSnapshot() {
+        DocumentJob snapshot = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        assertFalse(store().cancelQueued(snapshot.id(), snapshot.updatedAt().minusSeconds(1), "x"), "another version of the row");
+        assertEquals(State.QUEUED, store().read(snapshot.id()).orElseThrow().state());
+
+        assertTrue(store().cancel(snapshot.id(), "first"));
+        DocumentJob successor = store().reopen(snapshot.id(), ActingAs.NOBODY, "u2", Instant.now().plusSeconds(5)).orElseThrow();
+        assertFalse(store().cancelQueued(snapshot.id(), snapshot.updatedAt(), "x"), "the snapshot belongs to the cancelled generation");
+        assertEquals(State.QUEUED, store().read(snapshot.id()).orElseThrow().state());
+
+        assertTrue(store().cancelQueued(successor.id(), successor.updatedAt(), "restricted"));
+        DocumentJob read = store().read(snapshot.id()).orElseThrow();
+        assertEquals(State.CANCELLED, read.state());
+        assertEquals("restricted", read.reason());
+    }
+    @Test
     @DisplayName("cancelClaimed cancels only for the holder of the current claim")
     default void cancelClaimedNeedsTheClaim() {
         DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));

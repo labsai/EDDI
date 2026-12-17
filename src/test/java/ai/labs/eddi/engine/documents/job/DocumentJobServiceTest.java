@@ -89,6 +89,19 @@ class DocumentJobServiceTest {
         return counter == null ? 0.0 : counter.count();
     }
 
+    @Test
+    @DisplayName("cancelFor acts on the QUEUED row it evaluated: a cancel and reopen for another actor in between is left running")
+    void cancelForDoesNotCancelASuccessor() {
+        DocumentJob snapshot = service.request(request(ROOT, USER)).job();
+        assertTrue(store.cancel(snapshot.id(), "by the owner"));
+        DocumentJob successor = store.reopen(snapshot.id(), new ActingAs("user-2", List.of(), null), "user-2", NOW.plusSeconds(5)).orElseThrow();
+
+        assertFalse(service.cancelFor(snapshot, DocumentJobService.Allowance.RESTRICTED));
+
+        assertEquals(State.QUEUED, store.read(successor.id()).orElseThrow().state());
+        assertTrue(service.cancelFor(store.read(successor.id()).orElseThrow(), DocumentJobService.Allowance.RESTRICTED));
+        assertEquals(DocumentJob.REASON_PROCESSING_RESTRICTED, store.read(successor.id()).orElseThrow().reason());
+    }
     @Nested
     @DisplayName("request")
     class Requests {

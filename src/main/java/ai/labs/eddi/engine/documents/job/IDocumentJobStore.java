@@ -119,6 +119,17 @@ public interface IDocumentJobStore {
     boolean cancel(String jobId, String reason);
 
     /**
+     * Cancels a job only while it is still the {@code QUEUED} row the caller read:
+     * same {@code updatedAt}. A cancel followed by a reopen (possibly for another
+     * actor) rewrites the row and moves {@code updatedAt}, so a decision made on
+     * the earlier snapshot, such as "this actor is restricted", must not cancel the
+     * successor, which {@link #cancel} by id alone would.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelQueued(String jobId, Instant updatedAt, String reason);
+
+    /**
      * Cancels a job only while the caller still holds the claim it got from
      * {@link #claim}: {@code RUNNING}, same instance, same {@code claims} counter.
      * A runner that lost its claim (the job was re-queued, claimed again or

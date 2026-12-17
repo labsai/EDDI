@@ -43,3 +43,6 @@ WP-4.4a requests jobs (card-only forwarding, `attachments:processing`, the struc
 
 Review round (2026-12-17): `max-job-minutes` is capped at one year so an absurd value cannot overflow `Duration`; the parts-based read keeps the caller's extraction limits; the window cursor of the structure stage cannot wrap; resumed runs never lower persisted progress; a reused outline repairs a missing root page count; the outline read checks its deadline after hashing.
 
+
+The sweeper's admission cancel (restricted actor, deleted root) now binds to the QUEUED row it evaluated (`cancelQueued`, compare on `updatedAt`), so a cancel and reopen under another actor in between is not cancelled by a stale decision.
+

@@ -302,6 +302,12 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
+        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED' AND updated_at = ?",
+                reason, now(), jobId, timestamp(updatedAt)) > 0;
+    }
+
+    @Override
     public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
         ensureSchema();
         String sql = "UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + CLAIM_HELD;

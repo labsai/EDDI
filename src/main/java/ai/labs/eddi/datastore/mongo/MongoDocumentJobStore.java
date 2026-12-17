@@ -248,6 +248,11 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
+        return updateOne(and(eq(F_ID, jobId), eq(F_STATE, State.QUEUED.name()), eq(F_UPDATED, date(updatedAt))), cancelled(reason));
+    }
+
+    @Override
     public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
         return updateOne(claimHeld(jobId, instanceId, claim), cancelled(reason));
     }

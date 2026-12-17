@@ -334,8 +334,8 @@ public class DocumentJobService {
      */
     boolean cancelFor(DocumentJob job, Allowance allowance) {
         return switch (allowance) {
-            case ROOT_GONE -> store.cancel(job.id(), DocumentJob.REASON_ROOT_DELETED);
-            case RESTRICTED -> store.cancel(job.id(), DocumentJob.REASON_PROCESSING_RESTRICTED);
+            case ROOT_GONE -> store.cancelQueued(job.id(), job.updatedAt(), DocumentJob.REASON_ROOT_DELETED);
+            case RESTRICTED -> store.cancelQueued(job.id(), job.updatedAt(), DocumentJob.REASON_PROCESSING_RESTRICTED);
             default -> false;
         };
     }
