@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.library.rest;
 
+import ai.labs.eddi.engine.org.OrgNeutral;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
@@ -20,6 +21,7 @@ import jakarta.ws.rs.ext.Provider;
  * @since 6.8.0
  */
 @Provider
+@OrgNeutral("sets a cache header from the request path; reads no org data")
 public class LibraryCacheControlFilter implements ContainerResponseFilter {
 
     static final String PATH = "documentlibrary";
